@@ -1,3 +1,4 @@
+import { sourcePathKind } from './source-operation.ts'
 import { build } from 'esbuild'
 import type { Plugin } from 'esbuild'
 import { readFileSync } from 'node:fs'
@@ -359,7 +360,7 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
       const sdkInitializer=table.calls.find(call=>call.file===declaration.file
         &&call.call.start===declaration.initializer.start&&call.call.end===declaration.initializer.end)
       const stableMember=candidate.members.length===0||candidate.members.length===1
-        &&sdkInitializer!==undefined&&['part','segment','bezier'].includes(sdkInitializer.operation)
+        &&sdkInitializer!==undefined&&(sdkInitializer.operation==='part'||!!sourcePathKind(sdkInitializer.operation))
         &&!candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))
       const stable=alreadyConsumed&&candidate.expression===currentReference
         ||candidate.sequentialInitialization&&stableMember&&(!target

@@ -333,6 +333,67 @@ export const view=canvas({draw:()=>Piece({n:2})})
     assert.equal(inspectParentAlias(inner).status,'ok','unique actual child geometry is authoritative despite outer lexical binding frame')
     assert.equal(inspectParentAlias(outer).status,'not-executed','outer geometry cannot borrow the same constructor site from recursive child')
 
+    const arcSnapshot:PatternSnapshot={...preview,revision:'arc-preview',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,arc,through} from '@nuinuicad/sdk'
+const Piece=definePart(({cw}:{cw:boolean})=>{
+  const center=point(0,0), radius=10,startAngle=0,endAngle=90
+  const direction=cw?'clockwise':'counterclockwise'
+  const circle=arc({center,radius,startAngle,endAngle,direction})
+  const positional=arc(center,radius,startAngle,endAngle,direction)
+  const mixed=arc(center,radius,{endAngle,direction})
+  const defaultArc=arc(center,15)
+  const full=arc(center,7,0,360)
+  const zero=arc(center,3,{endAngle:0})
+  const throughCurve=through(point(10,0),point(0,-10),point(-10,0),{startAngle,endAngle})
+  const defaultThrough=through(point(20,0),point(0,-20),point(-20,0))
+  return {center,circle,positional,mixed,defaultArc,full,zero,throughCurve,defaultThrough}
+})
+const Drawing=definePart(()=>({first:Piece({cw:false}),second:Piece({cw:true})}))
+export const view=canvas({draw:()=>Drawing({})})
+`}]}
+    const arcPattern=await preparePattern(arcSnapshot,entry,auth(arcSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(arcSnapshot))
+    const arcResult=await run(arcPattern,{})
+    assert.equal(arcResult.status,'success',JSON.stringify(arcResult))
+    if(arcResult.status!=='success')throw Error('Arc Worker failed')
+    const arcSites=arcPattern.sourceSites!,arcOutputs=arcResult.sourceOutputs!,arcReceipts=arcResult.sourceInspections!
+    assert.ok(arcReceipts);assert.ok(arcOutputs);assert.equal(validInspectionSites(arcSites,arcReceipts),true)
+    const arcNamed=arcSites.calls.find(c=>c.operation==='arc')!
+    const firstArc=arcOutputs.find(o=>o.path.join('.')==='first.circle')!,secondArc=arcOutputs.find(o=>o.path.join('.')==='second.circle')!
+    assert.ok(firstArc&&secondArc)
+    const arcQuery=(span:{start:number;end:number},selected?:typeof firstArc)=>inspectSourceEvaluation(arcSites,arcReceipts,{file:'entry.ts',offset:span.start,start:span.start,end:span.end},arcOutputs,selected,arcResult.bindingInspections)
+    const radiusRole=arcNamed.arguments.find(a=>a.role==='radius')!
+    assert.equal(arcQuery(radiusRole.value).status,'ambiguous')
+    assert.deepEqual(arcQuery(radiusRole.value,firstArc),{status:'ok',rows:[{role:'radius',value:'10',unit:'mm',copy:'10'}],path:['first','circle']})
+    const directionRole=arcNamed.arguments.find(a=>a.role==='direction')!
+    assert.deepEqual(arcQuery(directionRole.value,secondArc),{status:'ok',rows:[{role:'direction',value:'clockwise',unit:'none',copy:'clockwise'}],path:['second','circle']})
+    const arcMeasure=arcQuery(arcNamed.call,secondArc)
+    assert.equal(arcMeasure.status,'ok')
+    if(arcMeasure.status==='ok')assert.equal(arcMeasure.rows.find(row=>row.role==='sweepAngle')?.copy,'-270')
+    const endAngleRole=arcNamed.arguments.find(a=>a.role==='endAngle')!
+    assert.deepEqual(arcQuery(endAngleRole.value,firstArc),{status:'ok',rows:[{role:'endAngle',value:'90',unit:'deg',copy:'90'}],path:['first','circle']})
+    const arcShapes=arcResult.canvasGeometry!.filter(g=>g.kind==='arc')
+    assert.equal(arcShapes.length,16)
+    assert.equal(arcShapes.find(g=>g.path.join('.')==='first.full')?.sweepAngleDeg,360)
+    assert.equal(arcShapes.find(g=>g.path.join('.')==='first.zero')?.sweepAngleDeg,0)
+    const defaultArc=arcOutputs.find(o=>o.path.join('.')==='first.defaultArc')!
+    const defaultThrough=arcOutputs.find(o=>o.path.join('.')==='first.defaultThrough')!
+    assert.deepEqual(arcSites.calls.find(c=>c.id===defaultArc.site)?.arguments.map(a=>a.role),['center','radius'])
+    assert.deepEqual(arcSites.calls.find(c=>c.id===defaultThrough.site)?.arguments.map(a=>a.role),['point1','point2','point3'])
+    assert.equal(arcShapes.find(g=>g.path.join('.')==='first.defaultArc')?.sweepAngleDeg,90)
+    assert.equal(arcShapes.find(g=>g.path.join('.')==='first.defaultThrough')?.sweepAngleDeg,90)
+    const throughOutput=arcOutputs.find(o=>o.path.join('.')==='first.throughCurve')!
+    assert.equal(arcSites.calls.find(c=>c.id===throughOutput.site)?.operation,'through')
+    assert.ok(arcResult.sourceUses?.some(u=>u.target.site===arcNamed.id&&u.role==='center'&&u.input?.site===arcOutputs.find(o=>o.path.join('.')==='first.center')?.site))
+    assert.equal(arcOutputs.find(o=>o.path.join('.')==='first.throughCurve.end')?.projection,'end')
+    const generatedCenter=arcOutputs.find(o=>o.path.join('.')==='first.throughCurve.center')!
+    const directCenter=arcOutputs.find(o=>o.path.join('.')==='first.circle.center')!
+    assert.equal(generatedCenter.projection,'center')
+    assert.equal(generatedCenter.site,throughOutput.site)
+    assert.ok(generatedCenter.bindings?.some(b=>b.members.join('.')==='center'))
+    assert.equal(directCenter.projection,'result','direct center retains the actual input point receipt')
+    assert.notEqual(directCenter.site,generatedCenter.site,'coincident circle centers are not the same actual point')
+    assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
     // Restore earlier actual Canvas for the existing pick/navigation assertions.
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))
     assert.equal((await run(candidate,{})).status,'success')

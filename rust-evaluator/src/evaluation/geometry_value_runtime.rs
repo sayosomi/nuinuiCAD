@@ -2233,6 +2233,27 @@ fn geometry_value_segments(value: &Value) -> Option<Vec<Value>> {
         .collect()
 }
 
+// Reuse this exact identity-free arc carrier at the direct SDK boundary
+// without linking or validating unrelated document geometry kinds.
+pub(crate) fn identity_free_arc_value(geometry: &Value) -> Option<Value> {
+    if geometry.get("kind").and_then(Value::as_str) != Some("arcLine") {
+        return None;
+    }
+    Some(json!({
+            "kind": "arcLine",
+            "center": geometry_value_point(geometry.get("center")?)?,
+            "start": geometry_value_point(geometry.get("start")?)?,
+            "end": geometry_value_point(geometry.get("end")?)?,
+            "radius": geometry_value_number(geometry, "radius")?,
+            "startAngleDeg": geometry_value_number(geometry, "startAngleDeg")?,
+            "endAngleDeg": geometry_value_number(geometry, "endAngleDeg")?,
+            "startTangentAngleDeg": geometry_value_number(geometry, "startTangentAngleDeg")?,
+            "endTangentAngleDeg": geometry_value_number(geometry, "endTangentAngleDeg")?,
+            "sweepAngleDeg": geometry_value_number(geometry, "sweepAngleDeg")?,
+            "length": geometry_value_number(geometry, "length")?
+    }))
+}
+
 pub(crate) fn identity_free_geometry_value(geometry: &Value) -> Option<Value> {
     match geometry.get("kind")?.as_str()? {
         "point" => Some(json!({
@@ -2250,19 +2271,7 @@ pub(crate) fn identity_free_geometry_value(geometry: &Value) -> Option<Value> {
             "startTangentAngleDeg": geometry_value_nullable_number(geometry, "startTangentAngleDeg")?,
             "endTangentAngleDeg": geometry_value_nullable_number(geometry, "endTangentAngleDeg")?
         })),
-        "arcLine" => Some(json!({
-            "kind": "arcLine",
-            "center": geometry_value_point(geometry.get("center")?)?,
-            "start": geometry_value_point(geometry.get("start")?)?,
-            "end": geometry_value_point(geometry.get("end")?)?,
-            "radius": geometry_value_number(geometry, "radius")?,
-            "startAngleDeg": geometry_value_number(geometry, "startAngleDeg")?,
-            "endAngleDeg": geometry_value_number(geometry, "endAngleDeg")?,
-            "startTangentAngleDeg": geometry_value_number(geometry, "startTangentAngleDeg")?,
-            "endTangentAngleDeg": geometry_value_number(geometry, "endTangentAngleDeg")?,
-            "sweepAngleDeg": geometry_value_number(geometry, "sweepAngleDeg")?,
-            "length": geometry_value_number(geometry, "length")?
-        })),
+        "arcLine" => identity_free_arc_value(geometry),
         "bezierCurve" => Some(json!({
             "kind": "bezierCurve",
             "segments": geometry.get("segments")?.as_array()?.iter().map(|segment| {

@@ -1,3 +1,4 @@
+import { sourcePathKind, validSourceProjection } from './source-operation.ts'
 import type { BindingReference, SourceOccurrence, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import type { ArgumentEdit, ArgumentSite, CallSite, SourceSites, ExistingDraftChange } from './source-sites.ts'
 
@@ -7,9 +8,9 @@ const sameFrame=(a:SourceOccurrence['frames'][number],b:SourceOccurrence['frames
 
 export function referenceKind(table:SourceSites,output:SourceOutput):ArgumentSite['referenceKind']{
   const operation=table.calls.find(c=>c.id===output.site)?.operation
-  if(!operation||operation==='part')return undefined
+  if(!operation||operation==='part'||!validSourceProjection(operation,output.projection))return undefined
   if(output.projection!=='result'||['point','offset','polar'].includes(operation))return 'point'
-  return ['segment','bezier'].includes(operation)?'path':undefined
+  return sourcePathKind(operation)?'path':undefined
 }
 
 // A real source binding may appear in a different lexical invocation from

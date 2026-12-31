@@ -1,9 +1,14 @@
 //! Private, versioned construction adapter. No document or host evaluation.
 use super::bezier_evaluator::{resolved_bezier_geometry, ResolvedKnot};
 use super::geometry_value_kernels::{
-    coordinate_geometry_kernel, offset_point_geometry_kernel, polar_point_geometry_kernel,
-    segment_geometry_kernel, StructuralPoint,
+    coordinate_geometry_kernel, direct_arc_geometry_kernel, offset_point_geometry_kernel,
+    polar_point_geometry_kernel, segment_geometry_kernel, through_arc_geometry_kernel,
+    StructuralArcLine, StructuralPoint,
 };
+use super::geometry_value_runtime::identity_free_arc_value;
+#[cfg(test)]
+use super::geometry_value_runtime::identity_free_geometry_value;
+use super::numeric_expression::arc_public_angles;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
@@ -59,6 +64,22 @@ enum Geometry {
         end: [f64; 2],
     },
     #[serde(rename_all = "camelCase")]
+    Arc {
+        center: [f64; 2],
+        radius: f64,
+        start_angle: f64,
+        end_angle: f64,
+        direction: ArcDirection,
+    },
+    #[serde(rename_all = "camelCase")]
+    Through {
+        point1: [f64; 2],
+        point2: [f64; 2],
+        point3: [f64; 2],
+        start_angle: f64,
+        end_angle: f64,
+    },
+    #[serde(rename_all = "camelCase")]
     Bezier {
         start: [f64; 2],
         start_angle: f64,
@@ -68,6 +89,22 @@ enum Geometry {
         end_angle: f64,
         end_length: f64,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ArcDirection {
+    Counterclockwise,
+    Clockwise,
+}
+
+impl ArcDirection {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Counterclockwise => "counterclockwise",
+            Self::Clockwise => "clockwise",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -94,6 +131,41 @@ fn point([x, y]: [f64; 2]) -> Result<StructuralPoint, String> {
 fn pair(p: StructuralPoint) -> Result<Value, String> {
     finite(&[p.x, p.y])?;
     Ok(json!([p.x, p.y]))
+}
+
+fn arc_result(arc: StructuralArcLine, direction: &str) -> Result<Value, String> {
+    finite(&[
+        arc.center.x,
+        arc.center.y,
+        arc.start.x,
+        arc.start.y,
+        arc.end.x,
+        arc.end.y,
+        arc.radius,
+        arc.start_angle_deg,
+        arc.end_angle_deg,
+        arc.start_tangent_angle_deg,
+        arc.end_tangent_angle_deg,
+        arc.sweep_angle_deg,
+        arc.length,
+    ])?;
+    let p = |value: StructuralPoint| json!({"x":value.x,"y":value.y});
+    let geometry = json!({
+        "kind":"arcLine", "center":p(arc.center), "start":p(arc.start), "end":p(arc.end),
+        "radius":arc.radius, "startAngleDeg":arc.start_angle_deg, "endAngleDeg":arc.end_angle_deg,
+        "startTangentAngleDeg":arc.start_tangent_angle_deg, "endTangentAngleDeg":arc.end_tangent_angle_deg,
+        "sweepAngleDeg":arc.sweep_angle_deg, "length":arc.length
+    });
+    let canonical = identity_free_arc_value(&geometry)
+        .ok_or_else(|| "Arc produced invalid canonical geometry".to_owned())?;
+    let (start, end, start_radius, end_radius) = arc_public_angles(&canonical);
+    for angle in [start, end, start_radius, end_radius].into_iter().flatten() {
+        finite(&[angle])?;
+    }
+    Ok(
+        json!({"path":canonical,"direction":direction,"startAngleDeg":start,
+        "endAngleDeg":end,"startRadiusAngleDeg":start_radius,"endRadiusAngleDeg":end_radius}),
+    )
 }
 
 fn construct(geometry: Geometry) -> Result<Value, String> {
@@ -130,6 +202,47 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 "startAngle":segment.start_angle_deg,"endAngle":segment.end_angle_deg,
                 "startTangentAngle":segment.start_tangent_angle_deg,"endTangentAngle":segment.end_tangent_angle_deg}),
             )
+        }
+        Geometry::Arc {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+            direction,
+        } => {
+            finite(&[radius, start_angle, end_angle])?;
+            if radius <= 0.0 {
+                return Err("Arc radius must be positive".into());
+            }
+            let direction = direction.as_str();
+            arc_result(
+                direct_arc_geometry_kernel(
+                    point(center)?,
+                    radius,
+                    start_angle,
+                    end_angle,
+                    direction,
+                ),
+                direction,
+            )
+        }
+        Geometry::Through {
+            point1,
+            point2,
+            point3,
+            start_angle,
+            end_angle,
+        } => {
+            finite(&[start_angle, end_angle])?;
+            let arc = through_arc_geometry_kernel(
+                point(point1)?,
+                point(point2)?,
+                point(point3)?,
+                start_angle,
+                end_angle,
+            )
+            .ok_or_else(|| "Three points must define a nondegenerate circle".to_owned())?;
+            arc_result(arc, "counterclockwise")
         }
         Geometry::Bezier {
             start,
@@ -395,6 +508,115 @@ mod native_controls {
                     close(&d["endTangentAngle"], &n["endTangentAngleDeg"]);
                 }
             }
+        }
+    }
+    #[test]
+    fn arc_adapter_matches_existing_native_geometry_and_public_directions() {
+        for (start, end, radius, direction, sweep, length, start_public, end_public) in [
+            (
+                0.,
+                90.,
+                10.,
+                "counterclockwise",
+                90.,
+                5. * std::f64::consts::PI,
+                Some(90.),
+                Some(0.),
+            ),
+            (
+                0.,
+                90.,
+                10.,
+                "clockwise",
+                -270.,
+                15. * std::f64::consts::PI,
+                Some(270.),
+                Some(180.),
+            ),
+            (0., 0., 10., "clockwise", 0., 0., None, None),
+            (
+                0.,
+                360.,
+                10.,
+                "counterclockwise",
+                360.,
+                20. * std::f64::consts::PI,
+                Some(90.),
+                Some(270.),
+            ),
+            (
+                0.,
+                360.,
+                10.,
+                "clockwise",
+                -360.,
+                20. * std::f64::consts::PI,
+                Some(270.),
+                Some(90.),
+            ),
+            (
+                0.,
+                90.,
+                1e-10,
+                "counterclockwise",
+                90.,
+                1e-10 * std::f64::consts::FRAC_PI_2,
+                None,
+                None,
+            ),
+        ] {
+            let request = json!({"version":1,"geometry":{"op":"arc","center":[0,0],"radius":radius,"startAngle":start,"endAngle":end,"direction":direction}});
+            let response = execute(&serde_json::to_vec(&request).unwrap());
+            assert_eq!(response["ok"], true, "{response}");
+            let actual = &response["geometry"];
+            let input:EvaluationInput=serde_json::from_value(json!({"elements":[{
+                "id":"arc","name":"arc","activity":"visible","type":"arcLine",
+                "centerPoint":{"mode":"coordinate","x":0,"y":0},"radius":radius,"startAngleDeg":start,"endAngleDeg":end,"direction":direction
+            }]})).unwrap();
+            let native = evaluate_document_input(input);
+            assert!(native.errors.is_empty());
+            let expected = identity_free_geometry_value(&native.computed_geometry[0]).unwrap();
+            assert_eq!(actual["path"], expected);
+            close(&actual["path"]["sweepAngleDeg"], &json!(sweep));
+            close(&actual["path"]["length"], &json!(length));
+            close(&actual["startAngleDeg"], &json!(start_public));
+            close(&actual["endAngleDeg"], &json!(end_public));
+            assert_eq!(actual["direction"], direction);
+        }
+        let request = json!({"version":1,"geometry":{"op":"through","point1":[10,0],"point2":[0,-10],"point3":[-10,0],"startAngle":0,"endAngle":90}});
+        let response = execute(&serde_json::to_vec(&request).unwrap());
+        assert_eq!(response["ok"], true, "{response}");
+        close(
+            &response["geometry"]["path"]["length"],
+            &json!(5. * std::f64::consts::PI),
+        );
+        close(&xy(&response["geometry"]["path"]["end"]), &json!([0, 10]));
+        let native=evaluate_document_input(serde_json::from_value(json!({"elements":[{
+            "id":"through","name":"through","activity":"visible","type":"threePointArcLine",
+            "point1":{"mode":"coordinate","x":10,"y":0},"point2":{"mode":"coordinate","x":0,"y":-10},"point3":{"mode":"coordinate","x":-10,"y":0},"startAngleDeg":0,"endAngleDeg":90
+        }]})).unwrap());
+        assert!(native.errors.is_empty(), "{:?}", native.errors);
+        assert_eq!(
+            response["geometry"]["path"],
+            identity_free_geometry_value(&native.computed_geometry[0]).unwrap()
+        );
+    }
+
+    #[test]
+    fn arc_adapter_rejects_invalid_or_nonfinite_geometry_then_recovers() {
+        for request in [
+            json!({"op":"arc","center":[0,0],"radius":0,"startAngle":0,"endAngle":90,"direction":"counterclockwise"}),
+            json!({"op":"arc","center":[0,0],"radius":-1,"startAngle":0,"endAngle":90,"direction":"clockwise"}),
+            json!({"op":"arc","center":[0,0],"radius":10,"startAngle":0,"endAngle":90,"direction":"sideways"}),
+            json!({"op":"arc","center":[1e308,0],"radius":1e308,"startAngle":0,"endAngle":90,"direction":"counterclockwise"}),
+            json!({"op":"through","point1":[0,0],"point2":[1,0],"point3":[2,0],"startAngle":0,"endAngle":90}),
+            json!({"op":"through","point1":[0,0],"point2":[0,0],"point3":[-1,1],"startAngle":0,"endAngle":90}),
+        ] {
+            let result =
+                execute(&serde_json::to_vec(&json!({"version":1,"geometry":request})).unwrap());
+            assert_eq!(result["ok"], false, "{result}");
+            assert!(result.get("geometry").is_none());
+            assert_eq!(execute(br#"{"version":1,"geometry":{"op":"arc","center":[0,0],"radius":10,"startAngle":0,"endAngle":90,"direction":"counterclockwise"}}"#)["ok"],true);
         }
     }
 }
