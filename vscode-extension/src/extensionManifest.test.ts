@@ -938,7 +938,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.toggleCanvasGeometryNames", when: viewportPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasDirectionArrows", when: viewportPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasFills", when: canvasPaletteWhen },
-      { command: "nuinuiCAD.toggleCanvasDraggableTargets", when: canvasPaletteWhen },
+      { command: "nuinuiCAD.toggleCanvasDraggableTargets", when: viewportPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasElementNames", when: "false" },
       { command: "nuinuiCAD.toggleCanvasPoints", when: viewportPaletteWhen },
       { command: "nuinuiCAD.duplicateAsSnapshot", when: activeCanvasTabPaletteWhen },
@@ -1019,8 +1019,8 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.webview.hideCanvasDirectionArrows", when: `${sharedCanvasBlankWhen} && nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
       { command: "nuinuiCAD.webview.showCanvasFills", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasFills`, group: "1_display@5" },
       { command: "nuinuiCAD.webview.hideCanvasFills", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasFills`, group: "1_display@5" },
-      { command: "nuinuiCAD.webview.showCanvasDraggableTargets", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasDraggableTargets`, group: "1_display@6" },
-      { command: "nuinuiCAD.webview.hideCanvasDraggableTargets", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasDraggableTargets`, group: "1_display@6" }
+      { command: "nuinuiCAD.webview.showCanvasDraggableTargets", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.showCanvasDraggableTargets`, group: "1_display@6" },
+      { command: "nuinuiCAD.webview.hideCanvasDraggableTargets", when: `${sharedCanvasBlankWhen} && nuinuiCAD.showCanvasDraggableTargets`, group: "1_display@6" }
     ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.canvasGrid"]).toEqual([
       { command: "nuinuiCAD.webview.showCanvasGrid", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.canvasGridEnabled`, group: "1_grid@1" },

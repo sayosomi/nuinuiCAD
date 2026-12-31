@@ -94,7 +94,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const viewType='nuinuiCAD.tsCanvas'
   type PreviewSession={
     live:()=>boolean
-    viewport:(commandId:PreviewViewportCommand|PreviewDisplayCommand)=>void
+    viewport:(commandId:PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets')=>void
     grid:(settings:CanvasGridSettings)=>void
     ribbon:()=>void
     dispose:()=>void;active:()=>boolean;canReveal:(doc:vscode.TextDocument)=>boolean;reveal:(editor:vscode.TextEditor)=>void;inspect:(editor:vscode.TextEditor)=>void;definition:()=>void;pick:(editor:vscode.TextEditor)=>void;copy:()=>void;step:(editor:vscode.TextEditor,direction:1|-1)=>void}
@@ -1176,6 +1176,18 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             if(continuation?.changed&&continuation.fingerprint===raw.sourceFingerprint&&sameContinuationSelection(continuation,continuation.step.editor)
               &&continuation.step.tail!==0)requestStep(continuation.step.editor,continuation.step.tail)
           }
+        }else if(!disposed&&raw?.type==='draggableRosterRequest'){
+          if(raw.generation!==generation||!Number.isSafeInteger(raw.request)||!current()||!published?.sites||lastAccepted!==published)return
+          const prior=published
+          if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)
+          try{
+            const identity=compiler.inspectPatternIdentity(prior.snapshot,entry)
+            const paths=compiler.inspectNumericDragRoster(prior.sites!,prior.snapshot,entry,{...identity,trusted:true},raw.outputs)
+            if(published===prior&&current()){
+              if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'draggableRosterObserved',generation,request:raw.request,paths})
+              post({type:'draggableRoster',generation,request:raw.request,paths})
+            }
+          }catch{/* Read-only overlay query; never grant edit authority. */}
         }else if(!disposed&&raw?.type==='inspectionResult'){
           if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)
           void receiveInspection(raw).catch(()=>{if(pendingInspection?.id===raw.request)pendingInspection=undefined})

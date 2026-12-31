@@ -440,7 +440,7 @@
         },
         {
           "command": "nuinuiCAD.toggleCanvasDraggableTargets",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.toggleCanvasElementNames",
@@ -711,12 +711,12 @@
         },
         {
           "command": "nuinuiCAD.webview.showCanvasDraggableTargets",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && !nuinuiCAD.showCanvasDraggableTargets",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && !nuinuiCAD.showCanvasDraggableTargets",
           "group": "1_display@6"
         },
         {
           "command": "nuinuiCAD.webview.hideCanvasDraggableTargets",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.showCanvasDraggableTargets",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && nuinuiCAD.showCanvasDraggableTargets",
           "group": "1_display@6"
         }
       ],

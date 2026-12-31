@@ -7906,7 +7906,7 @@ export const activate = (
     if (commandId === "zoomInCanvas" || commandId === "zoomOutCanvas" ||
         commandId === "resetCanvasView" || commandId === "fitDrawing" ||
         commandId === "toggleCanvasPoints" || commandId === "toggleCanvasPointNames" ||
-        commandId === "toggleCanvasGeometryNames" || commandId === "toggleCanvasDirectionArrows") {
+        commandId === "toggleCanvasGeometryNames" || commandId === "toggleCanvasDirectionArrows" || commandId === "toggleCanvasDraggableTargets") {
       const preview = typeScriptCanvas.activeCanvas();
       if (preview) return preview.viewport(commandId);
     }

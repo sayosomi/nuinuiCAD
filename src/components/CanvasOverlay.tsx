@@ -1,4 +1,4 @@
-import { CanvasIdentityNameLabel, CanvasDirectionArrowMarker } from "./CanvasDisplayMarkers";
+import { CanvasIdentityNameLabel, CanvasDirectionArrowMarker, CanvasDraggableTargetRing } from "./CanvasDisplayMarkers";
 import { CanvasContainerFrame } from "./CanvasContainerFrame";
 import { canvasIdentityLabelPosition } from "./DrawingCanvasHitTest";
 import type { DrawingModifierStroke, ElementId } from "../types/geometry";
@@ -402,9 +402,7 @@ export const CanvasOverlay = ({
       const ringOccludedByFixedSelection = selectedFixedPoint?.x === screen.x && selectedFixedPoint?.y === screen.y;
       return (
         <g key={point.elementId}>
-          {draggable && !ringOccludedByFixedSelection ? <circle cx={screen.x} cy={screen.y} r={highlighted ? 13 : 10.5}
-            className="overlay-draggable-target-ring" data-draggable-point={point.elementId}
-            data-drag-target-highlighted={highlighted ? "true" : undefined} /> : null}
+          {draggable && !ringOccludedByFixedSelection ? <CanvasDraggableTargetRing elementId={point.elementId} screen={screen} highlighted={highlighted}/> : null}
           {shouldShowPoint ? (
             <>
               {isSelected ? (

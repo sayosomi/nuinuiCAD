@@ -1,4 +1,4 @@
-import { CanvasDirectionArrowMarker, CanvasIdentityNameLabel } from "../components/CanvasDisplayMarkers";
+import { CanvasDirectionArrowMarker, CanvasIdentityNameLabel, CanvasDraggableTargetRing } from "../components/CanvasDisplayMarkers";
 import { canvasThemeCssVariables, type CanvasTheme } from "../components/canvasTheme";
 import { canvasDirectionArrowGeometryForPath } from "../components/canvasDirectionArrow";
 import { screenSpaceCumulativeLengthMidpoint, type ScreenPoint } from "../components/DrawingCanvasHitTest";
@@ -9,9 +9,9 @@ export type TypeScriptDisplayPath = {id:string;name:string;points:readonly Scree
 export type TypeScriptDisplayPoint = {id:string;name:string;screen:ScreenPoint};
 
 /** Present only actual accepted TS paths; no legacy document or selection is synthesized. */
-export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,selected}:{
+export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,selected,draggablePoints=[]}:{
   size:ViewportSize;theme:CanvasTheme;display:CanvasDisplayDefaults;
-  paths:readonly TypeScriptDisplayPath[];points:readonly TypeScriptDisplayPoint[];selected:string|null
+  paths:readonly TypeScriptDisplayPath[];points:readonly TypeScriptDisplayPoint[];selected:string|null;draggablePoints?:readonly TypeScriptDisplayPoint[]
 })=>{
   const identities=[
     ...paths.filter(p=>(display.showCanvasGeometryNames||p.id===selected)&&p.points.length>0)
@@ -25,6 +25,7 @@ export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,
       const arrow=canvasDirectionArrowGeometryForPath(p.points);
       return arrow?<CanvasDirectionArrowMarker key={`arrow-${p.id}`} elementId={p.id} {...arrow} canvasTheme={theme}/>:null;
     })}
+    {draggablePoints.map(p=><CanvasDraggableTargetRing key={p.id} elementId={p.id} screen={p.screen}/>)}
     {identities.filter(p=>p!==primary).map(p=><CanvasIdentityNameLabel key={p.id} elementId={p.id} name={p.name} anchor={p.anchor}/>)}
     {primary&&<CanvasIdentityNameLabel key={primary.id} elementId={primary.id} name={primary.name} anchor={primary.anchor} primary/>}
   </svg>;

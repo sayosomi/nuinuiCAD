@@ -33,3 +33,10 @@ export const CanvasDirectionArrowMarker = ({elementId,center,direction,canvasThe
     fill={canvasTheme.accent} stroke={canvasTheme.background} strokeWidth={1.5}
     vectorEffect="non-scaling-stroke" style={{pointerEvents:"none"}}/>;
 };
+
+/** One screen-space ring, shared by both Canvas point overlays. */
+export const CanvasDraggableTargetRing = ({elementId,screen,highlighted=false}:{
+  elementId:string;screen:ScreenPoint;highlighted?:boolean
+}) => <circle cx={screen.x} cy={screen.y} r={highlighted ? 13 : 10.5}
+    className="overlay-draggable-target-ring" data-draggable-point={elementId}
+    data-drag-target-highlighted={highlighted ? "true" : undefined}/>;

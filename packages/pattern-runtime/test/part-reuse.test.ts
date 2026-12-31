@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectInstalledDependency, inspectPatternIdentity, preparePattern, planNumericDragEdits, verifyNumericDragProposal, selectedNumericDragLiteral } from '../src/compiler.ts'
+import { inspectInstalledDependency, inspectPatternIdentity, inspectNumericDragRoster, preparePattern, planNumericDragEdits, verifyNumericDragProposal, selectedNumericDragLiteral } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, WorkerReply } from '../src/contracts.ts'
 import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development'
@@ -513,6 +513,12 @@ export const view=canvas({draw:()=>Root({})})
     if(original.status!=='success')throw Error('ordinary Canvas failed')
     const selected=original.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
     assert.ok(selected&&normal.sourceSites)
+    const roster=inspectNumericDragRoster(normal.sourceSites,snapshot,entry,auth(snapshot),original.sourceOutputs!)
+    assert.ok(roster.some(path=>path.join('.')==='parent.leaf.tip'))
+    assert.ok(!roster.some(path=>path.join('.')==='parent.leaf.line.end'||path.join('.')==='a.mark'))
+    assert.deepEqual(inspectNumericDragRoster(normal.sourceSites,{...snapshot,revision:'stale'},entry,auth({...snapshot,revision:'stale'}),original.sourceOutputs!),[])
+    assert.deepEqual(inspectNumericDragRoster(normal.sourceSites,snapshot,entry,auth(snapshot),[selected,selected]),[])
+    assert.deepEqual(inspectNumericDragRoster(normal.sourceSites,snapshot,entry,auth(snapshot),[{...selected,ordinal:1}]),[])
     const drag=await preparePattern(snapshot,entry,auth(snapshot),{numericDrag:{sites:normal.sourceSites,selected}})
     assert.ok(drag.dragTarget&&drag.reusable)
     assert.equal(drag.sourceSites,undefined);assert.equal(drag.canvasPreview,undefined)
@@ -574,6 +580,8 @@ export const view=canvas({draw:()=>Root({})})
     if(repeatedResult.status!=='success')throw Error('repeated normal failed')
     const repeatedSelected=repeatedResult.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
     assert.ok(repeatedSelected&&repeatedNormal.sourceSites)
+    assert.ok(!inspectNumericDragRoster(repeatedNormal.sourceSites,repeated,entry,auth(repeated),repeatedResult.sourceOutputs!)
+      .some(path=>path.join('.')==='parent.leaf.tip'))
     await assert.rejects(preparePattern(repeated,entry,auth(repeated),{numericDrag:{sites:repeatedNormal.sourceSites,selected:repeatedSelected}}),'invisible extra instantiation still conflicts with source edit')
     await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(stale))
     assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
@@ -625,6 +633,8 @@ export const view=canvas({draw:()=>Root({})})
       if(invalidResult.status!=='success')throw Error('ordinary formula failed')
       const output=invalidResult.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
       assert.ok(output&&invalidNormal.sourceSites)
+      assert.ok(!inspectNumericDragRoster(invalidNormal.sourceSites,invalid,entry,auth(invalid),invalidResult.sourceOutputs!)
+        .some(path=>path.join('.')==='parent.leaf.tip'))
       await assert.rejects(preparePattern(invalid,entry,auth(invalid),{numericDrag:{sites:invalidNormal.sourceSites,selected:output}}))
     }
   }finally{
