@@ -10,7 +10,7 @@ import test from 'node:test'
 import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
-import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import { createCanvasNavigation } from '../src/canvas-navigation.ts'
 import { PatternSession } from '../src/session.ts'
@@ -3255,4 +3255,210 @@ export const view=canvas({draw:()=>Drawing({})})
   const roster=uses.filter(u=>u.target.site===consumer.id)
   assert.equal(verifyReferenceProposal(sites,proposed.sites,edit,consumer,'end',right,roster,proposed.outputs,proposed.uses),true)
   assert.equal(verifyReferenceProposal(sites,proposed.sites,edit,consumer,'end',left,roster,proposed.outputs,proposed.uses),false)
+}))
+
+test('independent named copies retain coincident Part owners and projected inputs',()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,group,transform} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
+  const tip=point(5,2),edge=segment(point(0,2),tip)
+  return {edge,tip,outline:group([edge,tip])}
+})
+const Drawing=definePart(()=>{
+  const original=Piece({}),from=point(0,0),to=point(10,3)
+  const first=transform(original,{from,to})
+  const second=transform(original,{from,to})
+  const alias=first
+  const third=transform({nested:{piece:original,edge:original.edge},tip:original.tip},{from,to:point(30,3)})
+  const guide=segment(second.edge.end,third.nested.edge.start)
+  const seam=segment(first.tip,third.tip)
+  return {original,first,second,alias,third,guide,seam}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'named-copies',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(tree&&tree.groups&&result.sourceOutputs&&result.sourceUses)
+  const {sourceOutputs:outputs,sourceUses:uses}=result
+  const at=(key:string)=>outputs.find(o=>o.path.join('.')===key)!
+  const body=(key:string)=>tree.bodies.find(b=>b.path.join('.')===key)!
+  const part=(key:string)=>tree.parts.find(p=>p.path.join('.')===key)!
+  const sites=pattern.sourceSites!
+  const navigation=createCanvasNavigation(sites,outputs,tree.bodies.map(b=>b.path))
+  const names=['original','first','second','third.nested.piece']
+  assert.equal(new Set(names.map(n=>part(n).object)).size,4)
+  for(const field of ['edge','tip']){
+    assert.equal(new Set(names.map(n=>body(n+'.'+field).object)).size,4)
+    assert.equal(body('alias.'+field).object,body('first.'+field).object)
+    assert.equal(body('third.nested.piece.'+field).object,body(field==='edge'?'third.nested.edge':'third.tip').object)
+  }
+  assert.equal(part('alias').object,part('first').object)
+  assert.equal(at('alias.edge.end').site,at('first.edge.end').site)
+  assert.equal(new Set(names.map(n=>at(n+'.edge.end').site)).size,4)
+  for(const name of [...names,'alias']){
+    const edge=body(name+'.edge'),tip=body(name+'.tip')
+    assert.equal(tree.parts[edge.owner],part(name))
+    assert.equal(tree.parts[tip.owner],part(name))
+    const group=tree.groups.aliases.find(g=>g.path.join('.')===name+'.outline')!
+    const members:readonly number[]=tree.groups.members[group.id]!
+    const paths=name==='first'||name==='alias'?['first','alias']:[name]
+    assert.deepEqual(members.map(i=>tree.bodies[i]!.path.join('.')),paths.flatMap(n=>[n+'.edge',n+'.tip']))
+    if(name==='original')continue
+    const end=at(name+'.edge.end')
+    assert.equal(end.projection,'end')
+    const binding=name==='alias'?'first':name.split('.')[0]
+    const call=sites.calls.find(c=>c.id===end.site)!
+    assert.equal(call.call.start,text.indexOf('transform(',text.indexOf('const '+binding+'=')))
+    assert.equal(navigation.fromCanvas(edge.path)?.target.site,end.site)
+    const derived=part(name).derived!
+    assert.deepEqual(derived.original,part('original').frames)
+    assert.deepEqual(derived.steps.map(s=>s.site),[end.site])
+    const input=uses.find(u=>u.target.site===end.site&&u.target.member===end.member&&u.role==='source')!.input!
+    assert.equal(input.site,at('original.edge').site)
+    assert.deepEqual(input.frames,part('original').frames)
+  }
+  for(const [line,role,key] of [['guide','start','second.edge.end'],['guide','end','third.nested.edge.start'],
+    ['seam','start','first.tip'],['seam','end','third.tip']] as const){
+    const input=uses.find(u=>u.target.site===at(line).site&&u.role===role)!.input!
+    const target=at(key)
+    assert.deepEqual([input.site,input.member,input.projection,input.frames],[target.site,target.member,target.projection,target.frames])
+  }
+  const second=at('second.edge.end')
+  const offset=text.indexOf('return {original')
+  const copies=referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',offset,second,uses)
+  const picks=referencePickExpressions(sites,snapshot,entry,auth(snapshot),at('seam').site,'start',second,uses)
+  for(const choices of [copies,picks]){
+    assert.ok(choices.some(c=>c.expression==='second.edge.end'),JSON.stringify(choices))
+    assert.ok(!choices.some(c=>c.expression==='first.edge.end'||c.expression==='alias.edge.end'))
+  }
+  const value=result.value as Record<'guide'|'seam',{start:unknown;end:unknown}>&Record<'original'|'first'|'second',{tip:unknown}>
+  assert.deepEqual(value.original.tip,{x:5,y:2})
+  assert.deepEqual(value.first.tip,{x:15,y:5})
+  assert.deepEqual(value.second.tip,value.first.tip)
+  assert.deepEqual([value.guide.start,value.guide.end],[{x:15,y:5},{x:30,y:5}])
+  assert.deepEqual([value.seam.start,value.seam.end],[{x:15,y:5},{x:35,y:5}])
+}))
+
+test('independent named copies reuse only unaffected Parts across destination and original edits',()=>withSourceWorker(async page=>{
+  const text=`
+import {definePart,point,segment,transform} from '@nuinuicad/sdk'
+const Piece=definePart(({width}:{width:number})=>{
+  const edge=segment(point(0,0),point(width,0))
+  return {edge,length:edge.length}
+})
+const Place=definePart(({piece,x}:{piece:ReturnType<typeof Piece>;x:number})=>{
+  const copy=transform(piece,{from:point(0,0),to:point(x,3)})
+  return {copy}
+})
+export function view(input:{width:number;a:number;b:number}){
+  const original=Piece({width:input.width}),other=Piece({width:7})
+  const first=Place({piece:original,x:input.a}),second=Place({piece:original,x:input.b})
+  return {original,other,first,second,guide:segment(first.copy.edge.start,second.copy.edge.end)}
+}
+`
+  const snapshot:PatternSnapshot={projectId:'copy-reuse',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const a=auth(snapshot),pattern=await preparePattern(snapshot,entry,a)
+  const fresh=await preparePattern(snapshot,entry,a,{forceFresh:true})
+  assert.equal(pattern.reusable,true)
+  assert.equal(fresh.reusable,undefined)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+  const run='evaluated',reuse='reused'
+  for(const [width,x,y,statuses] of [
+    [5,10,10,[run,run,run,run]],
+    [5,10,10,[reuse,reuse,reuse,reuse]],
+    [5,12,10,[reuse,reuse,run,reuse]],
+    [5,12,30,[reuse,reuse,reuse,run]],
+    [8,12,30,[run,reuse,run,run]],
+  ] as const){
+    const input={width,a:x,b:y}
+    const result=await page.evaluate(({pattern,wasm,input})=>window.patternTest.run(pattern,wasm,input),{pattern,wasm,input})
+    const expected=await page.evaluate(({fresh,wasm,input})=>window.patternTest.fresh(fresh,wasm,input),{fresh,wasm,input})
+    if(result.status!=='success'||expected.status!=='success')assert.fail(JSON.stringify({result,expected}))
+    assert.deepEqual(result.value,expected.value)
+    assert.equal(result.reuseFallback,false)
+    assert.deepEqual(result.trace?.map(t=>t.status),statuses)
+    for(const placement of result.trace!.slice(2))assert.deepEqual(placement.inputs,[result.trace![0]!.instance])
+    type Edge={start:unknown;end:unknown}
+    type PieceValue={edge:Edge;length:number}
+    const value=result.value as {original:PieceValue;other:PieceValue;first:{copy:PieceValue};second:{copy:PieceValue};guide:Edge}
+    assert.deepEqual(value.original.edge.end,{x:width,y:0})
+    assert.deepEqual(value.other.edge.end,{x:7,y:0})
+    for(const [copy,destination] of [[value.first.copy,x],[value.second.copy,y]] as const){
+      assert.equal(copy.length,width)
+      assert.deepEqual(copy.edge.start,{x:destination,y:3})
+      assert.deepEqual(copy.edge.end,{x:destination+width,y:3})
+    }
+    assert.deepEqual([value.guide.start,value.guide.end],[{x,y:3},{x:y+width,y:3}])
+  }
+}))
+
+test('separate named members of one copy can meet in ordinary endpoint processing',()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,transform,edge,corner} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const horizontal=segment(point(0,0),point(10,0))
+  const vertical=segment(point(6,-5),point(6,12))
+  const copied=transform({horizontal,vertical},{from:point(0,0),to:point(20,10)})
+  const joined=edge(copied.horizontal,'end',copied.vertical,'start',0)
+  const rounded=corner(copied.horizontal,'end',copied.vertical,'start',2,0)
+  return {copied,joined,rounded}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'copied-meeting',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {result}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(result.sourceOutputs&&result.sourceUses,'actual endpoint-processing source correspondence')
+  const at=(key:string)=>result.sourceOutputs!.find(o=>o.path.join('.')===key)!
+  const first=at('copied.horizontal'),second=at('copied.vertical')
+  assert.equal(first.site,second.site);assert.notEqual(first.member,second.member)
+  for(const name of ['joined','rounded']){
+    const site=at(name+'.first').site
+    const uses:readonly SourceUse[]=result.sourceUses.filter(u=>u.target.site===site)
+    assert.equal(uses.find(u=>u.role==='line1')?.input?.member,first.member)
+    assert.equal(uses.find(u=>u.role==='line2')?.input?.member,second.member)
+  }
+  const value=result.value as {joined:{intersection:unknown}}
+  assert.deepEqual(value.joined.intersection,{x:26,y:10})
+}))
+
+test('standalone named Point and Path copies retain distinct actual references',()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,transform} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const origin=point(0,0),to=point(10,5),far=point(30,5)
+  const mark=point(3,2),edge=segment(point(0,0),point(6,0))
+  const firstPoint=transform(mark,{from:origin,to}),secondPoint=transform(mark,{from:origin,to})
+  const firstPath=transform(edge,{from:origin,to}),secondPath=transform(edge,{from:origin,to})
+  const distant=transform(edge,{from:origin,to:far})
+  const guide=segment(secondPoint,secondPath.end),other=segment(secondPath.end,distant.start)
+  return {mark,edge,firstPoint,secondPoint,firstPath,secondPath,distant,guide,other}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'standalone-copies',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(tree&&result.sourceOutputs&&result.sourceUses)
+  const at=(name:string)=>result.sourceOutputs!.find(o=>o.path.join('.')===name)!
+  const body=(name:string)=>tree.bodies.find(o=>o.path.join('.')===name)!
+  assert.notEqual(body('firstPoint').object,body('secondPoint').object)
+  assert.notEqual(body('firstPath').object,body('secondPath').object)
+  assert.notEqual(at('firstPoint').site,at('secondPoint').site)
+  assert.notEqual(at('firstPath').site,at('secondPath').site)
+  const guide=at('guide'),sites=pattern.sourceSites!
+  assert.equal(result.sourceUses.find(u=>u.target.site===guide.site&&u.role==='start')!.input!.site,at('secondPoint').site)
+  assert.equal(result.sourceUses.find(u=>u.target.site===guide.site&&u.role==='end')!.input!.site,at('secondPath.end').site)
+  const value=result.value as {mark:unknown;firstPoint:unknown;secondPoint:unknown;edge:{end:unknown};firstPath:{end:unknown};secondPath:{end:unknown};distant:{start:unknown}}
+  assert.deepEqual(value.mark,{x:3,y:2});assert.deepEqual(value.edge.end,{x:6,y:0})
+  assert.deepEqual(value.firstPoint,value.secondPoint);assert.deepEqual(value.secondPoint,{x:13,y:7})
+  assert.deepEqual(value.firstPath.end,value.secondPath.end);assert.deepEqual(value.secondPath.end,{x:16,y:5})
+  assert.deepEqual(value.distant.start,{x:30,y:5})
+  const choices=referencePickExpressions(sites,snapshot,entry,auth(snapshot),guide.site,'end',at('secondPath.end'),result.sourceUses)
+  assert.ok(choices.some(c=>c.expression==='secondPath.end'))
+  assert.ok(!choices.some(c=>c.expression==='firstPath.end'))
 }))

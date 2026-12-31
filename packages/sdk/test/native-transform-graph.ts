@@ -64,6 +64,37 @@ assert.equal(constructionInvocation(mirrored.left.outline), constructionInvocati
 const direct = transform(left, options)
 assert.equal(runCanvas(canvas({ draw: () => direct })), direct)
 assert.notEqual(constructionInvocation(direct), constructionInvocation(piece))
+const second = transform(left, options)
+assert.deepEqual(second, direct)
+assert.notEqual(second, direct)
+assert.ok(constructionInvocation(second))
+assert.notEqual(constructionInvocation(second), constructionInvocation(direct))
+assert.notEqual(second.outline, direct.outline)
+assert.equal(expandGroup(second.outline)[0], second.edge)
+const selected = { edge: left.edge, nested: { tip: left.edge.end, outline: left.outline } }
+const firstSelection = transform(selected, options)
+const secondSelection = transform(selected, options)
+for (const copy of [firstSelection, secondSelection]) {
+  assert.equal(copy.edge.end, copy.nested.tip)
+  assert.equal(expandGroup(copy.nested.outline)[0], copy.edge)
+  assert.deepEqual(copy.edge, direct.edge)
+}
+const pathA = transform(left.edge, options)
+const pathB = transform(left.edge, options)
+assert.deepEqual(pathA, pathB)
+const edges = [left.edge, direct.edge, second.edge, firstSelection.edge, secondSelection.edge, pathA, pathB]
+assert.equal(new Set(edges).size, edges.length)
+assert.equal(new Set(edges.map(e => e.end)).size, edges.length)
+assert.equal(segment(firstSelection.nested.tip, second.edge.start).length, 10)
+// @ts-expect-error A missing selection cannot be copied.
+assert.throws(() => transform(undefined, options), /Expected a constructed Point/)
+// @ts-expect-error Scalar metadata is not a standalone geometry target.
+assert.throws(() => transform({ edge: left.edge, nested: { length: left.length } }, options), /geometry collection member/)
+assert.equal(left.edge, selected.edge)
+assert.equal(expandGroup(left.outline)[0], left.edge)
+assert.deepEqual(left.edge.start, point(1, 2))
+assert.deepEqual(left.edge.end, point(4, 6))
+assert.equal(left.edge.length, 5)
 assert.equal(draws, 2)
 
 const solo = transform(left.outline, options)

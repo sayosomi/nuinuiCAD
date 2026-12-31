@@ -3,13 +3,14 @@ import { completeOffsetRosters } from './offset-invocation.ts'
 import { completeConstructionUseRosters, directConstructionBindingValidator } from './split-invocation.ts'
 import { transformReferenceReady } from './transform-invocation.ts'
 import { isTransform, sourcePathKind, isEndpointOperation, sourceReferenceKind, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
-import type { BindingReference, SourceOccurrence, SourceInvocation, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
+import type { BindingReference, SourceInvocation, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import { completeScalarRosters } from './scalar-invocation.ts'
 import type { ArgumentEdit, ArgumentSite, CallSite, SourceSites, ExistingDraftChange } from './source-sites.ts'
 
+import { sameReferenceOccurrence, sameSourceFrame } from './source-occurrence.ts'
+export { sameReferenceOccurrence } from './source-occurrence.ts'
+
 const equalPath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((v,i)=>v===b[i])
-const sameFrame=(a:SourceOccurrence['frames'][number],b:SourceOccurrence['frames'][number])=>
-  a.site===b.site&&a.ordinal===b.ordinal&&a.definition===b.definition&&a.instance===b.instance
 
 export function referenceKind(table:SourceSites,output:SourceOutput):ArgumentSite['referenceKind']{
   const operation=table.calls.find(c=>c.id===output.site)?.operation
@@ -44,7 +45,7 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
   if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false)||target.operation==='split'&&!completeConstructionUseRosters(table,uses)||target.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.operation==='between'&&!completeBetweenUses(table,uses)||target.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine'))return []
   const validConstructionBinding=directConstructionBindingValidator(table,uses,true)
   return (selected.bindings??[]).filter(binding=>validConstructionBinding(selected,binding)&&binding.count===1&&slots.every(({target:use})=>
-    binding.frames.length<=use.frames.length&&binding.frames.every((frame,i)=>sameFrame(frame,use.frames[i]!))))
+    binding.frames.length<=use.frames.length&&binding.frames.every((frame,i)=>sameSourceFrame(frame,use.frames[i]!))))
 }
 
 // Map source IDs through precisely the one proposed edit, not rendered
@@ -158,11 +159,6 @@ export function referenceDraftHole(table:SourceSites,before:ReadonlyMap<string,s
     }
   }
   return matches.length===1?matches[0]:undefined
-}
-
-export function sameReferenceOccurrence(a:SourceInvocation,b:SourceInvocation):boolean{
-  return a.member===b.member&&a.resultKind===b.resultKind&&a.pathKind===b.pathKind&&a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection&&a.splitId===b.splitId
-    &&a.frames.length===b.frames.length&&a.frames.every((f,i)=>sameFrame(f,b.frames[i]!))
 }
 
 export type FreshReferenceChoice=Readonly<{role:string;selected:SourceOutput}>

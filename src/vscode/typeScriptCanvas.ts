@@ -1083,7 +1083,7 @@ canvas.addEventListener('pointerup',event=>{
       const next=hit.first(excluded);if(!next)break
       excluded.add(next)
       const occurrence=pick.data.outputs.find(o=>JSON.stringify(o.path)===next)
-      if(occurrence&&![output,...alternatives].some(o=>o.instance===occurrence.instance&&o.site===occurrence.site&&o.ordinal===occurrence.ordinal&&o.projection===occurrence.projection))alternatives.push(occurrence)
+      if(occurrence&&![output,...alternatives].some(o=>sameReferenceOccurrence(o,occurrence)))alternatives.push(occurrence)
     }
     claimPick(pick,output,alternatives)
     return
