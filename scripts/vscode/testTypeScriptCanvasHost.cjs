@@ -108,6 +108,19 @@ const testClearSelection=async()=>{
   const doc=await open('display.ts'),text=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'TS clear Canvas active')
   write({step:'TS clear selection ready'})
+  for(const [name,expected] of Object.entries({
+    full:['base','edgeLine','tip'],empty:[],crossing:['edgeLine'],add:['base','edgeLine'],
+    escape:['base','edgeLine'],blur:['base','edgeLine'],togglePoint:['edgeLine'],toggleLine:[],replace:['tip']
+  })){
+    await barrier('ts-rectangle-'+name)
+    await until(async()=>{
+      const o=await observation()
+      return o?.type==='selection'&&o.paths&&JSON.stringify(o.paths.map(p=>p.join('.')).sort())===JSON.stringify(expected)
+    },'rectangle paths '+name)
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection===(expected.length>0),'rectangle context '+name)
+    assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    write({step:'TS rectangle '+name})
+  }
   for(const mode of ['middle','space','capture-loss']){
     await barrier('ts-clear-'+mode+'-active')
     await until(async()=>!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,'actual held '+mode+' disables clear')

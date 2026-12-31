@@ -89,6 +89,8 @@ import type {
 } from "./canvasHostAdapter";
 import {
   canvasRectangleMemberIds,
+  rectangleUpdateMode,
+  RECTANGLE_DRAG_THRESHOLD_PX,
   screenSelectionRectangleBetween,
   type CanvasRectangleMembershipMode
 } from "./canvasRectangleSelection";
@@ -384,7 +386,7 @@ type ConversionPointMenu = {
   previews: { pointer?: string; focus?: string };
 };
 const DEFERRED_BEZIER_HANDLE_DRAG_THRESHOLD_PX = 3;
-const POINT_DRAG_THRESHOLD_PX = 8;
+const POINT_DRAG_THRESHOLD_PX = RECTANGLE_DRAG_THRESHOLD_PX;
 const DEFERRED_POINTER_TIMEOUT_MS = 5000;
 
 const deferPointerGestureCleanup = (callback: () => void): void => {
@@ -420,11 +422,7 @@ const screenPointForClientCoordinates = (
 };
 
 const rectangleSelectionModeFor = (intent: PendingCanvasPointerIntent): CanvasRectangleSelectionUpdateMode =>
-  intent.modifiers.metaKey || intent.modifiers.ctrlKey
-    ? "toggle"
-    : intent.modifiers.shiftKey
-      ? "add"
-      : "replace";
+  rectangleUpdateMode(intent.modifiers);
 
 const pointWorldPositionFor = (
   evaluation: EvaluationResult | undefined,

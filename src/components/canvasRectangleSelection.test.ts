@@ -128,3 +128,16 @@ describe("Canvas rectangle membership", () => {
     expect(members("crossing", input)).toEqual(["inside-text", "crossing-text"]);
   });
 });
+
+it.each(["joinedPaths", "offsetLines"] as const)("tests only real %s runs and requires the whole window", kind => {
+  const left = [{x:-5,y:5},{x:-1,y:5}];
+  const right = [{x:11,y:5},{x:15,y:5}];
+  const inside = [{x:2,y:5},{x:6,y:5}];
+  const check = (mode: CanvasRectangleMembershipInput["mode"], runs: typeof left[]) =>
+    members(mode, {[kind]: [{line:identity("body"), points:runs.flat(), runs}]});
+  expect(check("crossing", [left, right])).toEqual([]);
+  expect(check("crossing", [left, right, [left[0]!, right[0]!]])).toEqual(["body"]);
+  expect(check("window", [inside, right])).toEqual([]);
+  expect(check("window", [[], inside, inside])).toEqual(["body"]);
+  expect(check("window", [[]])).toEqual([]);
+});

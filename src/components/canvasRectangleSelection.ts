@@ -11,6 +11,11 @@ export type ScreenSelectionRectangle = {
 
 export type CanvasRectangleMembershipMode = "window" | "crossing";
 
+export const RECTANGLE_DRAG_THRESHOLD_PX = 8;
+
+export const rectangleUpdateMode = ({ ctrlKey, metaKey, shiftKey }: Pick<MouseEvent, "ctrlKey" | "metaKey" | "shiftKey">) =>
+  ctrlKey || metaKey ? "toggle" : shiftKey ? "add" : "replace";
+
 type GeometryIdentity = { elementId: ElementId };
 
 export type CanvasRectangleMembershipInput = {
@@ -19,8 +24,8 @@ export type CanvasRectangleMembershipInput = {
   lines?: ReadonlyArray<{ line: GeometryIdentity; start: ScreenPoint; end: ScreenPoint }>;
   arcs?: ReadonlyArray<{ arc: GeometryIdentity; points: readonly ScreenPoint[] }>;
   curves?: ReadonlyArray<{ curve: GeometryIdentity; points: readonly ScreenPoint[] }>;
-  offsetLines?: ReadonlyArray<{ line: GeometryIdentity; points: readonly ScreenPoint[] }>;
-  joinedPaths?: ReadonlyArray<{ line: GeometryIdentity; points: readonly ScreenPoint[] }>;
+  offsetLines?: ReadonlyArray<{ line: GeometryIdentity; points: readonly ScreenPoint[]; runs?: readonly (readonly ScreenPoint[])[] }>;
+  joinedPaths?: ReadonlyArray<{ line: GeometryIdentity; points: readonly ScreenPoint[]; runs?: readonly (readonly ScreenPoint[])[] }>;
   polylines?: ReadonlyArray<{ polyline: GeometryIdentity; points: readonly ScreenPoint[] }>;
   images?: ReadonlyArray<{ image: GeometryIdentity; corners: readonly ScreenPoint[] }>;
   texts?: ReadonlyArray<{
@@ -220,11 +225,18 @@ export const canvasRectangleMemberIds = ({
   for (const { curve, points: sampledPoints } of curves) {
     addIf(curve.elementId, polylineMatches(sampledPoints, rectangle, mode));
   }
-  for (const { line, points: sampledPoints } of offsetLines) {
-    addIf(line.elementId, polylineMatches(sampledPoints, rectangle, mode));
-  }
-  for (const { line, points: sampledPoints } of joinedPaths) {
-    addIf(line.elementId, polylineMatches(sampledPoints, rectangle, mode));
+  for (const paths of [offsetLines, joinedPaths]) {
+    for (const { line, points, runs } of paths) {
+      if (!runs) {
+        addIf(line.elementId, polylineMatches(points, rectangle, mode));
+        continue;
+      }
+      const actual = runs.filter(run => run.length > 0);
+      const matchesRun = (run: readonly ScreenPoint[]) => polylineMatches(run, rectangle, mode);
+      addIf(line.elementId, mode === "window"
+        ? actual.length > 0 && actual.every(matchesRun)
+        : actual.some(matchesRun));
+    }
   }
   for (const { polyline, points: sampledPoints } of polylines) {
     addIf(polyline.elementId, polylineMatches(sampledPoints, rectangle, mode));

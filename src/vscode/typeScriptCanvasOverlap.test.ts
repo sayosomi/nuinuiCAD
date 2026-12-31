@@ -208,3 +208,121 @@ it('does not silently select a front body when an overlapping roster has missing
     expect(highlight()).toEqual(new Set([JSON.stringify(single)]))
   }
 })
+
+const rectangle=(from:number,to:number,options:MouseEventInit={},y=300)=>{
+  pointer('pointerdown',from,y-12,options)
+  pointer('pointermove',to,y+12)
+  pointer('pointerup',to,y+12)
+}
+const selectedPaths=(...paths:string[][])=>expect(highlight()).toEqual(new Set(paths.map(p=>JSON.stringify(p))))
+
+it('selects exact displayed paths by direction and press modifiers without inventing a Source owner',()=>{
+  rectangle(388,412)
+  selectedPaths(first,second)
+  expect(messages.filter(m=>m.type==='selectionAvailability').at(-1)).toMatchObject({available:true,instanceAvailable:false})
+  host({type:'definitionSource',request:4})
+  expect(messages.at(-1)).toMatchObject({type:'navigation',target:undefined})
+  click();key('ArrowDown');key('Escape')
+  selectedPaths(first,second)
+  rectangle(412,388,{shiftKey:true})
+  selectedPaths(first,second,line)
+  rectangle(388,412,{ctrlKey:true,shiftKey:true})
+  selectedPaths(line)
+  rectangle(412,388,{metaKey:true})
+  selectedPaths(first,second)
+  rectangle(365,435,{},330)
+  selectedPaths(['piece.edge'],['piece','edge'])
+  rectangle(100,130,{shiftKey:true})
+  selectedPaths(['piece.edge'],['piece','edge'])
+  rectangle(100,130)
+  selectedPaths()
+  command('toggleCanvasPoints')
+  rectangle(412,388)
+  selectedPaths(line)
+  command('toggleCanvasPoints')
+  expect(messages.some(m=>m.type==='numericDragStart'||m.type==='referencePickChoice')).toBe(false)
+})
+
+it('retires the live rectangle without disturbing the committed set or accepting a delayed release',()=>{
+  canvas.focus()
+  rectangle(365,435)
+  const overlay=()=>document.querySelector('[data-canvas-rectangle-selection]')
+  for(const cancel of [()=>key('Escape'),()=>fireEvent.blur(canvas),()=>pointer('pointercancel'),()=>pointer('lostpointercapture')]){
+    pointer('pointerdown',430,288)
+    pointer('pointermove',410,312)
+    expect(overlay()?.getAttribute('stroke-dasharray')).toBe('6 4')
+    expect(messages.filter(m=>m.type==='selectionAvailability').at(-1)).toMatchObject({available:false})
+    cancel()
+    pointer('pointerup',410,312)
+    expect(overlay()).toBeNull()
+    selectedPaths(first,second,line)
+    expect(messages.filter(m=>m.type==='selectionAvailability').at(-1)).toMatchObject({available:true})
+  }
+  pointer('pointerdown',350,260);pointer('pointermove',450,350)
+  expect(overlay()?.getAttribute('data-canvas-rectangle-selection')).toBe('window')
+  generation++;host({type:'invalidate'})
+  pointer('pointerup',450,350)
+  expect(overlay()).toBeNull()
+  selectedPaths()
+  expect(selections()).toHaveLength(1)
+})
+
+it('keeps actual offset and offset-derived joined runs disconnected through screen projection',async()=>{
+  const segment=(x:number)=>({kind:'line',start:{x,y:0},end:{x:x+20,y:0},length:20})
+  const segments=[segment(-60),segment(40)]
+  const bodies=['offsetLine','joinedPath'].map(kind=>({kind,path:[kind],segments,offsetDerived:true,
+    start:segments[0]!.start,end:segments[1]!.end,length:40,closed:false,startTangentAngleDeg:0,endTangentAngleDeg:0}))
+  generation++;host({type:'invalidate'})
+  run.mockResolvedValueOnce({status:'success',canvasGeometry:bodies,sourceOutputs:[],sourceUses:[]})
+  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:sites},authority:{},wasm:[]}}))})
+  host({type:'accept'});command('resetCanvasView')
+  rectangle(320,480);selectedPaths(['offsetLine'],['joinedPath'])
+  rectangle(415,385);selectedPaths()
+  rectangle(455,445);selectedPaths(['offsetLine'],['joinedPath'])
+  rectangle(430,475);selectedPaths()
+})
+
+it('keeps pan and Pick distinct and retires an uncommitted rectangle before a Pick',()=>{
+  canvas.focus()
+  rectangle(365,435)
+  for(const button of [0,1]){
+    if(!button)fireEvent.keyDown(canvas,{key:' ',code:'Space'})
+    pointer('pointerdown',100,100,{button})
+    pointer('pointermove',120,110)
+    expect(document.querySelector('[data-canvas-rectangle-selection]')).toBeNull()
+    pointer('pointerup',120,110,{button})
+    if(!button)fireEvent.keyUp(canvas,{key:' ',code:'Space'})
+    expect(messages.filter(m=>m.type==='interaction').at(-1)?.viewport).toMatchObject({panX:20,panY:10})
+    command('resetCanvasView')
+    selectedPaths(first,second,line)
+  }
+  pointer('pointerdown',100,100);pointer('pointermove',108,100)
+  expect(document.querySelector('[data-canvas-rectangle-selection]')).not.toBeNull()
+  host({type:'startReferencePick',request:10,kind:'point',site:'s',role:'r'})
+  pointer('pointerup',108,100)
+  expect(document.querySelector('[data-canvas-rectangle-selection]')).toBeNull()
+  selectedPaths(first,second,line)
+  click(280)
+  expect(messages.at(-1)).toMatchObject({type:'referencePickChoice',selected:{path:single}})
+  selectedPaths(single)
+  host({type:'finishReferencePick',request:10})
+})
+
+it('rectangle collection excludes nested automatic path projections but retains real independently returned points',async()=>{
+  const {rectangleBodyPaths,rectangleSelection,canvasSelection}=await import('./typeScriptCanvasSelection')
+  const items=[
+    {kind:'segment' as const,path:['body'],start:{x:0,y:0},end:{x:10,y:0}},
+    {kind:'point' as const,path:['body','start'],point:{x:0,y:0}},
+    {kind:'point' as const,path:['body','end'],point:{x:10,y:0}},
+    {kind:'point' as const,path:['alias'],point:{x:0,y:0}},
+    {kind:'point' as const,path:['body.start'],point:{x:0,y:0}},
+    {kind:'point' as const,path:['nested','start'],point:{x:0,y:0}},
+  ]
+  const paths=new Map(items.map(item=>[JSON.stringify(item.path),item.path]))
+  const bodies=rectangleBodyPaths(items,paths)
+  expect([...bodies.values()]).toEqual([['body'],['alias'],['body.start'],['nested','start']])
+  const explicit=canvasSelection([['body','start']])
+  const members=[JSON.stringify(['body']),JSON.stringify(['body','start'])].filter(id=>bodies.has(id))
+  expect(rectangleSelection(explicit,paths,members,'add').paths).toEqual([['body','start'],['body']])
+  expect(rectangleSelection(explicit,paths,members,'replace').paths).toEqual([['body']])
+})
