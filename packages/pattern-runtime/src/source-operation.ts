@@ -6,24 +6,29 @@ export function sourcePathKind(operation:string):'segment'|'bezier'|'arc'|'polyl
   return operation==='arc'||operation==='through'?'arc':undefined
 }
 
-export function sourceProducesPath(operation:string):boolean{return !!sourcePathKind(operation)||operation==='reverse'||operation==='split'}
-export function sourceMatchesPathKind(operation:string,kind:unknown):boolean{return hasDynamicPathKind(operation)?kind==='segment'||kind==='bezier'||kind==='arc'||kind==='polyline'||kind==='joinedPath'||kind==='offsetLine':sourcePathKind(operation)===kind&&kind!==undefined}
+export function sourceProducesPath(operation:string):boolean{return !!sourcePathKind(operation)||hasDynamicPathKind(operation)}
+export function sourceMatchesPathKind(operation:string,kind:unknown):boolean{return isEndpointOperation(operation)&&kind==='polyline'?false:hasDynamicPathKind(operation)?kind==='segment'||kind==='bezier'||kind==='arc'||kind==='polyline'||kind==='joinedPath'||kind==='offsetLine':sourcePathKind(operation)===kind&&kind!==undefined}
 
-export function hasDynamicPathKind(operation:string):boolean{return operation==='reverse'||operation==='split'}
-export function isSplitProjection(projection:unknown):boolean{
-  return projection==='near'||projection==='far'||projection==='near.start'||projection==='near.end'||projection==='far.start'||projection==='far.end'
+export function hasDynamicPathKind(operation:string):boolean{return operation==='reverse'||operation==='split'||isEndpointOperation(operation)}
+export function isEndpointOperation(operation:string):boolean{return operation==='edge'||operation==='extendTrim'}
+export function isEndpointChoice(operation:string|undefined,role:string):boolean{
+  return operation==='extendTrim'&&role==='endpoint'||operation==='edge'&&(role==='endpoint1'||role==='endpoint2')
 }
-export function resultProjection(projection:string):'result'|'near'|'far'|'scalar'{
-  return projection==='near'||projection==='near.start'||projection==='near.end'?'near':
-    projection==='far'||projection==='far.start'||projection==='far.end'?'far':projection==='scalar'?'scalar':'result'
+const pairMembers=['near','far','first','second'] as const
+export function isPairProjection(projection:unknown):boolean{
+  return projection==='intersection'||pairMembers.some(m=>projection===m||projection===m+'.start'||projection===m+'.end')
+}
+export function resultProjection(projection:string){
+  return pairMembers.find(m=>projection===m||projection===m+'.start'||projection===m+'.end')??
+    (projection==='intersection'||projection==='scalar'?projection:'result')
 }
 export function endpointProjection(projection:string):string|undefined{
-  return projection==='start'||projection==='end'||projection==='center'?projection:
-    projection==='near.start'||projection==='far.start'?'start':projection==='near.end'||projection==='far.end'?'end':undefined
+  if(projection==='start'||projection==='end'||projection==='center')return projection
+  if(isPairProjection(projection)&&projection.includes('.'))return projection.split('.')[1]
+  return undefined
 }
-export function isResultProjection(projection:string):boolean{return projection==='result'||projection==='near'||projection==='far'}
-// A split uses a single invocation anchor for operands and kind evidence.
-export function operandProjection(projection:string):'result'|'near'|'scalar'{
+export function isResultProjection(projection:string):boolean{return projection!=='scalar'&&resultProjection(projection)===projection}
+export function operandProjection(projection:string){
   const result=resultProjection(projection)
   return result==='far'?'near':result
 }
@@ -32,7 +37,10 @@ export function operandProjection(projection:string):'result'|'near'|'scalar'{
 // the actual input Point receipt, so it is not a second projection.
 export function validSourceProjection(operation:string,projection:string):boolean{
   if(sourceProducesScalar(operation))return false
-  if(operation==='split')return isSplitProjection(projection)
+  if(operation==='split'||operation==='edge'){
+    const member=resultProjection(projection)
+    return operation==='split'?member==='near'||member==='far':member==='first'||member==='second'||member==='intersection'
+  }
   return projection==='result'||(projection==='start'||projection==='end')&&sourceProducesPath(operation)||projection==='center'&&operation==='through'
 }
 
@@ -54,11 +62,12 @@ export function scalarInspectionChoices(operation:string):readonly string[]{
 }
 export function sourceProducesScalar(operation:string):boolean{return scalarMeasurementOperands(operation)!==undefined}
 export function validInvocationProjection(operation:string,projection:string):boolean{
-  return sourceProducesScalar(operation)?projection==='scalar':operation==='split'?projection==='near'||projection==='far':projection==='result'
+  return sourceProducesScalar(operation)?projection==='scalar':validSourceProjection(operation,projection)&&isResultProjection(projection)
 }
 
 export function sourceReferenceKind(operation:string,projection:string):'point'|'path'|undefined{
   if(operation==='part'||!validSourceProjection(operation,projection))return undefined
+  if(projection==='intersection')return 'point'
   if(sourceProducesPath(operation))return isResultProjection(projection)?'path':'point'
   return projection==='result'&&['point','offset','polar','between','onLine','tangentOffset','bezierExtremePoint','bezierBulgePoint','intersection'].includes(operation)?'point':undefined
 }

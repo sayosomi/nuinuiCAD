@@ -2,6 +2,7 @@ import ts from 'typescript'
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
+import { isEndpointChoice } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
 
@@ -28,7 +29,7 @@ const AUTHOR = '/author/'
 const SDK = '/sdk/'
 const SDK_GEOMETRY = SDK + 'geometry.ts'
 const SDK_INDEX = SDK + 'index.ts'
-const operations = new Set(['point', 'offset', 'polar', 'between', 'segment', 'polarLine', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'reverse', 'extract', 'split', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'lineDistance', 'lineAngle', 'pathDistance', 'tangentAngle'])
+const operations = new Set(['point', 'offset', 'polar', 'between', 'segment', 'polarLine', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'reverse', 'extract', 'split', 'extendTrim', 'edge', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'lineDistance', 'lineAngle', 'pathDistance', 'tangentAngle'])
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function containsComment(text: string): boolean {
   const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)
@@ -178,6 +179,9 @@ function definitionOf(checker: ts.TypeChecker, expression: ts.Expression, shorth
   return base
 }
 
+function endpointLiteral(expression:ts.Expression){
+  return ts.isStringLiteral(expression)&&(expression.text==='start'||expression.text==='end')
+}
 function literal(expression: ts.Expression) {
   return ts.isNumericLiteral(expression) || ts.isPrefixUnaryExpression(expression)
     && (expression.operator === ts.SyntaxKind.MinusToken || expression.operator === ts.SyntaxKind.PlusToken)
@@ -211,10 +215,9 @@ function referenceContainer(checker:ts.TypeChecker,type:ts.Type,depth=0):boolean
   const part=checker.getPropertiesOfType(type).some(p=>p.declarations?.some(d=>ts.isPropertySignature(d)&&ts.isComputedPropertyName(d.name)
     &&d.name.expression.getText()==='partKind'&&d.getSourceFile().fileName===SDK_GEOMETRY))
   if(part)return true
-  // Only the actual SDK SplitResult declaration admits frozen pair members.
-  // Runtime capture separately requires a genuine split return object.
-  const splitMember=(name:string)=>checker.getPropertyOfType(type,name)?.declarations?.some(d=>d.getSourceFile().fileName===SDK_GEOMETRY&&ts.isPropertySignature(d)&&ts.isTypeLiteralNode(d.parent)&&ts.isTypeReferenceNode(d.parent.parent)&&ts.isTypeAliasDeclaration(d.parent.parent.parent)&&d.parent.parent.parent.name.text==='SplitResult')
-  if(splitMember('near')&&splitMember('far'))return true
+  // Require SDK declarations here and genuine pair objects at runtime.
+  const pairMember=(name:string)=>checker.getPropertyOfType(type,name)?.declarations?.some(d=>d.getSourceFile().fileName===SDK_GEOMETRY&&ts.isPropertySignature(d)&&ts.isTypeLiteralNode(d.parent)&&ts.isTypeReferenceNode(d.parent.parent)&&ts.isTypeAliasDeclaration(d.parent.parent.parent)&&['SplitResult','EdgeResult'].includes(d.parent.parent.parent.name.text))
+  if(pairMember('near')&&pairMember('far')||pairMember('first')&&pairMember('second')&&pairMember('intersection'))return true
   if(checker.isArrayType(type)||checker.isTupleType(type)){
     const element=checker.getIndexTypeOfType(type,ts.IndexKind.Number)
     return !!element&&(element.isUnion()?element.types.some(t=>referenceContainer(checker,t,depth+1)):referenceContainer(checker,element,depth+1))
@@ -222,10 +225,10 @@ function referenceContainer(checker:ts.TypeChecker,type:ts.Type,depth=0):boolean
   return false
 }
 function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expression: ts.Expression,
-  key?: ts.PropertyName, shorthand?: ts.ShorthandPropertyAssignment): ArgumentSite {
+  key?: ts.PropertyName, shorthand?: ts.ShorthandPropertyAssignment, endpoint=false): ArgumentSite {
   const def = reference(expression) ? definitionOf(checker, expression, shorthand) : undefined
   const actual=checker.getTypeAtLocation(expression)
-  const kind = containsComment(expression.getText()) || actual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? 'expression' : literal(expression) ? 'literal' : def ? 'reference' : 'expression'
+  const kind = containsComment(expression.getText()) || actual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? 'expression' : literal(expression)||(endpoint&&endpointLiteral(expression)) ? 'literal' : def ? 'reference' : 'expression'
   const referenceKind=referenceType(checker,expected)
   const numericOption=expected.isUnion()&&expected.types.every(member=>!!(member.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.Undefined)))
   return { role, type: checker.typeToString(numericOption?checker.getNonNullableType(expected):expected), value: range(expression), kind,
@@ -235,6 +238,7 @@ function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expr
 }
 
 function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts.CallExpression): ArgumentSite[] | undefined {
+  const op=sdkOperation(signature.getDeclaration())
   const parameters = signature.getParameters()
   const isOptional=(parameter:ts.Symbol)=>!!(parameter.flags&ts.SymbolFlags.Optional)||parameter.declarations?.some(d=>ts.isParameter(d)&&!!(d.questionToken||d.initializer))
   if (call.arguments.some(ts.isSpreadElement) || call.arguments.length>parameters.length||parameters.slice(call.arguments.length).some(parameter=>!isOptional(parameter))) return undefined
@@ -268,7 +272,7 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
       } else if((key==='points'||key==='paths'||key==='sources')&&!prefix&&referenceArray(value,expected,role)){
         // Only literal, typed geometry slots have individual author ranges.
       } else {
-        result.push(argument(checker, role, expected, value, p.name, ts.isShorthandPropertyAssignment(p) ? p : undefined))
+        result.push(argument(checker, role, expected, value, p.name, ts.isShorthandPropertyAssignment(p) ? p : undefined,isEndpointChoice(op,role)))
       }
     }
     return true
@@ -284,7 +288,7 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
         result.push({...argument(checker,parameter.name,expected,expression),kind:'expression'})
         opaque=true
       }
-    } else if(!referenceArray(expression,expected,parameter.name))result.push(argument(checker, parameter.name, expected, expression))
+    } else if(!referenceArray(expression,expected,parameter.name))result.push(argument(checker, parameter.name, expected, expression,undefined,undefined,isEndpointChoice(op,parameter.name)))
   }
   return opaque ? result.map(a=>({...a,kind:'expression'})) : result
 }
@@ -477,14 +481,14 @@ function findDraftArgument(sources: ReadonlyMap<string, string>, sdk: ReadonlyMa
 export function incompleteArgument(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,path:string,cursor:number,entry=path){
   return findDraftArgument(sources,sdk,path,cursor,entry)?.argument
 }
-function replacementExpression(replacement:string):boolean{
+function replacementExpression(replacement:string,endpoint=false):boolean{
   const parsed=ts.createSourceFile('replacement.ts','('+replacement+')',ts.ScriptTarget.Latest,true)
   const statement=parsed.statements[0]
   if(parsed.statements.length!==1 || !statement || !ts.isExpressionStatement(statement)
     || !ts.isParenthesizedExpression(statement.expression))return false
   const expr=statement.expression.expression
   return expr.getStart(parsed)===1&&expr.end===replacement.length+1&&!containsComment(expr.getText())
-    &&(literal(expr)||reference(expr))
+    &&(literal(expr)||reference(expr)||endpoint&&endpointLiteral(expr))
 }
 
 export type ArgumentEdit = Readonly<{ file:string; range:Span; oldText:string; newText:string }>
@@ -499,7 +503,8 @@ export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity,
   if(!call || !arg || source===undefined || hash(source)!==call.fileHash || arg.kind==='expression' || arg.kind==='missing')return undefined
   // Restrict replacement to a literal or reference; actual TypeScript
   // resolution of the candidate below also verifies the resulting role.
-  if(!replacementExpression(replacement))return undefined
+  const endpoint=isEndpointChoice(call.operation,role)
+  if(!replacementExpression(replacement,endpoint))return undefined
   const oldText=source.slice(arg.value.start,arg.value.end)
   const newText=oldText===replacement?oldText:arg.shorthand ? oldText+': '+replacement : replacement
   const candidate=new Map(sources)

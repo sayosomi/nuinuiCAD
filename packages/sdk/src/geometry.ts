@@ -1,6 +1,6 @@
 import type { InspectionValue } from './part-reuse.ts'
 import { bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordSplitGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -967,10 +967,13 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
       {owner,kind:'retained',value:(receipts[i] as {reference:unknown}).reference}:
       {owner,kind:'ordinary',value:(receipts[i] as {certificate:unknown}).certificate}))
     for(let i=0;i<owners.length;i++)if(isRetainedPath(source[i]!))exactRetainedPaths.add(owners[i]!)
-    return retainInputs(Object.freeze({first:owners[0]!,second:owners[1]!,intersection}),inputs)
+    const pair=Object.freeze({first:owners[0]!,second:owners[1]!,intersection})
+    edgePairs.add(pair)
+    return retainInputs(pair,inputs)
   }catch(error){discardEndpointResult(peer(0),line1);discardEndpointResult(peer(1),line2);throw error}
 }
 /** Split at a native interior point, retaining the concrete path kind. Neither input is mutated. */
+const edgePairs=new WeakSet<object>()
 const splitPairs=new WeakSet<object>()
 export function split<P extends Path>(source:P,at:Point):SplitResult<P>
 export function split<P extends Path>(input:SplitInput<P>):SplitResult<P>
@@ -1458,9 +1461,28 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     }finally{measurementTrace=previous}
   }
   const value=applySourceFunction(fn,undefined,args)
+  if(fn===edge){
+    const pair=value as EdgeResult
+    recordPairGeometry(site,pair.first,pair.second,pair.intersection)
+    recordGeometryInvocation(pair.first,'endpoint')
+    const inputs=consumedInputs.get(pair)
+    if(inputs){
+      for(const [role,path] of [['line1',pair.first],['line2',pair.second]] as const){
+        const operand=inputs.find(i=>i.role===role)!.value as Path
+        recordSourceUses(path,[{role,value:operand,pathKinds:{input:operand.kind,result:path.kind}}])
+        if(sourceInspectionActive()){
+          const rows=inputs.filter(i=>role==='line1'?i.role!=='line2'&&i.role!=='endpoint2':i.role==='line2'||i.role==='endpoint2')
+          recordSourceInspections(path,[...rows.map(i=>({role:i.role,value:inspectionValue(i.value)})),{role:'result',value:inspectionValue(path)}],[path.start,path.end],operand)
+        }
+      }
+      if(sourceInspectionActive())recordSourceInspections(pair.intersection,[{role:'result',value:inspectionValue(pair.intersection)}])
+      consumedInputs.delete(pair)
+    }
+    return value
+  }
   if(fn===split){
     const pair=value as SplitResult
-    recordSplitGeometry(site,pair.near,pair.far)
+    recordPairGeometry(site,pair.near,pair.far)
     const inputs=consumedInputs.get(pair)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
@@ -1474,20 +1496,22 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     return value
   }
   if(fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection)recordSourceGeometry(site,value as Point)
-  else if(fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
+  else if(fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse||fn===extendTrim){
     const path=value as Path
-    recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
+    recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse||fn===extendTrim?path.kind:undefined)
+    if(fn===extendTrim)recordGeometryInvocation(path,'endpoint')
     if(fn===offsetLine||fn===polarLine)recordGeometryInvocation(path,fn===offsetLine?'offset':'polarLine')
   }
   if(fn===between)recordGeometryInvocation(value as Point,'between')
-  if((fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse||fn===extendTrim)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
-      if(references.length)recordSourceUses(value,fn===reverse?references.map(r=>({...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}})):references)
+      if(references.length)recordSourceUses(value,fn===reverse||fn===extendTrim?references.map(r=>r.role==='target'?r:({...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}})):references)
       if(sourceInspectionActive()){
         const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
         if(fn===offsetLine||fn===between||fn===polarLine)recordOperandSourceInspections(value,rows,references,fn===offsetLine?'offsetSources':fn===between?'betweenSources':'polarLineSources')
+        else if(fn===extendTrim)recordOperandSourceInspections(value,rows,references,'endpointSources')
         else recordSourceInspections(value,rows)
       }
       consumedInputs.delete(value)
@@ -1514,7 +1538,7 @@ const bindingDescriptor=Object.getOwnPropertyDescriptor
 export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:T,inspection?:'number'|'point'|'path'):T{
   if(inspection!=='number'&&typeof value==='object'&&value!==null){
     if(literalArray)bindingArrays.add(value)
-    if(points.has(value)||paths.has(value)||partResults.has(value)||splitPairs.has(value)||bindingArrays.has(value))recordSourceBinding(binding,value)
+    if(points.has(value)||paths.has(value)||partResults.has(value)||edgePairs.has(value)||splitPairs.has(value)||bindingArrays.has(value))recordSourceBinding(binding,value)
   }
   if(inspection&&bindingInspectionActive()){
     if(inspection==='number'&&typeof value==='number'&&Number.isFinite(value))recordBindingInspection(binding,inspectionValue(value))
@@ -1534,9 +1558,11 @@ export function sourceBindingLeaves(value:object,visit:(object:object,members:re
       visit(path,members);visit(path.start,[...members,'start']);visit(path.end,[...members,'end']);
       if(path.kind==='arc')visit((path as Arc).center,[...members,'center']);return
     }
-    if(splitPairs.has(object)){
-      const pair=object as SplitResult
-      for(const [half,path] of [['near',pair.near],['far',pair.far]] as const){
+    if(splitPairs.has(object)||edgePairs.has(object)){
+      const pair=object as SplitResult|EdgeResult
+      if('intersection' in pair)visit(pair.intersection,[...members,'intersection'])
+      const paths='first' in pair?[['first',pair.first],['second',pair.second]] as const:[['near',pair.near],['far',pair.far]] as const
+      for(const [half,path] of paths){
         visit(path,[...members,half]);visit(path.start,[...members,half,'start']);visit(path.end,[...members,half,'end'])
       }
       return

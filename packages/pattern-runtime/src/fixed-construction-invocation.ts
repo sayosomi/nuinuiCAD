@@ -1,5 +1,5 @@
-import { isSplitProjection, sourceReferenceKind } from './source-operation.ts'
-import { matchesSplitObject } from './split-invocation.ts'
+import { isPairProjection, sourceReferenceKind } from './source-operation.ts'
+import { matchesPairObject } from './split-invocation.ts'
 import { projectedSummary, resultReceiptKey, sameSummary } from './scalar-invocation.ts'
 import type { SourceSites } from './source-sites.ts'
 import type { BindingInspection, SourceInspection, SourceOccurrence, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
@@ -50,7 +50,7 @@ export function matchingFixedConstructionLedgers(sites:SourceSites,value:unknown
     if(!input||origin===undefined||(origin===null?use.input!==undefined:!use.input||!sameSummary(origin,use.input)))return false
     if(use.input){
       const producer=producers.get(resultReceiptKey(use.input))
-      if(isSplitProjection(use.input.projection)&&!matchesSplitObject(use.input,producer))return false
+      if(isPairProjection(use.input.projection)&&!matchesPairObject(use.input,producer))return false
       const expected=projectedSummary(producer?.value,use.input.projection)
       if(!expected||!sameSummary(expected,input))return false
     }

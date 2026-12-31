@@ -1138,6 +1138,122 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal((await run(noHitPattern,{})).status,'error')
     // One native call owns both concrete outputs, even when their cut
     // coordinates coincide. The actual source and at operands are consumed once.
+    // Endpoint construction authority comes from the actual consumed objects.
+    {
+    const text=`import {canvas,definePart,point,segment,edge,extendTrim,distance,arc,split} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
+  const source=segment(point(0,0),point(10,0))
+  const guide=segment(point(6,-5),point(6,12))
+  const pairs=[0,1].map(()=>edge(source,guide,{endpoint1:'end',endpoint2:'start'}))
+  const trimmed=extendTrim(source,'end',pairs[0]!.intersection)
+  return {pairs,trimmed}
+})
+const Drawing=definePart(()=>{
+  const source=segment(point(0,0),point(10,0))
+  const twin=segment(point(0,0),point(10,0))
+  const guide=segment(point(6,-5),point(6,12))
+  const target=point(8,0)
+  const moved=extendTrim(source,'end',target)
+  const pair=edge(source,'end',guide,'start',0)
+  const other=edge({line1:twin,endpoint1:'end',line2:guide,endpoint2:'start'})
+  const circ=arc(point(0,0),10,{startAngle:0,endAngle:90,direction:'counterclockwise'})
+  const mixed=edge(circ,guide,{endpoint1:'end',endpoint2:'start'})
+  const cut=extendTrim({source:twin,endpoint:'end',target:pair.intersection})
+  const again=extendTrim(pair.first,{endpoint:'end',target})
+  const halves=split(again,point(3,0))
+  const separation=distance(pair.first.end,pair.second.start)
+  return {source,twin,guide,target,moved,pair,other,mixed,cut,again,halves,separation,a:Piece({}),b:Piece({})}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const snapshot={...preview,revision:'endpoint-source',files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const result=await run(pattern,{})
+    assert.equal(result.status,'success',JSON.stringify(result))
+    if(result.status!=='success')throw Error('Endpoint Worker failed')
+    assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    assert.doesNotMatch(JSON.stringify(result),/certificate|nativeReference|nativePathToken/i)
+    const sites=pattern.sourceSites!,outputs=result.sourceOutputs!,uses=result.sourceUses!,rows=result.sourceInspections!
+    const output=(path:string)=>outputs.find(o=>o.path.join('.')===path)!
+    const pair=sites.calls.find(c=>c.id===output('pair.first').site)!
+    assert.deepEqual(pair.arguments.map(a=>a.role),['line1','endpoint1','line2','endpoint2','intersectionIndex'])
+    assert.deepEqual(sites.calls.filter(c=>c.operation==='extendTrim').map(c=>c.arguments.map(a=>a.role)),Array(4).fill(['source','endpoint','target']))
+    assert.equal(result.endpointInvocations!.length,12)
+    assert.notEqual(output('a.trimmed').instance,output('b.trimmed').instance)
+    assert.equal(output('a.trimmed').site,output('b.trimmed').site)
+    assert.equal(planSourceEdit(sites,snapshot,entry,auth(snapshot),pair.id,'endpoint1',"'start'")?.oldText,"'end'")
+    assert.equal(planSourceEdit(sites,snapshot,entry,auth(snapshot),pair.id,'endpoint1',"'middle'"),undefined)
+    assert.equal(planSourceEdit(sites,snapshot,entry,auth(snapshot),pair.id,'intersectionIndex','1')?.oldText,'0')
+    assert.equal(planSourceEdit(sites,snapshot,entry,auth({...snapshot,revision:'stale'}),pair.id,'line1','twin'),undefined)
+    assert.equal(output('mixed.first').pathKind,'arc')
+    assert.equal(output('mixed.second').pathKind,'segment')
+    assert.equal(output('pair.intersection').pathKind,undefined)
+    assert.equal(output('again.end').projection,'end')
+    assert.equal(output('halves.far').projection,'far')
+    const members=outputs.filter(o=>o.path[0]==='pair'||o.path[0]==='other')
+    assert.equal(new Set(members.map(o=>o.splitId)).size,14)
+    const selection={file:'entry.ts',offset:pair.call.start,...pair.call}
+    for(const member of ['first','second','intersection','first.end','second.start']){
+      const selected=output('pair.'+member)
+      assert.equal(selected.projection,member)
+      assert.ok(referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.lastIndexOf('return {'),selected,uses).some(c=>c.expression==='pair.'+member))
+      const inspected=inspectSourceEvaluation(sites,rows,selection,outputs,selected)
+      assert.equal(inspected.status,'ok')
+      if(inspected.status==='ok')assert.deepEqual(inspected.path,['pair',member.split('.')[0]])
+    }
+    for(const argument of pair.arguments){
+      const inspection=inspectSourceEvaluation(sites,rows,{file:'entry.ts',offset:argument.value.start,...argument.value},outputs,output('pair.second'))
+      assert.equal(inspection.status,'ok',argument.role)
+      if(inspection.status==='ok'&&argument.role==='intersectionIndex')assert.equal(inspection.rows[0]!.unit,'none')
+    }
+    const repeated=output('a.pairs.0.first').site
+    const instances=outputs.filter(o=>o.site===repeated&&o.projection==='first')
+    assert.equal(new Set(instances.map(o=>JSON.stringify([o.instance,o.ordinal]))).size,4)
+    assert.equal(rows.filter(r=>r.target.site===repeated).length,32)
+    const refuse=async(patch:Partial<typeof result>)=>{
+      const session=new PatternSession(()=>auth(snapshot),()=>({run:async()=>({...result,...patch}),dispose(){}}),5000)
+      const replay=await session.run(pattern,Uint8Array.from(wasm),{})
+      assert.equal(replay.status,'success')
+      if(replay.status==='success')assert.equal(replay.sourceOutputs,undefined)
+    }
+    await refuse({endpointInvocations:result.endpointInvocations!.slice(1)})
+    const missing=instances.at(-1)!
+    const keep=(o:{site:string;instance:string;ordinal:number})=>o.site!==missing.site||o.instance!==missing.instance||o.ordinal!==missing.ordinal
+    await refuse({sourceUses:uses.filter(u=>keep(u.target)),sourceInspections:rows.filter(r=>keep(r.target)),sourceOutputs:outputs.filter(keep),bindingInspections:[]})
+    await refuse({sourceUses:uses.map(u=>u.target.site===pair.id&&u.role==='line1'?{...u,input:uses.find(v=>v.target.site===output('other.first').site&&v.role==='line1')!.input!}:u)})
+    await refuse({sourceOutputs:outputs.map(o=>o===output('pair.intersection')?{...o,splitId:output('pair.first.end').splitId!}:o)})
+    for(const row of rows.filter(r=>r.target.site===pair.id))await refuse({sourceInspections:rows.filter(r=>r!==row)})
+    const cutSite=output('cut').site
+    assert.ok(referencePickExpressions(sites,snapshot,entry,auth(snapshot),cutSite,'target',output('other.intersection'),uses).some(c=>c.expression==='other.intersection'))
+    assert.ok(referencePickExpressions(sites,snapshot,entry,auth(snapshot),cutSite,'source',output('pair.second'),uses).some(c=>c.expression==='pair.second'))
+    const incomplete=uses.filter(u=>u.target.site!==pair.id||u.role!=='line2')
+    assert.deepEqual(referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.lastIndexOf('return {'),output('pair.first'),incomplete),[])
+    const selected=output('twin')
+    assert.ok(referencePickExpressions(sites,snapshot,entry,auth(snapshot),pair.id,'line1',selected,uses).some(c=>c.expression==='twin'))
+    assert.deepEqual(referencePickExpressions(sites,snapshot,entry,auth(snapshot),pair.id,'line1',output('guide'),uses),[])
+    const edit=planSourceEdit(sites,snapshot,entry,auth(snapshot),pair.id,'line1','twin')!
+    const edited={...snapshot,revision:'endpoint-changed',files:[{path:'entry.ts',text:text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end)}]}
+    const next=await preparePattern(edited,entry,auth(edited),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(edited))
+    const changed=await run(next,{})
+    assert.equal(changed.status,'success')
+    if(changed.status!=='success')throw Error('Endpoint proposal failed')
+    const verify=(candidate:typeof selected,after=changed.sourceUses!)=>verifyReferenceProposal(sites,next.sourceSites!,edit,pair,'line1',candidate,uses,changed.sourceOutputs!,after)
+    assert.ok(verify(selected))
+    assert.equal(verify(output('source')),false)
+    assert.equal(verify(selected,changed.sourceUses!.filter(u=>u.role!=='line2')),false)
+    const cutCall=sites.calls.find(c=>c.id===cutSite)!
+    const replacePoint=planSourceEdit(sites,snapshot,entry,auth(snapshot),cutSite,'target','other.intersection')!
+    const updated={...snapshot,revision:'endpoint-point',files:[{path:'entry.ts',text:text.slice(0,replacePoint.range.start)+replacePoint.newText+text.slice(replacePoint.range.end)}]}
+    const updatedPattern=await preparePattern(updated,entry,auth(updated),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(updated))
+    const consumed=await run(updatedPattern,{})
+    if(consumed.status!=='success')throw Error('Intersection proposal failed')
+    for(const path of ['other.intersection','pair.intersection','other.first.end','other.second.start']){
+      assert.equal(verifyReferenceProposal(sites,updatedPattern.sourceSites!,replacePoint,cutCall,'target',output(path),uses,consumed.sourceOutputs!,consumed.sourceUses!),path==='other.intersection')
+    }
+    }
     const splitText=`import {canvas,definePart,point,bezier,split,bezierBulgePoint,reverse,distance,pathDistance} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const source=bezier(point(0,0),point(12,0),{startAngle:45,startLength:Math.sqrt(32),endAngle:315,endLength:Math.sqrt(32)})

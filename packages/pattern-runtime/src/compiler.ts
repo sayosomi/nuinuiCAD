@@ -1,8 +1,8 @@
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
-import { directSplitBindingValidator } from './split-invocation.ts'
+import { directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
-import { sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
+import { isEndpointOperation, sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
 import { build } from 'esbuild'
 import type { Plugin } from 'esbuild'
 import { readFileSync } from 'node:fs'
@@ -12,7 +12,7 @@ import { authorized } from './contracts.ts'
 import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
 import type { SourceSites, Span, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange } from './source-sites.ts'
 import type { SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
-import { applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
+import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal} from './reference-pick.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import { certifiedDragTargets, selectedDragTarget, instrumentDragTarget } from './drag-target.ts'
@@ -73,7 +73,7 @@ self.addEventListener('message', async (event) => {
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       if (!persistent || evaluation.fallback) disposeNativePathReferences();
-      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview?serialized.endpointInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent || evaluation.fallback) close();
     } catch(error) {
       try { disposeNativePathReferences(); } catch {}
@@ -385,11 +385,13 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length>0||!authorized(authority,identity)||!sources.has(file))return {target:undefined, choices:[]}
   const target=referencePickArgument(table,identity,file,selection)
+  if(target&&isEndpointOperation(target.call.operation)&&!endpointReferenceReady(table,target.call,target.argument.role,uses))return {target,choices:[]}
   if(target&&target.call.operation==='lineDistance'&&target.argument.role==='line'&&!scalarOperandAcceptsProducer(target.call.operation,target.argument.role,table.calls.find(c=>c.id===selected.site)?.operation??'',selected))return {target,choices:[]}
   if(target&&(sourceProducesScalar(target.call.operation)&&!completeScalarRosters(table,uses,false)||target.call.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.call.operation==='between'&&!completeBetweenUses(table,uses)||target.call.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine')|| (sourceProducesScalar(target.call.operation)||target.call.operation==='offsetLine'||target.call.operation==='between'||target.call.operation==='polarLine')&&!uses.some(u=>u.target.site===target.call.id&&u.role===target.argument.role)))return {target,choices:[]}
   const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
-  const validSplitBinding=directSplitBindingValidator(table,uses,true)
-  const bindings=(selected.bindings??[]).filter(b=>validSplitBinding(selected,b)&&(b.totalCount===1||applicable.includes(b)))
+  if(target&&isEndpointOperation(target.call.operation)&&!applicable.length)return {target,choices:[]}
+  const validConstructionBinding=directConstructionBindingValidator(table,uses,true)
+  const bindings=(selected.bindings??[]).filter(b=>validConstructionBinding(selected,b)&&(b.totalCount===1||applicable.includes(b)))
   const declarations=new Map(table.bindings?.filter(b=>b.inspection!=='number').map(b=>[b.id,b])??[])
   const slots=target?uses.filter(u=>u.target.site===target.call.id&&u.role===target.argument.role):[]
   const alreadyConsumed=slots.length>0&&slots.every(u=>u.input&&sameReferenceOccurrence(u.input,selected))
@@ -408,8 +410,8 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
       // freezes its own properties, not arbitrary nested containers.
       const sdkInitializer=table.calls.find(call=>call.file===declaration.file
         &&call.call.start===declaration.initializer.start&&call.call.end===declaration.initializer.end)
-      const splitMember=sdkInitializer?.operation==='split'&&(candidate.members[0]==='near'||candidate.members[0]==='far')&&(candidate.members.length===1||candidate.members.length===2&&['start','end'].includes(candidate.members[1]!))
-      const stableMember=splitMember||candidate.members.length===0||candidate.members.length===1
+      const pairMember=(sdkInitializer?.operation==='split'||sdkInitializer?.operation==='edge')&&['near','far','first','second','intersection'].includes(candidate.members[0]!)&&(candidate.members.length===1||candidate.members.length===2&&['start','end'].includes(candidate.members[1]!))
+      const stableMember=pairMember||candidate.members.length===0||candidate.members.length===1
         &&sdkInitializer!==undefined&&(sdkInitializer.operation==='part'||sourceProducesPath(sdkInitializer.operation))
         &&!candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))
       const stable=alreadyConsumed&&candidate.expression===currentReference

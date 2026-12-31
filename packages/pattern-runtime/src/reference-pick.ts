@@ -1,7 +1,7 @@
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
-import { completeSplitUseRosters, directSplitBindingValidator } from './split-invocation.ts'
-import { sourceReferenceKind, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
+import { completeConstructionUseRosters, directConstructionBindingValidator } from './split-invocation.ts'
+import { isEndpointOperation, sourceReferenceKind, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
 import type { BindingReference, SourceOccurrence, SourceInvocation, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import { completeScalarRosters } from './scalar-invocation.ts'
 import type { ArgumentEdit, ArgumentSite, CallSite, SourceSites, ExistingDraftChange } from './source-sites.ts'
@@ -15,6 +15,11 @@ export function referenceKind(table:SourceSites,output:SourceOutput):ArgumentSit
   return operation?sourceReferenceKind(operation,output.projection):undefined
 }
 
+export function endpointReferenceReady(table:SourceSites,target:CallSite,role:string,uses:readonly SourceUse[]):boolean{
+  const roster=uses.filter(u=>u.target.site===target.id)
+  return roster.some(u=>u.role===role)&&roster.every(u=>!!u.input)&&completeConstructionUseRosters(table,uses)
+}
+
 // A real source binding may appear in a different lexical invocation from
 // the edited construction. The compiler proves lexical names separately;
 // this half proves that the recorded binding exists in the actual target's
@@ -23,11 +28,14 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
   selected:SourceOutput,uses:readonly SourceUse[]):readonly BindingReference[]{
   const argument=target.arguments.find(a=>a.role===role)
   if(!argument?.referenceKind||referenceKind(table,selected)!==argument.referenceKind)return []
+  if(isEndpointOperation(target.operation)&&(!endpointReferenceReady(table,target,role,uses)
+    ||argument.referenceKind==='path'&&(selected.pathKind==='polyline'||table.calls.find(c=>c.id===selected.site)?.operation==='polyline')
+    ||target.operation==='edge'&&uses.some(u=>u.target.site===target.id&&u.role!==role&&u.input&&sameReferenceOccurrence(selected,u.input))))return []
   if(sourceProducesScalar(target.operation)&&!scalarOperandAcceptsProducer(target.operation,role,table.calls.find(c=>c.id===selected.site)?.operation??'',selected))return []
   const slots=uses.filter(use=>use.target.site===target.id&&use.role===role)
-  if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false)||target.operation==='split'&&!completeSplitUseRosters(table,uses)||target.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.operation==='between'&&!completeBetweenUses(table,uses)||target.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine'))return []
-  const validSplitBinding=directSplitBindingValidator(table,uses)
-  return (selected.bindings??[]).filter(binding=>validSplitBinding(selected,binding)&&binding.count===1&&slots.every(({target:use})=>
+  if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false)||target.operation==='split'&&!completeConstructionUseRosters(table,uses)||target.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.operation==='between'&&!completeBetweenUses(table,uses)||target.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine'))return []
+  const validConstructionBinding=directConstructionBindingValidator(table,uses,true)
+  return (selected.bindings??[]).filter(binding=>validConstructionBinding(selected,binding)&&binding.count===1&&slots.every(({target:use})=>
     binding.frames.length<=use.frames.length&&binding.frames.every((frame,i)=>sameFrame(frame,use.frames[i]!))))
 }
 
@@ -66,15 +74,15 @@ const corresponds=(before:SourceSites,after:SourceSites,edit:ArgumentEdit,old:So
 function verifyExistingRole(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],target:CallSite,role:string,
   selected:SourceOutput,oldUses:readonly SourceUse[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[]):boolean{
   if(sourceProducesScalar(target.operation)&&(!completeScalarRosters(before,oldUses,false)||!completeScalarRosters(after,newUses,false)))return false
-  if(target.operation==='split'&&(!completeSplitUseRosters(before,oldUses)||!completeSplitUseRosters(after,newUses)))return false
+  if((target.operation==='split'||isEndpointOperation(target.operation))&&(!completeConstructionUseRosters(before,oldUses)||!completeConstructionUseRosters(after,newUses)))return false
   if(target.operation==='polarLine'&&(!completeFixedConstructionUses(before,oldUses,'polarLine')||!completeFixedConstructionUses(after,newUses,'polarLine')))return false
   const site=siteAfterEdits(before,after,edits,target.id)
   if(!site||!after.calls.find(c=>c.id===site)?.arguments.some(a=>a.role===role&&a.referenceKind))return false
-  if(target.operation==='offsetLine'||target.operation==='between'){
+  if(target.operation==='offsetLine'||target.operation==='between'||isEndpointOperation(target.operation)){
     if(target.operation==='offsetLine'&&(!completeOffsetRosters(before,oldUses,false)||!completeOffsetRosters(after,newUses,false))||target.operation==='between'&&(!completeBetweenUses(before,oldUses)||!completeBetweenUses(after,newUses)))return false
     const oldRoster=oldUses.filter(use=>use.target.site===target.id)
     const nextRoster=newUses.filter(use=>use.target.site===site)
-    if(oldRoster.length!==nextRoster.length)return false
+    if(oldRoster.length!==nextRoster.length||isEndpointOperation(target.operation)&&[...oldRoster,...nextRoster].some(u=>!u.input))return false
     const editedRoles=new Set(target.arguments.filter(a=>edits.some(edit=>edit.file===target.file&&edit.range.start===a.value.start&&edit.range.end===a.value.end)).map(a=>a.role))
     if(!editedRoles.has(role))return false
     const seen=new Set<SourceUse>()
@@ -94,7 +102,7 @@ function verifyExistingRole(before:SourceSites,after:SourceSites,edits:readonly 
     if(!old.input)return false
     const matches=nextSlots.filter(next=>correspondsEdits(before,after,edits,old.target,next.target))
     if(matches.length!==1||matched.has(matches[0]!)||!matches[0]!.input
-      ||!correspondsEdits(before,after,edits,selected,matches[0]!.input!))return false
+      ||!correspondsEdits(before,after,edits,selected,matches[0]!.input!)||!newOutputs.some(o=>equalPath(o.path,selected.path)&&sameReferenceOccurrence(o,matches[0]!.input!)))return false
     matched.add(matches[0]!);return true
   })
 }
@@ -139,7 +147,7 @@ export function referenceDraftHole(table:SourceSites,before:ReadonlyMap<string,s
 }
 
 export function sameReferenceOccurrence(a:SourceInvocation,b:SourceInvocation):boolean{
-  return a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection&&a.splitId===b.splitId
+  return a.pathKind===b.pathKind&&a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection&&a.splitId===b.splitId
     &&a.frames.length===b.frames.length&&a.frames.every((f,i)=>sameFrame(f,b.frames[i]!))
 }
 
@@ -160,12 +168,13 @@ export function verifyFreshReferenceProposal(before:SourceSites,after:SourceSite
   const targets=after.calls.filter(c=>c.file===insertion.file&&c.operation===operation&&c.call.start===call.start&&c.call.end===call.end)
   if(targets.length!==1)return false
   const target=targets[0]!
-  if(sourceProducesScalar(target.operation)&&!completeScalarRosters(after,newUses,false)||target.operation==='split'&&!completeSplitUseRosters(after,newUses)||target.operation==='offsetLine'&&!completeOffsetRosters(after,newUses,false)||target.operation==='between'&&!completeBetweenUses(after,newUses)||target.operation==='polarLine'&&!completeFixedConstructionUses(after,newUses,'polarLine'))return false
+  if(sourceProducesScalar(target.operation)&&!completeScalarRosters(after,newUses,false)||(target.operation==='split'||isEndpointOperation(target.operation))&&!completeConstructionUseRosters(after,newUses)||target.operation==='offsetLine'&&!completeOffsetRosters(after,newUses,false)||target.operation==='between'&&!completeBetweenUses(after,newUses)||target.operation==='polarLine'&&!completeFixedConstructionUses(after,newUses,'polarLine'))return false
+  if(isEndpointOperation(operation)&&newUses.some(u=>u.target.site===target.id&&!u.input))return false
   return choices.every(({role,selected})=>{
     if(!target.arguments.some(a=>a.role===role&&a.kind==='reference'&&a.referenceKind===referenceKind(before,selected)))return false
     if(newOutputs.filter(output=>equalPath(output.path,selected.path)&&corresponds(before,after,insertion,selected,output)).length!==1)return false
     const slots=newUses.filter(use=>use.target.site===target.id&&use.role===role)
-    return slots.length>0&&slots.every(slot=>!!slot.input&&corresponds(before,after,insertion,selected,slot.input))
+    return slots.length>0&&slots.every(slot=>!!slot.input&&corresponds(before,after,insertion,selected,slot.input)&&newOutputs.some(o=>equalPath(o.path,selected.path)&&sameReferenceOccurrence(o,slot.input!)))
   })
 }
 
