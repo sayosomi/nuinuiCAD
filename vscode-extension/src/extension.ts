@@ -7551,7 +7551,7 @@ export const activate = (
   };
 
   const latestSourceRevealRequest = new WeakMap<vscode.TextDocument, number>();
-  const revealInCanvas = (): void => {
+  const revealInCanvas = (): void | Promise<void> => {
     typeScriptCanvas.noteCommand("reveal:registered-command");
     const tsEditor = vscode.window.activeTextEditor;
     const tsTab = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
@@ -7680,12 +7680,14 @@ export const activate = (
 
     const host = activeVscodeMultiDocumentHost();
     if (!host || typeof host.languageSemanticSnapshotFor !== "function") {
-      void startNavigation(localRevealSourceTargetForEditor(editor, sessionForDocument)).catch(() => {
+      return startNavigation(localRevealSourceTargetForEditor(editor, sessionForDocument)).catch(() => {
         if(isCurrent())presentRevealInCanvasOutcome({status:"failed",reason:"analysis-unavailable"});
       });
-      return;
     }
-    void revealInCanvasSourceTargetForEditor(editor, sessionForDocument)
+    // Return the existing request lifecycle to the registered command caller.
+    // This resolves after the request is handed to Canvas or refused, not
+    // after user interaction with Canvas. No polling or detached completion.
+    return revealInCanvasSourceTargetForEditor(editor, sessionForDocument)
       .then(startNavigation)
       .catch(() => {
         if (isCurrent()) {

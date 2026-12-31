@@ -1,5 +1,6 @@
-//! Shared strict request for point application and certified line derivation.
+//! Shared strict request for point application and certified segment and arc derivation.
 use super::super::line_transform::{transform_line_like_geometry, LineTransform};
+use super::super::offset_types::EPSILON;
 use super::*;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -30,8 +31,7 @@ fn position([x, y]: [WireNumber; 2]) -> OffsetPoint {
 fn consistent(a: f64, b: f64) -> bool {
     a.is_finite()
         && b.is_finite()
-        && (a - b).abs()
-            <= super::super::offset_types::EPSILON.max(a.abs().max(b.abs()) * f64::EPSILON * 16.0)
+        && (a - b).abs() <= EPSILON.max(a.abs().max(b.abs()) * f64::EPSILON * 16.0)
 }
 fn local_coordinate(point: OffsetPoint, origin: OffsetPoint) -> Result<OffsetPoint, String> {
     let local = OffsetPoint {
@@ -144,9 +144,9 @@ impl Spec {
         Ok(json!({"point":[result.x,result.y]}))
     }
 
-    pub(super) fn line(self, source: &Value) -> Result<Value, String> {
+    pub(super) fn path(self, source: &Value) -> Result<Value, String> {
         let result = transform_line_like_geometry(source, &self.native()?)
-            .ok_or("Cannot transform segment")?;
+            .ok_or("Cannot transform segment or arc")?;
         // Overflow becomes JSON null. A transformed line always needs both directions.
         for field in [
             "length",
@@ -168,7 +168,30 @@ impl Spec {
             native_number(source, "length")? * scale,
             native_number(&result, "length")?,
         ) {
-            return Err("Transform segment length loses precision".into());
+            return Err("Transform path length loses precision".into());
+        }
+        if source["kind"] == "arcLine" {
+            self.validate_result(endpoint(source, "center")?, endpoint(&result, "center")?)?;
+            // The legacy owner measures radius at the start only. Check both
+            // radial vectors against the source before certifying the contour.
+            let expected = native_number(source, "radius")? * scale;
+            let center = endpoint(&result, "center")?;
+            let end = endpoint(&result, "end")?;
+            let end_radius = (end.x - center.x).hypot(end.y - center.y);
+            if expected <= EPSILON
+                || end_radius <= EPSILON
+                || !consistent(expected, native_number(&result, "radius")?)
+                || !consistent(expected, end_radius)
+            {
+                return Err("Transform arc radius loses precision".into());
+            }
+            // A genuine zero-sweep arc is supported by the SDK and legacy
+            // transform owner, so preserve it rather than treating it as a
+            // collapsed nonzero contour.
+            if native_number(source, "length")? > 0.0 && native_number(&result, "length")? == 0.0 {
+                return Err("Transform produced a degenerate arc".into());
+            }
+            validate_path(&result)?;
         }
         Ok(result)
     }
@@ -181,6 +204,51 @@ mod tests {
 
     fn call(request: Value) -> Result<Value, String> {
         construct(serde_json::from_value(request).unwrap())
+    }
+
+    #[test]
+    fn certified_arc_matches_materialized_move_and_reflection() {
+        native_path_reference::initialize("b".repeat(32)).unwrap();
+        let point = |id: &str, x: i32, y: i32| json!({"id":id,"name":id,"activity":"visible","type":"freePoint","x":x,"y":y});
+        let reference = |id: &str| json!({"mode":"reference","pointId":id});
+        for (start_angle, end_angle, expected_sweep) in [(350, 120, 230.), (0, 0, 0.)] {
+            let source = call(json!({"op":"certifiedPrimitive","construction":{
+                "op":"arc","center":[-4,8],"radius":7,"startAngle":start_angle,"endAngle":end_angle,"direction":"clockwise"
+            }})).unwrap();
+            for (mut op, spec) in [
+                (
+                    json!({"type":"move","startPoint":reference("from"),"endPoint":reference("to"),"angleDeg":90,"scale":1.5,"mirrorX":true}),
+                    json!({"kind":"move","from":[2,3],"to":[10,-5],"angle":90,"scale":1.5,"mirrorX":true}),
+                ),
+                (
+                    json!({"type":"symmetricMove","axisPoint1":reference("from"),"axisPoint2":reference("axis")}),
+                    json!({"kind":"reflect","axisPoint1":[2,3],"axisPoint2":[5,7]}),
+                ),
+            ] {
+                op["id"] = json!("op");
+                op["name"] = json!("op");
+                op["activity"] = json!("visible");
+                op["baseLineIds"] = json!(["arc"]);
+                let doc = json!({"elements":[point("from",2,3),point("to",10,-5),point("axis",5,7),point("center",-4,8),
+                {"id":"arc","name":"arc","type":"arcLine","activity":"visible","centerPoint":reference("center"),
+                 "radius":7,"startAngleDeg":start_angle,"endAngleDeg":end_angle,"direction":"clockwise"},op]});
+                let result = evaluate_document_input(
+                    serde_json::from_value::<EvaluationInput>(doc).unwrap(),
+                );
+                assert!(result.errors.is_empty(), "{:?}", result.errors);
+                let arc = result
+                    .computed_geometry
+                    .iter()
+                    .find(|v| v["elementId"] == "arc")
+                    .unwrap();
+                let derived = call(json!({"op":"ordinaryDerive","operation":{
+                    "kind":"transform","source":source,"transform":spec
+                }}))
+                .unwrap();
+                assert_eq!(derived["path"], identity_free_geometry_value(arc).unwrap());
+                assert_eq!(derived["path"]["sweepAngleDeg"], expected_sweep);
+            }
+        }
     }
 
     #[test]

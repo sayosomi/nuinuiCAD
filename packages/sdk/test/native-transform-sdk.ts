@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { point,segment,transform,mirrorMove,reverse,split,pathDistance,onLine,corner,arc,polyline,join,offsetLine,bezier } from '../src/index.ts'
+import { point,segment,transform,mirrorMove,reverse,split,pathDistance,onLine,corner,arc,through,polyline,join,offsetLine,bezier } from '../src/index.ts'
 import { initializeGeometryWasm,ordinaryPathCertificateStats,disposeNativePathReferences } from '../src/development.ts'
 import { construct,ordinaryPathCertificate,discardPacket } from '../src/binding.ts'
 
@@ -45,8 +45,67 @@ const slant=corner(segment(zero,point(100,1)),'end',segment(point(100,1),point(1
 const shifted=transform(slant,{from:zero,to:a})
 xy(shifted.end,slant.end.x+5,slant.end.y+7)
 near(transform(reverse(shifted),{from:a,scale:2}).length,slant.length*2)
+// Materialized clockwise major arc, with radial and tangent angles kept distinct.
+const original=arc(point(-4,8),7,350,120,'clockwise')
+const before=structuredClone(original)
+const rotated=transform({source:original,...opts})
+assert.equal(rotated.kind,'arc')
+xy(rotated.center,2.5,4)
+xy(rotated.start,4.3233058655027685,-6.340481406628184)
+xy(rotated.end,-6.593266739736606,9.25)
+near(rotated.radius,10.5);near(rotated.length,42.14970143566306)
+assert.equal(rotated.direction,'counterclockwise');assert.equal(rotated.sweepAngleDeg,230)
+near(rotated.startRadiusAngleDeg!,280);near(rotated.endRadiusAngleDeg!,150)
+near(rotated.startAngleDeg!,10);near(rotated.endAngleDeg!,60)
+const flipped=mirrorMove(original,from,a)
+xy(flipped.center,8.48,-1.36)
+xy(flipped.start,5.3828610501743,4.917557672014853)
+xy(flipped.end,15.279690713431428,-3.022590208582498)
+near(flipped.radius,7);near(flipped.length,28.099800957108705)
+assert.equal(flipped.sweepAngleDeg,230);assert.equal(flipped.direction,'counterclockwise')
+const copy=transform(original,{from:zero})
+assert.notEqual(copy,original);assert.ok(Object.isFrozen(copy))
+for(const key of ['center','start','end'] as const){
+  assert.notEqual(copy[key],original[key]);assert.ok(Object.isFrozen(copy[key]))
+  xy(copy[key],original[key].x,original[key].y)
+}
+assert.equal(copy.direction,'clockwise');assert.equal(copy.sweepAngleDeg,-230)
+near(pathDistance(rotated,rotated.start,rotated.end),rotated.length)
+near(split(rotated,onLine(rotated,{ratio:.5})).near.length,rotated.length/2)
+const undo=mirrorMove({source:flipped,axisPoint1:from,axisPoint2:a})
+xy(undo.start,original.start.x,original.start.y);assert.equal(undo.sweepAngleDeg,-230)
+const circle=arc(zero,2,0,360,'clockwise')
+assert.equal(transform(circle,{from:zero,angle:35}).sweepAngleDeg,-360)
+assert.equal(mirrorMove(circle,zero,a).sweepAngleDeg,360)
+const quarter=through(point(2,0),point(0,2),point(-2,0),0,90)
+const backwards=transform(reverse(quarter),{from:zero,angle:90,scale:2})
+xy(backwards.start,-4,0);xy(backwards.end,0,4)
+assert.equal(backwards.sweepAngleDeg,-90)
+assert.equal(transform(quarter,{from:zero,mirrorX:true}).sweepAngleDeg,-90)
+assert.ok(transform(quarter,{from:zero,scale:5.000001e-10}).radius>1e-9)
+near(transform(quarter,{from:zero,scale:1e140}).radius/1e140,2)
+for(const scale of [0,-1,NaN,Infinity,5e-10,1e-12,Number.MAX_VALUE]){
+  assert.throws(()=>transform(quarter,{from:zero,scale}))
+}
+const zeroSweep=arc(zero,2,0,0,'clockwise')
+const movedZero=transform(zeroSweep,{from:zero,to:point(3,4),angle:90})
+xy(movedZero.start,3,6);xy(movedZero.end,3,6);near(movedZero.length,0)
+assert.equal(movedZero.direction,'clockwise');assert.equal(movedZero.startAngleDeg,undefined)
+assert.equal(mirrorMove(zeroSweep,zero,a).direction,'counterclockwise')
+assert.throws(()=>mirrorMove(original,zero,point(0,0)))
+assert.throws(()=>mirrorMove(original,zero,point(1e155,0)),/axis metric/)
+assert.throws(()=>transform(original,{from:point(1e20,0)}),/precision/)
+assert.throws(()=>transform(original,{from:zero,to:point(1e16,0)}))
+// At this magnitude the scaled vertical radius remains 5, but the horizontal
+// end rounds to a distance of 4. Pivot distances and arc length still agree.
+const farQuarter=arc(point(1e16,0),4,90,0,'clockwise')
+assert.throws(()=>transform(farQuarter,{from:zero,scale:1.25}),/arc radius loses precision/)
+near(transform(farQuarter,{from:zero,scale:2}).radius,8)
+assert.deepEqual(structuredClone(original),before)
+assert.deepEqual(transform(original,opts),rotated)
+
 const unchecked=transform as (...args:unknown[])=>unknown
-for(const invalid of [{...a},{...line},arc(zero,2),polyline([a,b]),join([line]),offsetLine([line],1),
+for(const invalid of [{...a},{...line},{...original},polyline([a,b]),join([line]),offsetLine([line],1),
   bezier(a,b,{startAngle:0,startLength:1,endAngle:180,endLength:1})]){
   assert.throws(()=>unchecked(invalid,{from}))
   assert.throws(()=>Reflect.apply(mirrorMove,null,[invalid,from,a]))
@@ -89,6 +148,16 @@ const derive=(operation:object)=>construct('ordinaryDerive',{operation}) as Rece
 const receipt=derive(operation)
 const verify=(operation:object)=>construct('ordinaryVerifyDerived',{operation,...receipt})
 verify(operation)
+const arcSource=construct('certifiedPrimitive',{construction:{op:'arc',center:[-4,8],radius:7,startAngle:350,endAngle:120,direction:'clockwise'}}) as Receipt
+for(const invalid of [{path:arcSource.path},{...arcSource,certificate:source.certificate},
+  {...arcSource,path:{...arcSource.path,sweepAngleDeg:130}}]){
+  assert.throws(()=>derive({...operation,source:invalid}))
+}
+const arcOperation={...operation,source:arcSource}
+const arcReceipt=derive(arcOperation)
+assert.throws(()=>construct('ordinaryVerifyDerived',{operation:arcOperation,...arcReceipt,path:{...arcReceipt.path,radius:8}}))
+construct('ordinaryVerifyDerived',{operation:arcOperation,...arcReceipt})
+discardPacket(arcReceipt);discardPacket(arcSource)
 assert.throws(()=>derive({...operation,source:poly}))
 discardPacket(poly)
 for(const certificate of [{...source.certificate,instance:'f'.repeat(32)},{...source.certificate,generation:'0'}]){
