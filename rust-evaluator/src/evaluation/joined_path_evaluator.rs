@@ -314,11 +314,18 @@ fn assembled_joined_geometry(
 // Exact primitive geometry, with no document IDs or angle-based endpoint
 // reconstruction. The orientation oracle is the same as materialized join.
 #[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn join_identity_free_paths(sources: &[Value], closed: bool) -> Result<Value, String> {
+pub(crate) fn join_identity_free_paths(
+    sources: &[Value],
+    closed: bool,
+    native_offset_origin: &[bool],
+) -> Result<Value, String> {
     use super::path_reverse_geometry::reverse_identity_free_path;
     let bad = || "Cannot join canonical path primitives".to_owned();
     if sources.is_empty() {
         return Err("Join requires at least one path".into());
+    }
+    if sources.len() != native_offset_origin.len() {
+        return Err(bad());
     }
     fn primitives(source: &Value) -> Option<Vec<Value>> {
         let mut segments = exact_segments(source)?;
@@ -362,9 +369,19 @@ pub(crate) fn join_identity_free_paths(sources: &[Value], closed: bool) -> Resul
         Err(failure) => return Err(failure.message()),
     };
     let mut segments = Vec::new();
-    for (source, reversed) in sources.iter().zip(reversals) {
+    for ((source, reversed), offset_origin) in
+        sources.iter().zip(reversals).zip(native_offset_origin)
+    {
         if reversed {
-            let next = reverse_identity_free_path(source).ok_or_else(bad)?;
+            // Materialized join auto-orients offset-origin primitives using
+            // the legacy native kernel, which can remeasure the cubic length.
+            // Explicit reverse and the existing ordinary SDK join stay exact.
+            let next = if *offset_origin {
+                reverse_line_like_geometry(source)
+            } else {
+                reverse_identity_free_path(source)
+            }
+            .ok_or_else(bad)?;
             segments.extend(primitives(&next).ok_or_else(bad)?);
         } else {
             segments.extend(primitives(source).ok_or_else(bad)?);
