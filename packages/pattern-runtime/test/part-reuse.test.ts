@@ -104,6 +104,21 @@ export const Hand=definePart(({base}:{base:Point})=>({tip:offset(base,-18,2)}))
   assert.equal(proveReusableCanvasParts(new Map(map).set('entry.ts',impostor),entry),undefined)
 })
 
+test('ordinary Part reuse accepts explicit outline membership', async () => {
+  const source = `
+import { definePart, point, segment, bezier, group } from '@nuinuicad/sdk'
+const Panel = definePart(({width}:{width:number}) => {
+  const a = point(0,0), b = point(width,0)
+  const edge = segment(a,b), curve = bezier(a,b,{startAngle:40,startLength:3,endAngle:-40,endLength:3})
+  const outline = group([edge,curve])
+  return {edge,curve,outline}
+})
+export function view(input:{width:number}) {
+  return {left:Panel({width:input.width}),right:Panel({width:30})}
+}`
+  assert.equal((await prepared(snapshot('1', source))).reusable, true)
+})
+
 test('conservative proof accepts direct pure parts and rejects mutable, ambient and identity-observing code',()=>{
   const s=snapshot()
   const map=new Map(s.files.map(f=>[f.path,f.text]))
@@ -636,6 +651,54 @@ export const view=canvas({draw:()=>Root({})})
       assert.ok(!inspectNumericDragRoster(invalidNormal.sourceSites,invalid,entry,auth(invalid),invalidResult.sourceOutputs!)
         .some(path=>path.join('.')==='parent.leaf.tip'))
       await assert.rejects(preparePattern(invalid,entry,auth(invalid),{numericDrag:{sites:invalidNormal.sourceSites,selected:output}}))
+    }
+  }finally{
+    await browser?.close()
+    await new Promise<void>(r=>server.close(()=>r()))
+  }
+})
+
+test('actual ordinary Worker reuses unchanged Panels containing explicit Groups',async()=>{
+  const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
+  if(!executable)throw new Error('Chromium required')
+  const host=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+  const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
+  const addr=server.address();assert.ok(addr&&typeof addr!=='string')
+  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
+  try{
+    browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
+    const page=await browser.newPage()
+    await page.goto('http://127.0.0.1:'+addr.port)
+    await page.addScriptTag({content:host})
+    const text=`
+import {definePart,point,segment,bezier,group} from '@nuinuicad/sdk'
+const Panel=definePart(({width}:{width:number})=>{
+  const a=point(0,0),b=point(width,0)
+  const edge=segment(a,b),curve=bezier(a,b,{startAngle:40,startLength:3,endAngle:-40,endLength:3})
+  const outline=group([edge,curve,edge])
+  return {edge,curve,outline}
+})
+export function view(input:{width:number}){
+  return {left:Panel({width:input.width}),right:Panel({width:30})}
+}`
+    const s=snapshot('group-trace',text),p=await prepared(s),a=auth(s)
+    const full=await preparePattern(s,entry,a,{forceFresh:true})
+    assert.equal(p.reusable,true)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+    const run=(width:number)=>page.evaluate(({pattern,wasm,input})=>window.patternTest.run(pattern,wasm,input),{pattern:p,wasm,input:{width}})
+    const fresh=(width:number)=>page.evaluate(({pattern,wasm,input})=>window.patternTest.fresh(pattern,wasm,input),{pattern:full,wasm,input:{width}})
+    for(const [width,evaluated,reused] of [[20,2,0],[20,0,2],[25,1,1]] as const){
+      const current=result(await run(width))
+      assert.deepEqual(current.counts,{evaluated,reused})
+      const complete=await fresh(width)
+      if(complete.status!=='success')assert.fail(JSON.stringify(complete))
+      assert.deepEqual(current.value,complete.value)
+      const value=current.value as {left:{edge:{length:number};outline:object};right:{edge:{length:number};outline:object}}
+      assert.equal(value.left.edge.length,width)
+      assert.equal(value.right.edge.length,30)
+      assert.deepEqual(value.left.outline,{})
+      assert.deepEqual(value.right.outline,{})
     }
   }finally{
     await browser?.close()

@@ -95,18 +95,63 @@ try {
   assert.deepEqual(JSON.parse(actual.json).left.outline, {})
 } finally { endSourceEvaluation() }
 
-// Both nested inputs and outputs must decline the existing plain-data proof.
+// Nested inputs distinguish repeated objects from equal-coordinate vertices.
 const Consumer = definePart(({ data }: { data: { selection: Group } }) => ({ count: expandGroup(data.selection).length }))
-for (const selection of [empty, later]) {
+for (const [selection, count] of [[empty, 0], [group([a, a]), 1], [group([a, b]), 2]] as const) {
   const run = runReusableEvaluation(() => Consumer({ data: { selection } }))
-  assert.equal(run.fallback, true)
-  assert.equal(run.value.count, selection === empty ? 0 : 2)
+  assert.equal(run.fallback, false)
+  assert.equal(run.value.count, count)
 }
-const first = runReusableEvaluation(() => Piece({ start: a, helper }))
-const next = runReusableEvaluation(() => Piece({ start: a, helper }))
-assert.ok(first.fallback && next.fallback)
-assert.notEqual(first.value.outline, next.value.outline)
-expectMembers(next.value.outline, next.value.curve, next.value.edge)
+// A changed producer keeps the same guide coordinates. Only its hidden
+// membership edge connects the consumer to this new construction.
+const Guide = definePart(({ width }: { width: number }) => ({
+  side: segment(point(0, 0), point(width, 0)), origin: point(0, 0)
+}))
+const measure = (width: number) => runReusableEvaluation(() => {
+  const guide = Guide({ width })
+  const inner = group([guide.origin])
+  return Consumer({ data: { selection: group([inner, inner]) } })
+})
+const initial = measure(10)
+assert.deepEqual(initial.trace[1]?.inputs, [initial.trace[0]?.instance])
+assert.deepEqual(measure(10).trace.map(t => t.status), ['reused', 'reused'])
+assert.deepEqual(measure(12).trace.map(t => t.status), ['evaluated', 'evaluated'])
+
+const Panel = definePart(({ width, shared }: { width: number; shared: Group }) => {
+  const start = point(0, 0)
+  const edge = segment(start, point(width, 0)), curve = arc(start, width)
+  return { edge, curve, outline: group([edge, curve]), combined: group([shared, shared, edge]) }
+})
+const panels = (width: number, shared: Group) => runReusableEvaluation(() => ({
+  left: Panel({ width, shared }), right: Panel({ width: 30, shared })
+}))
+const guide = segment(a, helper)
+const guides = group([a, guide, b, a])
+const cold = panels(20, guides), warm = panels(20, guides), edit = panels(25, guides)
+assert.deepEqual(cold.trace.map(t => t.status), ['evaluated', 'evaluated'])
+assert.deepEqual(warm.trace.map(t => t.status), ['reused', 'reused'])
+assert.deepEqual(edit.trace.map(t => t.status), ['evaluated', 'reused'])
+assert.equal(edit.value.right, cold.value.right)
+assert.equal(edit.value.left.edge.length, 25)
+assert.equal(edit.value.left.curve.radius, 25)
+assert.equal(edit.value.right.edge.length, 30)
+for (const panel of [warm.value.left, edit.value.left, edit.value.right]) {
+  expectMembers(panel.outline, panel.edge, panel.curve)
+  expectMembers(panel.combined, a, guide, b, panel.edge)
+  assert.equal(constructionInvocation(panel.outline), constructionInvocation(panel))
+  const emitted = JSON.parse(JSON.stringify(panel))
+  assert.deepEqual(emitted.outline, {})
+  assert.deepEqual(emitted.combined, {})
+  assert.equal(canvasGeometry(panel.outline, ['outline']), undefined)
+}
+const replacement = segment(b, helper)
+const swapped = panels(25, group([b, replacement, a, b]))
+expectMembers(swapped.value.left.combined, b, replacement, a, swapped.value.left.edge)
+const Borrow = definePart(({ vertex }: { vertex: Point }) => ({ outline: group([group([vertex])]) }))
+runReusableEvaluation(() => Borrow({ vertex: a }))
+const current = runReusableEvaluation(() => Borrow({ vertex: b }))
+expectMembers(current.value.outline, b)
+assert.equal(current.trace[0]?.status, 'evaluated')
 const Plain = definePart(() => ({ dot: point(1, 2) }))
 assert.equal(runReusableEvaluation(() => Plain({})).trace[0]?.status, 'evaluated')
 assert.equal(runReusableEvaluation(() => Plain({})).trace[0]?.status, 'reused')

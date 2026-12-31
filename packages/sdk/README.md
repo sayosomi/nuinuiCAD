@@ -14,8 +14,9 @@ Inside a Part, use `const outline = group([edge, curve])` and
 points, paths and other Groups, including helpers you never return. Nested
 membership keeps the first occurrence of each actual object in input order.
 Empty Groups are valid. Whole Parts and ordinary records are unsupported
-members. Canvas still requires a Part. Group inputs and outputs currently
-use fresh evaluation because the Part cache cannot prove opaque membership.
+members. Canvas still requires a Part. Ordinary certified Part reuse follows
+nested membership and requires the same live objects for borrowed members.
+Recreating a borrowed Group can therefore cause its consumer to redraw.
 
 ## Geometry constructors
 

@@ -1,6 +1,6 @@
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { groups, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -1709,10 +1709,8 @@ let activeInvocation: object | undefined
 declare const groupKind: unique symbol
 export type Group = Readonly<{ [groupKind]: true }>
 type GroupMember = Point | Path | Group
-// A distinct frozen prototype makes both keyFor and freezeData decline reuse:
-// the enumerable shape alone carries no evidence of membership or identity.
+// Membership lives outside the enumerable drawing result.
 const groupPrototype = Object.freeze(Object.create(null))
-const groups = new WeakMap<Group, { members: readonly GroupMember[]; invocation: object | undefined }>()
 
 /** Collect actual SDK values without adding any drawing occurrences. */
 export function group(members: readonly GroupMember[]): Group {
@@ -1727,7 +1725,7 @@ export function group(members: readonly GroupMember[]): Group {
   }
   const handle: Group = Object.freeze(Object.create(groupPrototype))
   groups.set(handle, { members: Object.freeze(snapshot), invocation: activeInvocation })
-  return handle
+  return markPartValue(handle)
 }
 
 // Execution-local identity only. Forwarding a Group preserves its original owner.
