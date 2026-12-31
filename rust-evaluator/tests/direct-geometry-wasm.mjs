@@ -1080,3 +1080,30 @@ test('retained extract keeps materialized measurements, sampled endpoints and ex
   assert.equal(extract(joined.reference).offsetDerived,true)
   result({op:'nativePathDispose',instance})
 })
+
+test('real wasm: simple endpoint extension retains legacy coordinates and signed arc traversal',async()=>{
+  const h=await host();
+  const line={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,
+    startAngleDeg:0,endAngleDeg:180,startTangentAngleDeg:0,endTangentAngleDeg:180};
+  const original=JSON.stringify(line);
+  const move=(source,endpoint,target)=>h.call({op:'extendTrim',source,endpoint,target});
+  let r=move(line,'start',[-2,0]);assert.equal(r.ok,true,JSON.stringify(r));
+  close(r.geometry.start,[-2,0]);close(r.geometry.end,[10,0]);close(r.geometry.length,12);
+  r=move(line,'end',[5,0.0005]);assert.equal(r.ok,true,JSON.stringify(r));
+  close(r.geometry.end,[5,0.0005]);close(r.geometry.length,Math.hypot(5,0.0005));
+  assert.equal(JSON.stringify(line),original);
+  for(const [endpoint,target] of [['start',[10,0]],['end',[5,0.002]],['invalid',[5,0]]]){
+    assert.equal(move(line,endpoint,target).ok,false);
+  }
+  for(const direction of ['counterclockwise','clockwise']){
+    const source=h.call({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction});
+    assert.equal(source.ok,true);
+    const arc=source.geometry.path;
+    r=move(arc,'end',[-10,0]);assert.equal(r.ok,true,JSON.stringify(r));
+    close(xy(r.geometry.path.end),[-10,0]);close(r.geometry.path.sweepAngleDeg,direction==='clockwise'?-180:180);
+    close(r.geometry.path.length,10*Math.PI);
+    assert.equal(move(arc,'end',[10,0]).ok,false);
+    assert.equal(move(arc,'end',[0,10.002]).ok,false);
+  }
+  assert.equal(move(line,'start',[-4,0]).ok,true);
+})

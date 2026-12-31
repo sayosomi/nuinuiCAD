@@ -212,6 +212,11 @@ enum Geometry {
         right: Object<WireExtractBoundary>,
         retention: Option<NativeRetention>,
     },
+    ExtendTrim {
+        source: Object<WirePath>,
+        endpoint: PathEndpoint,
+        target: [WireNumber; 2],
+    },
     CommonTangent {
         first: Object<WirePath>,
         second: Object<WirePath>,
@@ -1825,6 +1830,30 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             right,
             retention,
         } => extract_result(source.0, left.0, right.0, retention),
+        Geometry::ExtendTrim {
+            source,
+            endpoint,
+            target,
+        } => {
+            use super::endpoint_move::{move_simple_endpoint, SimpleEndpointShape};
+            let source = resolved_path(source.0)?;
+            let endpoint = match endpoint {
+                PathEndpoint::Start => "start",
+                PathEndpoint::End => "end",
+            };
+            match move_simple_endpoint(&source, endpoint, wire_point(target)?)? {
+                SimpleEndpointShape::Line(line) => segment_result(line),
+                SimpleEndpointShape::Arc(arc) => arc_result(
+                    arc,
+                    if arc.sweep_angle_deg < 0.0 {
+                        "clockwise"
+                    } else {
+                        "counterclockwise"
+                    },
+                    false,
+                ),
+            }
+        }
         Geometry::CommonTangent {
             first,
             second,
@@ -3267,6 +3296,72 @@ mod native_controls {
             let result =
                 execute(&serde_json::to_vec(&json!({"version":1,"geometry":input})).unwrap());
             assert_eq!(result["ok"], false, "{result}");
+        }
+    }
+
+    #[test]
+    fn simple_endpoint_adapter_matches_legacy_document_moves() {
+        let line = json!({"id":"shape","name":"shape","activity":"visible","type":"line",
+            "startPoint":{"mode":"coordinate","x":0,"y":0},"endPoint":{"mode":"coordinate","x":10,"y":0}});
+        let arc = |direction| {
+            json!({"id":"shape","name":"shape","activity":"visible","type":"arcLine",
+            "centerPoint":{"mode":"coordinate","x":0,"y":0},"radius":10,
+            "startAngleDeg":0,"endAngleDeg":90,"direction":direction})
+        };
+        for (shape, endpoint, target, ok) in [
+            (line.clone(), "start", [-2., 0.], true),
+            (line.clone(), "end", [5., 0.0005], true),
+            (line.clone(), "end", [5., 0.002], false),
+            (line.clone(), "start", [10., 0.], false),
+            (arc("counterclockwise"), "end", [-10., 0.], true),
+            (arc("clockwise"), "start", [0., -10.], true),
+            (arc("clockwise"), "end", [0., -10.0005], true),
+            (arc("clockwise"), "end", [0., -10.002], false),
+            (arc("counterclockwise"), "end", [10., 0.], false),
+        ] {
+            let evaluate = |elements: Vec<Value>| {
+                evaluate_document_input(
+                    serde_json::from_value::<EvaluationInput>(json!({"elements":elements}))
+                        .unwrap(),
+                )
+            };
+            let original = evaluate(vec![shape.clone()]);
+            assert!(original.errors.is_empty(), "{:?}", original.errors);
+            let source = identity_free_geometry_value(&original.computed_geometry[0]).unwrap();
+            let expected = evaluate(vec![
+                shape,
+                json!({"id":"move","name":"move","activity":"visible","type":"extendTrim",
+                "endpoint":{"lineId":"shape","endpointKey":endpoint},
+                "point":{"mode":"coordinate","x":target[0],"y":target[1]}}),
+            ]);
+            let request = json!({"version":1,"geometry":{"op":"extendTrim","source":source,"endpoint":endpoint,"target":target}});
+            let actual = execute(&serde_json::to_vec(&request).unwrap());
+            assert_eq!(expected.errors.is_empty(), ok, "{:?}", expected.errors);
+            assert_eq!(actual["ok"], ok, "{actual}");
+            if ok {
+                let geometry =
+                    identity_free_geometry_value(&expected.computed_geometry[0]).unwrap();
+                if geometry["kind"] == "line" {
+                    let result = &actual["geometry"];
+                    for (name, key) in [("start", "start"), ("end", "end")] {
+                        assert_eq!(
+                            result[name],
+                            json!([geometry[key]["x"], geometry[key]["y"]])
+                        );
+                    }
+                    for (name, key) in [
+                        ("length", "length"),
+                        ("startAngle", "startAngleDeg"),
+                        ("endAngle", "endAngleDeg"),
+                        ("startTangentAngle", "startTangentAngleDeg"),
+                        ("endTangentAngle", "endTangentAngleDeg"),
+                    ] {
+                        assert_eq!(result[name], geometry[key], "{name}");
+                    }
+                } else {
+                    assert_eq!(actual["geometry"]["path"], geometry);
+                }
+            }
         }
     }
 
