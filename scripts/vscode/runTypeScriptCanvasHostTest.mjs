@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--polar-drag','--legacy-cartesian','--copy-identity','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -20,7 +20,7 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
-if(testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
+if(testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
@@ -194,6 +194,18 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
+writeFileSync(join(workspace,'bezier-drag.ts'),`import {canvas,definePart,point,bezier} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const base=point(0,0),end=point(80,0),knot=point(40,25)
+  const curve=bezier({start:base,end,startAngle:0,startLength:-8,endAngle:90+0,endLength:12,intermediates:[{point:knot,angle:30,incoming:8,outgoing:12}]})
+  const other=bezier(point(0,-35),point(80,-35),{startAngle:0,startLength:10,endAngle:0,endLength:10})
+  const overlapKnot=point(40,60)
+  const overlap=bezier(point(0,55),point(80,55),{startAngle:0,startLength:8,endAngle:0,endLength:8,intermediates:[{point:overlapKnot,angle:0,incoming:0,outgoing:0}]})
+  const fixed=bezier(point(0,-60),point(80,-60),{startAngle:-0,startLength:5+5,endAngle:0+0,endLength:5+5})
+  return {base,end,knot,curve,other,overlap,overlapKnot,fixed}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'polar-drag.ts'),`import {canvas,definePart,point,polar} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const origin=point(10,10),anchor=point(110,80)
@@ -622,6 +634,117 @@ try{
     }),{screenBox,candidates:blankCandidates})
     assert.ok(blank,'Fixture has no uncovered blank Canvas position')
     return blank
+  }
+  if(testScenario==='bezierDrag'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas'),rings=frame.locator('[data-draggable-handle]')
+    const handleId=(curve,handle)=>JSON.stringify([JSON.stringify([curve]),handle])
+    const expected=[
+      ...['startLength','endLength','intermediates[0].incoming','intermediates[0].outgoing'].map(role=>handleId('curve',role)),
+      ...['startLength','endLength'].map(role=>handleId('other',role)),
+      ...['startLength','endLength','intermediates[0].incoming','intermediates[0].outgoing'].map(role=>handleId('overlap',role))
+    ].sort()
+    await waitCommandStep('TS Bezier rings')
+    const deadline=Date.now()+15000
+    let paths=[]
+    do{paths=await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-handle')).sort());if(JSON.stringify(paths)===JSON.stringify(expected))break;await new Promise(r=>setTimeout(r,30))}while(Date.now()<deadline)
+    assert.deepEqual(paths,expected)
+    writeFileSync(join(workspace,'ts-bezier-rings'),'ok')
+    const point=async(curve,handle)=>{
+      const id=handleId(curve,handle),deadline=Date.now()+15000
+      do{
+        const found=await rings.evaluateAll((els,key)=>{
+          const group=els.find(el=>el.getAttribute('data-draggable-handle')===key)
+          const marker=group?.querySelector('circle.overlay-bezier-handle-point')
+          return marker?{x:Number(marker.getAttribute('cx')),y:Number(marker.getAttribute('cy'))}:null
+        },id)
+        if(found)return found
+        await new Promise(r=>setTimeout(r,30))
+      }while(Date.now()<deadline)
+      throw Error('Missing exact Bezier handle after current roster '+id)
+    }
+    await waitCommandStep('TS Bezier selected control click')
+    {
+      const p=await point('curve','startLength'),box=await canvas.boundingBox();assert.ok(box)
+      await canvas.focus();await window.mouse.click(box.x+p.x,box.y+p.y)
+      writeFileSync(join(workspace,'ts-bezier-select-control'),'ok')
+    }
+    await waitCommandStep('TS Bezier selected without rings')
+    await rings.first().waitFor({state:'detached'})
+    const controls=frame.locator('g.overlay-bezier-handle')
+    await controls.nth(3).waitFor({state:'attached'})
+    assert.equal(await controls.count(),4)
+    {
+      const marker=controls.first().locator('circle.overlay-bezier-handle-point')
+      const p=await marker.evaluate(el=>({x:Number(el.getAttribute('cx')),y:Number(el.getAttribute('cy'))}))
+      const box=await canvas.boundingBox();assert.ok(box);await canvas.focus()
+      await window.mouse.click(box.x+p.x,box.y+p.y)
+      await controls.nth(3).waitFor({state:'attached'})
+      await frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:'curve'}).waitFor({state:'attached'})
+      writeFileSync(join(workspace,'ts-bezier-selected-without-rings'),'ok')
+    }
+    await canvas.evaluate(el=>{
+      const win=el.ownerDocument.defaultView;win.__bezierPointerEvents=[]
+      for(const name of ['pointerdown','pointerup','pointercancel','gotpointercapture','lostpointercapture','focusin','focusout','blur','keydown','keyup'])win.addEventListener(name,e=>{
+        if((name==='keydown'||name==='keyup')&&e.key!=='Shift')return
+        win.__bezierPointerEvents.push({name,target:e.target?.tagName??'window',active:el.ownerDocument.activeElement?.tagName,x:e.clientX,y:e.clientY,shift:e.shiftKey,buttons:e.buttons})
+      },true)
+    })
+    for(const [name,curve,handle,dx,dy,shift] of [
+      ['start','curve','startLength',60,10,true],
+      ['end','curve','endLength',16,24,false],
+      ['incoming','curve','intermediates[0].incoming',20,-16,false],
+      ['outgoing','curve','intermediates[0].outgoing',-18,-20,true],
+      ['overlap','overlap','intermediates[0].outgoing',22,0,true],
+      ['pointOverlap','overlap','intermediates[0].incoming',40,5,true],
+      ['cancel','curve','startLength',15,-20,true],
+      ['blur','curve','endLength',15,20,false]
+    ]){
+      const step='TS Bezier '+name
+      await waitCommandStep(step)
+      const entry=readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).findLast(row=>row.step===step)
+      assert.ok(Number.isSafeInteger(entry?.generation))
+      await frame.locator('svg[data-bezier-roster-generation="'+entry.generation+'"]').waitFor({state:'attached',timeout:15000})
+      await window.bringToFront();await canvas.focus()
+      assert.ok(await canvas.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el))
+      let p=await point(curve,handle),box=await canvas.boundingBox();assert.ok(box)
+      if(name==='overlap'||name==='pointOverlap'){
+        await window.mouse.click(box.x+p.x,box.y+p.y)
+        const menu=frame.locator('.canvas-overlap-candidate-menu--ordinary')
+        await menu.waitFor({state:'visible'})
+        const rows=await menu.locator('[role=option]').count()
+        assert.equal(rows,name==='overlap'?3:2,'coincident controls and point have distinct shared option rows')
+        // Shared rows use the exact handle identity, not merely the curve name.
+        if(name==='pointOverlap')await menu.getByText('overlapKnot',{exact:true}).click()
+        else{
+          const options=menu.getByRole('option')
+          const identities=await options.evaluateAll(els=>els.map(el=>el.getAttribute('id')))
+          const indices=identities.flatMap((id,i)=>id?.includes('outgoing')?[i]:[])
+          assert.equal(indices.length,1,'one actual outgoing handle identity '+JSON.stringify(identities))
+          await options.nth(indices[0]).click()
+        }
+        await menu.waitFor({state:'detached'});await canvas.focus()
+        p=await point(curve,handle);box=await canvas.boundingBox();assert.ok(box)
+      }
+      assert.ok(await canvas.evaluate((el,point)=>{
+        const rect=el.getBoundingClientRect()
+        return el.ownerDocument.elementFromPoint(rect.left+point.x,rect.top+point.y)===el
+      },p),'shared Bezier SVG must not intercept actual Canvas pointer '+name)
+      await window.mouse.move(box.x+p.x,box.y+p.y)
+      if(shift)await window.keyboard.down('Shift')
+      try{
+        await window.mouse.down();await window.mouse.move(box.x+p.x+dx,box.y+p.y+dy,{steps:8})
+        try{await waitCommandStep('TS Bezier '+name+' frame')}catch(error){
+          console.log('Bezier gesture diagnostic',name,JSON.stringify(await canvas.evaluate(el=>({events:el.ownerDocument.defaultView.__bezierPointerEvents,menu:el.ownerDocument.querySelector('.canvas-overlap-candidate-menu--ordinary')?.textContent,rect:el.getBoundingClientRect().toJSON()}))))
+          throw error
+        }
+        if(name==='cancel')await window.keyboard.press('Escape')
+        if(name==='blur')await waitCommandStep('TS Bezier blur source focused')
+        await window.mouse.up()
+      }finally{if(shift)await window.keyboard.up('Shift')}
+      writeFileSync(join(workspace,'ts-bezier-'+name),'ok')
+      await canvas.evaluate(el=>{el.ownerDocument.defaultView.__bezierPointerEvents=[]})
+    }
   }
   if(testScenario==='polarDrag'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
