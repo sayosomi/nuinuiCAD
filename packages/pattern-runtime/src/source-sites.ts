@@ -2,7 +2,7 @@ import ts from 'typescript'
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
-import { isEndpointChoice } from './source-operation.ts'
+import { isEndpointChoice, isTransform } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
 
@@ -512,9 +512,11 @@ export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity,
   candidate.set(call.file,source.slice(0,arg.value.start)+newText+source.slice(arg.value.end))
   // The actual compiler must still resolve the same geometry operation and
   // role after the minimal edit; invalid types/bindings do not get a patch.
-  const verified=analyzeSourceSites({...current,sourceFingerprint:sourceFingerprint(candidate)},candidate,sdk)
+  const program=createProgram(candidate,sdk,current.entry.file)
+  if(isTransform(call.operation)&&arg.referenceKind&&!cleanAuthorProgram(program))return undefined
+  const verified=analyzeProgramSites({...current,sourceFingerprint:sourceFingerprint(candidate)},program)
   const next=verified.calls.find(c=>c.id===site&&c.operation===call.operation)?.arguments.find(a=>a.role===role)
-  if(!next||next.kind==='expression')return undefined
+  if(!next||next.kind==='expression'||isTransform(call.operation)&&arg.referenceKind!==next.referenceKind)return undefined
   return {file:call.file,range:arg.value,oldText,newText}
 }
 
@@ -851,8 +853,15 @@ function rawDraftHoles(file:ts.SourceFile,call:ts.CallExpression):readonly RawDr
   return result.sort((a,b)=>a.span.start-b.span.start)
 }
 
+// A changed generic result can invalidate a declaration or a later use
+// outside the call span. Check the complete authored program on proposal.
+function cleanAuthorProgram(program:ts.Program){
+  return program.getSourceFiles().every(file=>!authorPath(file.fileName)
+    ||!program.getSyntacticDiagnostics(file).length&&!program.getSemanticDiagnostics(file).length)
+}
+
 function typedDraftHoles(current:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,
-  file:string,call:Span,raw:readonly RawDraftHole[],placeholder:string):{operation:string;holes:ArgumentSite[]}|undefined{
+  file:string,call:Span,raw:readonly RawDraftHole[],placeholder:string,prior?:CallSite):{operation:string;holes:ArgumentSite[]}|undefined{
   if(!raw.length||raw.length>16)return undefined
   const text=sources.get(file)!
   let completed=text
@@ -862,18 +871,28 @@ function typedDraftHoles(current:ExecutionIdentity,sources:ReadonlyMap<string,st
   const table=analyzeCanvasSourceSites(identity,filled,sdk)
   const target=table.calls.find(c=>c.file===file&&c.call.start===call.start&&c.call.end===call.end+raw.length*placeholder.length)
   if(!target)return undefined
+  if(isTransform(target.operation)&&!target.arguments.some(a=>a.role==='source'&&a.referenceKind)
+    &&!prior?.arguments.some(a=>a.role==='source'&&a.referenceKind))return undefined
   const holes:ArgumentSite[]=[]
   for(const [i,hole] of raw.entries()){
     const start=hole.span.start+i*placeholder.length
     const arg=target.arguments.find(a=>a.value.start===start&&a.value.end===start+placeholder.length)
-    if(!arg?.referenceKind)return undefined
-    holes.push({...arg,kind:'missing',value:hole.span})
+    if(!arg)return undefined
+    let kind=arg.referenceKind
+    if(isTransform(target.operation)&&arg.role==='source'){
+      // A probe must not choose S for an unconstrained fresh source.
+      // A retained call already proved the erased role before this edit.
+      if(placeholder!=='0 as never')return undefined
+      if(!kind&&arg.type==='never')kind=prior?.arguments.find(a=>a.role==='source')?.referenceKind
+    }
+    if(!kind)return undefined
+    holes.push({...arg,referenceKind:kind,kind:'missing',value:hole.span})
   }
   if(new Set(holes.map(a=>a.role)).size!==holes.length)return undefined
   return {operation:target.operation,holes}
 }
 function draftInterpretations(current:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,
-  file:string,parsed:ts.SourceFile,call:ts.CallExpression){
+  file:string,parsed:ts.SourceFile,call:ts.CallExpression,prior?:CallSite){
   const raw=rawDraftHoles(parsed,call)
   const alternatives=[raw,...(raw.some(h=>h.trailing)?[raw.filter(h=>!h.trailing)]:[])]
   const found:{operation:string;holes:ArgumentSite[]}[]=[]
@@ -881,7 +900,7 @@ function draftInterpretations(current:ExecutionIdentity,sources:ReadonlyMap<stri
     // A never probe exposes concrete signatures; generic nested options
     // may infer never, so also probe actual SDK reference brands.
     for(const placeholder of ['0 as never',draftPlaceholder('point'),draftPlaceholder('path')]){
-      const typed=typedDraftHoles(current,sources,sdk,file,range(call),holes,placeholder)
+      const typed=typedDraftHoles(current,sources,sdk,file,range(call),holes,placeholder,prior)
       if(typed&&!found.some(item=>item.operation===typed.operation&&item.holes.length===typed.holes.length
         &&item.holes.every((hole,i)=>hole.role===typed.holes[i]?.role&&hole.referenceKind===typed.holes[i]?.referenceKind
           &&hole.value.start===typed.holes[i]?.value.start&&hole.value.end===typed.holes[i]?.value.end)))found.push(typed)
@@ -953,7 +972,7 @@ export function existingReferenceDraft(table:SourceSites,previous:ReadonlyMap<st
     if(ts.isCallExpression(node)&&!node.questionDotToken){
       const target=targets.find(c=>c.call.start===node.getStart(parsed)&&c.call.end+(text.length-old.length)===node.end)
       if(target){
-        for(const typed of draftInterpretations(current,sources,sdk,file,parsed,node)){
+        for(const typed of draftInterpretations(current,sources,sdk,file,parsed,node,target)){
           if(typed.operation!==target.operation)continue
           const detected=[...typed.holes].sort((a,b)=>a.value.start-b.value.start)
           let changes:ExistingDraftChange[]|undefined=retained?[...retained]:undefined
@@ -1011,9 +1030,12 @@ export function planFreshReferenceEdit(table:SourceSites,previous:ReadonlyMap<st
   const binding=table.bindings?.find(b=>b.id===candidate.binding&&b.inspection!=='number')
   if(!draft||original===undefined||text===undefined||!binding)return undefined
   const write:ArgumentEdit={file,range:selection,oldText:text.slice(selection.start,selection.end),newText:candidate.expression}
+  const placeholder=(h:ArgumentSite)=>isTransform(draft.operation)&&h.role==='source'
+    ?draft.existing?.changes.find(c=>c.role==='source')?.edit.oldText??'0 as never'
+    :draftPlaceholder(h.referenceKind!)
   const edits=draft.holes.map(h=>h.role===draft.selected.role
     ?{range:selection,text:candidate.expression,role:h.role,kind:h.referenceKind!}
-    :{range:{start:h.value.start,end:h.value.start},text:draftPlaceholder(h.referenceKind!),role:h.role,kind:h.referenceKind!})
+    :{range:{start:h.value.start,end:h.value.start},text:placeholder(h),role:h.role,kind:h.referenceKind!})
     .sort((a,b)=>a.range.start-b.range.start)
   let synthetic=text,delta=0
   const ranges=new Map<string,{span:Span;kind:'point'|'path'}>()
@@ -1025,7 +1047,10 @@ export function planFreshReferenceEdit(table:SourceSites,previous:ReadonlyMap<st
   }
   const filled=new Map(sources).set(file,synthetic)
   const identity={...current,sourceFingerprint:sourceFingerprint(filled)}
-  const typed=analyzeCanvasSourceSites(identity,filled,sdk)
+  const program=createProgram(filled,sdk,identity.entry.file)
+  if(!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName)
+    ||isTransform(draft.operation)&&!cleanAuthorProgram(program))return undefined
+  const typed=analyzeProgramSites(identity,program,true)
   const call=typed.calls.find(c=>c.file===file&&c.call.start===draft.call.start&&c.call.end===draft.call.end+delta&&c.operation===draft.operation)
   if(!call||[...ranges].some(([role,{span,kind}])=>!call.arguments.some(a=>a.role===role&&a.referenceKind===kind
     &&a.value.start===span.start&&a.value.end===span.end)))return undefined

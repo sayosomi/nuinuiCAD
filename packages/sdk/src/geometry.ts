@@ -1705,6 +1705,7 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     if(fn===extendTrim)recordGeometryInvocation(path,'endpoint')
     if(fn===offsetLine||fn===polarLine)recordGeometryInvocation(path,fn===offsetLine?'offset':'polarLine')
   }else return value
+  if(transformed)recordGeometryInvocation(value as TransformSource,'transform')
   if(fn===between)recordGeometryInvocation(value as Point,'between')
   if(typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)

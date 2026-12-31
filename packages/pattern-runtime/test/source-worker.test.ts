@@ -2546,6 +2546,11 @@ test('spreadAngle captures only successful outer operands once, including signed
 test('single-target transforms preserve live Point and Path occurrences in the Canvas Worker',()=>withSourceWorker(async page=>{
   const text=`
 import {canvas,definePart,point,segment,arc,bezier,polyline,join,offsetLine,transform as move,mirrorMove,reverse,distance,lineDistance} from '@nuinuicad/sdk'
+const Piece=definePart(({factor}:{factor:number})=>{
+  const anchor=point(0,0),marker=point(1,0)
+  const placed=move(marker,{from:anchor,scale:factor})
+  return {anchor,placed}
+})
 const Drawing=definePart(()=>{
   const a=point(0,0),b=point(4,0),c=point(4,3)
   const line=segment(a,b),circle=arc(a,2,{startAngle:0,endAngle:90})
@@ -2565,7 +2570,14 @@ const Drawing=definePart(()=>{
   const back=reverse(flipped)
   const parallel=offsetLine([flipped],1,{side:'left'})
   const again=move(shifted,{from:b})
-  return {twins,left,right,parallel,again,originals,copies,reflected,shifted,alias,moved,flipped,sweep,center:sweep.center,link,back,
+  const options={from:a,scale:2,mirrorX:true}
+  const opaque=move(line,options)
+  const arcs=[circle,circle].map(source=>{
+    const placedArc=move(source,{from:a})
+    const arcAlias=placedArc
+    return {arcAlias,origin:arcAlias.center}
+  })
+  return {arcs,first:Piece({factor:2}),second:Piece({factor:3}),opaque,arcStart:sweep.start,arcEnd:sweep.end,twins,left,right,parallel,again,originals,copies,reflected,shifted,alias,moved,flipped,sweep,center:sweep.center,link,back,
     length:distance(shifted,flipped.end),height:lineDistance(shifted,flipped)}
 })
 export const view=canvas({draw:()=>Drawing({})})
@@ -2601,6 +2613,64 @@ export const view=canvas({draw:()=>Drawing({})})
     const end:import('@nuinuicad/sdk/development').SourceOccurrence=uses.find(u=>u.target.site===at(line).site&&u.role==='end')!.input!
     assert.equal(end.site,at('twins.0').site)
     assert.equal(end.ordinal,i)
+  }
+  const inspectSpan=(span:{start:number;end:number},selected?:typeof outputs[number])=>
+    inspectSourceEvaluation(sites,rows,{file:'entry.ts',offset:span.end,...span},outputs,selected,bindings)
+  const spanFor=(name:string,role='result')=>{
+    const call=sites.calls.find(c=>c.id===at(name).site)!
+    return role==='result'?call.call:call.arguments.find(a=>a.role===role)!.value
+  }
+  const checkRow=(span:{start:number;end:number},path:string,role:string,copy:string,unit:'mm'|'deg'|'none'='mm')=>{
+    const query=inspectSpan(span,at(path))
+    if(query.status!=='ok')assert.fail(JSON.stringify({path,role,query}))
+    assert.deepEqual(query.path,path.split('.'))
+    assert.deepEqual(query.rows.find(row=>row.role===role),{role,value:copy,copy,unit})
+  }
+  for(const [role,copy,unit] of [['source','(4, 3)','mm'],['from','(0, 0)','mm'],['to','(4, 0)','mm'],
+    ['angle','0','deg'],['scale','2','none'],['mirrorX','false','none'],['result','(12, 6)','mm']] as const)
+    checkRow(spanFor('shifted',role),'shifted',role,copy,unit)
+  for(const name of ['shifted','alias']){
+    const start=text.indexOf(name+'=')
+    checkRow({start,end:start+name.length},'alias','result.x','12')
+  }
+  checkRow(spanFor('flipped','source'),'flipped','start','(4, 3)')
+  checkRow(spanFor('flipped','axisPoint1'),'flipped','axisPoint1','(0, 0)')
+  checkRow(spanFor('flipped','axisPoint2'),'flipped','axisPoint2','(4, 0)')
+  checkRow(spanFor('flipped'),'flipped','end','(8, -3)')
+  for(const path of ['center','arcStart','arcEnd'])checkRow(spanFor('sweep'),path,'center','(4, 3)')
+  for(const name of ['copies','reflected']){
+    const span=spanFor(name+'.0'),source=spanFor(name+'.0','source')
+    assert.equal(inspectSpan(span).status,'ambiguous')
+    assert.equal(inspectSpan(source).status,'ambiguous')
+    for(const index of [0,7]){
+      checkRow(span,name+'.'+index,'result',name==='copies'?'(4, 3)':'(4, -3)')
+      checkRow(source,name+'.'+index,'source','(4, 3)')
+    }
+    for(let index=1;index<=6;index++){
+      const path=name+'.'+index
+      const values=result.value as Record<string,{length:number}[]>
+      checkRow(span,path,'length',String(values[name]![index]!.length))
+      checkRow(source,path,'length',String(values.originals![index]!.length))
+    }
+  }
+  checkRow(spanFor('reflected.2'),'reflected.2','direction','clockwise','none')
+  checkRow(spanFor('reflected.2'),'reflected.2','sweepAngle','-90','deg')
+  assert.equal(inspectSpan(spanFor('twins.0')).status,'ambiguous')
+  checkRow(spanFor('twins.0'),'twins.1','result','(4, 3)')
+  assert.equal(inspectSpan(spanFor('twins.0'),{...at('twins.1'),path:['twins','0']}).status,'unavailable')
+  assert.deepEqual(rows.filter(r=>r.target.site===at('opaque').site).map(r=>r.role),['source','from','scale','mirrorX','result'])
+  assert.equal(inspectSpan(spanFor('opaque','options'),at('opaque')).status,'outside')
+  checkRow(spanFor('opaque'),'opaque','length','8')
+  const aliasStart=text.indexOf('arcAlias=')
+  const arcAlias={start:aliasStart,end:aliasStart+'arcAlias'.length}
+  assert.equal(inspectSpan(arcAlias).status,'ambiguous')
+  checkRow(arcAlias,'arcs.1.origin','radius','2')
+  assert.equal(inspectSpan(arcAlias,{...at('arcs.1.origin'),path:at('arcs.0.origin').path}).status,'unavailable')
+  const factor=spanFor('first.placed','scale')
+  assert.equal(inspectSpan(factor).status,'ambiguous')
+  for(const [name,copy] of [['first','2'],['second','3']] as const){
+    assert.deepEqual(inspectSpan(factor,at(name+'.anchor')),
+      {status:'ok',path:[name,'placed'],rows:[{role:'scale',copy,value:copy,unit:'none'}]})
   }
   const settings=rows.filter(r=>r.target.site===at('shifted').site)
   assert.deepEqual(settings.map(r=>r.role),['source','from','to','angle','scale','mirrorX','result'])
@@ -2644,6 +2714,10 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.equal(updatedAlias.site,updatedPoint.site)
   assert.equal(updatedPoint.site,at('shifted').site)
   assert.notEqual(revisedPattern.sourceFingerprint,pattern.sourceFingerprint)
+  const scale=spanFor('shifted','scale')
+  assert.deepEqual(inspectSourceEvaluation(revisedPattern.sourceSites!,updated.sourceInspections,
+    {file:'entry.ts',offset:scale.start,...scale},updated.sourceOutputs!,updatedAlias,updated.bindingInspections),
+    {status:'ok',path:['alias'],rows:[{role:'scale',value:'3',copy:'3',unit:'none'}]})
 
   const nonPreview={...snapshot,revision:'moves-navigation-only',files:[{path:'entry.ts',text:text.replace('export const view=canvas({draw:()=>Drawing({})})','export const view=Drawing')}]}
   const navigationOnly=await preparePattern(nonPreview,entry,auth(nonPreview),{sourceIdentity:true})
@@ -2653,4 +2727,94 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.deepEqual(navRun.value,result.value)
   assert.equal(navRun.sourceOutputs!.find(o=>o.path.join('.')==='copies.0')?.resultKind,'point')
   assert.equal(navRun.sourceOutputs!.find(o=>o.path.join('.')==='copies.2')?.pathKind,'arc')
+}))
+
+test('transform reference picks preserve actual source and anchor occurrences through Worker proposals',()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,arc,transform as move,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0),b=point(5,0),twin=point(0,0),c=point(2,3)
+  const source=segment(a,b),other=segment(twin,b),circle=arc(a,2,{startAngle:0,endAngle:90})
+  const shifted=move(a,{from:b,to:c,scale:2})
+  const moved=move({source,from:a})
+  const reflected=mirrorMove(source,a,b)
+  const flipped=mirrorMove({source:c,axisPoint1:a,axisPoint2:b})
+  const sweep=move(circle,{from:a})
+  const mixed=[a,source].map(item=>move(item,{from:b}))
+  const copies=[a,b].map(from=>move(source,{from,to:c}))
+  return {a,b,twin,c,source,other,circle,shifted,moved,reflected,flipped,sweep,center:sweep.center,mixed,copies}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot=(text:string,revision:string):PatternSnapshot=>({projectId:'transform-pick',revision,dependencies:[],files:[{path:'entry.ts',text}]})
+  async function evaluate(s:PatternSnapshot){
+    const pattern=await preparePattern(s,entry,auth(s),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,10000),auth(s))
+    const run=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    if(run.status!=='success')assert.fail(JSON.stringify(run))
+    return {sites:pattern.sourceSites!,outputs:run.sourceOutputs!,uses:run.sourceUses!}
+  }
+  const prior=snapshot(text,'base'),{sites,outputs,uses}=await evaluate(prior)
+  const at=(path:string)=>outputs.find(o=>o.path.join('.')===path)!
+  const target=(path:string)=>sites.calls.find(call=>call.id===at(path).site)!
+  const candidates=(path:string,role:string,value:string)=>referencePickExpressions(sites,prior,entry,auth(prior),target(path).id,role,at(value),uses)
+  assert.equal(target('moved').arguments.some(a=>a.role==='to'),false)
+  assert.deepEqual(candidates('mixed.0','from','a'),[])
+  assert.deepEqual(candidates('shifted','source','other'),[])
+  assert.deepEqual(candidates('moved','source','circle'),[])
+  const sourceSlot=target('reflected').arguments.find(a=>a.role==='source')!.value
+  const copyAtSource=(name:string)=>referenceCopyCandidates(sites,prior,entry,auth(prior),'entry.ts',sourceSlot,at(name),uses).choices
+  assert.ok(copyAtSource('moved').some(c=>c.expression==='moved'&&!c.requiresProposal))
+  assert.deepEqual(copyAtSource('shifted'),[])
+  for(const [path,expression] of [['shifted','shifted'],['moved','moved'],['moved.end','moved.end'],['center','sweep.center']] as const){
+    const copy=referenceCopyExpressions(sites,prior,entry,auth(prior),'entry.ts',text.indexOf('return {'),at(path),uses)
+    assert.ok(copy.some(c=>c.expression===expression),expression)
+  }
+  for(const [path,role,name] of [
+    ['copies.0','source','other'],['copies.0','to','b'],
+    ['shifted','source','twin'],['shifted','to','twin'],['moved','source','other'],['moved','from','twin'],
+    ['reflected','axisPoint1','c'],['flipped','axisPoint2','c'],['reflected','source','other'],['flipped','source','a'],
+  ] as const){
+    const call=target(path),argument=call.arguments.find(a=>a.role===role)!
+    assert.equal(inspectReferencePick(sites,prior,entry,auth(prior),'entry.ts',argument.value)?.argument.role,role)
+    assert.ok(candidates(path,role,name).some(c=>c.expression===name),path+'.'+role)
+    const edit=planSourceEdit(sites,prior,entry,auth(prior),call.id,role,name)!
+    assert.ok(edit)
+    const next=await evaluate(snapshot(text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end),path+role))
+    const oldRoster=uses.filter(u=>u.target.site===call.id)
+    if(path==='copies.0')assert.equal(oldRoster.filter(u=>u.role==='source').length,2)
+    const verify=(selected:string)=>verifyReferenceProposal(sites,next.sites,edit,call,role,at(selected),oldRoster,next.outputs,next.uses)
+    assert.equal(verify(name),true,path+'.'+role)
+    if(name==='twin')assert.equal(verify('a'),false)
+  }
+  const insertion=text.indexOf('  return {')
+  const snippet='  const extra=move(source,{from: ,to:b})\n'
+  const blank=text.slice(0,insertion)+snippet+text.slice(insertion)
+  const draft=snapshot(blank,'draft'),start=blank.indexOf(' ,to:b'),selection={start,end:start}
+  const proof=inspectFreshReferenceDraft(sites,prior,draft,entry,auth(draft),'entry.ts',selection)
+  assert.equal(proof?.selected.role,'from')
+  const choice=freshReferenceExpressions(sites,prior,draft,entry,auth(draft),'entry.ts',selection,at('twin'),proof,uses).find(c=>c.expression==='twin')!
+  const plan=planFreshReference(sites,prior,draft,entry,auth(draft),'entry.ts',selection,choice,proof)!
+  assert.ok(plan.completed)
+  const complete=blank.slice(0,start)+plan.write.newText+blank.slice(start)
+  const next=await evaluate(snapshot(complete,'fresh'))
+  const edit={file:'entry.ts',oldText:'',range:{start:plan.insertion.start,end:plan.insertion.start},newText:complete.slice(plan.insertion.start,plan.insertion.end)}
+  assert.ok(verifyFreshReferenceProposal(sites,next.sites,edit,plan.call,'transform',[{role:'from',selected:at('twin')}],next.outputs,next.uses))
+
+  const erased=text.replace('mirrorMove(source,a,b)','mirrorMove( , ,b)')
+  const first=snapshot(erased,'existing'),pos=erased.indexOf(' ,b)'),axis={start:pos,end:pos+1}
+  const initial=inspectExistingReferenceDraft(sites,prior,first,entry,auth(first),'entry.ts',axis)!
+  assert.deepEqual(initial.holes.map(h=>[h.role,h.referenceKind]),[['source','path'],['axisPoint1','point']])
+  const anchor=freshReferenceExpressions(sites,prior,first,entry,auth(first),'entry.ts',axis,at('c'),initial,uses).find(c=>c.expression==='c')!
+  const partial=planFreshReference(sites,prior,first,entry,auth(first),'entry.ts',axis,anchor,initial)!
+  assert.ok(partial.changes&&!partial.completed)
+  const middle=erased.slice(0,pos)+partial.write.newText+erased.slice(pos+1)
+  const second=snapshot(middle,'partial'),slot=middle.indexOf(' ,c,b)'),hole={start:slot,end:slot+1}
+  const retained=inspectExistingReferenceDraft(sites,prior,second,entry,auth(second),'entry.ts',hole,partial.changes)!
+  const path=freshReferenceExpressions(sites,prior,second,entry,auth(second),'entry.ts',hole,at('other'),retained,uses).find(c=>c.expression==='other')!
+  const final=planFreshReference(sites,prior,second,entry,auth(second),'entry.ts',hole,path,retained)!
+  assert.ok(final.completed&&final.changes)
+  const proposed=await evaluate(snapshot(middle.slice(0,slot)+final.write.newText+middle.slice(slot+1),'completed'))
+  assert.ok(verifyExistingReferenceProposal(sites,proposed.sites,target('reflected'),final.changes,
+    [{role:'axisPoint1',selected:at('c'),uses},{role:'source',selected:at('other'),uses}],proposed.outputs,proposed.uses))
 }))

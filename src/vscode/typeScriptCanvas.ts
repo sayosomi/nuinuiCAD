@@ -8,7 +8,7 @@ import { BrowserWorkerTransport } from '../../packages/pattern-runtime/src/brows
 import { PatternSession } from '../../packages/pattern-runtime/src/session'
 import { createCanvasNavigation, nestedInstanceFrame, type CanvasNavigationSelection, type CanvasSourceTarget } from '../../packages/pattern-runtime/src/canvas-navigation'
 import {sameReferenceOccurrence} from '../../packages/pattern-runtime/src/reference-pick'
-import {isEndpointOperation} from '../../packages/pattern-runtime/src/source-operation'
+import {isEndpointOperation,isTransform} from '../../packages/pattern-runtime/src/source-operation'
 import type { SourceSites } from '../../packages/pattern-runtime/src/source-sites'
 import { inspectSourceEvaluation, type InspectionQuery } from '../../packages/pattern-runtime/src/source-inspection'
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
@@ -200,7 +200,7 @@ function resetCopy(notify=false,publish=true){
   if(publish)publishCurrentContext()
 }
 const pickUses=(pick:ActivePick)=>{
-  const completeRoster=pick.data.sites.calls.some(c=>c.id===pick.site&&(c.operation==='offsetLine'||c.operation==='between'||isEndpointOperation(c.operation)))
+  const completeRoster=pick.data.sites.calls.some(c=>c.id===pick.site&&(c.operation==='offsetLine'||c.operation==='between'||isEndpointOperation(c.operation)||isTransform(c.operation)))
   return pick.data.uses.filter(u=>u.target.site===pick.site&&(u.target.projection==='scalar'||u.target.projection==='near'||completeRoster||u.role===pick.role))
 }
 function claimPick(pick:ActivePick,output:SourceOutput,alternatives:readonly SourceOutput[]=[],preferredExpression?:string){

@@ -714,3 +714,67 @@ const b=spreadAngle({spread:25,length:radius})`)
     assert.equal(matchingScalarLedgers(uses,receipts.map(r=>r.role==='result'?{...r,value:{kind:'number',value:30}}:r)),false)
   }
 })
+
+test('transform draft roles require static source evidence and preserve typed axes',async()=>{
+  const {freshReferenceDraft,planArgumentEdit}=await import('../src/source-sites.ts')
+  const before=`import {point,segment,arc,canvas,definePart,transform as move,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0),b=point(2,3),line=segment(a,b),circle=arc(a,2,{startAngle:0,endAngle:90})
+  const result=move(circle,{from:a})
+  const radius=result.radius
+  return {line,radius}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+  const old=new Map([['entry.ts',before]])
+  const sites=inspect(before),call=sites.calls.find(c=>c.operation==='transform')!
+  const files=new Map(old).set('origin.ts',origin)
+  assert.equal(planArgumentEdit(sites,sites.identity,files,sdk,call.id,'source','line'),undefined)
+  const insert=(marked:string)=>{
+    const raw=before.replace('  return','  const added='+marked+'\n  return')
+    const start=raw.lastIndexOf('@'),text=raw.slice(0,start)+raw.slice(start+1)
+    const identity=inspectPatternIdentity({projectId:'moves',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]},{file:'entry.ts',exportName:'view'})
+    return freshReferenceDraft(old,new Map([['entry.ts',text]]),identity,sdk,'entry.ts',{start,end:start})
+  }
+  assert.equal(insert('move( @,{from:a})'),undefined)
+  assert.equal(insert('move<typeof line>( @,{from:a})')?.selected.referenceKind,'path')
+  assert.equal(insert('mirrorMove<typeof a>({source: @,axisPoint1:a,axisPoint2:b})')?.selected.referenceKind,'point')
+  assert.deepEqual(insert('mirrorMove(line, @, )')?.holes.map(a=>a.role),['axisPoint1','axisPoint2'])
+  assert.equal(insert('move({source:line,from:a,to: @})')?.selected.role,'to')
+})
+
+test('transform inspection selects authored keys and values and requires the complete current roster',async()=>{
+  const {completeTransformRosters}=await import('../src/transform-invocation.ts')
+  const {inspectSourceEvaluation,validInspectionSites}=await import('../src/source-inspection.ts')
+  const text=`import {point,transform} from '@nuinuicad/sdk'
+const pivot=point(0,0),angle=15
+const moved=transform(pivot,{from:pivot,angle,scale:1+1,mirrorX:true})
+const fixed=transform({source:pivot,from:pivot})`
+  const sites=inspect(text),[call,fixed]=sites.calls.filter(c=>c.operation==='transform')
+  assert.ok(call&&fixed)
+  const target={site:call.id,instance:'entry',ordinal:0,frames:[],projection:'result',resultKind:'point'} as const
+  const geometry={kind:'point',point:{x:0,y:0}} as const
+  const base=['source','from','result'].map(role=>({target,role,value:geometry}))
+  const settings=[
+    {target,role:'angle',value:{kind:'number',value:15}},
+    {target,role:'scale',value:{kind:'number',value:2}},
+    {target,role:'mirrorX',value:{kind:'boolean',value:true}},
+  ] as const
+  const rows=[...base,...settings]
+  for(const {role,value} of settings){
+    const arg:import('../src/source-sites.ts').ArgumentSite=call.arguments.find(a=>a.role===role)!
+    for(const span of [arg.key!,arg.value]){
+      const copy=String(value.value)
+      assert.deepEqual(inspectSourceEvaluation(sites,rows,{file:call.file,offset:span.start,...span},[]),
+        {status:'ok',rows:[{role,value:copy,copy,unit:role==='angle'?'deg':'none'}]})
+    }
+    assert.equal(validInspectionSites(sites,rows.filter(row=>row.role!==role)),false)
+  }
+  assert.equal(validInspectionSites(sites,rows.map(row=>({...row,target:{...target,site:fixed.id}}))),false)
+  assert.equal(validInspectionSites(sites,base.map(row=>({...row,target:{...target,site:fixed.id}}))),true)
+  const missingKind={site:call.id,instance:'entry',ordinal:0,frames:[],projection:'result'} as const
+  assert.equal(validInspectionSites(sites,rows.map(row=>({...row,target:missingKind}))),false)
+  const uses=[0,1].flatMap(ordinal=>['source','from'].map(role=>({target:{...target,ordinal},role,invocationCount:2})))
+  assert.ok(completeTransformRosters(sites,uses,false))
+  assert.equal(completeTransformRosters(sites,uses.slice(0,2),false),false)
+  assert.equal(completeTransformRosters(sites,uses.map(use=>({...use,invocationCount:1})),false),false)
+})

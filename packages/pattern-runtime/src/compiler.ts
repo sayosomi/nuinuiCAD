@@ -394,8 +394,12 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
   if(target&&isEndpointOperation(target.call.operation)&&!endpointReferenceReady(table,target.call,target.argument.role,uses))return {target,choices:[]}
   if(target&&target.call.operation==='lineDistance'&&target.argument.role==='line'&&!scalarOperandAcceptsProducer(target.call.operation,target.argument.role,table.calls.find(c=>c.id===selected.site)?.operation??'',selected))return {target,choices:[]}
   if(target&&(sourceProducesScalar(target.call.operation)&&!completeScalarRosters(table,uses,false)||target.call.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.call.operation==='between'&&!completeBetweenUses(table,uses)||target.call.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine')|| (sourceProducesScalar(target.call.operation)||target.call.operation==='offsetLine'||target.call.operation==='between'||target.call.operation==='polarLine')&&!uses.some(u=>u.target.site===target.call.id&&u.role===target.argument.role)))return {target,choices:[]}
+  if(isTransform(table.calls.find(c=>c.id===selected.site)?.operation??'')){
+    const result={...selected,projection:'result' as const}
+    if(!referenceKind(table,selected)||uses.filter(u=>u.role==='source'&&sameReferenceOccurrence(u.target,result)).length!==1)return {target,choices:[]}
+  }
   const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
-  if(target&&isEndpointOperation(target.call.operation)&&!applicable.length)return {target,choices:[]}
+  if(target&&(isEndpointOperation(target.call.operation)||isTransform(target.call.operation))&&!applicable.length)return {target,choices:[]}
   const validConstructionBinding=directConstructionBindingValidator(table,uses,true)
   const bindings=(selected.bindings??[]).filter(b=>validConstructionBinding(selected,b)&&(b.totalCount===1||applicable.includes(b)))
   const declarations=new Map(table.bindings?.filter(b=>b.inspection!=='number').map(b=>[b.id,b])??[])
