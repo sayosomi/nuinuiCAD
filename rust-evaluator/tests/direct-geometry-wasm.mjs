@@ -578,3 +578,123 @@ test('real WASM lineAngle uses selected native inward tangents and directionless
   assert.equal(exact({op:'lineAngle',line1:first,endpoint1:'center',line2:second,endpoint2:'end'}).ok,false)
   measure(first,'start',second,'start',90)
 })
+
+test('native reference lane retains actual immutable offset across buffer reset, rejects mixed and retired tokens',async()=>{
+  const a=await host(),b=await host()
+  const nonceA='0123456789abcdef0123456789abcdef',nonceB='fedcba9876543210fedcba9876543210'
+  assert.deepEqual(WebAssembly.Module.imports(module),[])
+  const wire=(h,g)=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const source={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  const offset={op:'offsetLine',sources:[source],distance:2,side:'right',closed:false,suppressTrimWarnings:false}
+  const retain=h=>wire(h,{...offset,retention:'required'})
+  assert.equal(retain(a).ok,false)
+  assert.equal(wire(a,{op:'nativePathInit',instance:nonceA}).ok,true)
+  assert.equal(wire(b,{op:'nativePathInit',instance:nonceB}).ok,true)
+  assert.equal(wire(a,{op:'nativePathInit',instance:nonceB}).ok,false)
+  const ordinary=wire(a,offset),retained=retain(a),other=retain(b)
+  assert.equal(ordinary.ok,true,JSON.stringify(ordinary));assert.equal(retained.ok,true,JSON.stringify(retained))
+  assert.equal(other.ok,true,JSON.stringify(other))
+  const {reference,...actual}=retained.geometry
+  assert.deepEqual(actual,ordinary.geometry)
+  assert.deepEqual(Object.keys(reference).sort(),['generation','instance','kind','slot'])
+  assert.equal(reference.kind,'nativeRef')
+  const operations=[
+    {op:'onLine',from:'start',placement:{kind:'ratio',value:.4}},
+    {op:'pathDistance',point1:[2,-2],point2:[8,-2]},
+    {op:'tangentAngle',point:[2,-2]},
+    {op:'reverse'},
+  ]
+  for(const g of operations){
+    const raw=wire(a,{...g,path:ordinary.geometry.path})
+    assert.equal(raw.ok,true,JSON.stringify(raw))
+    assert.deepEqual(wire(a,{...g,path:reference}),raw)
+  }
+  const station={...operations[0],path:reference}
+  assert.equal(wire(b,station).ok,false)
+  for(const bad of [
+    {...reference,slot:'00'},
+    {...reference,slot:'4096'},
+    {...reference,generation:'0'},
+    {...reference,instance:nonceB},
+    {...reference,segments:ordinary.geometry.path.segments},
+    {...ordinary.geometry.path,reference},
+  ])assert.equal(wire(a,{...station,path:bad}).ok,false)
+  // Stage #3688 does not silently enable any existing held mutation.
+  for(const input of [
+    {op:'join',paths:[reference],closed:false},
+    {op:'split',source:reference,at:[4,-2]},
+    {op:'extract',source:reference,left:{kind:'start'},right:{kind:'end'}},
+  ])assert.equal(wire(a,input).ok,false)
+  // Preserve the first unsupported offset diagnostic even if a later raw
+  // input is invalid; resolving all carriers before the old ordered check
+  // would change the legacy failure precedence.
+  const invalidLater={...source,length:99}
+  const firstError=wire(a,{op:'join',paths:[ordinary.geometry.path,invalidLater],closed:false})
+  assert.equal(firstError.error,'Joining offset paths is not yet supported')
+  assert.deepEqual(wire(a,{op:'join',paths:[reference,invalidLater],closed:false}),firstError)
+  const stats=()=>wire(a,{op:'nativePathStats',instance:nonceA}).geometry
+  const count=stats()
+  assert.equal(count.entries,1);assert.ok(count.bytes>0);assert.equal(count.primitives,1)
+  assert.equal(wire(a,{op:'nativePathRelease',reference}).ok,true)
+  assert.deepEqual(stats(),{entries:0,bytes:0,primitives:0})
+  assert.equal(wire(a,station).ok,false)
+  assert.equal(wire(a,{op:'nativePathRelease',reference}).ok,false)
+  const successor=retain(a).geometry.reference
+  assert.equal(successor.slot,reference.slot);assert.notEqual(successor.generation,reference.generation)
+  assert.equal(wire(a,station).ok,false)
+  assert.equal(wire(a,{...station,path:successor}).ok,true)
+  for(let i=0;i<256;i++){
+    const r=retain(a).geometry.reference
+    assert.equal(wire(a,{...station,path:r}).ok,true)
+    assert.equal(wire(a,{op:'nativePathRelease',reference:r}).ok,true)
+  }
+  assert.deepEqual(stats(),count)
+  // An ordinary admitted offset can keep its strict raw carrier if optional
+  // retention is full. Required retention cannot publish an unowned value.
+  for(let i=1;i<4096;i++)assert.equal(retain(a).ok,true)
+  assert.equal(stats().entries,4096)
+  assert.equal(retain(a).ok,false)
+  assert.deepEqual(wire(a,{...offset,retention:'ifCapacity'}),ordinary)
+  assert.equal(wire(a,{...station,path:successor}).ok,true)
+  assert.equal(wire(a,{op:'nativePathDispose',instance:nonceA}).ok,true)
+  assert.equal(wire(a,{...station,path:successor}).ok,false)
+  assert.equal(wire(a,{op:'nativePathInit',instance:nonceA}).ok,false)
+  assert.equal(retain(a).ok,false)
+  assert.deepEqual(wire(a,offset),ordinary)
+  assert.equal(wire(b,{...station,path:other.geometry.reference}).ok,true)
+})
+
+test('retained native mixed offset preserves sampled junction and primitive measurements',async()=>{
+  const h=await host(),exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const instance='31415926535897932384626433832795'
+  result({op:'nativePathInit',instance})
+  const arc=result({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).path
+  const cubic=result({op:'bezier',start:xy(arc.end),startAngle:30,startLength:20,intermediates:[],end:[50,60],endAngle:60,endLength:20})
+  const request={op:'offsetLine',sources:[arc,{kind:'bezierCurve',segments:cubic.segments,length:cubic.length}],distance:3,side:'right',closed:false,suppressTrimWarnings:false}
+  const raw=result(request),{reference,...retained}=result({...request,retention:'required'})
+  assert.deepEqual(retained,raw)
+  const endpoint=raw.path.segments[0].end
+  close(Math.hypot(endpoint.x,endpoint.y),13-0.004784357092608715)
+  close(xy(endpoint),xy(raw.path.segments[1].start))
+  close(raw.path.length,79.26070908420937)
+  for(const from of ['start','end'])for(const ratio of [0,.05,.25,.5,.95,1]){
+    const op={op:'onLine',from,placement:{kind:'ratio',value:ratio}}
+    assert.deepEqual(result({...op,path:reference}),result({...op,path:raw.path}))
+  }
+  const measure={op:'pathDistance',point1:xy(raw.path.start),point2:xy(raw.path.end)}
+  assert.deepEqual(result({...measure,path:reference}),result({...measure,path:raw.path}))
+  const reversed=result({op:'reverse',path:reference})
+  assert.deepEqual(reversed,result({op:'reverse',path:raw.path}))
+  assert.equal(reversed.path.length,raw.path.length)
+  assert.deepEqual(reversed.path.start,raw.path.end)
+  assert.deepEqual(reversed.path.end,raw.path.start)
+  const forged=structuredClone(raw.path);forged.segments[0].end.x*=.9;forged.segments[0].end.y*=.9
+  const station={op:'onLine',from:'start',placement:{kind:'ratio',value:.5}}
+  assert.equal(exact({...station,path:forged}).ok,false)
+  assert.equal(exact({...station,path:{...reference,segments:raw.path.segments}}).ok,false)
+  assert.equal(result({op:'nativePathStats',instance}).primitives,raw.path.segments.length)
+  result({op:'nativePathRelease',reference})
+  assert.equal(exact({...station,path:reference}).ok,false)
+  result({op:'nativePathDispose',instance})
+})
