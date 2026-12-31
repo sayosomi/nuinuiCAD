@@ -1,7 +1,7 @@
-import { matchesSplitObject } from './split-invocation.ts'
+import { matchesPairObject } from './split-invocation.ts'
 import type { SourceInvocation, SourceUse, SourceInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
-import { scalarMeasurementOperands, scalarInspectionChoices, scalarOperandAcceptsProducer, resultProjection, endpointProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
+import { scalarMeasurementOperands, scalarInspectionChoices, scalarOperandAcceptsProducer, resultProjection, endpointProjection, isResultProjection, isPairProjection } from './source-operation.ts'
 
 const frameKey=(o:SourceInvocation)=>JSON.stringify(o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal]))
 export const resultReceiptKey=(o:SourceInvocation)=>JSON.stringify([o.site,o.instance,o.ordinal,frameKey(o),resultProjection(o.projection)])
@@ -68,7 +68,7 @@ export function matchingScalarLedgers(uses:readonly SourceUse[]|undefined,inspec
     if(!value)return false
     if(!use.input)return true // genuine operand, no accessible reference proof
     const producer=producers.get(resultReceiptKey(use.input))
-    if(isSplitProjection(use.input.projection)&&!matchesSplitObject(use.input,producer))return false
+    if(isPairProjection(use.input.projection)&&!matchesPairObject(use.input,producer))return false
     const expected=projectedSummary(producer?.value,use.input.projection)
     return expected!==undefined&&sameSummary(expected,value)
   })

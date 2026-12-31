@@ -178,11 +178,13 @@ enum Geometry {
         target: [WireNumber; 2],
     },
     OrdinaryDerive {
+        legacy: Option<Vec<Object<WirePath>>>,
         operation: Object<ordinary_descendant::Operation>,
     },
     #[serde(rename_all = "camelCase")]
     OrdinaryVerifyDerived {
-        operation: Object<ordinary_descendant::Operation>,
+        legacy: Option<Object<ordinary_descendant::Legacy>>,
+        operation: Box<Object<ordinary_descendant::Operation>>,
         certificate: Object<OrdinaryToken>,
         path: Object<WirePath>,
         side: Option<ordinary_descendant::Side>,
@@ -250,6 +252,10 @@ enum Geometry {
     Polyline {
         points: Vec<[WireNumber; 2]>,
         closed: bool,
+    },
+    OrdinaryPresentation {
+        path: Object<WirePath>,
+        certificate: Object<OrdinaryToken>,
     },
     OrdinaryLength {
         path: Object<WirePath>,
@@ -553,7 +559,7 @@ impl WireExtractionStations {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum WireExtractBoundary {
     Start {},
@@ -599,7 +605,7 @@ enum CurveSide {
     Convex,
     Concave,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum TangentKind {
     External,
@@ -1514,24 +1520,41 @@ fn segment_result(segment: StructuralSegment) -> Result<Value, String> {
 }
 
 fn split_path_result(shape: &Value) -> Result<Value, String> {
+    path_presentation(shape, false)
+}
+
+// A live exact receipt has already proved the native path. Present stored
+// measurements and existing native public directions without raw re-admission.
+fn path_presentation(shape: &Value, certified: bool) -> Result<Value, String> {
     let canonical = identity_free_geometry_value(shape)
         .ok_or_else(|| "Invalid native split shape".to_owned())?;
     let kind = canonical["kind"]
         .as_str()
         .ok_or_else(|| "Missing split result kind".to_owned())?;
     let length = native_number(&canonical, "length")?;
-    if length <= 0.0 {
+    if length < 0.0 || (!certified && length == 0.0) {
         return Err("Zero-length split result".into());
     }
     match kind {
+        "line" if certified => Ok(json!({
+            "start":pair(native_point(&canonical,"start")?)?,
+            "end":pair(native_point(&canonical,"end")?)?,
+            "length":length,
+            "startAngle":canonical["startAngleDeg"],
+            "endAngle":canonical["endAngleDeg"],
+            "startTangentAngle":canonical["startTangentAngleDeg"],
+            "endTangentAngle":canonical["endTangentAngleDeg"]
+        })),
         "line" => segment_result(segment_geometry_kernel(
             native_point(&canonical, "start")?,
             native_point(&canonical, "end")?,
         )),
         "arcLine" => {
-            validate_path(&canonical)?;
+            if !certified {
+                validate_path(&canonical)?;
+            }
             let sweep = native_number(&canonical, "sweepAngleDeg")?;
-            if sweep == 0.0 {
+            if !certified && sweep == 0.0 {
                 return Err("Zero-sweep split arc".into());
             }
             arc_result(
@@ -1547,7 +1570,7 @@ fn split_path_result(shape: &Value) -> Result<Value, String> {
                     sweep_angle_deg: sweep,
                     length,
                 },
-                if sweep < 0.0 {
+                if sweep.is_sign_negative() {
                     "clockwise"
                 } else {
                     "counterclockwise"
@@ -1556,7 +1579,9 @@ fn split_path_result(shape: &Value) -> Result<Value, String> {
             )
         }
         "bezierCurve" => {
-            validate_path(&canonical)?;
+            if !certified {
+                validate_path(&canonical)?;
+            }
             let segments = canonical["segments"]
                 .as_array()
                 .ok_or_else(|| "Missing split cubic segments".to_owned())?;
@@ -1585,6 +1610,7 @@ fn split_path_result(shape: &Value) -> Result<Value, String> {
             validate_path(&canonical)?;
             Ok(json!({"path":canonical}))
         }
+        "joinedPath" if certified => Ok(json!({"path":canonical})),
         "joinedPath" => joined_result(&canonical, true),
         _ => Err("Unsupported split result kind".into()),
     }
@@ -2101,8 +2127,9 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             path,
             side,
         } => operation.0.verify(certificate.0, path.0, side),
-        Geometry::OrdinaryDerive { operation } => operation.0.derive(),
+        Geometry::OrdinaryDerive { operation, legacy } => operation.0.derive(legacy),
         Geometry::OrdinaryVerifyDerived {
+            legacy,
             operation,
             certificate,
             path,
@@ -2110,7 +2137,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             extraction_stations,
         } => operation
             .0
-            .verify(certificate.0, path.0, side, extraction_stations),
+            .verify(certificate.0, path.0, side, extraction_stations, legacy),
         Geometry::OrdinaryRelease { certificate } => certificate.0.release(),
         Geometry::OrdinaryStats { instance } => native_path_reference::ordinary_stats(&instance),
         Geometry::OrdinaryVerifyJoin {
@@ -2331,6 +2358,9 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 .and_then(|value| identity_free_polyline_value(&value))
                 .ok_or_else(|| "Polyline requires valid finite geometry and at least two open or three closed points".to_owned())?;
             Ok(json!({"path":value}))
+        }
+        Geometry::OrdinaryPresentation { path, certificate } => {
+            path_presentation(&certified_path(&path.0, &certificate.0)?, true)
         }
         Geometry::OrdinaryLength { path, certificate } => scalar_result(native_number(
             &read_path(path.0, Some(certificate))?,

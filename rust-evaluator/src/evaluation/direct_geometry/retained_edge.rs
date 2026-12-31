@@ -18,6 +18,12 @@ pub(super) enum Construction {
         start: [WireNumber; 2],
         end: [WireNumber; 2],
     },
+    CommonTangent {
+        first: Box<Object<PathInput>>,
+        second: Box<Object<PathInput>>,
+        kind: TangentKind,
+        side: TangentSide,
+    },
     PolarLine {
         start: [WireNumber; 2],
         angle: WireNumber,
@@ -46,6 +52,12 @@ impl Construction {
         let origin = self.origin()?;
         let path = match self {
             Self::Segment { start, end } => line_path(construct(Geometry::Segment { start, end })?),
+            Self::CommonTangent {
+                first,
+                second,
+                kind,
+                side,
+            } => line_path(common_tangent_result(first.0, second.0, kind, side)?),
             Self::PolarLine {
                 start,
                 angle,

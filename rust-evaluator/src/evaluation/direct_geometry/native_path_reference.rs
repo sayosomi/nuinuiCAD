@@ -31,6 +31,7 @@ pub(super) enum OrdinaryOrigin {
         inputs: [u8; 32],
     },
     Derived {
+        legacy: Option<[u8; 32]>,
         operation: [u8; 32],
         output: [u8; 32],
     },
@@ -194,6 +195,23 @@ impl OrdinaryToken {
                 start: matches!(endpoint, PathEndpoint::Start),
                 target: [target.x.to_bits(), target.y.to_bits()],
             })
+        })
+    }
+    // Only a proven legacy projection may feed another legacy replay.
+    pub(super) fn verify_legacy(&self, path: &Value) -> Result<(), String> {
+        STORE.with(|cell| {
+            let store = cell.borrow();
+            let (_, entry) = self.locate(&store)?;
+            let expected = match &entry.origin {
+                OrdinaryOrigin::Derived {
+                    legacy: Some(raw), ..
+                } => *raw,
+                _ => entry.digest,
+            };
+            if expected != digest(path)? {
+                return Err(invalid());
+            }
+            Ok(())
         })
     }
     pub(super) fn verify(

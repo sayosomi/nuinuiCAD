@@ -81,14 +81,24 @@ pub(super) fn receipt(path: WirePath) -> Result<Value, String> {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Legacy {
+    path: Object<WirePath>,
+    extraction_stations: Option<Object<WireExtractionStations>>,
+}
+
 fn origin(
     operation: [u8; 32],
     side: Option<Side>,
     stations: Option<&Value>,
+    legacy: Option<&Value>,
 ) -> Result<OrdinaryOrigin, String> {
+    let raw_stations = legacy.and_then(|r| r.get("extractionStations"));
     Ok(OrdinaryOrigin::Derived {
+        legacy: legacy.map(|r| digest(&r["path"])).transpose()?,
         operation,
-        output: digest(&json!({"side":side,"stations":stations}))?,
+        output: digest(&json!({"side":side,"stations":stations,"legacyStations":raw_stations}))?,
     })
 }
 
@@ -127,18 +137,73 @@ impl Operation {
         path: WirePath,
         side: Option<Side>,
         stations: Option<Object<WireExtractionStations>>,
+        legacy: Option<Object<Legacy>>,
     ) -> Result<Value, String> {
         self.inputs()?;
         let stations = stations.map(|s| s.0.receipt()).transpose()?;
+        let legacy = match legacy {
+            Some(Object(raw)) => Some(json!({"path":ordinary_receipt(raw.path.0)?,
+                "extractionStations":raw.extraction_stations.map(|s|s.0.receipt()).transpose()?})),
+            None => None,
+        };
         token.verify(
             &receipt(path)?,
-            Some(origin(digest(&json!(self))?, side, stations.as_ref())?),
+            Some(origin(
+                digest(&json!(self))?,
+                side,
+                stations.as_ref(),
+                legacy.as_ref(),
+            )?),
         )?;
         Ok(json!({}))
     }
 
-    pub(super) fn derive(self) -> Result<Value, String> {
+    // Re-run the original raw operation only for lazy SDK custody. The
+    // certified calculation below always consumes its own exact inputs.
+    fn replay(&self, paths: Vec<Object<WirePath>>) -> Result<Value, String> {
+        let operands = match self {
+            Self::Join { paths, .. } => paths.as_slice(),
+            Self::Reverse { source }
+            | Self::Split { source, .. }
+            | Self::Extract { source, .. }
+                if matches!(source.0.path.0, WirePath::JoinedPath { .. }) =>
+            {
+                std::slice::from_ref(source)
+            }
+            _ => return Err("Unsupported legacy replay".into()),
+        };
+        if paths.len() != operands.len() {
+            return Err("Invalid legacy operands".into());
+        }
+        for (raw, operand) in paths.iter().zip(operands) {
+            let value = json!(raw);
+            if let Some(token) = &operand.0.certificate {
+                token.0.verify_legacy(&value)?;
+            } else if digest(&value)? != digest(&json!(operand.0.path))? {
+                return Err("Wrong legacy operand".into());
+            }
+        }
+        let mut paths = paths.into_iter().map(|p| p.0);
+        match self {
+            Self::Join { closed, .. } => join_result(
+                false,
+                None,
+                paths.map(|p| Object(PathInput::Path(p))).collect(),
+                *closed,
+                None,
+            ),
+            Self::Reverse { .. } => reverse_result(false, paths.next().unwrap(), None),
+            Self::Split { at, .. } => split_result(false, paths.next().unwrap(), *at, None),
+            Self::Extract { left, right, .. } => {
+                extract_result(paths.next().unwrap(), left.0, right.0, None)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn derive(self, legacy: Option<Vec<Object<WirePath>>>) -> Result<Value, String> {
         let inputs = self.inputs()?;
+        let legacy = legacy.map(|paths| self.replay(paths)).transpose()?;
         let operation = digest(&json!(self))?;
         let mut result = match self {
             Self::Join { closed, .. } => projected(&join_identity_free_paths(
@@ -169,8 +234,24 @@ impl Operation {
                 let (mut near, mut far) = (projected(&near)?, projected(&far)?);
                 certify_batch(
                     [
-                        (&mut near, origin(operation, Some(Side::Near), None)?),
-                        (&mut far, origin(operation, Some(Side::Far), None)?),
+                        (
+                            &mut near,
+                            origin(
+                                operation,
+                                Some(Side::Near),
+                                None,
+                                legacy.as_ref().map(|r| &r["near"]),
+                            )?,
+                        ),
+                        (
+                            &mut far,
+                            origin(
+                                operation,
+                                Some(Side::Far),
+                                None,
+                                legacy.as_ref().map(|r| &r["far"]),
+                            )?,
+                        ),
                     ],
                     true,
                 )?;
@@ -188,7 +269,12 @@ impl Operation {
                 result
             }
         };
-        let receipt = origin(operation, None, result.get("extractionStations"))?;
+        let receipt = origin(
+            operation,
+            None,
+            result.get("extractionStations"),
+            legacy.as_ref(),
+        )?;
         certify_batch([(&mut result, receipt)], true)?;
         Ok(result)
     }

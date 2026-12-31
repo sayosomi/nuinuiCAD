@@ -1,5 +1,5 @@
 import { validOffsetWarnings } from './contracts.ts'
-import { isSplitProjection } from './source-operation.ts'
+import { isPairProjection } from './source-operation.ts'
 import type { ExecutionTransport, WorkerReply } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { snapshotWasm, sameWasm } from './artifact.ts'
@@ -91,8 +91,8 @@ function validOccurrence(value:unknown,scalarAllowed=false):boolean{
   const r=value as Record<string,unknown>
   return typeof r.instance==='string'&&r.instance.length<=16384&&typeof r.site==='string'&&r.site.length<=16384
     &&Number.isSafeInteger(r.ordinal)&&typeof r.ordinal==='number'&&r.ordinal>=0
-    &&(r.projection==='result'||r.projection==='start'||r.projection==='end'||r.projection==='center'||isSplitProjection(r.projection)||scalarAllowed&&r.projection==='scalar'&&r.pathKind===undefined)&&validSourceFrames(r.frames)&&(r.pathKind===undefined||validPathKind(r.pathKind))
-    &&(isSplitProjection(r.projection)?typeof r.splitId==='number'&&Number.isSafeInteger(r.splitId)&&r.splitId>=0:r.splitId===undefined)
+    &&(r.projection==='result'||r.projection==='start'||r.projection==='end'||r.projection==='center'||isPairProjection(r.projection)||scalarAllowed&&r.projection==='scalar'&&r.pathKind===undefined)&&validSourceFrames(r.frames)&&(r.pathKind===undefined||validPathKind(r.pathKind))
+    &&(isPairProjection(r.projection)?typeof r.splitId==='number'&&Number.isSafeInteger(r.splitId)&&r.splitId>=0:r.splitId===undefined)
 }
 function validSourceOutputs(value:unknown):value is readonly SourceOutput[]{
   return Array.isArray(value)&&value.length<=10000&&value.every((item:unknown)=>{
@@ -184,6 +184,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               let reply: WorkerReply={status:'success',value}
               if('sourceOutputs' in message&&message.sourceOutputs!==undefined){
                 if(!validSourceOutputs(message.sourceOutputs)||this.persistent)throw new Error('Invalid source outputs')
+                if('pairPaths' in message&&message.pairPaths!==undefined){
+                  if(!Array.isArray(message.pairPaths)||message.pairPaths.length>10000||!message.pairPaths.every(item=>typeof item==='string'))throw new Error('Invalid pair paths')
+                  reply={...reply,pairPaths:message.pairPaths}
+                }
                 reply={...reply,sourceOutputs:message.sourceOutputs}
               }
               if('sourceUses' in message&&message.sourceUses!==undefined){
@@ -205,6 +209,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               if('betweenInvocations' in message&&message.betweenInvocations!==undefined){
                 if(this.persistent)throw new Error('Invalid transient between invocation census')
                 if(validOffsetInvocationCensus(message.betweenInvocations))reply={...reply,betweenInvocations:message.betweenInvocations}
+              }
+              if('endpointInvocations' in message&&message.endpointInvocations!==undefined){
+                if(this.persistent)throw new Error('Invalid transient endpoint invocation census')
+                if(validOffsetInvocationCensus(message.endpointInvocations,true))reply={...reply,endpointInvocations:message.endpointInvocations}
               }
               if('polarLineInvocations' in message&&message.polarLineInvocations!==undefined){
                 if(this.persistent)throw new Error('Invalid transient polar line invocation census')

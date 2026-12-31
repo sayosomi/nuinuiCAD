@@ -1,13 +1,13 @@
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
-import { completeSplitUseRosters, matchesSplitObject, directSplitBindingValidator } from './split-invocation.ts'
+import { completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
-import { validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
+import { isEndpointOperation, validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isPairProjection } from './source-operation.ts'
 import { authorized, validOffsetWarnings } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validOffsetInvocationCensus } from './source-inspection.ts'
 import type { SourceSites } from './source-sites.ts'
-import type { SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
@@ -127,7 +127,7 @@ export class PatternSession {
         const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const
         this.latest={identity,result:failure};return failure
       }
-      if(transientCanvas&&result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.bindingInspections!==undefined||result.offsetInvocations!==undefined||result.betweenInvocations!==undefined||result.polarLineInvocations!==undefined||result.reuseFallback||!result.trace)){
+      if(transientCanvas&&result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.bindingInspections!==undefined||result.offsetInvocations!==undefined||result.betweenInvocations!==undefined||result.polarLineInvocations!==undefined||result.endpointInvocations!==undefined||result.reuseFallback||!result.trace)){
         const failure={status:'error',diagnostic:'Invalid transient Canvas result'} as const;this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'&&result.sourceInspections!==undefined&&(!preview||!sites||!validInspectionSites(sites,result.sourceInspections))){
@@ -137,7 +137,7 @@ export class PatternSession {
         const safe={...result};delete safe.bindingInspections;result=safe
       }
       if(result.status==='success'&&sites){
-        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview)||preview&&(!matchingSplitLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)||(result.offsetInvocations!==undefined&&!validOffsetInvocationCensus(result.offsetInvocations))||!matchingOffsetLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.offsetInvocations)||(result.betweenInvocations!==undefined&&!validOffsetInvocationCensus(result.betweenInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.betweenInvocations,'between')||(result.polarLineInvocations!==undefined&&!validOffsetInvocationCensus(result.polarLineInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.polarLineInvocations,'polarLine'))){
+        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview,result.pairPaths,result.canvasGeometry)||preview&&(!matchingConstructionLedgers(sites,result.endpointInvocations,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)||(result.offsetInvocations!==undefined&&!validOffsetInvocationCensus(result.offsetInvocations))||!matchingOffsetLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.offsetInvocations)||(result.betweenInvocations!==undefined&&!validOffsetInvocationCensus(result.betweenInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.betweenInvocations,'between')||(result.polarLineInvocations!==undefined&&!validOffsetInvocationCensus(result.polarLineInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.polarLineInvocations,'polarLine'))){
           // The geometry result is still useful, but it carries no edit authority.
           const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
           this.latest={identity,result:ordinary}
@@ -150,7 +150,7 @@ export class PatternSession {
           const safe={...result};if(safe.sourceUses)safe.sourceUses=safe.sourceUses.filter(use=>use.target.projection!=='scalar');if(safe.sourceInspections)safe.sourceInspections=safe.sourceInspections.filter(item=>item.target.projection!=='scalar');result=safe
         }
         this.latest={identity,result,sourceSites:sites}
-      }else if(result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
+      }else if(result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
         const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
         this.latest={identity,result:ordinary}
         return ordinary
@@ -182,7 +182,7 @@ function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUs
   const kinds=new Map(uses.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!]))
   for(const item of inspections??[]){
     const operation=calls.get(item.target.site)
-    if(!operation||!hasDynamicPathKind(operation))continue
+    if(!operation||!hasDynamicPathKind(operation)||isEndpointOperation(operation))continue
     const recorded=kinds.get(occurrenceKey({...item.target,projection:operandProjection(item.target.projection)}))
     if(!recorded||item.target.pathKind!==recorded.result)return false
     if(operation==='split'&&item.role==='at'){if(item.value.kind!=='point')return false;continue}
@@ -191,7 +191,7 @@ function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUs
   for(const item of bindings??[]){
     if(!item.geometry)continue
     const operation=calls.get(item.geometry.site)
-    if(!operation||!hasDynamicPathKind(operation))continue
+    if(!operation||!hasDynamicPathKind(operation)||isEndpointOperation(operation))continue
     const kind=kinds.get(occurrenceKey({...item.geometry,projection:operandProjection(item.geometry.projection)}))?.result
     if(!kind||kind!==item.geometry.pathKind||item.value.kind==='path'&&item.value.pathKind!==kind)return false
   }
@@ -200,17 +200,20 @@ function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUs
 // Pair authority needs both actual result summaries, both consumed operands,
 // and the same invocation coordinate. A missing sibling is not an editable
 // single-result call. A sibling need not be returned/rendered by the author.
-function matchingSplitLedgers(sites:SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
-  const ids=new Set(sites.calls.filter(c=>c.operation==='split').map(c=>c.id))
-  if(!ids.size)return true
-  const anchor=(o:SourceUse['target'])=>occurrenceKey({...o,projection:'near'})
-  const splitUses=(uses??[]).filter(u=>ids.has(u.target.site))
+function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullable<SourceUse['input']>[]|undefined,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
+  const operations=new Map(sites.calls.filter(c=>c.operation==='split'||isEndpointOperation(c.operation)).map(c=>[c.id,c.operation]))
+  const ids=new Set(operations.keys())
+  const needsCensus=[...operations.values()].some(isEndpointOperation)
+  if(needsCensus&&!census||census&&!validOffsetInvocationCensus(census,true))return false
+  const anchor=(o:SourceUse['target'])=>occurrenceKey({...o,projection:'result'})
+  const declared=new Map((census??[]).map(o=>[anchor(o),o]))
+  if(declared.size!==(census?.length??0))return false
+  if(!ids.size)return !declared.size
   const rows=(inspections??[]).filter(i=>ids.has(i.target.site))
-  const groups=new Map<string,{source:SourceUse;at?:SourceUse}>()
-  for(const u of splitUses)if(u.role==='source')groups.set(anchor(u.target),{source:u})
-  for(const u of splitUses)if(u.role==='at'){
-    const group=groups.get(anchor(u.target));if(!group)return false
-    group.at=u
+  const groups=new Map<string,SourceUse[]>()
+  for(const use of uses??[])if(ids.has(use.target.site)){
+    const key=anchor(use.target),group=groups.get(key)??[]
+    group.push(use);groups.set(key,group)
   }
   const byInvocation=new Map<string,SourceInspection[]>()
   for(const row of rows){
@@ -220,25 +223,36 @@ function matchingSplitLedgers(sites:SourceSites,value:unknown,outputs:readonly S
   if(groups.size!==byInvocation.size)return false
   const producers=new Map((inspections??[]).filter(r=>isResultProjection(r.target.projection)&&r.role==='result').map(r=>[resultReceiptKey(r.target),r.value]))
   const exactResults=new Map(rows.filter(r=>r.role==='result').map(r=>[resultReceiptKey(r.target),r]))
-  const exactObject=(o:SourceUse['target'])=>matchesSplitObject(o,exactResults.get(resultReceiptKey(o)))
+  const exactObject=(o:SourceUse['target'])=>operations.get(o.site)==='extendTrim'
+    ?exactResults.get(resultReceiptKey(o))?.target.pathKind===o.pathKind
+    :matchesPairObject(o,exactResults.get(resultReceiptKey(o)))
   for(const use of uses??[]){
     if(ids.has(use.target.site)&&!exactObject(use.target))return false
     if(use.input&&ids.has(use.input.site)&&!exactObject(use.input))return false
   }
-  for(const [key,{source,at}] of groups){
-    const group=byInvocation.get(key)
-    if(!at||!group||group.length!==4)return false
-    for(const row of group)if(row.target.pathKind!==source.pathKinds?.result||row.target.pathKind!==at.target.pathKind)return false
-    for(const use of [source,at]){
-      const v=group.find(r=>r.role===use.role)?.value
-      if(!v)return false
+  for(const [key,operands] of groups){
+    const group=byInvocation.get(key),op=operations.get(operands[0]!.target.site)
+    if(operands.length!==2||!group||group.length!==(op==='edge'?8:4))return false
+    if(op!=='split'){
+      const primary=operands.find(u=>u.role===(op==='edge'?'line1':'source'))
+      if(!primary||!sameSummary(primary.target,declared.get(key)))return false
+      declared.delete(key)
+    }
+    for(const use of operands){
+      const row=group.find(r=>r.role===use.role),v=row?.value
+      if(!row||!v||!sameSummary(row.target,use.target))return false
+      if(op!=='split'){
+        const origin=exactResults.get(resultReceiptKey(use.target))?.endpointSources?.[use.role==='target'?1:0]
+        if(origin===undefined||!sameSummary(origin,use.input??null))return false
+      }
       if(use.input){
         const expected=projectedSummary(producers.get(resultReceiptKey(use.input)),use.input.projection)
         if(!expected||!sameSummary(expected,v))return false
       }
     }
   }
-  // Validate each displayed actual split occurrence against its specific
+  if(declared.size)return false
+  // Validate each displayed actual construction occurrence against its specific
   // producer summary; never infer a sibling from an equal cut coordinate.
   const summary=(o:SourceOutput|NonNullable<BindingInspection['geometry']>)=>projectedSummary(producers.get(resultReceiptKey(o)),o.projection)
   const comparable=(expected:InspectionValue,actual:unknown):boolean=>{
@@ -262,12 +276,24 @@ function matchingSplitLedgers(sites:SourceSites,value:unknown,outputs:readonly S
   }
   return true
 }
-function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,preview:boolean):boolean {
+function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,preview:boolean,serializedPairs?:readonly string[],geometry?:readonly CanvasGeometry[]):boolean {
+  if(serializedPairs===undefined&&sites.calls.some(call=>call.operation==='edge'||call.operation==='split'))return false
+  const pairPaths=serializedPairs??[]
+  if(!Array.isArray(pairPaths)||pairPaths.length>10000)return false
+  // validCanvasGeometry already proved unique paths against the JSON value.
+  // Consume each displayed pair occurrence exactly once, including aliases.
+  const displayed=new Map<string,string>()
+  if(preview)for(const row of geometry??[]){
+    if(!('pairOccurrence' in row))continue
+    if(typeof row.pairOccurrence!=='string')return false
+    displayed.set(JSON.stringify(row.path),row.pairOccurrence)
+  }
+  let pairIndex=0
   if(!Array.isArray(outputs)||outputs.length>10000)return false
   const calls=new Map(sites.calls.map(c=>[c.id,c]))
   const bindings=new Set(sites.bindings?.filter(b=>b.inspection!=='number').map(b=>b.id)??[])
   const seen=new Set<string>()
-  const validSplitBinding=directSplitBindingValidator(sites,uses,preview)
+  const validConstructionBinding=directConstructionBindingValidator(sites,uses,preview)
   const reverseKinds=new Map(uses?.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!.result])??[])
   for(const output of outputs){
     const call=calls.get(output.site)
@@ -284,10 +310,15 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
         ||b.instance!==(b.frames.at(-1)?.instance??'entry')
         ||b.frames.some((frame:SourceOutput['frames'][number],index:number)=>frame.site==='selected-entry'?index!==0||!sites.entryDefinition
           :calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition)
-        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')||!validSplitBinding(output,b)))return false
+        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')||!validConstructionBinding(output,b)))return false
     }
-    if(!validSourceProjection(call.operation,output.projection)||(isSplitProjection(output.projection)?!Number.isSafeInteger(output.splitId)||output.splitId!<0:output.splitId!==undefined))return false
+    if(!validSourceProjection(call.operation,output.projection)||(isPairProjection(output.projection)?!Number.isSafeInteger(output.splitId)||output.splitId!<0:output.splitId!==undefined))return false
+    if(output.splitId!==undefined&&pairPaths[pairIndex++]!==JSON.stringify([output.path,output.splitId,output.site,output.instance,output.ordinal,output.projection]))return false
     const path=JSON.stringify(output.path)
+    if(preview&&output.splitId!==undefined){
+      if(displayed.get(path)!==JSON.stringify([output.splitId,output.site,output.instance,output.ordinal,output.projection,output.pathKind]))return false
+      displayed.delete(path)
+    }
     if(seen.has(path))return false
     seen.add(path)
     let selected=value
@@ -296,7 +327,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
       selected=(selected as Record<string,unknown>)[key]
     }
     if(!selected||typeof selected!=='object')return false
-    if(hasDynamicPathKind(call.operation)){
+    if(hasDynamicPathKind(call.operation)&&output.projection!=='intersection'){
       const kind=output.pathKind
       if(!sourceMatchesPathKind('reverse',kind))return false
       if(preview&&reverseKinds.get(occurrenceKey({...output,projection:operandProjection(output.projection)}))!==kind)return false
@@ -304,7 +335,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
       if(!isResultProjection(output.projection)&&(!Number.isFinite((selected as Record<string,unknown>).x)||!Number.isFinite((selected as Record<string,unknown>).y)))return false
     }else if(output.pathKind!==undefined)return false
   }
-  return true
+  return displayed.size===0&&pairIndex===pairPaths.length
 }
 
 function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
@@ -317,8 +348,8 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
       &&occurrence.instance===(occurrence.frames.at(-1)?.instance??'entry')
       &&occurrence.frames.every((frame:SourceOutput['frames'][number])=>calls.get(frame.site)?.operation==='part')
       &&(target?validInvocationProjection(call.operation,occurrence.projection):validSourceProjection(call.operation,occurrence.projection))
-      &&(isSplitProjection(occurrence.projection)?Number.isSafeInteger(occurrence.splitId)&&occurrence.splitId!>=0:occurrence.splitId===undefined)
-      &&(hasDynamicPathKind(call.operation)?sourceMatchesPathKind(call.operation,occurrence.pathKind):occurrence.pathKind===undefined)
+      &&(isPairProjection(occurrence.projection)?Number.isSafeInteger(occurrence.splitId)&&occurrence.splitId!>=0:occurrence.splitId===undefined)
+      &&(hasDynamicPathKind(call.operation)&&occurrence.projection!=='intersection'?sourceMatchesPathKind(call.operation,occurrence.pathKind):occurrence.pathKind===undefined)
   }
   const seen=new Set<string>()
   const reverseKinds=new Map<string,NonNullable<SourceUse['pathKinds']>>()
@@ -329,18 +360,11 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
       if(!validScalarUse(use,operation,use.input?calls.get(use.input.site)?.operation:undefined))return false
     }else if(operation==='offsetLine'){
       if(!validOffsetUse(use,use.input?calls.get(use.input.site)?.operation:undefined))return false
-    }else if(operation==='split'){
-      if(use.target.projection!=='near'||use.role!=='source'&&use.role!=='at')return false
-      const key=occurrenceKey(use.target)
-      if(use.input&&sourceReferenceKind(calls.get(use.input.site)?.operation??'',use.input.projection)!==(use.role==='source'?'path':'point'))return false
-      if(use.role==='source'){
-        const kinds=use.pathKinds
-        if(!kinds||Object.keys(kinds).length!==2||kinds.input!==kinds.result||kinds.result!==use.target.pathKind)return false
-        reverseKinds.set(key,kinds)
-      }else if(use.pathKinds!==undefined)return false
+    }else if(operation&&(operation==='split'||isEndpointOperation(operation))){
+      if(use.pathKinds)reverseKinds.set(occurrenceKey(use.target),use.pathKinds)
     }else if(operation==='reverse'){
       const kinds=use.pathKinds
-      if(use.role!=='path'||!kinds||Object.keys(kinds).length!==2||!sourceMatchesPathKind('reverse',kinds.input)||kinds.input!==kinds.result||use.target.pathKind!==kinds.result||use.input&&!isResultProjection(use.input.projection))return false
+      if(use.role!=='path'||!kinds||Object.keys(kinds).length!==2||!sourceMatchesPathKind('reverse',kinds.input)||kinds.input!==kinds.result||use.target.pathKind!==kinds.result||use.input&&sourceReferenceKind(calls.get(use.input.site)?.operation??'',use.input.projection)!=='path')return false
       const occurrence=occurrenceKey(use.target)
       if(reverseKinds.has(occurrence))return false
       reverseKinds.set(occurrence,kinds)
@@ -352,7 +376,7 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     if(seen.has(key))return false
     seen.add(key)
   }
-  if(!completeSplitUseRosters(sites,uses))return false
+  if(!completeConstructionUseRosters(sites,uses))return false
   for(const use of uses){
     if(use.input&&hasDynamicPathKind(calls.get(use.input.site)?.operation??'')&&reverseKinds.get(occurrenceKey({...use.input,projection:operandProjection(use.input.projection)}))?.result!==use.input.pathKind)return false
     if(!use.pathKinds||!use.input)continue

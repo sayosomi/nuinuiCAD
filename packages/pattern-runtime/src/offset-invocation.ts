@@ -1,8 +1,8 @@
 import type { SourceInvocation, SourceOccurrence, SourceUse, SourceInspection, SourceOutput, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
 import { resultReceiptKey, sameSummary, projectedSummary } from './scalar-invocation.ts'
-import { isResultProjection, isSplitProjection, sourceReferenceKind } from './source-operation.ts'
-import { matchesSplitObject } from './split-invocation.ts'
+import { isResultProjection, isPairProjection, sourceReferenceKind } from './source-operation.ts'
+import { matchesPairObject } from './split-invocation.ts'
 
 const fixedRoles=['distance','side','closed','suppressTrimWarnings','result'] as const
 export function offsetSourceIndex(role:string):number|undefined{
@@ -81,7 +81,7 @@ export function matchingOffsetLedgers(sites:SourceSites,value:unknown,outputs:re
     if(actual===undefined||(actual===null?use.input!==undefined:!use.input||!sameSummary(actual,use.input)))return false
     if(use.input){
       const producer=producers.get(resultReceiptKey(use.input))
-      if(isSplitProjection(use.input.projection)&&!matchesSplitObject(use.input,producer))return false
+      if(isPairProjection(use.input.projection)&&!matchesPairObject(use.input,producer))return false
       const expected=projectedSummary(producer?.value,use.input.projection)
       if(!expected||!sameSummary(expected,input))return false
     }

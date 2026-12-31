@@ -1,5 +1,6 @@
 import { isResultProjection, resultProjection } from './source-operation.ts'
-import type { SourceOutput } from '@nuinuicad/sdk/development'
+import { sameReferenceOccurrence } from './reference-pick.ts'
+import type { BindingInspection, SourceOccurrence, SourceOutput } from '@nuinuicad/sdk/development'
 import type { CallSite, Definition, SourceSites } from './source-sites.ts'
 
 export type CanvasSourceTarget = Readonly<{ site: string; kind: 'call' | 'definition' }>
@@ -19,7 +20,7 @@ export function canvasSourceLocation(sites: SourceSites, target: CanvasSourceTar
   return target.kind === 'definition' ? call?.definition : call ? {file:call.file,range:call.call} : undefined
 }
 
-export function createCanvasNavigation(sites: SourceSites, outputs: readonly SourceOutput[], visible: readonly (readonly string[])[]) {
+export function createCanvasNavigation(sites: SourceSites, outputs: readonly SourceOutput[], visible: readonly (readonly string[])[], inspections?: readonly BindingInspection[]) {
   const paths = new Set(visible.map(pathKey))
   const byPath = new Map(outputs.filter(output => paths.has(pathKey(output.path))).map(output => [pathKey(output.path), output]))
   const calls = new Map(sites.calls.map(c => [c.id,c]))
@@ -28,6 +29,62 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     const output = byPath.get(pathKey(path))
     if (!output || !calls.has(output.site)) return undefined
     return {paths:[output.path],target:{site:output.site,kind:'call'}}
+  }
+
+  // A direct immutable typed reference declaration receives actual binding
+  // object receipts. Reveal the exact occurrence/aliases of that value, not
+  // another equal-coordinate endpoint or an arbitrary expression branch.
+  const fromDirectBinding=(file:string,offset:number,previous?:CanvasNavigationSelection):CanvasNavigationSelection|undefined=>{
+    const candidates=(sites.bindings??[]).flatMap(binding=>{
+      if(binding.file!==file||binding.directReference!==true)return []
+      const spans=[binding.name,binding.initializer]
+      return spans.filter(span=>hit(span,offset)!=='none').map(span=>({binding,span,hit:hit(span,offset)}))
+    })
+    if(!candidates.length)return undefined
+    const active=candidates.some(c=>c.hit==='inside')?candidates.filter(c=>c.hit==='inside'):candidates
+    const minimum=Math.min(...active.map(c=>c.span.end-c.span.start))
+    const bindings=active.filter(c=>c.span.end-c.span.start===minimum)
+    if(bindings.length!==1)return undefined
+    const binding=bindings[0]!.binding
+    // Only the accepted inspection ledger can tie a binding execution to
+    // its geometry. Every visible alias must carry that execution once.
+    const evidence=new Map<string,BindingInspection>()
+    const counts=new Map<string,number>()
+    const expected=new Map<string,number>()
+    const frameKey=(o:Pick<SourceOccurrence,'frames'>)=>o.frames.map(f=>[f.site,f.instance,f.ordinal,f.definition])
+    const geometryKey=(o:SourceOccurrence)=>JSON.stringify([o.site,o.instance,o.ordinal,frameKey(o),o.projection,o.splitId,o.pathKind])
+    const bindingKey=(b:Pick<BindingInspection,'instance'|'ordinal'|'frames'>)=>JSON.stringify([b.instance,b.ordinal,frameKey(b)])
+    for(const item of inspections??[]){
+      if(item.binding!==binding.id)continue
+      const key=bindingKey(item)
+      if(evidence.has(key)||!item.geometry||item.value.kind!==binding.inspection)return undefined
+      evidence.set(key,item)
+      counts.set(item.instance,(counts.get(item.instance)??0)+1)
+      const origin=geometryKey(item.geometry)
+      expected.set(origin,(expected.get(origin)??0)+1)
+    }
+    if(!evidence.size)return undefined
+    const groups=new Map<string,{origin:SourceOutput;paths:(readonly string[])[]}>()
+    for(const output of visibleOutputs){
+      const seen=new Set<string>()
+      for(const receipt of output.bindings??[]){
+        if(receipt.binding!==binding.id||receipt.members.length!==0)continue
+        const key=bindingKey(receipt)
+        const item=evidence.get(key)
+        if(!item?.geometry||seen.has(key)||!calls.has(output.site)
+          ||receipt.totalCount!==evidence.size||receipt.count!==counts.get(receipt.instance)
+          ||!sameReferenceOccurrence(item.geometry,output))return undefined
+        seen.add(key)
+        const group=groups.get(key)
+        if(group)group.paths.push(output.path)
+        else groups.set(key,{origin:output,paths:[output.path]})
+      }
+      if(seen.size!==(expected.get(geometryKey(output))??0))return undefined
+    }
+    const prior=new Set(previous?.paths.map(pathKey)??[])
+    const all=[...groups.values()]
+    const matches=all.length===1?all:all.filter(group=>group.paths.some(path=>prior.has(pathKey(path))))
+    return matches.length===1?{paths:matches[0]!.paths,target:{site:matches[0]!.origin.site,kind:'call'}}:undefined
   }
 
   const fromSource = (file: string, offset: number, previous?: CanvasNavigationSelection, selectedRange?: {start:number;end:number}): CanvasNavigationSelection | undefined => {
@@ -48,7 +105,7 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
         if(defHit!=='none')matches.push({call,kind:'definition',size:def.range.end-def.range.start,hit:defHit})
       }
     }
-    if (!matches.length) return undefined
+    if (!matches.length) return fromDirectBinding(file,offset,previous)
     const strongest=matches.some(m=>m.hit==='inside')?matches.filter(m=>m.hit==='inside'):matches
     const minimum=strongest.reduce((value,m)=>Math.min(value,m.size),Infinity)
     const best=strongest.filter(m=>m.size===minimum)

@@ -1656,6 +1656,12 @@ test('edge accepts certified primitives, joins and signed curves across both nat
   reject({op:'verifyCertifiedPrimitive',construction:{op:'polarLine',start:[0,0],angle:0,length:10},...root})
   primitive({op:'polarLine',start:[0,0],angle:0,length:10})
   primitive({op:'through',point1:[10,0],point2:[0,10],point3:[-10,0],startAngle:0,endAngle:90})
+  const tangentConstruction={op:'commonTangent',first:arc,second:primitive({op:'arc',center:[20,0],radius:10,
+    startAngle:0,endAngle:90,direction:'counterclockwise'}),kind:'external',side:'left'}
+  const tangent=primitive(tangentConstruction)
+  assert.deepEqual(pair(request(tangent,vertical)).target,[6,10])
+  reject({op:'verifyCertifiedPrimitive',construction:{op:'segment',start:[0,10],end:[20,10]},...tangent})
+  reject({op:'verifyCertifiedPrimitive',construction:{...tangentConstruction,side:'right'},...tangent})
   const ordinary=pair(request(root,vertical))
   assert.deepEqual(ordinary.target,[6,0])
   assert.deepEqual(ordinary.outputs.map(o=>o.path.length),[6,12])
@@ -2052,4 +2058,62 @@ test('exact native receipts bind live origins, ordered operands, station and one
   run({op:'nativePathRelease',reference:measured.reference})
   run({op:'reverse',path:far.reference,exact:true})
   reject(verify({kind:'reverse',path:far.reference},measured))
+})
+
+test('certified presentation preserves exact native geometry and public directions without raw revalidation',async()=>{
+  const h=await host(),instance='3692abcdef0123456789abcdef012345'
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const run=geometry=>{const r=exact(geometry);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  run({op:'nativePathInit',instance})
+  const issued=run({op:'certifiedPrimitive',construction:{op:'arc',center:[0,0],radius:10,startAngle:350,endAngle:40,direction:'counterclockwise'}})
+  const reversed=run({op:'ordinaryDerive',operation:{kind:'reverse',source:issued}})
+  const view=run({op:'ordinaryPresentation',...reversed})
+  assert.deepEqual(view.path,reversed.path)
+  assert.equal(view.direction,'clockwise')
+  assert.ok(view.presentationStartAngleDeg>=0&&view.presentationStartAngleDeg<=360)
+  const c=run({op:'bezierProcess',operation:{kind:'construct',start:[0,0],startAngle:0,startLength:-3,intermediates:[],end:[10,0],endAngle:0,endLength:3}})
+  const moved=run({op:'bezierProcess',operation:{kind:'extendTrim',source:c,endpoint:'start',target:[-6,0]}})
+  const curve=run({op:'ordinaryPresentation',...moved})
+  assert.deepEqual(curve.segments,moved.path.segments)
+  assert.equal(curve.length,moved.path.length)
+  assert.ok(Number.isFinite(curve.publicStartAngle))
+  const altered=structuredClone(moved);assert.ok(moved.path.segments[0].start.y===0);altered.path.segments[0].start.y=Object.is(moved.path.segments[0].start.y,-0)?0:-0
+  assert.equal(exact({op:'ordinaryPresentation',...altered}).ok,false)
+  assert.equal(h.call({op:'ordinaryPresentation',path:moved.path,certificate:reversed.certificate}).ok,false)
+})
+
+test('lazy joined arc replay binds both contours to the exact operation and live source',async()=>{
+  const h=await host(),instance='3692abcdef0123456789abcdef012345'
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const run=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const reject=g=>assert.equal(exact(g).ok,false)
+  run({op:'nativePathInit',instance})
+  for(const [startAngle,endAngle,direction] of [[350,400,'counterclockwise'],[10,-40,'clockwise']]){
+    const arc=run({op:'arc',center:[0,0],radius:10,startAngle,endAngle,direction})
+    const make=()=>run({op:'join',paths:[arc.path],closed:false,certificate:'ordinary'})
+    const source=make(),other=make()
+    const operation={kind:'reverse',source}
+    const raw=run({op:'reverse',path:source.path})
+    const derived=run({op:'ordinaryDerive',operation,legacy:[source.path]})
+    assert.equal(derived.path.segments[0].startAngleDeg,endAngle)
+    assert.notEqual(raw.path.segments[0].startAngleDeg,endAngle)
+    const proof={op:'ordinaryVerifyDerived',operation,...derived,legacy:raw}
+    run(proof)
+    reject({...proof,operation:{kind:'reverse',source:other}})
+    reject({...proof,legacy:undefined})
+    reject({...proof,path:raw.path})
+    reject({...proof,legacy:{path:derived.path}})
+    const nested={op:'ordinaryDerive',operation:{kind:'join',paths:[derived],closed:false},legacy:[raw.path]}
+    run(nested)
+    reject({...nested,legacy:[derived.path]})
+    for(const path of [raw.path,derived.path]){
+      const changed=structuredClone(path)
+      changed.segments[0].center.y=-0
+      assert.equal(path.segments[0].center.y,0)
+      reject(path===raw.path?{...proof,legacy:{path:changed}}:{...proof,path:changed})
+    }
+    const view=run({op:'ordinaryPresentation',...derived})
+    assert.deepEqual(view.path,derived.path)
+    reject({op:'ordinaryPresentation',path:raw.path,certificate:derived.certificate})
+  }
 })
