@@ -58,6 +58,13 @@ for(const options of [{from:{...from}},{from,to:null},{from,to:undefined},{from,
 assert.throws(()=>mirrorMove(line,from,from))
 assert.throws(()=>mirrorMove(a,zero,point(1e-9,0)))
 xy(mirrorMove(a,zero,point(2e-9,0)),5,-7)
+// The legacy metric squares the axis; an infinite denominator could otherwise
+// publish a finite but wrong reflection. The direct SDK rejects that domain.
+xy(mirrorMove(point(1,2),zero,point(1e150,0)),1,-2)
+assert.throws(()=>mirrorMove(point(1,2),zero,point(1e155,0)),/axis metric/)
+assert.throws(()=>mirrorMove(line,zero,point(1e155,0)),/axis metric/)
+assert.throws(()=>mirrorMove(a,point(-Number.MAX_VALUE,0),point(Number.MAX_VALUE,0)),/axis metric/)
+
 assert.throws(()=>transform(point(Number.MAX_VALUE,0),{from:zero,scale:2}))
 assert.throws(()=>transform(segment(point(-1,0),point(1,0)),{from:zero,scale:Number.MAX_VALUE}))
 

@@ -48,8 +48,20 @@ impl Spec {
             Self::Reflect {
                 axis_point1,
                 axis_point2,
-            } => LineTransform::reflect(position(axis_point1), position(axis_point2))
-                .ok_or_else(|| "Reflection axis is too short".into()),
+            } => {
+                let a = position(axis_point1);
+                let b = position(axis_point2);
+                // The shared legacy reflection divides by this squared metric.
+                // Overflow can produce an apparently finite but incorrect point.
+                // Reject an unrepresentable metric at the SDK boundary rather
+                // than changing the legacy algorithm or accepting its result.
+                let dx = b.x - a.x;
+                let dy = b.y - a.y;
+                if !(dx * dx + dy * dy).is_finite() {
+                    return Err("Reflection axis metric is non-finite".into());
+                }
+                LineTransform::reflect(a, b).ok_or_else(|| "Reflection axis is too short".into())
+            }
         }
     }
 
