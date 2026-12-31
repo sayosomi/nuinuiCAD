@@ -819,7 +819,7 @@ export const activate = (
   activeCanvasThemeGeneration = 0;
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
   const typeScriptCanvas = createTypeScriptCanvasFeature(context, normalizedCanvasGridConfiguration, {
-    get:()=>({positions:canvasRibbonPositions(),presentation:webviewPresentationFor(extensionDisplayLanguage())}),
+    get:()=>({positions:canvasRibbonPositions(),presentation:webviewPresentationFor(extensionDisplayLanguage()),display:resolveCanvasDisplayDefaults(setting=>canvasConfiguration()?.get<unknown>(setting))}),
     commit:(ribbonId,x,y)=>commitCanvasRibbonPosition(ribbonId,x,y)
   });
   context.subscriptions.push(typeScriptCanvas);
@@ -7903,7 +7903,9 @@ export const activate = (
     ["nuinuiCAD.duplicateAsSnapshot", "duplicateAsSnapshot"]
   ].map(([command, commandId]) => vscode.commands.registerCommand(command, () => {
     if (commandId === "zoomInCanvas" || commandId === "zoomOutCanvas" ||
-        commandId === "resetCanvasView" || commandId === "fitDrawing") {
+        commandId === "resetCanvasView" || commandId === "fitDrawing" ||
+        commandId === "toggleCanvasPoints" || commandId === "toggleCanvasPointNames" ||
+        commandId === "toggleCanvasGeometryNames" || commandId === "toggleCanvasDirectionArrows") {
       const preview = typeScriptCanvas.activeCanvas();
       if (preview) return preview.viewport(commandId);
     }

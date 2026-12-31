@@ -17,6 +17,10 @@ import { pointDragDeltaForScreenDisplacement } from '../components/canvasViewpor
 import { DEFAULT_CANVAS_GRID_SETTINGS, normalizeCanvasGridSettings, type CanvasGridSettings } from '../components/canvasGrid'
 import {TypeScriptNumericDrag} from './typeScriptNumericDrag'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
+import { DEFAULT_CANVAS_DISPLAY, canvasDisplayDefaultsDataAttribute, decodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../state/canvasDisplayDefaults'
+import { representativeCanvasScreenRun } from '../components/canvasDirectionArrow'
+import type { CanvasTheme } from '../components/canvasTheme'
+import { TypeScriptCanvasDisplayOverlay, type TypeScriptDisplayPath } from './typeScriptCanvasDisplayOverlay'
 import { createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { VSCodeCanvasRibbonOverlay } from './VSCodeCanvasRibbonOverlay'
@@ -27,11 +31,12 @@ import './typeScriptCanvas.css'
 
 export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:number;y:number} | {action:'dragStart'|'dragMove'|'dragEnd';x:number;y:number}
 export type PreviewGridCommand = 'toggleCanvasGrid'|'toggleCanvasGridSnap'|'configureCanvasGrid'
+export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames'|'toggleCanvasGeometryNames'|'toggleCanvasDirectionArrows'
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
 export type PreviewHostMessage =
-  | {type:'canvasCommand';generation:number;commandId:PreviewViewportCommand}
+  | {type:'canvasCommand';generation:number;commandId:PreviewViewportCommand|PreviewDisplayCommand}
   | {type:'canvasGrid';generation:number;grid:CanvasGridSettings}
-  | {type:'canvasRibbonPresentation';generation:number;positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation}
+  | {type:'canvasRibbonPresentation';generation:number;positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
   | {type:'inspectSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'startNumericStep';generation:number;request:number;site:string;role:'dx'|'dy';delta:number} | {type:'updateNumericStep'|'releaseNumericStep';generation:number;request:number;delta:number} | {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishNumericDrag';generation:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick'|'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
@@ -46,7 +51,7 @@ export type PreviewViewMessage = {type:'inspectionResult';generation:number;requ
   | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
   {type:'ribbonGridCommand';generation:number;commandId:PreviewGridCommand} |
   {type:'ribbonPositionCommit';generation:number;ribbonId:string;x:number;y:number} |
-  {type:'selection';generation:number;path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport;grid:CanvasGridSettings;size:ViewportSize}
+  {type:'selection';generation:number;path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport;grid:CanvasGridSettings;size:ViewportSize;display?:CanvasDisplayDefaults}
 
 const api=(window as Window & {acquireVsCodeApi?:()=>{postMessage(m:PreviewViewMessage):void}}).acquireVsCodeApi?.()
 if(!api)throw Error('VS Code Webview API required')
@@ -58,10 +63,12 @@ const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
 const viewportElement=document.querySelector<HTMLDivElement>('[data-preview-viewport]')!
+const displayRoot=createRoot(document.querySelector<HTMLElement>('[data-display-root]')!)
 const ribbonRoot=createRoot(document.querySelector<HTMLElement>('[data-ribbon-root]')!)
 const canvasFocusRef={current:viewportElement}
 const implementedRibbonCommands=new Set<VscodeCanvasRibbonCommandId>([
-  'zoomInCanvas','zoomOutCanvas','resetCanvasView','fitDrawing','toggleCanvasGrid','toggleCanvasGridSnap','configureCanvasGrid'
+  'zoomInCanvas','zoomOutCanvas','resetCanvasView','fitDrawing','toggleCanvasGrid','toggleCanvasGridSnap','configureCanvasGrid',
+  'toggleCanvasPoints','toggleCanvasPointNames','toggleCanvasGeometryNames','toggleCanvasDirectionArrows'
 ])
 const context=canvas.getContext('2d')
 if(!context)throw Error('Canvas context unavailable')
@@ -69,17 +76,19 @@ let authority:ExecutionAuthority|undefined
 const session=new PatternSession(()=>authority??{projectId:'',revision:'',sourceFingerprint:'',entry:{file:'',exportName:''},dependencies:[],trusted:false},()=>new BrowserWorkerTransport(document,nonce),5000)
 let generation=0,selected:string|null=null,geometry:readonly CanvasGeometry[]=[],viewport:Viewport=DEFAULT_CANVAS_VIEWPORT,fitPending=false
 let grid=DEFAULT_CANVAS_GRID_SETTINGS
+const initialDisplay=decodeCanvasDisplayDefaults(document.documentElement.getAttribute(canvasDisplayDefaultsDataAttribute))
+let display={...(initialDisplay??DEFAULT_CANVAS_DISPLAY)},displayInitialized=!!initialDisplay
 let ribbonPositions:VscodeCanvasRibbonPositions={}
 let ribbonPresentation:VscodeWebviewPresentation|undefined
-let ribbonFrame:{viewport:Viewport;grid:CanvasGridSettings;positions:VscodeCanvasRibbonPositions;presentation?:VscodeWebviewPresentation;size:ViewportSize}|undefined
+let ribbonFrame:{viewport:Viewport;grid:CanvasGridSettings;display:CanvasDisplayDefaults;positions:VscodeCanvasRibbonPositions;presentation?:VscodeWebviewPresentation;size:ViewportSize}|undefined
 function paintRibbon(s:ViewportSize){
-  if(ribbonFrame&&ribbonFrame.viewport===viewport&&ribbonFrame.grid===grid&&ribbonFrame.positions===ribbonPositions&&ribbonFrame.presentation===ribbonPresentation&&ribbonFrame.size.width===s.width&&ribbonFrame.size.height===s.height)return
-  ribbonFrame={viewport,grid,positions:ribbonPositions,presentation:ribbonPresentation,size:s}
+  if(ribbonFrame&&ribbonFrame.viewport===viewport&&ribbonFrame.grid===grid&&ribbonFrame.display===display&&ribbonFrame.positions===ribbonPositions&&ribbonFrame.presentation===ribbonPresentation&&ribbonFrame.size.width===s.width&&ribbonFrame.size.height===s.height)return
+  ribbonFrame={viewport,grid,display,positions:ribbonPositions,presentation:ribbonPresentation,size:s}
   ribbonRoot.render(createElement(VSCodeCanvasRibbonOverlay,{
     canvasFocusRef,canvasViewport:viewport,canvasRibbonPositions:ribbonPositions,viewportSize:s,
     presentation:webviewCanvasChromePresentationFor(ribbonPresentation),
     ribbonCommandContext:{
-      showCanvasPoints:true,showCanvasPointNames:false,showCanvasGeometryNames:false,
+      ...display,
       canvasGridEnabled:grid.enabled,canvasGridSpacingMm:grid.spacingMm,canvasGridMajorEvery:grid.majorEvery,
       canvasGridSnapEnabled:grid.snapEnabled,canvasGridSnapAvailable:true,
       availableCommandIds:implementedRibbonCommands
@@ -89,6 +98,7 @@ function paintRibbon(s:ViewportSize){
       const command=item.commandId
       canvas.focus()
       if(command==='zoomInCanvas'||command==='zoomOutCanvas'||command==='fitDrawing'||command==='resetCanvasView')runViewportCommand(command)
+      else if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows')toggleDisplay(command)
       else if(command==='toggleCanvasGrid'||command==='toggleCanvasGridSnap'||command==='configureCanvasGrid')send({type:'ribbonGridCommand',generation,commandId:command})
     },
     onPositionCommit:(ribbonId,position)=>send({type:'ribbonPositionCommit',generation,ribbonId,x:position.x,y:position.y})
@@ -177,7 +187,7 @@ const data=()=>{
 }
 const size=()=>({width:canvas.clientWidth,height:canvas.clientHeight})
 const fitDrawing=(ids?:ReadonlySet<string>)=>{
-  const positions=geometry.filter(item=>!ids||ids.has(JSON.stringify(item.path))).flatMap(item=>{
+  const positions=geometry.filter(item=>ids?ids.has(JSON.stringify(item.path)):display.showCanvasPoints||item.kind!=='point').flatMap(item=>{
     if(item.kind==='point')return [item.point]
     if(item.kind==='segment')return [item.start,item.end]
     if(item.kind==='polyline')return item.segments.flatMap(s=>[s.start,s.end])
@@ -199,6 +209,41 @@ const fitDrawing=(ids?:ReadonlySet<string>)=>{
   const next=fitCanvasViewportToBounds({bounds:{minX,minY,maxX,maxY},size:size(),currentZoom:viewport.zoom,...(ids?{maxZoom:MAX_CANVAS_ZOOM}:{})})
   if(next)viewport=next
 }
+let displayFrame:{geometry:readonly CanvasGeometry[];viewport:Viewport;display:CanvasDisplayDefaults;selected:string|null;size:ViewportSize;theme:string}|undefined
+function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme){
+  const themeKey=JSON.stringify(theme)
+  if(displayFrame&&displayFrame.geometry===geometry&&displayFrame.viewport===viewport&&displayFrame.display===display&&displayFrame.selected===selected&&displayFrame.size.width===s.width&&displayFrame.size.height===s.height&&displayFrame.theme===themeKey)return
+  displayFrame={geometry,viewport,display,selected,size:s,theme:themeKey}
+  const toScreen=(p:CanvasPosition)=>worldToScreen(p,s,viewport)
+  const paths:TypeScriptDisplayPath[]=[]
+  const needed=(id:string)=>display.showCanvasGeometryNames||display.showCanvasDirectionArrows||id===selected
+  const add=(path:{elementId:string;name:string},points:readonly CanvasPosition[])=>paths.push({id:path.elementId,name:path.name,points})
+  for(const line of d.lines)if(needed(line.elementId))add(line,[toScreen(line.start),toScreen(line.end)])
+  for(const arc of d.arcs)if(needed(arc.elementId))add(arc,sampleArcLineScreenPoints(arc,toScreen))
+  for(const curve of d.curves)if(needed(curve.elementId))add(curve,sampleBezierCurveScreenPoints(curve,toScreen))
+  for(const line of d.offsetLines)if(needed(line.elementId)){
+    const runs=sampleOffsetLineScreenRuns(line,toScreen);add(line,representativeCanvasScreenRun(runs,runs[0]??[]))
+  }
+  for(const line of d.joinedPaths)if(needed(line.elementId)){
+    if(line.preserveGaps){const runs=sampleOffsetLineScreenRuns(line,toScreen);add(line,representativeCanvasScreenRun(runs,runs[0]??[]))}
+    else add(line,sampleOffsetLineScreenPoints(line,toScreen))
+  }
+  for(const line of d.polylines)if(needed(line.elementId))add(line,samplePolylineScreenPoints(line,toScreen))
+  const points=d.points.filter(p=>display.showCanvasPointNames||p.elementId===selected).map(p=>({id:p.elementId,name:p.name,screen:toScreen(p)}))
+  displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,{size:s,theme,display,paths,points,selected}))
+}
+const displayCommandSetting:Record<PreviewDisplayCommand,keyof CanvasDisplayDefaults>={
+  toggleCanvasPoints:'showCanvasPoints',toggleCanvasPointNames:'showCanvasPointNames',
+  toggleCanvasGeometryNames:'showCanvasGeometryNames',toggleCanvasDirectionArrows:'showCanvasDirectionArrows'
+}
+function toggleDisplay(command:PreviewDisplayCommand){
+  if(activeDrag)return
+  clearPendingPointer()
+  const key=displayCommandSetting[command]
+  display={...display,[key]:!display[key]}
+  paint()
+  reportInteraction()
+}
 function paint(){
   canvas.dataset.vscodeContext=JSON.stringify({webviewSection:selected&&!activePick&&!activeDrag?'element':'canvas'})
   const d=data(),s=size(),dpr=window.devicePixelRatio||1
@@ -211,9 +256,11 @@ function paint(){
   // A preview is an evaluated geometry presentation, not a synthetic legacy
   // document. Use exactly the existing Canvas painter and viewport mapping.
   const rankById=new Map(d.ids.map((id,index)=>[id,index]))
+  const theme=resolveVSCodeCanvasTheme(getComputedStyle(document.body))
   renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
     visibleElementIds:new Set(d.ids),selectedElementIdSet:new Set(selectedNavigation?.paths.map(path=>JSON.stringify(path))??(selected?[selected]:[])),selectedElementId:selected,
-    canvasTheme:resolveVSCodeCanvasTheme(getComputedStyle(document.body)),canvasGridSettings:grid,showCanvasPoints:true,isPointPickActive:activePick?.kind==='point',isNumericReferencePickActive:false,isLinePickActive:activePick?.kind==='path'})
+    canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,isPointPickActive:activePick?.kind==='point',isNumericReferencePickActive:false,isLinePickActive:activePick?.kind==='path'})
+  paintDisplay(d,s,theme)
   paintRibbon(s)
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
@@ -227,7 +274,8 @@ window.addEventListener('message',async event=>{
     if(message.generation!==generation||!message.presentation)return
     ribbonPositions=normalizeVscodeCanvasRibbonPositions(message.positions)
     ribbonPresentation=message.presentation
-    paintRibbon(size())
+    if(!displayInitialized&&message.display){display={...message.display};displayInitialized=true;paint()}
+    else paintRibbon(size())
     return
   }
   if(message.type==='canvasGrid'){
@@ -238,7 +286,11 @@ window.addEventListener('message',async event=>{
     return
   }
   if(message.type==='canvasCommand'){
-    if(message.generation===generation&&message.commandId)runViewportCommand(message.commandId)
+    if(message.generation===generation&&message.commandId){
+      const command=message.commandId
+      if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows')toggleDisplay(command)
+      else runViewportCommand(command)
+    }
     return
   }
   if(message.type==='testInput'){
@@ -432,7 +484,7 @@ window.addEventListener('message',async event=>{
   send({type:'candidate',generation,sourceFingerprint:message.pattern.sourceFingerprint})
 })
 const screen=(event:MouseEvent)=>{const rect=canvas.getBoundingClientRect();return{x:event.clientX-rect.left,y:event.clientY-rect.top}}
-function reportInteraction(){if(observe)send({type:'interaction',generation,viewport,grid,size:size()})}
+function reportInteraction(){if(observe)send({type:'interaction',generation,viewport,grid,size:size(),display})}
 function runViewportCommand(command:PreviewViewportCommand,anchor?:CanvasPosition){
   if(activeDrag?.step)resetNumericDrag(true,true)
   if(activeDrag)return
@@ -454,7 +506,7 @@ canvas.addEventListener('wheel',event=>{
 type PointCandidate={output:SourceOutput;origin:CanvasPosition}
 function numericDragCandidate(screenPoint:CanvasPosition):PointCandidate|undefined{
   const normal=navigationData
-  if(!normal||activePick||activeDrag||provisionalDisplay||commitDisplay)return undefined
+  if(!normal||!display.showCanvasPoints||activePick||activeDrag||provisionalDisplay||commitDisplay)return undefined
   const d=data(),rank=new Map(d.ids.map((id,index)=>[id,index]))
   const outputs=new Map(normal.outputs.map(output=>[JSON.stringify(output.path),output]))
   const offsets=new Set(normal.sites.calls.filter(call=>call.operation==='offset').map(call=>call.id))
@@ -541,7 +593,7 @@ canvas.addEventListener('pointerup',event=>{
   const joinedPaths=(activePick?.kind==='point'?[]:d.joinedPaths).map(line=>line.preserveGaps?
     {line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}:{line,points:sampleOffsetLineScreenPoints(line,toScreen)})
   const offsetLines=(activePick?.kind==='point'?[]:d.offsetLines).map(line=>({line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}))
-  const points=(activePick?.kind==='path'?[]:d.points).map(point=>({point,screen:toScreen(point)}))
+  const points=(activePick?.kind==='path'||(!display.showCanvasPoints&&activePick?.kind!=='point')?[]:d.points).map(point=>({point,screen:toScreen(point)}))
   const rank=new Map(d.ids.map((id,index)=>[id,index]))
   const hit=(exclude:ReadonlySet<string>=new Set<string>())=>hitTestCanvasGeometry({screen:screen(event),
     lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),polylines:polylines.filter(v=>!exclude.has(v.polyline.elementId)),
@@ -577,5 +629,5 @@ canvas.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&activeCopy){resetCopy(true);status.textContent=initialEntry?.split(':').at(-1)??'';paint();event.preventDefault();return}
   if(event.key==='Escape'&&activePick){const request=activePick.request;resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint();send({type:'referencePickCancelled',generation,request});event.preventDefault()}
 })
-window.addEventListener('pagehide',()=>{resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();ribbonRoot.unmount()})
+window.addEventListener('pagehide',()=>{resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();ribbonRoot.unmount();displayRoot.unmount()})
 paint();send({type:'ready'})

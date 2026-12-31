@@ -1,3 +1,4 @@
+import { CanvasIdentityNameLabel, CanvasDirectionArrowMarker } from "./CanvasDisplayMarkers";
 import { CanvasContainerFrame } from "./CanvasContainerFrame";
 import { canvasIdentityLabelPosition } from "./DrawingCanvasHitTest";
 import type { DrawingModifierStroke, ElementId } from "../types/geometry";
@@ -28,7 +29,7 @@ import type {
   PointPickCandidate
 } from "./DrawingCanvasTypes";
 import { POINT_HIT_RADIUS_PX, type ScreenPoint } from "./DrawingCanvasHitTest";
-import { canvasDirectionArrowGeometryForPath } from "./canvasDirectionArrow";
+import { canvasDirectionArrowGeometryForPath, representativeCanvasScreenRun } from "./canvasDirectionArrow";
 import { LabelTextRuns } from "./LabelTextRuns";
 import { canvasLabelTextRunProps } from "./canvasLabelTextPresentation";
 import { sourceOwnerCaptionText } from "../model/sourceLexicalCaptions";
@@ -216,15 +217,6 @@ export const CanvasOverlay = ({
     elementId, { points: points.map(({ x, y }) => `${x},${y}`).join(" ") },
     centerOf(points), pointerTransparent
   );
-  const representativeRun=(runs:readonly ScreenPoint[][]|undefined,points:readonly ScreenPoint[])=>{
-    if(!runs||runs.length<=1)return points;
-    let best:readonly ScreenPoint[]=[],longest=-1;
-    for(const run of runs){
-      const length=run.slice(1).reduce((sum,p,i)=>sum+Math.hypot(p.x-run[i]!.x,p.y-run[i]!.y),0);
-      if(length>longest){best=run;longest=length;}
-    }
-    return best;
-  };
   const selectedLabels = selectedElementIdSet.size > 0
     ? overlayTexts.filter(({ text }) => selectedElementIdSet.has(text.elementId))
     : [];
@@ -241,23 +233,17 @@ export const CanvasOverlay = ({
     }
   }
   const renderIdentityLabel = (candidate: CanvasIdentityCandidate) => (
-    <text
+    <CanvasIdentityNameLabel
       key={`identity-${candidate.elementId}`}
-      className={[
-        "overlay-element-identity",
-        candidate.elementId === selectedElementId ? "overlay-element-identity-primary-selected" : "",
-        hoveredElementIds.has(candidate.elementId) ? "overlay-element-identity-hovered" : ""
-      ].filter(Boolean).join(" ")}
-      data-element-identity={candidate.elementId}
-      {...canvasIdentityLabelPosition(candidate.representativeScreen)}
-      fill="var(--canvas-foreground)"
-      style={{ fontSize: 12, pointerEvents: "none" }}
-    >
-      {candidate.elementId === generatedPrimaryElementId && candidate.elementId === selectedElementId &&
+      elementId={candidate.elementId}
+      anchor={candidate.representativeScreen}
+      primary={candidate.elementId===selectedElementId}
+      hovered={hoveredElementIds.has(candidate.elementId)}
+      name={candidate.elementId === generatedPrimaryElementId && candidate.elementId === selectedElementId &&
         candidate.ownerCaptions?.some(caption => caption.kind === "instance")
         ? `${sourceOwnerCaptionText(candidate.ownerCaptions)} › ${candidate.name}`
         : candidate.name}
-    </text>
+    />
   );
   const selectedFixedPoint = draggablePointIds?.size && selectedElementId !== null &&
     !draggablePointIds.has(selectedElementId)
@@ -291,7 +277,7 @@ export const CanvasOverlay = ({
     ...overlayLines.flatMap(({ line, start, end }) => directionArrowsFor(line.elementId, [start, end])),
     ...overlayArcs.flatMap(({ arc, points }) => directionArrowsFor(arc.elementId, points)),
     ...overlayCurves.flatMap(({ curve, points }) => directionArrowsFor(curve.elementId, points)),
-    ...overlayOffsetLines.flatMap(({ line, points,runs }) => directionArrowsFor(line.elementId, representativeRun(runs,points))),
+    ...overlayOffsetLines.flatMap(({ line, points,runs }) => directionArrowsFor(line.elementId, representativeCanvasScreenRun(runs,points))),
     ...overlayJoinedPaths.flatMap(({ line, points }) => directionArrowsFor(line.elementId, points)),
     ...overlayPolylines.flatMap(({ polyline, points }) => directionArrowsFor(polyline.elementId, points))
   ] : [];
@@ -310,40 +296,14 @@ export const CanvasOverlay = ({
     {overlayCurves.map(({ curve, points }) => renderLineLikePolyline(curve.elementId, points))}
     {overlayArcs.map(({ arc, points }) => renderLineLikePolyline(arc.elementId, points))}
     {overlayOffsetLines.map(({ line, points,runs }) => runs&&runs.length>1
-      ? renderLineLike(line.elementId,{d:runs.map(run=>run.map((p,i)=>`${i===0?'M':'L'} ${p.x},${p.y}`).join(' ')).join(' ')},centerOf(representativeRun(runs,points)))
+      ? renderLineLike(line.elementId,{d:runs.map(run=>run.map((p,i)=>`${i===0?'M':'L'} ${p.x},${p.y}`).join(' ')).join(' ')},centerOf(representativeCanvasScreenRun(runs,points)))
       : renderLineLikePolyline(line.elementId,points))}
     {overlayJoinedPaths.map(({ line, points }) => renderLineLikePolyline(line.elementId, points))}
     {/* Polylines are already hit-tested against their Canvas geometry. */}
     {overlayPolylines.map(({ polyline, points }) => renderLineLikePolyline(polyline.elementId, points, true))}
-    {directionArrows.map(({ elementId, center, direction }) => {
-      const normal = { x: -direction.y, y: direction.x };
-      const point = (along: number, across: number) => ({
-        x: center.x + direction.x * along + normal.x * across,
-        y: center.y + direction.y * along + normal.y * across
-      });
-      const arrowPoints = [
-        point(10, 0),
-        point(0, 6),
-        point(0, 2.6),
-        point(-10, 2.6),
-        point(-10, -2.6),
-        point(0, -2.6),
-        point(0, -6)
-      ].map(({ x, y }) => `${x},${y}`).join(" ");
-      return (
-        <polygon
-          key={`direction-${elementId}`}
-          points={arrowPoints}
-          className="overlay-direction-arrow"
-          data-canvas-direction-arrow={elementId}
-          fill={canvasTheme.accent}
-          stroke={canvasTheme.background}
-          strokeWidth={1.5}
-          vectorEffect="non-scaling-stroke"
-          style={{ pointerEvents: "none" }}
-        />
-      );
-    })}
+    {directionArrows.map(({elementId,center,direction})=>(
+      <CanvasDirectionArrowMarker key={`direction-${elementId}`} elementId={elementId} center={center} direction={direction} canvasTheme={canvasTheme}/>
+    ))}
     {mirrorCopySelectionPaths.map(({ ownerId, points, widthPx }, index) => (
       selectedElementIdSet.has(ownerId) && points.length > 1 ? (
         <polyline

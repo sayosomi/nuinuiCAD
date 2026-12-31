@@ -36,6 +36,19 @@ if(testScenario==='viewportGrid'){
 point Base = coordinate(x: 3, y: 4)
 point Tip = coordinate(x: 13, y: 9)
 `)
+  writeFileSync(join(workspace,'display.nui'),`nui 1
+point base = coordinate(x: 0, y: 0)
+point tip = coordinate(x: 40, y: 0)
+point loner = coordinate(x: 15, y: 25)
+line edgeLine = segment(start: base, end: tip)
+`)
+  writeFileSync(join(workspace,'display.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart((_:object)=>{
+  const base=point(0,0),tip=point(40,0),loner=point(15,25)
+  return {base,tip,loner,edgeLine:segment(base,tip)}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
   writeFileSync(join(workspace,'viewport.ts'),`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
 const Drawing=definePart((_:object)=>{
   const base=point(3,4)
@@ -533,7 +546,7 @@ try{
     await preview.locator('[data-ribbon-id="grid"]').waitFor()
     assert.deepEqual(await ribbonStyle(preview),legacyRibbonStyle,'actual old/TS shared ribbon appearance')
 
-    for(const id of ['toggleCanvasPoints','toggleCanvasPointNames','toggleCanvasGeometryNames','toggleCanvasDirectionArrows','toggleCanvasFills','toggleCanvasDraggableTargets']){
+    for(const id of ['toggleCanvasFills','toggleCanvasDraggableTargets']){
       assert.equal(await ribbonButton(id).isDisabled(),true,`unimplemented display command ${id} must be disabled`)
     }
     await ribbonButton('zoomOutCanvas').click()
@@ -601,6 +614,81 @@ try{
       await new Promise(r=>setTimeout(r,30))
     }
     writeFileSync(join(workspace,'ribbon-restored'),'ok')
+    await waitStep('legacy display initial')
+    const oldDisplay=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const identity=(frame,name)=>frame.locator('[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
+    const labelStyle=element=>element.evaluate(el=>{const cs=getComputedStyle(el);return [cs.fill,cs.fontFamily,cs.fontSize,cs.paintOrder,cs.stroke,cs.strokeWidth]})
+    const arrowStyle=element=>element.evaluate(el=>{
+      const cs=getComputedStyle(el),pts=[...el.points],x=pts[0].x,y=pts[0].y
+      return {colors:[cs.fill,cs.stroke,cs.strokeWidth],shape:pts.map(p=>[Math.round((p.x-x)*1e6)/1e6,Math.round((p.y-y)*1e6)/1e6])}
+    })
+    await identity(oldDisplay,'loner').waitFor()
+    const oldNameStyle=await labelStyle(identity(oldDisplay,'loner'))
+    await oldDisplay.locator('[data-command-id="toggleCanvasGeometryNames"]').click()
+    await identity(oldDisplay,'edgeLine').waitFor()
+    await oldDisplay.locator('[data-command-id="toggleCanvasDirectionArrows"]').click()
+    const oldArrow=oldDisplay.locator('[data-canvas-direction-arrow]').first()
+    await oldArrow.waitFor()
+    const oldArrowStyle=await arrowStyle(oldArrow)
+    writeFileSync(join(workspace,'legacy-display-verified'),'ok')
+    await waitStep('display initial')
+    const label=name=>preview.locator('[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
+    const arrows=preview.locator('[data-canvas-direction-arrow]')
+    await label('loner').waitFor()
+    assert.deepEqual(await labelStyle(label('loner')),oldNameStyle)
+    assert.equal(await label('edgeLine').count(),0)
+    assert.equal(await arrows.count(),0)
+    const displayCanvas=preview.locator('canvas')
+    const screenPoint=await displayCanvas.evaluate(el=>{
+      const rect=el.getBoundingClientRect(),scale=Math.min((rect.width-64)/40,(rect.height-64)/25)
+      return {x:rect.width/2+(15-20)*scale,y:rect.height/2-(25-12.5)*scale}
+    })
+    const pointPixels=()=>displayCanvas.evaluate((el,p)=>{
+      const dpr=el.width/el.clientWidth,ctx=el.getContext('2d'),radius=Math.ceil(7*dpr)
+      return Array.from(ctx.getImageData(Math.round(p.x*dpr)-radius,Math.round(p.y*dpr)-radius,radius*2+1,radius*2+1).data)
+    },screenPoint)
+    const shownPixels=await pointPixels()
+    writeFileSync(join(workspace,'display-ready'),'ok')
+    const paletteCommand=async(title)=>{
+      await window.keyboard.press('F1')
+      const box=window.locator('.quick-input-widget:visible')
+      const field=box.locator('.quick-input-box input').first()
+      await field.fill('>nuinuiCAD: '+title)
+      await box.getByText(new RegExp(title+'$')).first().waitFor()
+      await field.press('Enter')
+    }
+    await waitStep('display names off');await ribbonButton('toggleCanvasPointNames').click();await label('loner').waitFor({state:'hidden'})
+    await waitStep('display names on');await paletteCommand('Toggle Point Names');await label('loner').waitFor()
+    await waitStep('display geometry on');await ribbonButton('toggleCanvasGeometryNames').click();await label('edgeLine').waitFor()
+    await waitStep('display geometry off');await paletteCommand('Toggle Geometry Names');await label('edgeLine').waitFor({state:'hidden'})
+    await waitStep('display direction on');await ribbonButton('toggleCanvasDirectionArrows').click();await arrows.first().waitFor()
+    assert.equal(await arrows.count(),1)
+    assert.deepEqual(await arrowStyle(arrows.first()),oldArrowStyle,'old and TS actual directional marker shape/style')
+    await waitStep('display direction off');await paletteCommand('Toggle Canvas Direction Arrows');await arrows.first().waitFor({state:'hidden'})
+    await waitStep('display points off');await ribbonButton('toggleCanvasPoints').click()
+    await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+    const hiddenPixels=await pointPixels()
+    // Canvas antialiasing can differ by one channel value after focus/repaint.
+    // Require a visible contrast change in the actual point region, not bitwise GPU equality.
+    const markerContrast=(a,b)=>a.reduce((count,value,index)=>count+(index%4!==3&&Math.abs(value-b[index])>32?1:0),0)
+    const markerChannels=markerContrast(shownPixels,hiddenPixels)
+    assert.ok(markerChannels>12,'actual point marker is removed, beyond antialias noise')
+    await label('loner').waitFor()
+    writeFileSync(join(workspace,'display-hidden'),'ok')
+    await waitStep('display points on');await paletteCommand('Toggle Canvas Points')
+    await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="true"]').waitFor()
+    const restoredPixels=await pointPixels()
+    assert.ok(markerContrast(restoredPixels,hiddenPixels)>12,'actual point marker is restored')
+    assert.ok(markerContrast(restoredPixels,shownPixels)<markerChannels/4,'restored points match original visible marker, except antialias noise')
+    writeFileSync(join(workspace,'display-shown'),'ok')
+    await waitStep('display explicit defaults')
+    for(const [id,state] of [['toggleCanvasPoints','false'],['toggleCanvasPointNames','false'],['toggleCanvasGeometryNames','true'],['toggleCanvasDirectionArrows','true']])await preview.locator(`[data-command-id="${id}"][aria-pressed="${state}"]`).waitFor()
+    assert.equal(await label('loner').count(),0)
+    await label('edgeLine').waitFor()
+    await arrows.first().waitFor()
+    writeFileSync(join(workspace,'display-defaults-verified'),'ok')
+
+
   }
   if(testScenario==='commandMatrix'||testScenario==='commandMenu'){
     const waitStep=waitCommandStep
