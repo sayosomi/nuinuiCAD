@@ -67,9 +67,15 @@ export function matchingOffsetLedgers(sites:SourceSites,value:unknown,outputs:re
   const slots=new Map(rows.filter(r=>offsetSourceIndex(r.role)!==undefined).map(r=>[JSON.stringify([resultReceiptKey(r.target),r.role]),r.value]))
   if(offsetUses.length!==slots.size)return false
   const producers=new Map((inspections??[]).filter(r=>isResultProjection(r.target.projection)&&r.role==='result').map(r=>[resultReceiptKey(r.target),r]))
+  const offsets=rows.filter(r=>r.role==='result')
+  const census=new Map(offsets.map(r=>[resultReceiptKey(r.target),r.offsetSources]))
+  if(offsets.some(r=>!r.offsetSources)||offsets.reduce((n,r)=>n+r.offsetSources!.length,0)!==offsetUses.length)return false
   for(const use of offsetUses){
     const input=slots.get(JSON.stringify([resultReceiptKey(use.target),use.role]))
-    if(!input||!producers.has(resultReceiptKey(use.target)))return false
+    const index=offsetSourceIndex(use.role),origins=census.get(resultReceiptKey(use.target))
+    if(!input||!origins||index===undefined||index>=origins.length)return false
+    const actual=origins[index]
+    if(actual===undefined||(actual===null?use.input!==undefined:!use.input||!sameSummary(actual,use.input)))return false
     if(use.input){
       const producer=producers.get(resultReceiptKey(use.input))
       if(isSplitProjection(use.input.projection)&&!matchesSplitObject(use.input,producer))return false
@@ -78,6 +84,7 @@ export function matchingOffsetLedgers(sites:SourceSites,value:unknown,outputs:re
     }
   }
   const summary=(o:SourceOccurrence)=>projectedSummary(producers.get(resultReceiptKey(o))?.value,o.projection)
+  for(const use of uses??[])if(use.input&&ids.has(use.input.site)&&!summary(use.input))return false
   for(const output of outputs??[])if(ids.has(output.site)){
     const expected=summary(output)
     if(!expected)return false

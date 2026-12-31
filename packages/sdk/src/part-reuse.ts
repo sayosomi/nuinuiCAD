@@ -15,7 +15,7 @@ export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'boolean';value:boolean} | {kind:'choice';value:'clockwise'|'counterclockwise'|'start'|'end'|'external'|'internal'|'left'|'right'|'convex'|'concave'} | {kind:'point';point:InspectionPoint} |
   {kind:'path';pathKind:SourcePathKind;start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
-export type SourceInspection = Readonly<{target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number}>}>
+export type SourceInspection = Readonly<{target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number}>;offsetSources?:readonly (SourceOccurrence|null)[]}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
@@ -344,17 +344,26 @@ export function recordSourceInspections(result:object,values:readonly {role:stri
     appendSourceInspections(target,values.map(v=>v.role==='result'?{...v,splitEndpoints:{start,end}}:v))
   }else appendSourceInspections(target,values)
 }
+// Record the actual ordered input census independently of the use rows.
+// Untraceable genuine paths remain null and retain their actual slot.
+export function recordOffsetSourceInspections(result:object,values:readonly {role:string;value:InspectionValue}[],inputs:readonly {role:string;value:object}[]):void{
+  const source=transaction?.source
+  if(!source||!sourceInspectionActive())return
+  if(!inputs.length||inputs.length>10000){source.inspectionsOverflow=true;source.inspections=[];return}
+  const offsetSources=inputs.map(input=>source.receipts.get(input.value)??null)
+  appendSourceInspections(source.receipts.get(result),values.map(row=>row.role==='result'?{...row,offsetSources}:row))
+}
 function appendSourceInspections(target:SourceInvocation|undefined,values:readonly Omit<SourceInspection,'target'>[]):void{
   const source=transaction?.source
   if(!source||!sourceInspectionActive())return
   if(!target){source.inspectionsOverflow=true;source.inspections=[];return}
   const targetChars=target.site.length+target.instance.length+target.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
-  for(const {role,value,splitEndpoints} of values){
+  for(const {role,value,splitEndpoints,offsetSources} of values){
     // The trusted caller constructs bounded, primitive geometry summaries.
     // Keep the independent inspection ledger all-or-nothing.
-    source.inspectionChars+=targetChars+role.length+128
+    source.inspectionChars+=targetChars+role.length+128+(offsetSources?.reduce((n,o)=>n+(o?o.site.length+o.instance.length+o.frames.reduce((m,f)=>m+f.site.length+f.instance.length,0)+128:4),0)??0)
     if(source.inspections.length>=10000||source.inspectionChars>2*1024*1024){source.inspectionsOverflow=true;source.inspections=[];return}
-    source.inspections.push({target,role,value,...(splitEndpoints?{splitEndpoints}:{})})
+    source.inspections.push({target,role,value,...(splitEndpoints?{splitEndpoints}:{}),...(offsetSources?{offsetSources}:{})})
   }
 }
 export function bindingInspectionActive():boolean{

@@ -198,7 +198,7 @@ test('offset receipt validates every ordered path, option and actual result; inc
     {target:o,role:'side',value:{kind:'choice',value:'right'}},
     {target:o,role:'closed',value:{kind:'boolean',value:false}},
     {target:o,role:'suppressTrimWarnings',value:{kind:'boolean',value:true}},
-    {target:o,role:'result',value:{...line,pathKind:'offsetLine'}},
+    {target:o,role:'result',value:{...line,pathKind:'offsetLine'},offsetSources:[null,null]},
   ]
   assert.equal(validInspectionSites(table,rows),true)
   for(const row of rows)assert.equal(validInspectionSites(table,rows.filter(r=>r!==row)),false)

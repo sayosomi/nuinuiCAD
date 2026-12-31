@@ -39,10 +39,18 @@ export function validSourceInspections(values:unknown):values is readonly Source
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0
   return Array.from(values).every((item:unknown)=>{
-    if(!record(item)||!only(item,['target','role','value','splitEndpoints'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
+    if(!record(item)||!only(item,['target','role','value','splitEndpoints','offsetSources'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
     const target=item.target
     if(item.splitEndpoints!==undefined&&(!record(item.splitEndpoints)||!only(item.splitEndpoints,['start','end'])||!ordinal(item.splitEndpoints.start)||!ordinal(item.splitEndpoints.end)))return false
     if((item.splitEndpoints!==undefined)!==(isSplitProjection(target.projection)&&item.role==='result'))return false
+    if(item.offsetSources!==undefined){
+      if(item.role!=='result'||target.projection!=='result'||!Array.isArray(item.offsetSources)||!item.offsetSources.length||item.offsetSources.length>10000)return false
+      for(const origin of item.offsetSources){
+        if(origin===null){chars+=4;continue}
+        if(!validTarget(origin)||!isResultProjection(origin.projection))return false
+        chars+=origin.site.length+origin.instance.length+128+origin.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
+      }
+    }
     chars+=target.site.length+target.instance.length+item.role.length+128+target.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
     return chars<=2*1024*1024
   })
@@ -81,9 +89,11 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
       continue
     }
     if(call.operation==='offsetLine'){
-      if(target.pathKind!==undefined||!validOffsetInspection(item))return false
+      if(target.pathKind!==undefined||!validOffsetInspection(item)||(item.offsetSources!==undefined)!==(item.role==='result'))return false
+      if(item.offsetSources?.some(origin=>origin!==null&&(!calls.has(origin.site)||!sourceProducesPath(calls.get(origin.site)!.operation))))return false
       continue
     }
+    if(item.offsetSources!==undefined)return false
     if(call.operation==='split'){
       if(!sourceMatchesPathKind('split',target.pathKind))return false
       const role=item.role==='result'?target.projection:item.role

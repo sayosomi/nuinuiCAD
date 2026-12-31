@@ -1222,8 +1222,9 @@ const Drawing=definePart(()=>{
   const start=point(0,0), middle=point(10,0), end=point(20,0)
   const first=segment(start,middle), second=segment(middle,end)
   const alternative=segment(middle,point(15,10))
+  const equal=segment(start,middle), opaque=offsetLine([first,second].map(p=>p),3)
   const outline=offsetLine([first,second],2,{side:'right',closed:false,suppressTrimWarnings:true})
-  return {first,second,alternative,outline,tip:outline.end}
+  return {first,second,alternative,equal,opaque,outline,tip:outline.end}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `
@@ -1233,7 +1234,7 @@ export const view=canvas({draw:()=>Drawing({})})
     const offsetPickRun=await run(offsetPickPattern,{})
     assert.equal(offsetPickRun.status,'success')
     if(offsetPickRun.status!=='success')throw Error('Offset Pick Worker failed')
-    const offsetSites=offsetPickPattern.sourceSites!,offsetCall=offsetSites.calls.find(c=>c.operation==='offsetLine')!
+    const offsetSites=offsetPickPattern.sourceSites!,offsetCall=offsetSites.calls.find(c=>c.operation==='offsetLine'&&c.arguments.some(a=>a.role==='sources[1]'))!
     const offsetOutputs=offsetPickRun.sourceOutputs!,offsetUses=offsetPickRun.sourceUses!
     const offsetResult=offsetOutputs.find(o=>o.path.join('.')==='outline')!,offsetTip=offsetOutputs.find(o=>o.path.join('.')==='tip')!
     assert.equal(offsetResult.site,offsetCall.id);assert.equal(offsetTip.site,offsetCall.id);assert.equal(offsetTip.projection,'end')
@@ -1248,7 +1249,7 @@ export const view=canvas({draw:()=>Drawing({})})
     const changedOffsetPickRun=await run(changedOffsetPickPattern,{})
     if(changedOffsetPickRun.status!=='success')throw Error('changed offset failed')
     assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPickPattern.sourceSites!,offsetEdit,offsetCall,'sources[1]',offsetReplacement,offsetUses,changedOffsetPickRun.sourceOutputs!,changedOffsetPickRun.sourceUses!),true)
-    const changedOffsetSite=changedOffsetPickPattern.sourceSites!.calls.find(c=>c.operation==='offsetLine')!
+    const changedOffsetSite=changedOffsetPickPattern.sourceSites!.calls.find(c=>c.operation==='offsetLine'&&c.arguments.some(a=>a.role==='sources[1]'))!
     assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPickPattern.sourceSites!,offsetEdit,offsetCall,'sources[1]',offsetReplacement,offsetUses,changedOffsetPickRun.sourceOutputs!,changedOffsetPickRun.sourceUses!.filter(u=>u.target.site!==changedOffsetSite.id||u.role!=='sources[0]')),false)
     const wrongUntouched=changedOffsetPickRun.sourceOutputs!.find(o=>o.path.join('.')==='second')!
     assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPickPattern.sourceSites!,offsetEdit,offsetCall,'sources[1]',offsetReplacement,offsetUses,changedOffsetPickRun.sourceOutputs!,changedOffsetPickRun.sourceUses!.map(u=>u.target.site===changedOffsetSite.id&&u.role==='sources[0]'?{...u,input:wrongUntouched}:u)),false)
@@ -1257,6 +1258,17 @@ export const view=canvas({draw:()=>Drawing({})})
     const rejected=await replay.run(offsetPickPattern,new Uint8Array(wasm),{})
     assert.equal(rejected.status,'success')
     if(rejected.status==='success')assert.equal(rejected.sourceOutputs,undefined,'incomplete offset roster must remove source authority')
+    const equalOrigin=offsetOutputs.find(o=>o.path.join('.')==='equal')!
+    const equalOccurrence={site:equalOrigin.site,instance:equalOrigin.instance,ordinal:equalOrigin.ordinal,projection:equalOrigin.projection,frames:equalOrigin.frames}
+    const forgedUses=offsetUses.map(u=>u.target.site===offsetCall.id&&u.role==='sources[0]'?{...u,input:equalOccurrence}:u)
+    const equalReplay=new PatternSession(()=>auth(offsetPickSnapshot),()=>({run:async()=>({...offsetPickRun,sourceUses:forgedUses}),dispose:()=>{}}),5000)
+    const rejectedEqual=await equalReplay.run(offsetPickPattern,new Uint8Array(wasm),{})
+    if(rejectedEqual.status==='success')assert.equal(rejectedEqual.sourceOutputs,undefined,'same-coordinates distinct source identity is a forged offset use')
+    const opaqueSite=offsetOutputs.find(o=>o.path.join('.')==='opaque')!.site
+    const omitOpaqueTail=(r:{target:{site:string};role:string})=>r.target.site!==opaqueSite||r.role!=='sources[1]'
+    const opaqueReplay=new PatternSession(()=>auth(offsetPickSnapshot),()=>({run:async()=>({...offsetPickRun,sourceUses:offsetUses.filter(omitOpaqueTail),sourceInspections:offsetPickRun.sourceInspections!.filter(omitOpaqueTail)}),dispose:()=>{}}),5000)
+    const rejectedOpaque=await opaqueReplay.run(offsetPickPattern,new Uint8Array(wasm),{})
+    if(rejectedOpaque.status==='success')assert.equal(rejectedOpaque.sourceOutputs,undefined,'opaque source-list trailing operand cannot disappear from both ledgers')
     }
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
