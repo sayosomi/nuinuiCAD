@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 112)
+  assert.equal(expected.length, 110)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -1111,7 +1111,7 @@ test('ordinary and retained native custody share one atomic ownership lifetime',
   assert.match(result.stdout,/PASS mixed native custody/)
 })
 
-test('native Point and certified Segment, Arc and Bezier transformations',()=>{
+test('native Point and certified Segment, Arc, Bezier and Polyline transformations',()=>{
   const result=spawnSync(process.execPath,['--import','tsx',join(sdk,'test/native-transform-sdk.ts')],{
     cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,
   })

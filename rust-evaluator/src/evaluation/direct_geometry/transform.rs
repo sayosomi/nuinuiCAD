@@ -203,6 +203,43 @@ impl Spec {
         Ok(result)
     }
 
+    pub(super) fn polyline(self, source: &Value) -> Result<Value, String> {
+        let result = transform_line_like_geometry(source, &self.native()?)
+            .ok_or("Cannot transform polyline")?;
+        let scale = self.validate_length(source, &result)?;
+        let before = source["segments"]
+            .as_array()
+            .ok_or("Missing source polyline segments")?;
+        let after = result["segments"]
+            .as_array()
+            .ok_or("Missing transformed polyline segments")?;
+        if before.is_empty() || before.len() != after.len() || source["closed"] != result["closed"]
+        {
+            return Err("Invalid transformed polyline topology".into());
+        }
+        for key in ["start", "end"] {
+            self.validate_result(endpoint(source, key)?, endpoint(&result, key)?)?;
+        }
+        for (input, output) in before.iter().zip(after) {
+            for key in ["start", "end"] {
+                self.validate_result(endpoint(input, key)?, endpoint(output, key)?)?;
+            }
+            let expected = native_number(input, "length")? * scale;
+            let actual = native_number(output, "length")?;
+            // Preserve real duplicate vertices and all-zero polylines; never
+            // certify a nonzero segment that disappeared through rounding.
+            if !consistent(expected, actual)
+                || (native_number(input, "length")? > 0. && actual == 0.)
+            {
+                return Err("Transform polyline segment loses precision".into());
+            }
+        }
+        let canonical =
+            identity_free_geometry_value(&result).ok_or("Invalid transformed polyline")?;
+        validate_path(&canonical)?;
+        Ok(result)
+    }
+
     pub(super) fn path(self, source: &Value) -> Result<Value, String> {
         let result = transform_line_like_geometry(source, &self.native()?)
             .ok_or("Cannot transform segment or arc")?;
@@ -254,6 +291,57 @@ mod tests {
 
     fn call(request: Value) -> Result<Value, String> {
         construct(serde_json::from_value(request).unwrap())
+    }
+
+    #[test]
+    fn certified_polyline_matches_materialized_move_and_reflection() {
+        native_path_reference::initialize("c".repeat(32)).unwrap();
+        let point = |id: &str, x: i32, y: i32| json!({"id":id,"name":id,"type":"freePoint","activity":"visible","x":x,"y":y});
+        let reference = |id: &str| json!({"mode":"reference","pointId":id});
+        for (closed, zero) in [(false, false), (true, false), (false, true), (true, true)] {
+            let ids = if zero {
+                vec!["a", "a", "a"]
+            } else {
+                vec!["a", "b", "b", "c"]
+            };
+            let coords = if zero {
+                json!([[5, 7], [5, 7], [5, 7]])
+            } else {
+                json!([[5, 7], [7, 4], [7, 4], [3, -2]])
+            };
+            let source=call(json!({"op":"certifiedPrimitive","construction":{"op":"polyline","points":coords,"closed":closed}})).unwrap();
+            for (mut operation, spec) in [
+                (
+                    json!({"type":"move","startPoint":reference("from"),"endPoint":reference("to"),"angleDeg":90,"mirrorX":true,"scale":1.5}),
+                    json!({"kind":"move","from":[2,3],"to":[10,-5],"angle":90,"mirrorX":true,"scale":1.5}),
+                ),
+                (
+                    json!({"type":"symmetricMove","axisPoint1":reference("from"),"axisPoint2":reference("a")}),
+                    json!({"kind":"reflect","axisPoint1":[2,3],"axisPoint2":[5,7]}),
+                ),
+            ] {
+                operation["id"] = json!("op");
+                operation["name"] = json!("op");
+                operation["activity"] = json!("visible");
+                operation["baseLineIds"] = json!(["poly"]);
+                let doc = json!({"elements":[point("from",2,3),point("to",10,-5),point("a",5,7),point("b",7,4),point("c",3,-2),
+                    {"id":"poly","name":"poly","activity":"visible","type":"polyline","points":ids.iter().map(|id|reference(id)).collect::<Vec<_>>(),"closed":closed},operation]});
+                let actual = evaluate_document_input(
+                    serde_json::from_value::<EvaluationInput>(doc).unwrap(),
+                );
+                assert!(actual.errors.is_empty(), "{:?}", actual.errors);
+                let shape = actual
+                    .computed_geometry
+                    .iter()
+                    .find(|v| v["elementId"] == "poly")
+                    .unwrap();
+                let transformed=call(json!({"op":"ordinaryDerive","operation":{"kind":"transform","source":source,"transform":spec}})).unwrap();
+                assert_eq!(
+                    transformed["path"],
+                    identity_free_geometry_value(shape).unwrap()
+                );
+            }
+        }
     }
 
     #[test]

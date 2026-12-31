@@ -133,9 +133,9 @@ impl Operation {
             Self::Transform { source, .. } => {
                 if !matches!(
                     source.0.path.0,
-                    WirePath::Line { .. } | WirePath::ArcLine { .. }
+                    WirePath::Line { .. } | WirePath::ArcLine { .. } | WirePath::Polyline { .. }
                 ) {
-                    return Err("Transform requires a certified segment or arc".into());
+                    return Err("Transform requires a certified segment, arc or polyline".into());
                 }
                 Ok(vec![source.0.resolve(false)?])
             }
@@ -245,7 +245,11 @@ impl Operation {
                 let path = simple_endpoint_path(&inputs[0], end, wire_point(target)?)?;
                 json!({"path":path})
             }
-            Self::Transform { transform, .. } => projected(&transform.0.path(&inputs[0])?)?,
+            Self::Transform { transform, .. } => projected(&if inputs[0]["kind"] == "polyline" {
+                transform.0.polyline(&inputs[0])?
+            } else {
+                transform.0.path(&inputs[0])?
+            })?,
             Self::Reverse { .. } => projected(
                 &reverse_identity_free_path(&inputs[0]).ok_or("Cannot reverse ordinary path")?,
             )?,

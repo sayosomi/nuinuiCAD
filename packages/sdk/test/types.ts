@@ -1,4 +1,4 @@
-import { transform,mirrorMove,corner,polyline,edge as connect,extendTrim,type Segment,type Arc,type Bezier } from '../src/index.ts'
+import { transform,mirrorMove,corner,polyline,edge as connect,extendTrim,type Segment,type Arc,type Bezier,type Polyline } from '../src/index.ts'
 import { join, reverse, type ExtractedPath, type JoinedPath, offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, spreadAngle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
@@ -23,8 +23,10 @@ export function checkTypes() {
     [Segment,Segment,Point,Point,Segment,Point]>>
   const results:Results=true
   void [results,moved,reflected,copied,reflectedPoint,refined,refinedPoint]
-  // @ts-expect-error polyline is outside the first transform stage
-  transform(poly,{from:a})
+  const polylines=[transform(poly,{from:a}),transform({source:poly,from:b}),
+    mirrorMove(poly,a,b),mirrorMove({source:poly,axisPoint1:a,axisPoint2:b})] as const
+  const exactPolylines:Assert<Equal<typeof polylines,readonly [Polyline,Polyline,Polyline,Polyline]>>=true
+  void [polylines,exactPolylines]
   const circle=arc(a,2)
   const arcs=[transform(circle,{from:a}),transform({source:circle,from:b}),
     mirrorMove(circle,a,b),mirrorMove({source:circle,axisPoint1:a,axisPoint2:b})] as const
@@ -39,8 +41,6 @@ export function checkTypes() {
     mirrorMove(cubic,a,b),mirrorMove({source:cubic,axisPoint1:a,axisPoint2:b})] as const
   const exactCurves:Assert<Equal<typeof curves,readonly [Bezier,Bezier,Bezier,Bezier]>>=true
   void [curves,exactCurves]
-  // @ts-expect-error reflection still excludes polylines
-  mirrorMove({source:poly,axisPoint1:a,axisPoint2:b})
   // @ts-expect-error origin is required
   transform({source:a,angle:90})
   // @ts-expect-error mirrorX is boolean
