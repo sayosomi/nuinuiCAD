@@ -115,7 +115,7 @@ pub(super) fn publish(
                 .map(|&(path, m, _)| (path, Some(m)))
                 .collect();
             store
-                .insert_packet(&packet, |i| retained[i].2)?
+                .insert_packet(&packet, |i| retained[i].2, None)?
                 .ok_or("Native path retention capacity exceeded")?
         };
         let nonce = &store.nonce;
@@ -158,6 +158,11 @@ impl OrdinaryToken {
             return Err(invalid());
         }
         Ok((slot, entry))
+    }
+    // The exact operation digest already covers the original certificate
+    // and its complete path. Only generation liveness needs a store lookup.
+    pub(super) fn require_live(&self) -> Result<(), String> {
+        STORE.with(|cell| self.locate(&cell.borrow()).map(|_| ()))
     }
     pub(super) fn bezier(
         &self,
@@ -234,6 +239,8 @@ struct Store {
     primitives: usize,
 }
 struct Entry {
+    // Operation digest and first generation of this atomic publication.
+    exact_origin: Option<([u8; 32], u64)>,
     generation: u64,
     geometry: Value,
     measurement: Option<NativePathMeasurement>,
@@ -382,12 +389,13 @@ impl Store {
         items: &[(&Value, Option<&NativePathMeasurement>)],
         offset_joined: bool,
     ) -> Result<Option<Vec<Value>>, String> {
-        self.insert_packet(items, |_| offset_joined)
+        self.insert_packet(items, |_| offset_joined, None)
     }
     fn insert_packet(
         &mut self,
         items: &[(&Value, Option<&NativePathMeasurement>)],
         joined: impl Fn(usize) -> bool,
+        origin: Option<[u8; 32]>,
     ) -> Result<Option<Vec<Value>>, String> {
         let nonce = self.nonce.as_deref().ok_or_else(invalid)?;
         self.require(nonce)?;
@@ -440,7 +448,10 @@ impl Store {
                 bytes
             };
             let bytes = bytes
-                .checked_add(usize::from(offset_joined))
+                .checked_add(
+                    usize::from(offset_joined)
+                        + origin.map_or(0, |_| std::mem::size_of::<([u8; 32], u64)>()),
+                )
                 .ok_or_else(invalid)?;
             next_bytes = next_bytes.checked_add(bytes).ok_or_else(invalid)?;
             next_primitives = next_primitives
@@ -458,6 +469,7 @@ impl Store {
             let generation = self.next_generation + index as u64 + 1;
             let slot = self.free.pop().unwrap_or(self.slots.len());
             let entry = Entry {
+                exact_origin: origin.map(|digest| (digest, self.next_generation + 1)),
                 generation,
                 geometry: (*geometry).clone(),
                 measurement: measurement.map(Clone::clone),
@@ -596,28 +608,53 @@ pub(super) fn read_record(
 ) -> Result<(Value, Option<NativePathMeasurement>), String> {
     STORE.with(|s| s.borrow().read_record(instance, slot, generation))
 }
+pub(super) fn retain_packet(
+    items: &[(&Value, Option<&NativePathMeasurement>)],
+    joined: bool,
+    origin: Option<[u8; 32]>,
+) -> Result<Vec<Value>, String> {
+    STORE
+        .with(|s| s.borrow_mut().insert_packet(items, |_| joined, origin))?
+        .ok_or_else(|| "Native path retention capacity exceeded".into())
+}
+
+pub(super) fn verify_exact(
+    origin: [u8; 32],
+    outputs: Vec<super::Object<super::exact_receipt::Output>>,
+) -> Result<Value, String> {
+    STORE.with(|cell| {
+        let store = cell.borrow();
+        let mut first = None;
+        for (index, super::Object(output)) in outputs.into_iter().enumerate() {
+            let super::WirePath::NativeRef {
+                instance,
+                slot,
+                generation,
+            } = output.reference.0
+            else {
+                return Err(invalid());
+            };
+            let slot = store.locate(&instance, &slot, &generation)?;
+            let entry = store.slots[slot].as_ref().ok_or_else(invalid)?;
+            let start = *first.get_or_insert(entry.generation);
+            if entry.exact_origin != Some((origin, start))
+                || Some(entry.generation) != start.checked_add(index as u64)
+                || !exact_value(&entry.geometry, &json!(output.path))
+                || entry.measurement != output.measurement.map(|m| m.0.native())
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(json!({}))
+    })
+}
+
 pub(super) fn retain_derived<const N: usize>(
     items: [(&Value, &NativePathMeasurement); N],
     offset_joined: bool,
 ) -> Result<Vec<Value>, String> {
     let items = items.map(|(geometry, measurement)| (geometry, Some(measurement)));
-    STORE
-        .with(|s| {
-            s.borrow_mut()
-                .try_insert_many_with_origin(&items, offset_joined)
-        })?
-        .ok_or_else(|| "Native path retention capacity exceeded".into())
-}
-// The origin bit is set exclusively by the native offset-derived join/split/extract/reverse
-// construction route, never by a wire field or arbitrary joined shape.
-pub(super) fn retain_offset_joined(geometry: &Value) -> Result<Value, String> {
-    STORE
-        .with(|s| {
-            s.borrow_mut()
-                .try_insert_many_with_origin(&[(geometry, None)], true)
-        })?
-        .and_then(|mut tokens| tokens.pop())
-        .ok_or_else(|| "Native path retention capacity exceeded".into())
+    retain_packet(&items, offset_joined, None)
 }
 pub(super) fn offset_joined(instance: &str, slot: &str, generation: &str) -> Result<bool, String> {
     STORE.with(|s| s.borrow().offset_joined(instance, slot, generation))

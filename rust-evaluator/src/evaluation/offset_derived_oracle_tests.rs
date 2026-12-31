@@ -108,6 +108,30 @@ fn native_curve_split_and_trim_have_different_public_lengths_for_retained_contro
     assert_eq!(&segments(far)[1..], &segments(original)[1..]);
     close(length(near), 36.22995542087885);
     close(length(far), 76.99503420414575);
+    use super::split_line_evaluator::{
+        split_identity_free_measured, SplitOrigin, CUBIC_MEASUREMENTS,
+    };
+    let mut contributions = [vec![], vec![]];
+    CUBIC_MEASUREMENTS.with(|count| count.set(0));
+    let (left, right) = split_identity_free_measured(
+        original,
+        SplitOrigin::OffsetLine,
+        at,
+        &mut contributions,
+        &mut None,
+    )
+    .unwrap();
+    assert_eq!(CUBIC_MEASUREMENTS.with(|count| count.get()), 4);
+    for (index, (actual, expected)) in [(&left, near), (&right, far)].into_iter().enumerate() {
+        assert_eq!(length(actual), length(expected));
+        assert_eq!(
+            contributions[index],
+            segments(expected)
+                .iter()
+                .map(|s| approximate_segment_length(s, 32).unwrap())
+                .collect::<Vec<_>>()
+        );
+    }
     close(stored_sum(far), 76.99246455062493);
     assert!(length(far) > stored_sum(far));
     close(
@@ -730,21 +754,72 @@ fn certified_arc_consumers_match_materialized_unwrapped_split_and_offset() {
         assert!(cut.errors.is_empty(), "{:?}", cut.errors);
         compare(&parts["near"], geometry(&cut, "arc"));
         compare(&parts["far"], geometry(&cut, "far"));
+        let request = json!({"op":"offsetLine","sources":[arc],"distance":1,"side":"right","closed":false,"suppressTrimWarnings":false});
+        let stats = || run(json!({"op":"nativePathStats","instance":"3692".repeat(8)}));
+        let before = stats();
+        let mut optional = request.clone();
+        optional["retention"] = json!("ifCapacity");
+        for invalid in [request, optional] {
+            assert_eq!(test_request(invalid)["ok"], false);
+            assert_eq!(stats(), before);
+        }
         let offset = run(
             json!({"op":"offsetLine","sources":[arc],"distance":1,"side":"right","closed":false,"suppressTrimWarnings":false,"retention":"required"}),
         );
         compare(&offset, geometry(&legacy, "ofs"));
+        let output = |value: &Value| {
+            let mut receipt = json!({"path":value["path"],"reference":value["reference"]});
+            if let Some(m) = value.get("measurement") {
+                receipt["measurement"] = m.clone();
+            }
+            receipt
+        };
+        let verify = |operation: Value, outputs: Vec<Value>| {
+            let request =
+                json!({"op":"nativePathVerifyExact","operation":operation,"outputs":outputs});
+            let before = stats();
+            run(request.clone());
+            assert_eq!(stats(), before);
+            request
+        };
+        let mut proof = verify(
+            json!({"kind":"offsetLine","sources":[arc],"distance":1,"side":"right","closed":false,"suppressTrimWarnings":false}),
+            vec![output(&offset)],
+        );
+        proof["operation"]["distance"] = json!(-1);
+        assert_eq!(test_request(proof)["ok"], false);
+        let joined = run(
+            json!({"op":"join","paths":[offset["reference"]],"closed":false,"exact":true,"retention":"required"}),
+        );
+        let mut proof = verify(
+            json!({"kind":"join","paths":[offset["reference"]],"closed":false}),
+            vec![output(&joined)],
+        );
+        proof["operation"]["closed"] = json!(true);
+        assert_eq!(test_request(proof)["ok"], false);
         doc.push(json!({"id":"undo","name":"","type":"pathReverse","activity":"visible","targetLineId":"ofs"}));
         let reversed = run(json!({"op":"reverse","path":offset["reference"],"exact":true}));
         let legacy = native(&doc);
         assert!(legacy.errors.is_empty(), "{:?}", legacy.errors);
         compare(&reversed, geometry(&legacy, "ofs"));
+        let mut proof = verify(
+            json!({"kind":"reverse","path":offset["reference"]}),
+            vec![output(&reversed)],
+        );
+        proof["operation"]["path"] = joined["reference"].clone();
+        assert_eq!(test_request(proof)["ok"], false);
         let x = if start == 350 { 9. } else { 11. };
         let cut = split(&doc, "ofs", Point { x, y: 0. });
         assert!(cut.errors.is_empty(), "{:?}", cut.errors);
         let parts = run(
             json!({"op":"split","source":reversed["reference"],"at":[x,0],"retention":"required","exact":true}),
         );
+        let mut proof = verify(
+            json!({"kind":"split","source":reversed["reference"],"at":[x,0],"station":parts["station"]}),
+            vec![output(&parts["near"]), output(&parts["far"])],
+        );
+        proof["outputs"].as_array_mut().unwrap().reverse();
+        assert_eq!(test_request(proof)["ok"], false);
         for (side, id) in [("near", "ofs"), ("far", "far")] {
             compare(&parts[side], geometry(&cut, id));
             assert_eq!(

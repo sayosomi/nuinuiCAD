@@ -551,7 +551,14 @@ fn bezier_segment_with_points(original: &Value, start: Value, end: Value) -> Val
     next
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static CUBIC_MEASUREMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn bezier_length(segment: &Value) -> f64 {
+    #[cfg(test)]
+    CUBIC_MEASUREMENTS.with(|count| count.set(count.get() + 1));
     approximate_segment_length(segment, 32).unwrap_or(0.0)
 }
 
@@ -828,12 +835,24 @@ pub(super) fn split_offset_shape(
     }
 }
 
+// The boundary pieces were measured by split_offset_shape. Inherited
+// cubics may carry a different sampling convention in their stored length.
+fn split_contributions(segments: &[Value], fresh: usize) -> impl Iterator<Item = f64> + '_ {
+    segments.iter().enumerate().map(move |(index, segment)| {
+        if index == fresh {
+            segment["length"].as_f64().unwrap_or(f64::NAN)
+        } else {
+            offset_segment_length(segment)
+        }
+    })
+}
+
 fn split_offset_line_geometry(
     line: &Value,
     split_point: &ComputedPoint,
     split_line_id: &str,
     split_line_name: &str,
-    measure: impl FnOnce([&[Value]; 2]) -> [f64; 2],
+    measure: impl FnOnce([&[Value]; 2], (usize, f64)) -> [f64; 2],
 ) -> SplitGeometryResult {
     let Some(segments) = line.get("segments").and_then(Value::as_array) else {
         return SplitGeometryResult::NotOnLine;
@@ -896,7 +915,10 @@ fn split_offset_line_geometry(
     let far_segments = std::iter::once(right)
         .chain(segments[refined_hit.segment_index + 1..].iter().cloned())
         .collect::<Vec<_>>();
-    let [near_length, far_length] = measure([&near_segments, &far_segments]);
+    let [near_length, far_length] = measure(
+        [&near_segments, &far_segments],
+        (refined_hit.segment_index, refined_hit.local_t),
+    );
     let mut near = line.clone();
     near["closed"] = json!(false);
     near["segments"] = json!(near_segments);
@@ -952,7 +974,12 @@ fn split_geometry(
             split_point,
             split_line_id,
             split_line_name,
-            |halves| halves.map(|segments| segments.iter().map(offset_segment_length).sum()),
+            |[near, far], _| {
+                [
+                    split_contributions(near, near.len() - 1).sum(),
+                    split_contributions(far, 0).sum(),
+                ]
+            },
         ),
         Some("polyline") => {
             split_polyline_geometry(geometry, split_point, split_line_id, split_line_name)
@@ -978,7 +1005,13 @@ pub(crate) fn split_identity_free_geometry(
     origin: SplitOrigin,
     point: Point,
 ) -> Result<(Value, Value), &'static str> {
-    split_identity_free_measured(geometry, origin, point, &mut [Vec::new(), Vec::new()])
+    split_identity_free_measured(
+        geometry,
+        origin,
+        point,
+        &mut [Vec::new(), Vec::new()],
+        &mut None,
+    )
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -987,6 +1020,7 @@ pub(crate) fn split_identity_free_measured(
     origin: SplitOrigin,
     point: Point,
     contributions: &mut [Vec<f64>; 2],
+    station: &mut Option<(usize, f64)>,
 ) -> Result<(Value, Value), &'static str> {
     let split_point = ComputedPoint {
         element_id: String::new(),
@@ -1007,7 +1041,7 @@ pub(crate) fn split_identity_free_measured(
         }
         ("joinedPath", SplitOrigin::Ordinary) => {
             // Ordinary joins own the stored primitive lengths, even on reversal.
-            split_offset_line_geometry(geometry, &split_point, "", "", |halves| {
+            split_offset_line_geometry(geometry, &split_point, "", "", |halves, _| {
                 halves.map(|segments| {
                     segments
                         .iter()
@@ -1019,9 +1053,13 @@ pub(crate) fn split_identity_free_measured(
         ("joinedPath", SplitOrigin::OffsetJoined) | ("offsetLine", SplitOrigin::OffsetLine) => {
             // Capture each materialized contribution at its numerical owner.
             // A retained cubic's stored length can use a different sample count.
-            split_offset_line_geometry(geometry, &split_point, "", "", |halves| {
-                *contributions =
-                    halves.map(|segments| segments.iter().map(offset_segment_length).collect());
+            split_offset_line_geometry(geometry, &split_point, "", "", |halves, hit| {
+                *station = Some(hit);
+                let [near, far] = halves;
+                *contributions = [
+                    split_contributions(near, near.len() - 1).collect(),
+                    split_contributions(far, 0).collect(),
+                ];
                 contributions.each_ref().map(|lengths| lengths.iter().sum())
             })
         }

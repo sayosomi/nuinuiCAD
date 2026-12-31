@@ -45,6 +45,7 @@ use std::marker::PhantomData;
 mod bezier_operation;
 #[cfg(test)]
 mod bezier_tests;
+mod exact_receipt;
 mod native_path_reference;
 mod ordinary_descendant;
 mod retained_edge;
@@ -155,6 +156,10 @@ enum Geometry {
     },
     NativePathRelease {
         reference: Object<WirePath>,
+    },
+    NativePathVerifyExact {
+        operation: Box<Object<exact_receipt::Operation>>,
+        outputs: Vec<Object<exact_receipt::Output>>,
     },
     NativePathVerifyOffsetJoined {
         reference: Object<WirePath>,
@@ -600,7 +605,7 @@ enum TangentKind {
     External,
     Internal,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum TangentSide {
     Left,
@@ -1104,7 +1109,6 @@ fn offset_line_result(
     suppress_trim_warnings: bool,
 ) -> Result<Value, String> {
     finite(&[distance])?;
-    let exact = exact_inputs(&sources, exact)?;
     let sources = sources
         .into_iter()
         .map(|p| p.0.traversal())
@@ -1174,6 +1178,9 @@ fn join_result(
     if exact && !matches!(retention, Some(NativeRetention::Required)) {
         return Err("Use ordinaryDerive for certified ordinary joins".into());
     }
+    let proof = exact
+        .then(|| exact_receipt::join(&paths, closed))
+        .transpose()?;
     for Object(input) in paths {
         let path = match input {
             PathInput::Certified(Object(receipt)) => {
@@ -1201,7 +1208,8 @@ fn join_result(
     let joined = join_identity_free_paths(&sources, closed, &offset_origins)?;
     if derived {
         let canonical = segmented_result(&joined, exact)?;
-        let reference = native_path_reference::retain_offset_joined(&canonical)?;
+        let reference =
+            native_path_reference::retain_packet(&[(&canonical, None)], true, proof)?.remove(0);
         return Ok(json!({"path":canonical,"offsetDerived":true,"reference":reference}));
     }
     let mut result = joined_result(&joined, true)?;
@@ -1745,6 +1753,7 @@ fn split_result(
     if exact && !matches!(source, WirePath::NativeRef { .. }) {
         return Err("Exact split requires a native reference".into());
     }
+    let token = exact.then(|| json!(source));
     let offset_joined = offset_joined_origin(&source)?;
     let source = traversal_path(source)?;
     let origin = if offset_joined {
@@ -1761,10 +1770,16 @@ fn split_result(
     if !derived && retention.is_some() {
         return Err("Native split retention requires an offset path".into());
     }
+    let mut station = None;
     let mut contributions = [Vec::new(), Vec::new()];
-    let (near, far) =
-        split_identity_free_measured(&source, origin, measurement_point(at)?, &mut contributions)
-            .map_err(|e| format!("Split failed: {e}"))?;
+    let (near, far) = split_identity_free_measured(
+        &source,
+        origin,
+        measurement_point(at)?,
+        &mut contributions,
+        &mut station,
+    )
+    .map_err(|e| format!("Split failed: {e}"))?;
     if derived {
         let kind = if offset_joined {
             "joinedPath"
@@ -1774,17 +1789,24 @@ fn split_result(
         let [left, right] = contributions;
         let (near, nm) = actual_offset_split_path(&near, kind, exact, left)?;
         let (far, fm) = actual_offset_split_path(&far, kind, exact, right)?;
-        let references =
-            native_path_reference::retain_derived([(&near, &nm), (&far, &fm)], offset_joined)?;
-        if offset_joined {
-            return Ok(json!({
-                "near":{"path":near,"offsetDerived":true,"measurement":nm,"reference":references[0]},
-                "far":{"path":far,"offsetDerived":true,"measurement":fm,"reference":references[1]}
-            }));
+        let (index, t) = station.ok_or("Missing split station")?;
+        let proof = token
+            .as_ref()
+            .map(|source| exact_receipt::split(source, at, index as f64, t))
+            .transpose()?;
+        let references = native_path_reference::retain_packet(
+            &[(&near, Some(&nm)), (&far, Some(&fm))],
+            offset_joined,
+            proof,
+        )?;
+        let mut result = json!({
+            "near":moved_output(&near,&nm,&references[0],offset_joined),
+            "far":moved_output(&far,&fm,&references[1],offset_joined)
+        });
+        if exact {
+            result["station"] = json!({"segmentIndex":index,"t":t});
         }
-        return Ok(
-            json!({"near":{"path":near,"warnings":[],"measurement":nm,"reference":references[0]},"far":{"path":far,"warnings":[],"measurement":fm,"reference":references[1]}}),
-        );
+        return Ok(result);
     }
     Ok(json!({"near":split_path_result(&near)?,"far":split_path_result(&far)?}))
 }
@@ -1958,6 +1980,7 @@ fn reverse_result(
     if exact && !matches!(path, WirePath::NativeRef { .. }) {
         return Err("Exact reverse requires a native reference".into());
     }
+    let proof = exact.then(|| exact_receipt::reverse(&path)).transpose()?;
     let offset_joined = offset_joined_origin(&path)?;
     let (canonical, measurement) = resolved_path_record(path)?;
     let kind = canonical
@@ -1970,36 +1993,30 @@ fn reverse_result(
     let next = reverse_identity_free_path(&canonical)
         .ok_or_else(|| "Cannot reverse canonical path".to_owned())?;
     match kind {
-        "joinedPath" if offset_joined => {
+        "joinedPath" if !offset_joined => joined_result(&next, false),
+        "joinedPath" | "offsetLine" => {
             let canonical = segmented_result(&next, exact)?;
-            if let Some(measurement) = measurement {
-                let reversed = measurement.reversed();
-                let references =
-                    native_path_reference::retain_derived([(&canonical, &reversed)], true)?;
-                return Ok(
-                    json!({"path":canonical,"offsetDerived":true,"measurement":reversed,"reference":references[0]}),
-                );
-            }
-            let reference = native_path_reference::retain_offset_joined(&canonical)?;
-            Ok(json!({"path":canonical,"offsetDerived":true,"reference":reference}))
-        }
-        "joinedPath" => joined_result(&next, false),
-        "offsetLine" => {
-            let canonical = segmented_result(&next, exact)?;
-            if let Some(measurement) = measurement {
-                let reversed = measurement.reversed();
-                let references =
-                    native_path_reference::retain_derived([(&canonical, &reversed)], false)?;
-                Ok(
-                    json!({"path":canonical,"warnings":[],"measurement":reversed,"reference":references[0]}),
-                )
-            } else if exact {
-                let reference = native_path_reference::try_insert(&canonical)?
-                    .ok_or("Native path retention capacity exceeded")?;
-                Ok(json!({"path":canonical,"warnings":[],"reference":reference}))
-            } else {
+            let reversed = measurement.map(|m| m.reversed());
+            if !offset_joined && !exact && reversed.is_none() {
                 validate_offset(&canonical)?;
-                Ok(json!({"path":canonical,"warnings":[]}))
+                return Ok(json!({"path":canonical,"warnings":[]}));
+            }
+            let references = native_path_reference::retain_packet(
+                &[(&canonical, reversed.as_ref())],
+                offset_joined,
+                proof,
+            )?;
+            if let Some(reversed) = reversed {
+                Ok(moved_output(
+                    &canonical,
+                    &reversed,
+                    &references[0],
+                    offset_joined,
+                ))
+            } else if offset_joined {
+                Ok(json!({"path":canonical,"offsetDerived":true,"reference":references[0]}))
+            } else {
+                Ok(json!({"path":canonical,"warnings":[],"reference":references[0]}))
             }
         }
         "line" => {
@@ -2173,6 +2190,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 }),
         } => native_path_reference::release(&instance, &slot, &generation),
         Geometry::NativePathRelease { .. } => Err("Expected a native path reference".into()),
+        Geometry::NativePathVerifyExact { operation, outputs } => operation.0.verify(outputs),
         Geometry::NativePathVerifyOffsetJoined {
             reference:
                 Object(WirePath::NativeRef {
@@ -2467,6 +2485,15 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             suppress_trim_warnings,
             retention,
         } => {
+            let exact = exact_inputs(&sources, exact)?;
+            if exact && !matches!(retention, Some(NativeRetention::Required)) {
+                return Err("Exact offset requires retention='required'".into());
+            }
+            let proof = exact
+                .then(|| {
+                    exact_receipt::offset(&sources, distance, &side, closed, suppress_trim_warnings)
+                })
+                .transpose()?;
             let mut result = offset_line_result(
                 exact,
                 sources,
@@ -2475,7 +2502,11 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 closed,
                 suppress_trim_warnings,
             )?;
-            if let Some(retention) = retention {
+            if proof.is_some() {
+                result["reference"] =
+                    native_path_reference::retain_packet(&[(&result["path"], None)], false, proof)?
+                        .remove(0);
+            } else if let Some(retention) = retention {
                 match native_path_reference::try_insert(&result["path"])? {
                     Some(reference) => result["reference"] = reference,
                     None if matches!(retention, NativeRetention::IfCapacity) => {}
