@@ -15,11 +15,11 @@ export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'boolean';value:boolean} | {kind:'choice';value:'clockwise'|'counterclockwise'|'start'|'end'|'external'|'internal'|'left'|'right'|'convex'|'concave'} | {kind:'point';point:InspectionPoint} |
   {kind:'path';pathKind:SourcePathKind;start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
-export type SourceInspection = Readonly<{target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number}>;offsetSources?:readonly (SourceOccurrence|null)[];betweenSources?:readonly (SourceOccurrence|null)[]}>
+export type SourceInspection = Readonly<{target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number}>;offsetSources?:readonly (SourceOccurrence|null)[];betweenSources?:readonly (SourceOccurrence|null)[];polarLineSources?:readonly (SourceOccurrence|null)[]}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
-type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;invocationCensuses:Record<'offset'|'between',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;invocationCensuses:Record<'offset'|'between'|'polarLine',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -270,7 +270,7 @@ export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unkno
 // transaction. It never keys, freezes, or replays author values for caching.
 export function beginSourceEvaluation(bindingMode=false) {
   beginPartEvaluation()
-  transaction!.source={receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,invocationCensuses:{offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
+  transaction!.source={receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,invocationCensuses:{offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -328,7 +328,7 @@ export function recordOffsetWarnings(warnings:readonly string[]):void{
 }
 // Independent census anchored when the actual offset result is recorded,
 // including calls not returned or bound by the authored Canvas.
-export function recordGeometryInvocation(result:object,kind:'offset'|'between'):void{
+export function recordGeometryInvocation(result:object,kind:'offset'|'between'|'polarLine'):void{
   const source=transaction?.source
   if(!source?.bindingMode)return
   const census=source.invocationCensuses[kind]
@@ -361,7 +361,7 @@ export function recordSourceInspections(result:object,values:readonly {role:stri
 }
 // Record the actual ordered input census independently of the use rows.
 // Untraceable genuine paths remain null and retain their actual slot.
-export function recordOperandSourceInspections(result:object,values:readonly {role:string;value:InspectionValue}[],inputs:readonly {role:string;value:object}[],kind:'offsetSources'|'betweenSources'):void{
+export function recordOperandSourceInspections(result:object,values:readonly {role:string;value:InspectionValue}[],inputs:readonly {role:string;value:object}[],kind:'offsetSources'|'betweenSources'|'polarLineSources'):void{
   const source=transaction?.source
   if(!source||!sourceInspectionActive())return
   if(!inputs.length||inputs.length>10000){source.inspectionsOverflow=true;source.inspections=[];return}
@@ -373,12 +373,12 @@ function appendSourceInspections(target:SourceInvocation|undefined,values:readon
   if(!source||!sourceInspectionActive())return
   if(!target){source.inspectionsOverflow=true;source.inspections=[];return}
   const targetChars=target.site.length+target.instance.length+target.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
-  for(const {role,value,splitEndpoints,offsetSources,betweenSources} of values){
+  for(const {role,value,splitEndpoints,offsetSources,betweenSources,polarLineSources} of values){
     // The trusted caller constructs bounded, primitive geometry summaries.
     // Keep the independent inspection ledger all-or-nothing.
-    source.inspectionChars+=targetChars+role.length+128+((offsetSources??betweenSources)?.reduce((n,o)=>n+(o?o.site.length+o.instance.length+o.frames.reduce((m,f)=>m+f.site.length+f.instance.length,0)+128:4),0)??0)
+    source.inspectionChars+=targetChars+role.length+128+((offsetSources??betweenSources??polarLineSources)?.reduce((n,o)=>n+(o?o.site.length+o.instance.length+o.frames.reduce((m,f)=>m+f.site.length+f.instance.length,0)+128:4),0)??0)
     if(source.inspections.length>=10000||source.inspectionChars>2*1024*1024){source.inspectionsOverflow=true;source.inspections=[];return}
-    source.inspections.push({target,role,value,...(splitEndpoints?{splitEndpoints}:{}),...(offsetSources?{offsetSources}:{}),...(betweenSources?{betweenSources}:{})})
+    source.inspections.push({target,role,value,...(splitEndpoints?{splitEndpoints}:{}),...(offsetSources?{offsetSources}:{}),...(betweenSources?{betweenSources}:{}),...(polarLineSources?{polarLineSources}:{})})
   }
 }
 export function bindingInspectionActive():boolean{
@@ -496,7 +496,7 @@ export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.s
   if(matched!==1)throw Error('Numeric drag output path was not emitted')
   return json
 }
-export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[]} {
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];polarLineInvocations?:readonly SourceOccurrence[]} {
   const source=transaction?.source
   if(!source)throw new Error('Source evaluation is not active')
   const indexed=bindingIndex(source,leaves)
@@ -522,5 +522,5 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
     }
     return false
   })
-  return {json,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:source.uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
+  return {json,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:source.uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }

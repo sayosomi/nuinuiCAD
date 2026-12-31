@@ -1,4 +1,4 @@
-import { completeBetweenUses } from './between-invocation.ts'
+import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { directSplitBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
@@ -71,7 +71,7 @@ self.addEventListener('message', async (event) => {
       const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined) : {json:stringify(value)};
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
-      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent) close();
     } catch(error) {
       post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
@@ -343,7 +343,7 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length>0||!authorized(authority,identity)||!sources.has(file))return {target:undefined, choices:[]}
   const target=referencePickArgument(table,identity,file,selection)
-  if(target&&(sourceProducesScalar(target.call.operation)&&!completeScalarRosters(table,uses,false)||target.call.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.call.operation==='between'&&!completeBetweenUses(table,uses)|| (sourceProducesScalar(target.call.operation)||target.call.operation==='offsetLine'||target.call.operation==='between')&&!uses.some(u=>u.target.site===target.call.id&&u.role===target.argument.role)))return {target,choices:[]}
+  if(target&&(sourceProducesScalar(target.call.operation)&&!completeScalarRosters(table,uses,false)||target.call.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.call.operation==='between'&&!completeBetweenUses(table,uses)||target.call.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine')|| (sourceProducesScalar(target.call.operation)||target.call.operation==='offsetLine'||target.call.operation==='between'||target.call.operation==='polarLine')&&!uses.some(u=>u.target.site===target.call.id&&u.role===target.argument.role)))return {target,choices:[]}
   const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
   const validSplitBinding=directSplitBindingValidator(table,uses,true)
   const bindings=(selected.bindings??[]).filter(b=>validSplitBinding(selected,b)&&(b.totalCount===1||applicable.includes(b)))

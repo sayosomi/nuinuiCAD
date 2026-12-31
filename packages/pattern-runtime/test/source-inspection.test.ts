@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { SourceInspection, BindingInspection, SourceUse } from '@nuinuicad/sdk/development'
 import type { SourceSites } from '../src/source-sites.ts'
-import { completeBetweenUses } from '../src/between-invocation.ts'
+import { completeBetweenUses } from '../src/fixed-construction-invocation.ts'
 import { inspectSourceEvaluation, validSourceInspections, validInspectionSites, validBindingInspections, validBindingInspectionSites } from '../src/source-inspection.ts'
 
 const call={id:'part.ts:10',file:'part.ts',fileHash:'hash',call:{start:10,end:50},operation:'polar',calleeEnd:15,argsStart:16,

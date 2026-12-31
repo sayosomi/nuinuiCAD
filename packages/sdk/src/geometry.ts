@@ -970,7 +970,7 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   else if(fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
-    if(fn===offsetLine)recordGeometryInvocation(path,'offset')
+    if(fn===offsetLine||fn===polarLine)recordGeometryInvocation(path,fn===offsetLine?'offset':'polarLine')
   }
   if(fn===between)recordGeometryInvocation(value as Point,'between')
   if((fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
@@ -980,7 +980,7 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
       if(references.length)recordSourceUses(value,fn===reverse?references.map(r=>({...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}})):references)
       if(sourceInspectionActive()){
         const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
-        if(fn===offsetLine||fn===between)recordOperandSourceInspections(value,rows,references,fn===offsetLine?'offsetSources':'betweenSources')
+        if(fn===offsetLine||fn===between||fn===polarLine)recordOperandSourceInspections(value,rows,references,fn===offsetLine?'offsetSources':fn===between?'betweenSources':'polarLineSources')
         else recordSourceInspections(value,rows)
       }
       consumedInputs.delete(value)

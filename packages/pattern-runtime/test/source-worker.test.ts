@@ -1395,6 +1395,61 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.ok(Math.abs(newOrigin.point.x-oldOrigin.point.x-1)<1e-9&&Math.abs(newOrigin.point.y-oldOrigin.point.y-5)<1e-9)
     assert.deepEqual(anchorResult.canvasGeometry!.find(g=>g.path.join('.')==='unchanged'),betweenResult.canvasGeometry!.find(g=>g.path.join('.')==='unchanged'))
 
+    const polarLineText=`import {canvas,definePart,point,polarLine} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0), equal=point(0,0), alternative=point(20,10)
+  const ray=polarLine(a,90,8), negative=polarLine({start:a,angle:0,length:-5})
+  const create=(p:Point)=>polarLine(p,0,3)
+  const visible=create(a)
+  create(equal)
+  return {a,equal,alternative,ray,rayTip:ray.end,negative,visible}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const polarLineSnapshot:PatternSnapshot={...preview,revision:'polar-line',files:[{path:'entry.ts',text:polarLineText}]}
+    const polarLinePattern=await preparePattern(polarLineSnapshot,entry,auth(polarLineSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(polarLineSnapshot))
+    const polarLineResult=await run(polarLinePattern,{})
+    assert.equal(polarLineResult.status,'success',JSON.stringify(polarLineResult))
+    if(polarLineResult.status!=='success')throw Error('Polar line Worker failed')
+    const polarLineSites=polarLinePattern.sourceSites!,polarLineOutputs=polarLineResult.sourceOutputs!,polarLineUses=polarLineResult.sourceUses!,polarLineInspections=polarLineResult.sourceInspections!
+    const polarLineOutput=polarLineOutputs.find(o=>o.path.join('.')==='ray')!,polarLineTip=polarLineOutputs.find(o=>o.path.join('.')==='rayTip')!,polarCall=polarLineSites.calls.find(c=>c.id===polarLineOutput.site)!
+    assert.equal(polarCall.operation,'polarLine');assert.equal(polarLineTip.projection,'end');assert.equal(polarLineTip.site,polarLineOutput.site)
+    assert.equal(validInspectionSites(polarLineSites,polarLineInspections),true)
+    assert.equal(validInspectionSites(polarLineSites,polarLineInspections.filter(r=>r.target.site!==polarCall.id||r.role!=='length')),false)
+    const polarLength=polarCall.arguments.find(a=>a.role==='length')!
+    const polarLineQuery=inspectSourceEvaluation(polarLineSites,polarLineInspections,{file:'entry.ts',offset:polarLength.value.start,start:polarLength.value.start,end:polarLength.value.end},polarLineOutputs,polarLineOutput,polarLineResult.bindingInspections)
+    assert.equal(polarLineQuery.status,'ok')
+    if(polarLineQuery.status==='ok')assert.equal(polarLineQuery.rows[0]?.copy,'8')
+    const ray=polarLineResult.canvasGeometry!.find(g=>g.path.join('.')==='ray')!
+    assert.equal(ray.kind,'segment');assert.deepEqual(ray.start,{x:0,y:0});assert.ok(Math.abs(ray.end.x)<1e-9&&Math.abs(ray.end.y-8)<1e-9)
+    const polarReplacement=polarLineOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(polarLineSites,polarLineSnapshot,entry,auth(polarLineSnapshot),polarCall.id,'start',polarReplacement,polarLineUses).some(c=>c.expression==='alternative'))
+    const editPolar=planSourceEdit(polarLineSites,polarLineSnapshot,entry,auth(polarLineSnapshot),polarCall.id,'start','alternative')!
+    const nextPolarSnapshot:PatternSnapshot={...polarLineSnapshot,revision:'polar-line-pick',files:[{path:'entry.ts',text:polarLineText.slice(0,editPolar.range.start)+editPolar.newText+polarLineText.slice(editPolar.range.end)}]}
+    const nextPolar=await preparePattern(nextPolarSnapshot,entry,auth(nextPolarSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(nextPolarSnapshot))
+    const nextPolarResult=await run(nextPolar,{})
+    assert.equal(nextPolarResult.status,'success')
+    if(nextPolarResult.status!=='success')throw Error('Polar line Pick proposal failed')
+    assert.equal(verifyReferenceProposal(polarLineSites,nextPolar.sourceSites!,editPolar,polarCall,'start',polarReplacement,polarLineUses,nextPolarResult.sourceOutputs!,nextPolarResult.sourceUses!),true)
+    const changedRay=nextPolarResult.canvasGeometry!.find(g=>g.path.join('.')==='ray')!
+    assert.equal(changedRay.kind,'segment');assert.deepEqual(changedRay.start,{x:20,y:10});assert.deepEqual(changedRay.end,{x:20,y:18})
+    const replayPolar=async(reply:typeof polarLineResult)=>{
+      const session=new PatternSession(()=>auth(polarLineSnapshot),()=>({run:async()=>reply,dispose:()=>{}}),5000)
+      const accepted=await session.run(polarLinePattern,new Uint8Array(wasm),{})
+      assert.equal(accepted.status,'success')
+      return session.sourceOccurrence(['ray'])
+    }
+    assert.ok(await replayPolar(polarLineResult))
+    const equalPolar=polarLineOutputs.find(o=>o.path.join('.')==='equal')!
+    const equalPolarOrigin={site:equalPolar.site,instance:equalPolar.instance,ordinal:equalPolar.ordinal,projection:equalPolar.projection,frames:equalPolar.frames}
+    assert.equal(await replayPolar({...polarLineResult,sourceUses:polarLineUses.map(u=>u.target.site===polarCall.id&&u.role==='start'?{...u,input:equalPolarOrigin}:u)}),undefined)
+    const sharedPolar=polarLineOutputs.find(o=>o.path.join('.')==='visible')!
+    const omitHiddenPolar=(r:{target:{site:string;ordinal:number}})=>r.target.site!==sharedPolar.site||r.target.ordinal!==1
+    assert.ok(polarLineResult.polarLineInvocations!.some(o=>o.site===sharedPolar.site&&o.ordinal===1))
+    assert.equal(await replayPolar({...polarLineResult,sourceUses:polarLineUses.filter(omitHiddenPolar),sourceInspections:polarLineInspections.filter(omitHiddenPolar)}),undefined)
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))
