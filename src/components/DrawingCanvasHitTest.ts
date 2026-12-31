@@ -139,7 +139,7 @@ export const sampleOffsetLineScreenPoints = (
 // A native trimmed offset may contain disconnected primitives. Do not
 // invent a selectable straight chord across the gap in the sampled list.
 export const sampleOffsetLineScreenRuns = (
-  line: ComputedOffsetLine,
+  line: ComputedOffsetLine | ComputedJoinedPath,
   worldToScreen: (point: ScreenPoint) => ScreenPoint
 ) => {
   const runs:ScreenPoint[][]=[];
@@ -287,7 +287,7 @@ type CanvasGeometryHitTestInput = {
   arcs?: Array<{ arc: ComputedArcLine; points: ScreenPoint[] }>;
   curves?: Array<{ curve: Pick<ComputedBezierCurve,"elementId"|"name">; points: ScreenPoint[] }>;
   offsetLines?: Array<{ line: ComputedOffsetLine; points: ScreenPoint[]; runs?: readonly ScreenPoint[][] }>;
-  joinedPaths?: Array<{ line: ComputedJoinedPath; points: ScreenPoint[] }>;
+  joinedPaths?: Array<{ line: ComputedJoinedPath; points: ScreenPoint[]; runs?: readonly ScreenPoint[][] }>;
   polylines?: Array<{ polyline: ComputedPolyline; points: ScreenPoint[] }>;
   images?: Array<{ image: { elementId: ElementId; name?: string }; corners: ScreenPoint[] }>;
   texts?: Array<{ text: { elementId: ElementId; name?: string; text: string; angleDeg?: number; anchorPosition?: TextAnchorPosition }; screen: ScreenPoint; fontSizePx: number; labelReceipt?: LabelTextReceipt }>;
@@ -362,7 +362,7 @@ const collectCanvasGeometryHits = <T>({
   }
   for (let index = 0; index < joinedPaths.length; index += 1) {
     const item = joinedPaths[index]!;
-    addSegmented({ elementId: item.line.elementId, kind: "joinedPath", name: item.line.name }, index, item.points);
+    addSegmented({ elementId: item.line.elementId, kind: "joinedPath", name: item.line.name }, index, item.points,item.runs);
   }
   for (let index = 0; index < curves.length; index += 1) {
     const item = curves[index]!;

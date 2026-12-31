@@ -636,6 +636,60 @@ export const view=canvas({draw:()=>Drawing({})})
     const joinedAfter=nextJoinResult.canvasGeometry!.find(g=>g.path.join('.')==='piece.joined')
     assert.equal(joinedAfter?.kind,'joinedPath')
     if(joinedAfter?.kind==='joinedPath')assert.equal(joinedAfter.length,32)
+    {
+      const text=`import {canvas,definePart,point,bezier,offsetLine,join,reverse,onLine} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const curve=bezier(point(0,0),point(100,0),{startAngle:0,startLength:65,endAngle:45,endLength:65})
+  const gap=offsetLine([curve],30,{side:'left'})
+  const single=join([gap])
+  const twin=join([gap])
+  const chain=join({paths:[single]})
+  const flipped=reverse(chain)
+  const station=onLine(chain,{ratio:.25})
+  return {gap,single,twin,chain,flipped,station}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+      const snapshot={...preview,revision:'offset-join',files:[{path:'entry.ts',text}]}
+      const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+      await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+      const result=await run(pattern,{})
+      assert.equal(result.status,'success',JSON.stringify(result))
+      if(result.status!=='success')throw Error('Offset join Worker failed')
+      const sites=pattern.sourceSites!,uses=result.sourceUses!,outputs=result.sourceOutputs!
+      assert.equal(validInspectionSites(sites,result.sourceInspections!),true)
+      const output=(name:string)=>outputs.find(o=>o.path.join('.')===name)!
+      const shape=(name:string)=>result.canvasGeometry!.find(g=>g.path.join('.')===name)!
+      const gap=shape('gap'),chain=shape('chain'),flipped=shape('flipped')
+      assert.ok(gap.kind==='offsetLine'&&chain.kind==='joinedPath'&&chain.offsetDerived)
+      assert.ok(flipped.kind==='joinedPath'&&flipped.offsetDerived)
+      assert.deepEqual(chain.segments,gap.segments)
+      assert.equal(chain.length,gap.length);assert.equal(flipped.length,chain.length)
+      assert.ok(Math.abs(chain.length-94.91516722399469)<1e-9)
+      assert.ok(!JSON.stringify(result).includes('nativeRef'))
+      const single=output('single'),twin=output('twin'),target=output('chain')
+      // A fixed join call identifies its concrete kind through the operation; only dynamic reverse records pathKind.
+      assert.equal(target.pathKind,undefined);assert.equal(output('flipped').pathKind,'joinedPath');assert.notEqual(single.site,twin.site)
+      const call=sites.calls.find(c=>c.id===target.site)!
+      assert.equal(call.operation,'join')
+      assert.equal(call.arguments.find(a=>a.role==='paths[0]')?.referenceKind,'path')
+      for(const [consumer,role,producer] of [[single,'paths[0]',output('gap')],[target,'paths[0]',single],[output('flipped'),'path',target],[output('station'),'path',target]] as const){
+        assert.equal(uses.find(u=>u.target.site===consumer.site&&u.role===role)?.input?.site,producer.site)
+      }
+      assert.ok(referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.indexOf('return {'),target,uses).some(c=>c.expression==='chain'))
+      assert.ok(referencePickExpressions(sites,snapshot,entry,auth(snapshot),call.id,'paths[0]',twin,uses).some(c=>c.expression==='twin'))
+      const edit=planSourceEdit(sites,snapshot,entry,auth(snapshot),call.id,'paths[0]','twin')!
+      const changed={...snapshot,revision:'offset-join-pick',files:[{path:'entry.ts',text:text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end)}]}
+      const next=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
+      await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changed))
+      const picked=await run(next,{})
+      assert.equal(picked.status,'success',JSON.stringify(picked))
+      if(picked.status!=='success')throw Error('Offset join pick failed')
+      assert.deepEqual(picked.canvasGeometry,result.canvasGeometry)
+      for(const choice of [single,twin]){
+        assert.equal(verifyReferenceProposal(sites,next.sourceSites!,edit,call,'paths[0]',choice,uses,picked.sourceOutputs!,picked.sourceUses!),choice===twin)
+      }
+    }
     // Plain native measurements are inspectable through the real numeric
     // binding lane; separate equal-valued part frames are not conflated.
     const measureText=`import {canvas,definePart,point,segment,polar,arc,onLine,distance,angle,pathDistance,tangentAngle} from '@nuinuicad/sdk'

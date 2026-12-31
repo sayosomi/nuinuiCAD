@@ -25,6 +25,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
     seen.add(id)
     const selected=atPath(value,path)
     if(!isRecord(selected)||row.measurement!==undefined&&row.kind!=='offsetLine')return false
+    if('offsetDerived' in row&&(!Object.hasOwn(row,'offsetDerived')||row.kind!=='joinedPath'||row.offsetDerived!==true))return false
     if(row.kind==='point'){
       if(!point(row.point)||!samePoint(selected,row.point))return false
     }else if(row.kind==='segment'){
@@ -59,7 +60,9 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
       const transportTolerance=nativeClosureEpsilon*(1+8*Number.EPSILON)
       if(row.closed?(!samePoint(row.start,row.end)||Math.hypot(previous.x-row.start.x,previous.y-row.start.y)>transportTolerance):!samePoint(previous,row.end))return false
     }else if(row.kind==='joinedPath'||row.kind==='offsetLine'){
+      if('reference' in row)return false
       const offset=row.kind==='offsetLine'
+      const preserveGaps=offset||row.offsetDerived===true
       const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)
       if(selected.kind!==row.kind||typeof row.reverseSum!=='boolean'||typeof row.closed!=='boolean'||selected.closed!==row.closed||!point(row.start)||!point(row.end)||!samePoint(selected.start,row.start)||!samePoint(selected.end,row.end)
         ||!finite(row.length)||row.length<0||selected.length!==row.length||!Array.isArray(row.segments)||!row.segments.length
@@ -73,7 +76,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
       const agrees=(a:number,b:number)=>finite(b)&&(a===b||a>0&&b>0&&Math.abs(a-b)<=Math.max(Number.MIN_VALUE*8,Math.max(a,b)*Number.EPSILON*8))
       let previous:CanvasPosition=row.start,totalLength=0
       for(const [i,segment] of row.segments.entries()){
-        if(!isRecord(segment)||!point(segment.start)||!point(segment.end)||!(i===0?samePoint(segment.start,previous):offset||near(segment.start,previous))||!finite(segment.length)||segment.length<0)return false
+        if(!isRecord(segment)||!point(segment.start)||!point(segment.end)||!(i===0?samePoint(segment.start,previous):preserveGaps||near(segment.start,previous))||!finite(segment.length)||segment.length<0)return false
         if(segment.kind==='bezier'){if(!point(segment.control1)||!point(segment.control2))return false}
         else if(segment.kind==='arc'){
           if(!point(segment.center)||!finite(segment.radius)||segment.radius<=0||!finite(segment.startAngleDeg)||segment.startAngleDeg<0||segment.startAngleDeg>360||!finite(segment.sweepAngleDeg)||Math.abs(segment.sweepAngleDeg)>360||!agrees(segment.length,segment.radius*Math.abs(segment.sweepAngleDeg*(Math.PI/180))))return false
@@ -98,7 +101,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         const sum=row.reverseSum?contributions.reduceRight((a,b)=>a+b,0):contributions.reduce((a,b)=>a+b,0)
         if(sum!==row.length)return false
       }else{
-        if(offset&&row.reverseSum&&totalLength===row.length)return false
+        if(preserveGaps&&row.reverseSum&&totalLength===row.length)return false
         if((row.reverseSum?row.segments.reduceRight((sum:number,s:{length:number})=>sum+s.length,0):totalLength)!==row.length)return false
       }
     }else if(row.kind==='bezier'){

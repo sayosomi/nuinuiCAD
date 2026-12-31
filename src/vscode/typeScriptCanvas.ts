@@ -97,7 +97,7 @@ let selectedNavigation:CanvasNavigationSelection|undefined
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
 let startedGeneration:number|undefined
 const data=()=>{
-  const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[],arcs:ComputedArcLine[]=[],polylines:ComputedPolyline[]=[],joinedPaths:ComputedJoinedPath[]=[],offsetLines:ComputedOffsetLine[]=[]
+  const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[],arcs:ComputedArcLine[]=[],polylines:ComputedPolyline[]=[],joinedPaths:(ComputedJoinedPath & {preserveGaps?:boolean})[]=[],offsetLines:ComputedOffsetLine[]=[]
   const ids:string[]=[],paths=new Map<string,readonly string[]>()
   for(const item of geometry){
     const elementId=JSON.stringify(item.path),name=item.path.join('.')
@@ -124,7 +124,7 @@ const data=()=>{
             :s.kind==='bezier'?{...base,kind:'bezier',control1:s.control1,control2:s.control2}:{...base,kind:'line'}
         })}
       if(item.kind==='offsetLine')offsetLines.push({...path,kind:'offsetLine',baseLineIds:[]})
-      else joinedPaths.push({...path,kind:'joinedPath',pathIds:[]})
+      else joinedPaths.push({...path,kind:'joinedPath',pathIds:[],preserveGaps:item.offsetDerived===true})
     }else curves.push({elementId,name,segments:item.segments})
   }
   return {points,lines,curves,arcs,polylines,joinedPaths,offsetLines,ids,paths}
@@ -438,7 +438,8 @@ canvas.addEventListener('pointerup',event=>{
   const curves=(activePick?.kind==='point'?[]:d.curves).map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)}))
   const arcs=(activePick?.kind==='point'?[]:d.arcs).map(arc=>({arc,points:sampleArcLineScreenPoints(arc,toScreen)}))
   const polylines=(activePick?.kind==='point'?[]:d.polylines).map(polyline=>({polyline,points:samplePolylineScreenPoints(polyline,toScreen)}))
-  const joinedPaths=(activePick?.kind==='point'?[]:d.joinedPaths).map(line=>({line,points:sampleOffsetLineScreenPoints(line,toScreen)}))
+  const joinedPaths=(activePick?.kind==='point'?[]:d.joinedPaths).map(line=>line.preserveGaps?
+    {line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}:{line,points:sampleOffsetLineScreenPoints(line,toScreen)})
   const offsetLines=(activePick?.kind==='point'?[]:d.offsetLines).map(line=>({line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}))
   const points=(activePick?.kind==='path'?[]:d.points).map(point=>({point,screen:toScreen(point)}))
   const rank=new Map(d.ids.map((id,index)=>[id,index]))

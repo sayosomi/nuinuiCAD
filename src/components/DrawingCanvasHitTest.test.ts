@@ -372,6 +372,10 @@ it("does not hit a native offset gap as a fabricated connecting stroke",()=>{
     segments:[{kind:"line" as const,start:point(0),end:point(20),length:20},{kind:"line" as const,start:point(80),end:point(100),length:20}]};
   const runs=sampleOffsetLineScreenRuns(line,p=>p);
   expect(runs).toHaveLength(2);
+  const joined={...line,kind:"joinedPath" as const,pathIds:[]};
+  const joinedPaths=[{line:joined,points:[],runs:sampleOffsetLineScreenRuns(joined,p=>p)}];
+  expect(hitTestCanvasGeometry({screen:{x:50,y:0},lines:[],points:[],joinedPaths})).toBeNull();
+  expect(hitTestCanvasGeometry({screen:{x:90,y:0},lines:[],points:[],joinedPaths})).toBe("offset-gap");
   expect(hitTestCanvasGeometry({screen:{x:50,y:0},lines:[],points:[],offsetLines:[{line,points:runs.flat(),runs}]})).toBeNull();
   expect(hitTestCanvasGeometry({screen:{x:10,y:0},lines:[],points:[],offsetLines:[{line,points:runs.flat(),runs}]})).toBe("offset-gap");
   expect(hitTestLineCandidates({screen:{x:50,y:0},lines:[{line,points:runs.flat(),runs}]})).toEqual([]);

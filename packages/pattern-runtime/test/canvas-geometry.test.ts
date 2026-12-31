@@ -55,6 +55,12 @@ test('joined geometry validates mixed primitives, physical continuity and revers
     {...shape,segments:[shape.segments[0],{...shape.segments[1],length:0}]},
     {...shape,reverseSum:true,segments:[shape.segments[0],{...shape.segments[1],length:0}]}
   ])assert.equal(validCanvasGeometry(value,[bad]),false)
+  const sampledEnd={x:9.995,y:10}
+  const sampled={...shape,offsetDerived:true,end:sampledEnd,segments:[shape.segments[0],{...shape.segments[1],end:sampledEnd}]}
+  const sampledValue={shape:{...value.shape,end:sampledEnd}}
+  assert.equal(validCanvasGeometry(sampledValue,[sampled]),true)
+  assert.equal(validCanvasGeometry({shape:{...sampledValue.shape,length:length-1}},[{...sampled,length:length-1,
+    segments:[sampled.segments[0],{...sampled.segments[1],length:arcLength-1}]}]),false)
   const altered={...shape,segments:[shape.segments[0]!,{...shape.segments[1]!,length:arcLength-1}]}
   assert.equal(validCanvasGeometry(value,[altered]),false)
   const twoUnit:Extract<CanvasGeometry,{kind:'joinedPath'}>={kind:'joinedPath',path:['shape'],start:{x:0,y:0},end:{x:2,y:0},closed:false,length:2,reverseSum:false,startTangentAngleDeg:0,endTangentAngleDeg:180,segments:[
@@ -82,6 +88,16 @@ test('native offset carrier admits genuine discontinuities without relaxing join
   const value={offset:{kind:'offsetLine',start:a,end:d,closed:false,length:40,startAngleDeg:0,endAngleDeg:180,warnings:[]}}
   assert.equal(validCanvasGeometry(value,[shape]),true)
   assert.equal(validCanvasGeometry({offset:{...value.offset,kind:'joinedPath'}},[{...shape,kind:'joinedPath'}]),false)
+  const joined={...shape,kind:'joinedPath',offsetDerived:true}
+  const selected={offset:{...value.offset,kind:'joinedPath'}}
+  assert.equal(validCanvasGeometry(selected,[joined]),true)
+  assert.equal(validCanvasGeometry(value,[{...shape,offsetDerived:true}]),false)
+  for(const offsetDerived of [false,1,'true',null,undefined])assert.equal(validCanvasGeometry(selected,[{...joined,offsetDerived}]),false)
+  for(const patch of [{reference:{kind:'nativeRef'}},{reverseSum:true},{measurement:{}},{segments:[shape.segments[0],{...shape.segments[1],length:0}]}]){
+    assert.equal(validCanvasGeometry(selected,[{...joined,...patch}]),false)
+  }
+  assert.equal(validCanvasGeometry({offset:{...selected.offset,length:41}},[{...joined,length:41}]),false)
+  assert.equal(validCanvasGeometry({offset:{...selected.offset,closed:true}},[{...joined,closed:true}]),false)
   assert.equal(validCanvasGeometry(value,[{...shape,reverseSum:true}]),false)
   assert.equal(validCanvasGeometry(value,[{...shape,segments:[shape.segments[0]!,{...shape.segments[1]!,length:0}]}]),false)
 })
