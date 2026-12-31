@@ -1216,6 +1216,7 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(cleanOffsetRun.status,'success',JSON.stringify(cleanOffsetRun))
     if(cleanOffsetRun.status!=='success')throw Error('Clean offset Worker failed')
     assert.equal(cleanOffsetRun.offsetWarnings,undefined,'warnings retire with old run')
+    {
     const offsetPickText=`import {canvas,definePart,point,segment,offsetLine} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const start=point(0,0), middle=point(10,0), end=point(20,0)
@@ -1249,6 +1250,7 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPickPattern.sourceSites!,offsetEdit,offsetCall,'sources[1]',offsetReplacement,offsetUses,changedOffsetPickRun.sourceOutputs!,changedOffsetPickRun.sourceUses!),true)
     const changedOffsetSite=changedOffsetPickPattern.sourceSites!.calls.find(c=>c.operation==='offsetLine')!
     assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPickPattern.sourceSites!,offsetEdit,offsetCall,'sources[1]',offsetReplacement,offsetUses,changedOffsetPickRun.sourceOutputs!,changedOffsetPickRun.sourceUses!.filter(u=>u.target.site!==changedOffsetSite.id||u.role!=='sources[0]')),false)
+    }
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

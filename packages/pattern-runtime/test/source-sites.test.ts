@@ -589,3 +589,19 @@ const x=extract(line,'start',cut),y=extract({source:line,left:cut,right:'end'}),
   assert.equal(calls.length,3)
   assert.deepEqual(calls.map(c=>c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind])),[[['source','path'],['right','point']],[['source','path'],['left','point']],[['source','path'],['left','point'],['right','point']]])
 })
+
+test('offsetLine maps typed ordered source slots in three forms; opaque lists have no individual edit authority',()=>{
+  const calls=inspect(`import {point,segment,offsetLine} from '@nuinuicad/sdk'
+const a=segment(point(0,0),point(1,0)),b=segment(point(1,0),point(1,1))
+const paths=[a,b]
+const one=offsetLine({sources:[a,b],distance:1,side:'left'})
+const two=offsetLine([a,b],1), three=offsetLine([a,b],1,{closed:false,suppressTrimWarnings:true})
+const dynamic=offsetLine(paths,1),spread=offsetLine([...paths],1)
+`).calls.filter(c=>c.operation==='offsetLine')
+  assert.equal(calls.length,5)
+  for(const call of calls.slice(0,3)){
+    assert.deepEqual(call.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['sources[0]','path'],['sources[1]','path']])
+    assert.equal(call.arguments.find(a=>a.role==='distance')?.type,'number')
+  }
+  for(const call of calls.slice(3))assert.equal(call.arguments.some(a=>a.referenceKind),false)
+})

@@ -1,4 +1,4 @@
-import type { SourceInvocation, SourceUse, SourceInspection, SourceOutput, BindingInspection } from '@nuinuicad/sdk/development'
+import type { SourceInvocation, SourceOccurrence, SourceUse, SourceInspection, SourceOutput, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
 import { resultReceiptKey, sameSummary, projectedSummary } from './scalar-invocation.ts'
 import { isResultProjection, isSplitProjection, sourceReferenceKind } from './source-operation.ts'
@@ -77,7 +77,7 @@ export function matchingOffsetLedgers(sites:SourceSites,value:unknown,outputs:re
       if(!expected||!sameSummary(expected,input))return false
     }
   }
-  const summary=(o:SourceInvocation)=>projectedSummary(producers.get(resultReceiptKey(o))?.value,o.projection)
+  const summary=(o:SourceOccurrence)=>projectedSummary(producers.get(resultReceiptKey(o))?.value,o.projection)
   for(const output of outputs??[])if(ids.has(output.site)){
     const expected=summary(output)
     if(!expected)return false

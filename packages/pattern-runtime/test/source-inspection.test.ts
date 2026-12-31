@@ -179,3 +179,33 @@ test('intersection option receipts are unitless and constrained to native option
   assert.equal(validInspectionSites(table,[index,{...extensions,value:{kind:'choice',value:'start'}},result]),false)
   assert.equal(validInspectionSites(sites,[extensions]),false)
 })
+
+test('offset receipt validates every ordered path, option and actual result; incomplete and foreign roles fail',()=>{
+  const offset={...call,id:'offset',operation:'offsetLine',arguments:[
+    {role:'sources[0]',type:'Path',kind:'reference',referenceKind:'path',value:{start:20,end:21}},
+    {role:'sources[1]',type:'Path',kind:'reference',referenceKind:'path',value:{start:23,end:24}},
+    {role:'distance',type:'number',kind:'literal',value:{start:26,end:27}},
+    {role:'side',type:'"left" | "right"',kind:'literal',value:{start:28,end:35}},
+    {role:'closed',type:'boolean',kind:'literal',value:{start:36,end:40}},
+    {role:'suppressTrimWarnings',type:'boolean',kind:'literal',value:{start:42,end:46}},
+  ]} as const
+  const table={...sites,calls:[offset]},o={...target,site:offset.id}
+  const line={kind:'path',pathKind:'segment',start:{x:0,y:0},end:{x:5,y:0},length:5} as const
+  const rows:SourceInspection[]=[
+    {target:o,role:'sources[0]',value:line},
+    {target:o,role:'sources[1]',value:line},
+    {target:o,role:'distance',value:{kind:'number',value:2}},
+    {target:o,role:'side',value:{kind:'choice',value:'right'}},
+    {target:o,role:'closed',value:{kind:'boolean',value:false}},
+    {target:o,role:'suppressTrimWarnings',value:{kind:'boolean',value:true}},
+    {target:o,role:'result',value:{...line,pathKind:'offsetLine'}},
+  ]
+  assert.equal(validInspectionSites(table,rows),true)
+  for(const row of rows)assert.equal(validInspectionSites(table,rows.filter(r=>r!==row)),false)
+  assert.equal(validInspectionSites(table,[...rows,{...rows[1]!,role:'sources[3]'}]),false)
+  assert.equal(validInspectionSites(table,[...rows,{...rows[1]!,role:'other'}]),false)
+  assert.equal(validInspectionSites(table,rows.map(r=>r.role==='side'?{...r,value:{kind:'choice',value:'convex'}}:r)),false)
+  assert.equal(validInspectionSites(table,rows.map(r=>r.role==='closed'?{...r,value:{kind:'number',value:1}}:r)),false)
+  assert.equal(validInspectionSites(table,rows.map(r=>r.role==='result'?{...r,value:line}:r)),false)
+  assert.equal(inspectSourceEvaluation(table,rows,{file:'part.ts',offset:30,start:30,end:30},[{...o,path:['offset']}]).status,'ok')
+})
