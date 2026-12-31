@@ -172,12 +172,13 @@ function updateNumericDrag(drag:ActiveDrag,delta:CanvasPosition){
 }
 function releaseNumericDrag(drag:ActiveDrag){if(activeDrag===drag){drag.released=true;drag.runner?.release()}}
 
-function resetCopy(notify=false){
+function resetCopy(notify=false,publish=true){
   const copy=activeCopy
   if(!copy)return
   activeCopy=undefined
   if(copy.claimed){proofSession?.stop();proofSession=undefined}
   if(notify)send({type:'referenceCopyCancelled',generation,request:copy.request})
+  if(publish)publishCurrentContext()
 }
 const pickUses=(pick:ActivePick)=>{
   const completeRoster=pick.data.sites.calls.some(c=>c.id===pick.site&&(c.operation==='offsetLine'||c.operation==='between'))
@@ -235,7 +236,7 @@ function cancelQueuedKeyboardPick(){
     status.textContent=activePick.kind==='point'?'Select a reference point · Esc to cancel':'Select a reference path · Esc to cancel'
   }
 }
-function resetPick(){if(activePick?.provisional&&!navigationData){geometry=[];selected=null;provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined}
+function resetPick(publish=true){const wasActive=!!activePick;if(activePick?.provisional&&!navigationData){geometry=[];selected=null;provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined;if(wasActive&&publish)publishCurrentContext()}
 const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path))):undefined)
 let selectedNavigation:CanvasNavigationSelection|undefined
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
@@ -366,7 +367,7 @@ function paint(){
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;draggableRoster=undefined;draggableRosterRequest++;clearPendingPointer();resetNumericDrag(false);resetCopy();resetPick();session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;draggableRoster=undefined;draggableRosterRequest++;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -507,6 +508,7 @@ window.addEventListener('message',async event=>{
     clearPendingPointer();resetCopy(true)
     const selectedOutput=selected&&navigationData?.outputs.find(o=>JSON.stringify(o.path)===selected)
     if(selectedOutput&&selected)activeCopy={request:message.request!,selection:selected,claimed:false}
+    publishCurrentContext()
     send({type:'referenceCopyChoice',generation,request:message.request!,selected:selectedOutput||undefined,uses:navigationData?.uses??[]})
     return
   }
@@ -705,11 +707,12 @@ function movePoint(pointer:NonNullable<typeof drag>,position:CanvasPosition){
   })
   updateNumericDrag(activeDrag,{x:dx,y:dy})
 }
-function clearPendingPointer(){
+function clearPendingPointer(publish=true){
   const pointer=drag
   drag=undefined
   viewportElement.classList.remove('is-panning')
   if(pointer&&canvas.hasPointerCapture(pointer.id))canvas.releasePointerCapture(pointer.id)
+  if(pointer&&publish)publishCurrentContext()
 }
 
 // The same geometry and paint-order hit test serves clicks and the actual
@@ -777,6 +780,7 @@ canvas.addEventListener('pointerdown',event=>{
   if(mode!=='ordinary'){spaceInput.cancelTap();cancelQueuedKeyboardPick();event.preventDefault()}
   const p=screen(event),candidate=mode==='ordinary'&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey?numericDragCandidate(p):undefined
   drag={id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,mode,...(candidate?{candidate}:{})}
+  publishCurrentContext()
   if(mode!=='ordinary')viewportElement.classList.add('is-panning')
   if(event.isTrusted)canvas.setPointerCapture(event.pointerId)
 })
@@ -806,7 +810,7 @@ canvas.addEventListener('pointerup',event=>{
   if(mode!=='ordinary'){clearPendingPointer();reportInteraction();return}
   if(moved&&activeDrag){movePoint(drag,screen(event));releaseNumericDrag(activeDrag)}
   drag=undefined
-  if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick)return
+  if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick){publishCurrentContext();return}
   const d=data(),hit=hitTestAt(d,screen(event))
   resetCopy(true);selected=hit()
   const path=selected?d.paths.get(selected)??null:null

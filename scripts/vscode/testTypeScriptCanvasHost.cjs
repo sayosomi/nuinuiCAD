@@ -62,7 +62,17 @@ const testClearSelection=async()=>{
   await cmd('workbench.action.closeAllEditors')
   const doc=await open('display.ts'),text=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'TS clear Canvas active')
-  write({step:'TS clear selection ready'});await barrier('ts-clear-done')
+  write({step:'TS clear selection ready'})
+  for(const mode of ['middle','space','capture-loss']){
+    await barrier('ts-clear-'+mode+'-active')
+    await until(async()=>!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,'actual held '+mode+' disables clear')
+    write({step:'TS clear '+mode+' active disabled'})
+    await barrier('ts-clear-'+mode+'-released')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection===true,'actual '+mode+' release restores clear without paint')
+    write({step:'TS clear '+mode+' restored'})
+    await barrier('ts-clear-'+mode+'-done')
+  }
+  await barrier('ts-clear-done')
   const selected=await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null?o:undefined},'TS actual selection clear')
   assert.equal(selected.path,null);assert.equal(doc.getText(),text);assert.equal(doc.version,version)
   await cmd('workbench.action.closeAllEditors')

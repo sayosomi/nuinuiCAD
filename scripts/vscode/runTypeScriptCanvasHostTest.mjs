@@ -516,6 +516,35 @@ try{
       await clickNamed(canvas,'tip');await tsSelected.first().waitFor({state:'visible'})
       await clear();await tsSelected.first().waitFor({state:'detached'})
     }
+    for(const mode of ['middle','space','capture-loss']){
+      await frame.locator('[data-command-id="fitDrawing"]').click()
+      await clickNamed(canvas,'tip');await tsSelected.first().waitFor({state:'visible'})
+      const box=await canvas.boundingBox(),x=box.x+box.width*.7,y=box.y+box.height*.83
+      await window.mouse.move(x,y)
+      if(mode==='space')await window.keyboard.down('Space')
+      await window.mouse.down({button:mode==='space'?'left':'middle'})
+      await window.mouse.move(x+12,y+7)
+      writeFileSync(join(workspace,'ts-clear-'+mode+'-active'),'ok')
+      await waitCommandStep('TS clear '+mode+' active disabled')
+      if(mode==='space')await window.keyboard.up('Space')
+      if(mode==='capture-loss'){
+        assert.equal(await canvas.evaluate(el=>{
+          el.dataset.testClearLostCapture='false'
+          el.addEventListener('lostpointercapture',()=>{el.dataset.testClearLostCapture='true'},{once:true})
+          if(!el.hasPointerCapture(1))return false
+          el.releasePointerCapture(1);return true
+        }),true,'actual middle pointer capture held')
+        await window.mouse.move(x+13,y+8)
+        await frame.locator('canvas[data-test-clear-lost-capture="true"]').waitFor({state:'attached'})
+      }
+      await window.mouse.up({button:mode==='space'?'left':'middle'})
+      writeFileSync(join(workspace,'ts-clear-'+mode+'-released'),'ok')
+      await waitCommandStep('TS clear '+mode+' restored')
+      await tsSelected.first().waitFor({state:'visible'})
+      await window.keyboard.press('Control+Shift+d');await tsSelected.first().waitFor({state:'detached'})
+      writeFileSync(join(workspace,'ts-clear-'+mode+'-done'),'ok')
+    }
+    await frame.locator('[data-command-id="fitDrawing"]').click()
     const draggable=frame.locator('[data-command-id="toggleCanvasDraggableTargets"]')
     await draggable.click()
     await clickNamed(canvas,'tip');await tsSelected.first().waitFor({state:'visible'})
