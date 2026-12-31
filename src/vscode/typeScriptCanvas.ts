@@ -20,10 +20,11 @@ import {TypeScriptNumericDrag} from './typeScriptNumericDrag'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
 import { DEFAULT_CANVAS_DISPLAY, canvasDisplayDefaultsDataAttribute, decodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../state/canvasDisplayDefaults'
 import { representativeCanvasScreenRun } from '../components/canvasDirectionArrow'
-import type { CanvasTheme } from '../components/canvasTheme'
+import { canvasThemeCssVariables, type CanvasTheme } from '../components/canvasTheme'
 import { pickCandidateIndex, pickOptionIndex } from '../model/pickCursorIndex'
 import { vscodeCanvasContextDataFor } from './protocol'
 import { CanvasSpaceInput, isCanvasSpaceKey } from '../components/canvasSpaceInput'
+import { createTypeScriptCanvasOverlap } from './typeScriptCanvasOverlap'
 import { TypeScriptCanvasDisplayOverlay, type TypeScriptDisplayPath } from './typeScriptCanvasDisplayOverlay'
 import { createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -35,7 +36,7 @@ import './typeScriptCanvas.css'
 
 export type PreviewKeyboardPickCandidate = {selected:SourceOutput;expressions:readonly string[]}
 type KeyboardPickAction = 'next'|'previous'|'nextOption'|'previousOption'|'apply'
-export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:number;y:number} | {action:'dragStart'|'dragMove'|'dragEnd';x:number;y:number}
+export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel'|'confirmOverlap';x:number;y:number} | {action:'dragStart'|'dragMove'|'dragEnd';x:number;y:number}
 export type PreviewGridCommand = 'toggleCanvasGrid'|'toggleCanvasGridSnap'|'configureCanvasGrid'
 export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames'|'toggleCanvasGeometryNames'|'toggleCanvasDirectionArrows'
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
@@ -300,12 +301,24 @@ const fitDrawing=(ids?:ReadonlySet<string>)=>{
   const next=fitCanvasViewportToBounds({bounds:{minX,minY,maxX,maxY},size:size(),currentZoom:viewport.zoom,...(ids?{maxZoom:MAX_CANVAS_ZOOM}:{})})
   if(next)viewport=next
 }
-const keyboardSelectedPath=()=>{const keyboard=activePick?.claimed?undefined:activePick?.keyboard;return keyboard?.items&&keyboard.index>=0?JSON.stringify(keyboard.items[keyboard.index]?.selected.path):undefined}
+function commitSelection(path:readonly string[]|null){
+  selected=path?JSON.stringify(path):null
+  pendingReveal=undefined;selectedNavigation=undefined
+  status.textContent=path?path.join('.'):initialEntry?.split(':').at(-1)??''
+  paint();send({type:'selection',generation,path,viewport})
+}
+const overlap=createTypeScriptCanvasOverlap(canvas,viewportElement,paint,output=>commitSelection(output.path))
+const previewPath=()=>{
+  if(overlap.preview)return overlap.preview
+  const keyboard=activePick?.claimed?undefined:activePick?.keyboard;return keyboard?.items&&keyboard.index>=0?JSON.stringify(keyboard.items[keyboard.index]?.selected.path):undefined}
 let displayFrame:{geometry:readonly CanvasGeometry[];viewport:Viewport;display:CanvasDisplayDefaults;draggable?:ReadonlySet<string>;selected:string|null;size:ViewportSize;theme:string}|undefined
 function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme){
-  const themeKey=JSON.stringify(theme),displaySelected=keyboardSelectedPath()??selected
+  const themeKey=JSON.stringify(theme),displaySelected=previewPath()??selected
   const draggable=showDraggableTargets&&display.showCanvasPoints&&navigationData&&!activePick&&!activeDrag&&!provisionalDisplay&&!commitDisplay?draggableRoster:undefined
   if(displayFrame&&displayFrame.geometry===geometry&&displayFrame.viewport===viewport&&displayFrame.display===display&&displayFrame.draggable===draggable&&displayFrame.selected===displaySelected&&displayFrame.size.width===s.width&&displayFrame.size.height===s.height&&displayFrame.theme===themeKey)return
+  if(displayFrame?.theme!==themeKey){
+    for(const [key,value] of Object.entries(canvasThemeCssVariables(theme)))viewportElement.style.setProperty(key,value)
+  }
   displayFrame={geometry,viewport,display,draggable,selected:displaySelected,size:s,theme:themeKey}
   const toScreen=(p:CanvasPosition)=>worldToScreen(p,s,viewport)
   const paths:TypeScriptDisplayPath[]=[]
@@ -349,6 +362,7 @@ let blankContextEligible=false
 let clearContextLane:'selection-blank'|'selection-element'|undefined
 let lastSelectionAvailability:{generation:number;available:boolean;instanceAvailable:boolean}|undefined
 function paint(){
+  overlap.invalidate()
   publishCurrentContext()
   const d=data(),s=size(),dpr=window.devicePixelRatio||1
   if(s.width<=0||s.height<=0)return
@@ -360,9 +374,9 @@ function paint(){
   // A preview is an evaluated geometry presentation, not a synthetic legacy
   // document. Use exactly the existing Canvas painter and viewport mapping.
   const rankById=new Map(d.ids.map((id,index)=>[id,index]))
-  const theme=resolveVSCodeCanvasTheme(getComputedStyle(document.body)),keyboardPath=keyboardSelectedPath()
+  const theme=resolveVSCodeCanvasTheme(getComputedStyle(document.body)),previewId=previewPath()
   renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
-    visibleElementIds:new Set(d.ids),selectedElementIdSet:new Set(keyboardPath?[keyboardPath]:selectedNavigation?.paths.map(path=>JSON.stringify(path))??(selected?[selected]:[])),selectedElementId:keyboardPath??selected,
+    visibleElementIds:new Set(d.ids),selectedElementIdSet:new Set(previewId?[previewId]:selectedNavigation?.paths.map(path=>JSON.stringify(path))??(selected?[selected]:[])),selectedElementId:previewId??selected,
     canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,isPointPickActive:activePick?.kind==='point',isNumericReferencePickActive:false,isLinePickActive:activePick?.kind==='path'})
   paintDisplay(d,s,theme)
   paintRibbon(s)
@@ -422,7 +436,7 @@ window.addEventListener('message',async event=>{
     const {x,y,action}=message.input
     if(!Number.isFinite(x)||!Number.isFinite(y))return
     const r=canvas.getBoundingClientRect(),cx=r.left+x,cy=r.top+y
-    if(action==='cancel')canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))
+    if(action==='cancel'||action==='confirmOverlap')canvas.dispatchEvent(new KeyboardEvent('keydown',{key:action==='cancel'?'Escape':'Enter',cancelable:true}))
     else if(action==='fit')runViewportCommand('fitDrawing')
     else if(action==='zoom')canvas.dispatchEvent(new WheelEvent('wheel',{clientX:cx,clientY:cy,deltaY:-100,cancelable:true}))
     else if(action==='dragStart'||action==='dragMove'||action==='dragEnd'){
@@ -448,7 +462,7 @@ window.addEventListener('message',async event=>{
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||!data)return
     if(typeof message.file!=='string'||typeof message.offset!=='number'||typeof message.selectionStart!=='number'||typeof message.selectionEnd!=='number')return
     const occurrence=selected?data.outputs.find(output=>JSON.stringify(output.path)===selected):undefined
-    const query:InspectionQuery=activeDrag||activePick||activeCopy||provisionalDisplay||commitDisplay?{status:"unavailable"}:inspectSourceEvaluation(data.sites,data.inspections,{file:message.file,offset:message.offset,start:message.selectionStart,end:message.selectionEnd},data.outputs,occurrence,data.bindingInspections)
+    const query:InspectionQuery=overlap.preview||activeDrag||activePick||activeCopy||provisionalDisplay||commitDisplay?{status:"unavailable"}:inspectSourceEvaluation(data.sites,data.inspections,{file:message.file,offset:message.offset,start:message.selectionStart,end:message.selectionEnd},data.outputs,occurrence,data.bindingInspections)
     send({type:'inspectionResult',generation,request:message.request!,sourceFingerprint:data.sites.identity.sourceFingerprint,query})
     return
   }
@@ -457,7 +471,7 @@ window.addEventListener('message',async event=>{
     const request=message.request!
     const choices=navigationData?.outputs.filter(output=>output.site===message.site&&output.projection==='result'
       &&geometry.some(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(output.path)))??[]
-    if(choices.length!==1||activeDrag||activePick||provisionalDisplay||commitDisplay
+    if(overlap.preview||choices.length!==1||activeDrag||activePick||provisionalDisplay||commitDisplay
       ||(message.role!=='dx'&&message.role!=='dy')||(typeof message.delta!=='number'||!Number.isSafeInteger(message.delta)||message.delta===0)){
       send({type:'numericStepUnavailable',generation,request});return
     }
@@ -508,6 +522,11 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='requestReferenceCopy'){
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||activePick||activeDrag)return
+    if(overlap.preview){
+      overlap.cancel()
+      send({type:'referenceCopyChoice',generation,request:message.request!,uses:[]})
+      return
+    }
     clearPendingPointer();resetCopy(true)
     const selectedOutput=selected&&navigationData?.outputs.find(o=>JSON.stringify(o.path)===selected)
     if(selectedOutput&&selected)activeCopy={request:message.request!,selection:selected,claimed:false}
@@ -557,6 +576,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='revealSource'||message.type==='definitionSource'){
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||activePick||activeDrag)return
+    if(overlap.preview){send({type:'navigation',generation,request:message.request!});return}
     clearPendingPointer();resetCopy(true);pendingReveal=undefined
     const index=currentNavigation()
     const prior=selectedNavigation??(selected?index?.fromCanvas(JSON.parse(selected)):undefined)
@@ -700,7 +720,8 @@ function createNumericDragCandidates(d:ReturnType<typeof data>,s:ViewportSize,no
   }
 }
 const spaceInput=new CanvasSpaceInput<ActivePick>()
-let drag:{id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;zoom:number;mode:'ordinary'|'space-primary'|'middle'}|undefined
+const unmodified=(event:PointerEvent)=>!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey
+let drag:{dismissedOverlap:boolean;ordinaryClick:boolean;id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;zoom:number;mode:'ordinary'|'space-primary'|'middle'}|undefined
 function movePoint(pointer:NonNullable<typeof drag>,position:CanvasPosition){
   if(!activeDrag||!pointer.candidate||activeDrag.selected!==pointer.candidate.output)return
   const {dx,dy}=pointDragDeltaForScreenDisplacement({
@@ -731,12 +752,14 @@ function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition){
   const offsetLines=(activePick?.kind==='point'?[]:d.offsetLines).map(line=>({line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}))
   const points=(activePick?.kind==='path'||(!display.showCanvasPoints&&activePick?.kind!=='point')?[]:d.points).map(point=>({point,screen:toScreen(point)}))
   const rank=new Map(d.ids.map((id,index)=>[id,index]))
-  return (exclude:ReadonlySet<string>=new Set<string>())=>hitTestCanvasGeometry({screen:position,
+  const input={screen:position,lines,curves,arcs,polylines,joinedPaths,offsetLines,points,paintRank:rank}
+  const first=(exclude?:ReadonlySet<string>)=>exclude?hitTestCanvasGeometry({screen:position,
     lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),polylines:polylines.filter(v=>!exclude.has(v.polyline.elementId)),
-    joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),offsetLines:offsetLines.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
+    joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),offsetLines:offsetLines.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank}):hitTestCanvasGeometry(input)
+  return {first,all:()=>hitTestCanvasGeometryAll(input)}
 }
 const hasContextSelection=()=>selected!==null||!!selectedNavigation?.paths.length
-const canClearSelection=()=>hasContextSelection()&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!provisionalDisplay&&!commitDisplay
+const canClearSelection=()=>!overlap.preview&&hasContextSelection()&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!provisionalDisplay&&!commitDisplay
 let instanceAvailabilityCache:{data:NonNullable<typeof navigationData>;selected:string;target:CanvasNavigationSelection['target']|undefined;available:boolean}|undefined
 function canSelectCurrentInstance(){
   const data=navigationData,target=selectedNavigation?.target
@@ -773,7 +796,7 @@ function publishCurrentContext(){
     lastSelectionAvailability={generation,available,instanceAvailable};send({type:'selectionAvailability',generation,available,instanceAvailable})
   }
   if(!available)clearContextLane=undefined
-  if(activePick||activeDrag||activeCopy||drag||hasContextSelection()||commitDisplay||provisionalDisplay)blankContextEligible=false
+  if(overlap.preview||activePick||activeDrag||activeCopy||drag||hasContextSelection()||commitDisplay||provisionalDisplay)blankContextEligible=false
   if(clearContextLane){
     canvas.dataset.vscodeContext=JSON.stringify({webviewSection:clearContextLane,'nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable})
   }else if(blankContextEligible){
@@ -782,19 +805,21 @@ function publishCurrentContext(){
       showCanvasGeometryNames:display.showCanvasGeometryNames,showCanvasDirectionArrows:display.showCanvasDirectionArrows,showCanvasDraggableTargets:showDraggableTargets,
       canvasGridEnabled:grid.enabled,canvasGridSnapEnabled:grid.snapEnabled
     })
-  }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:selected&&!activePick&&!activeDrag?'element':'canvas','nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable})
+  }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:!overlap.preview&&selected&&!activePick&&!activeDrag?'element':'canvas','nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable})
 }
 function publishBlankContext(event:MouseEvent){
   // Existing blank viewport menus stay separate from the selected-context
   // clear action. Do not expose unimplemented selected-element menus.
-  const ordinary=!activePick&&!activeDrag&&!activeCopy&&!drag&&!commitDisplay&&!provisionalDisplay
-  const hit=ordinary?hitTestAt(data(),screen(event))():undefined
+  const ordinary=!overlap.preview&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!commitDisplay&&!provisionalDisplay
+  const hit=ordinary?hitTestAt(data(),screen(event)).first():undefined
   blankContextEligible=ordinary&&!hasContextSelection()&&!hit
   clearContextLane=canClearSelection()?(hit?(selectedNavigation?.paths.length??0)>1?'selection-element':undefined:'selection-blank'):undefined
   publishCurrentContext()
 }
 canvas.addEventListener('contextmenu',publishBlankContext,{capture:true})
 canvas.addEventListener('pointerdown',event=>{
+  const dismissedOverlap=!!overlap.preview
+  overlap.cancel()
   if(event.button===2){publishBlankContext(event);return}
   if(event.button!==0&&event.button!==1)return
   blankContextEligible=false;clearContextLane=undefined;publishCurrentContext()
@@ -803,8 +828,9 @@ canvas.addEventListener('pointerdown',event=>{
   clearPendingPointer()
   const mode=event.button===1?'middle':spaceInput.held?'space-primary':'ordinary'
   if(mode!=='ordinary'){spaceInput.cancelTap();cancelQueuedKeyboardPick();event.preventDefault()}
-  const p=screen(event),candidate=mode==='ordinary'&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey?numericDragCandidate(p):undefined
-  drag={id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,mode,...(candidate?{candidate}:{})}
+  const p=screen(event),ordinaryClick=mode==='ordinary'&&unmodified(event)
+  const candidate=ordinaryClick?numericDragCandidate(p):undefined
+  drag={dismissedOverlap,ordinaryClick,id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,mode,...(candidate?{candidate}:{})}
   publishCurrentContext()
   if(mode!=='ordinary')viewportElement.classList.add('is-panning')
   if(event.isTrusted)canvas.setPointerCapture(event.pointerId)
@@ -831,23 +857,39 @@ canvas.addEventListener('pointercancel',cancelPointer)
 canvas.addEventListener('lostpointercapture',cancelPointer)
 canvas.addEventListener('pointerup',event=>{
   if(drag?.id!==event.pointerId)return
-  const moved=drag.moved,mode=drag.mode
+  const {moved,mode,ordinaryClick,start,dismissedOverlap}=drag
   if(mode!=='ordinary'){clearPendingPointer();reportInteraction();return}
   if(moved&&activeDrag){movePoint(drag,screen(event));releaseNumericDrag(activeDrag)}
   drag=undefined
   if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick){publishCurrentContext();return}
-  const d=data(),hit=hitTestAt(d,screen(event))
-  resetCopy(true);selected=hit()
-  const path=selected?d.paths.get(selected)??null:null
-  pendingReveal=undefined;selectedNavigation=undefined
+  const anchor=screen(event),d=data(),hit=hitTestAt(d,anchor)
+  resetCopy(true,false)
+  let id:string|null
+  if(ordinaryClick&&unmodified(event)&&Math.hypot(anchor.x-start.x,anchor.y-start.y)<=3&&!activePick&&!activeDrag){
+    const frame={generation,geometry,viewport,display,navigationData},bounds=size()
+    pendingReveal=undefined
+    const hits=hit.all()
+    if(navigationData&&overlap.open({hits,outputs:navigationData.outputs,anchor,size:bounds,
+      presentation:webviewCanvasChromePresentationFor(ribbonPresentation),
+      current:()=>generation===frame.generation&&geometry===frame.geometry&&viewport===frame.viewport&&
+        display===frame.display&&navigationData===frame.navigationData&&!activeDrag&&!activePick&&!activeCopy&&!drag&&
+        !commitDisplay&&!provisionalDisplay&&bounds.width===canvas.clientWidth&&bounds.height===canvas.clientHeight
+    }))return
+    // An incomplete/ambiguous accepted output ledger cannot authorize a
+    // specific overlapping body. Keep the committed selection unchanged.
+    if(hits.length>1||(!hits.length&&dismissedOverlap)){publishCurrentContext();return}
+    id=hits[0]?.elementId??null
+  }else id=hit.first()
+  const path=id?d.paths.get(id)??null:null
   if(activePick){
+    selected=id;pendingReveal=undefined;selectedNavigation=undefined
     const pick=activePick
     if(pick.claimed)return
     const output=path&&pick.data.outputs.find(o=>JSON.stringify(o.path)===JSON.stringify(path))
     if(!output){send({type:'referencePickStatus',generation,request:pick.request,status:'noHit',diagnostic:JSON.stringify({path,screen:screen(event)}),viewport,size:size()});return}
     const excluded=new Set([selected!]),alternatives:SourceOutput[]=[]
     for(let i=0;i<16;i++){
-      const next=hit(excluded);if(!next)break
+      const next=hit.first(excluded);if(!next)break
       excluded.add(next)
       const occurrence=pick.data.outputs.find(o=>JSON.stringify(o.path)===next)
       if(occurrence&&![output,...alternatives].some(o=>o.instance===occurrence.instance&&o.site===occurrence.site&&o.ordinal===occurrence.ordinal&&o.projection===occurrence.projection))alternatives.push(occurrence)
@@ -855,7 +897,7 @@ canvas.addEventListener('pointerup',event=>{
     claimPick(pick,output,alternatives)
     return
   }
-  status.textContent=path?path.join('.'):initialEntry?.split(':').at(-1)??'';paint();send({type:'selection',generation,path,viewport})
+  commitSelection(path)
 })
 const clearSpacePan=()=>{
   spaceInput.clear()
@@ -869,13 +911,19 @@ window.addEventListener('keyup',event=>{
   if(pending&&activePick===pending&&!pending.claimed&&document.activeElement===canvas)requestKeyboardPick('apply')
 },{capture:true})
 const cancelFocusedGesture=()=>{
+  overlap.cancel()
   clearSpacePan();cancelQueuedKeyboardPick()
   if(drag){clearPendingPointer();if(activeDrag&&!activeDrag.released)resetNumericDrag(true,true)}
 }
-canvas.addEventListener('blur',cancelFocusedGesture)
+viewportElement.addEventListener('focusout',event=>{
+  if(event.target!==canvas&&!(event.target instanceof Element&&event.target.closest('.canvas-overlap-candidate-menu--ordinary')))return
+  if(event.relatedTarget instanceof Element&&(event.relatedTarget===canvas||event.relatedTarget.closest('.canvas-overlap-candidate-menu--ordinary')))return
+  cancelFocusedGesture()
+})
 window.addEventListener('blur',cancelFocusedGesture)
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')cancelFocusedGesture()})
 canvas.addEventListener('keydown',event=>{
+  if(overlap.key(event))return
   if(isCanvasSpaceKey(event)&&document.activeElement===canvas){
     event.preventDefault();event.stopPropagation()
     spaceInput.press(event.repeat,!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey,activePick&&!activePick.claimed?activePick:null)
@@ -900,5 +948,5 @@ canvas.addEventListener('keydown',event=>{
     if(clearSelection()){event.preventDefault();event.stopPropagation()}
   }
 })
-window.addEventListener('pagehide',()=>{clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();ribbonRoot.unmount();displayRoot.unmount()})
+window.addEventListener('pagehide',()=>{clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();overlap.dispose();ribbonRoot.unmount();displayRoot.unmount()})
 paint();send({type:'ready'})
