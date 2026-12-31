@@ -74,7 +74,18 @@ const testBlankMenu=async()=>{
   })
   write({step:'TS blank menu state recorded'});await barrier('ts-menu-17');await barrier('ts-blank-menu-done')
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
-  write({step:'legacy and TS native blank view/display/grid menu commands PASS'})
+  await cmd('workbench.action.closeAllEditors')
+  const navDoc=await open('navigation.ts'),navText=navDoc.getText(),navVersion=navDoc.version
+  await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'navigation Canvas rendered')
+  const editor=await vscode.window.showTextDocument(navDoc,{viewColumn:vscode.ViewColumn.One})
+  const caret=navDoc.positionAt(navText.indexOf('Piece({x:10})')+3);editor.selection=new vscode.Selection(caret,caret)
+  await cmd('nuinuiCAD.revealInCanvas')
+  const group=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.length>1?o:undefined},'multi-path reveal selection')
+  assert.ok(group.paths.every(p=>p[0]==='first'));await until(canvasActive,'multi-path reveal canvas active')
+  write({step:'TS selected blank menu negative'})
+  await barrier('ts-selected-blank-checked')
+  assert.equal(navDoc.getText(),navText);assert.equal(navDoc.version,navVersion)
+  write({step:'legacy and TS native blank view/display/grid menus and selected blank exclusion PASS'})
 }
 
 const testKeyboardPick=async()=>{

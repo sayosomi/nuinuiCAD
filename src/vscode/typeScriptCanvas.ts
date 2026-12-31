@@ -653,8 +653,9 @@ function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition){
     lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),polylines:polylines.filter(v=>!exclude.has(v.polyline.elementId)),
     joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),offsetLines:offsetLines.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
 }
+const hasContextSelection=()=>selected!==null||!!selectedNavigation?.paths.length
 function publishCurrentContext(){
-  if(activePick||activeDrag||activeCopy||drag||selected||commitDisplay||provisionalDisplay)blankContextEligible=false
+  if(activePick||activeDrag||activeCopy||drag||hasContextSelection()||commitDisplay||provisionalDisplay)blankContextEligible=false
   if(blankContextEligible){
     canvas.dataset.vscodeContext=vscodeCanvasContextDataFor('blank',false,undefined,false,false,{
       showCanvasPoints:display.showCanvasPoints,showCanvasPointNames:display.showCanvasPointNames,
@@ -667,7 +668,7 @@ function publishBlankContext(event:MouseEvent){
   // The native event's hit classification survives unrelated paint updates
   // between pointerdown and menu dispatch. Flags always reflect current state.
   // Selection/overlap priority and modal context menus belong to later stages.
-  blankContextEligible=!activePick&&!activeDrag&&!activeCopy&&!drag&&!selected&&!commitDisplay&&!provisionalDisplay&&
+  blankContextEligible=!activePick&&!activeDrag&&!activeCopy&&!drag&&!hasContextSelection()&&!commitDisplay&&!provisionalDisplay&&
       !hitTestAt(data(),screen(event))()
   publishCurrentContext()
 }

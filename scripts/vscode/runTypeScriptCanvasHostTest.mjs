@@ -556,6 +556,13 @@ try{
     await waitCommandStep('TS blank menu')
     await exercise(frame.locator('canvas'),true)
     writeFileSync(join(workspace,'ts-blank-menu-done'),'ok')
+    await waitCommandStep('TS selected blank menu negative')
+    const selectedCanvas=frame.locator('canvas'),selectedBox=await selectedCanvas.boundingBox()
+    await selectedCanvas.click({button:'right',position:{x:selectedBox.width*.5,y:selectedBox.height*.82}})
+    assert.notEqual(await selectedCanvas.evaluate(el=>JSON.parse(el.dataset.vscodeContext).webviewSection),'blank','multi-path live reveal selection must not expose blank context menus')
+    assert.equal(await menu.getByText('Viewport',{exact:true}).count(),0)
+    await window.keyboard.press('Escape')
+    writeFileSync(join(workspace,'ts-selected-blank-checked'),'ok')
   }
   if(testScenario==='keyboardPick'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
