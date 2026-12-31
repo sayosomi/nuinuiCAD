@@ -552,3 +552,17 @@ const x=commonTangent(a,b,'external','left'),y=commonTangent({first:a,second:b,k
     assert.ok(c.arguments.some(a=>a.role==='side'))
   }
 })
+
+test('tangent offset has independent Path and Point roles and exclusive typed mode slots',()=>{
+  const calls=inspect(`import {point,segment,tangentOffset} from '@nuinuicad/sdk'
+const a=point(0,0),b=point(10,0),line=segment(a,b)
+const x=tangentOffset(line,a,3,90),y=tangentOffset({line,base:a,distance:3,curveSide:'convex'}),z=tangentOffset(line,a,{distance:4,angle:45})
+`).calls.filter(c=>c.operation==='tangentOffset')
+  assert.equal(calls.length,3)
+  for(const c of calls){
+    assert.deepEqual(c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['line','path'],['base','point']])
+    assert.equal(c.arguments.find(a=>a.role==='distance')?.type,'number')
+    assert.equal(c.arguments.some(a=>a.role==='angle'),c!==calls[1])
+    assert.equal(c.arguments.some(a=>a.role==='curveSide'),c===calls[1])
+  }
+})

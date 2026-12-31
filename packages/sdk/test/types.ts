@@ -1,4 +1,4 @@
-import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent } from '@nuinuicad/sdk'
+import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -207,4 +207,22 @@ export function commonTangentTypes(first:ReturnType<typeof arc>,second:ReturnTyp
   // @ts-expect-error duplicate path
   commonTangent(first,second,{kind:'internal',side:'right',first})
   return valid
+}
+
+export function tangentOffsetTypes(line:ReturnType<typeof arc>,base:Point){
+  const good=tangentOffset(line,base,3)
+  tangentOffset(line,base,3,90)
+  tangentOffset(line,base,{distance:3,curveSide:'convex'})
+  tangentOffset({line,base,distance:3,angle:90})
+  // @ts-expect-error distance required
+  tangentOffset(line,base)
+  // @ts-expect-error exclusive modes
+  tangentOffset({line,base,distance:3,angle:90,curveSide:'convex'})
+  // @ts-expect-error choice domain
+  tangentOffset(line,base,{distance:3,curveSide:'outside'})
+  // @ts-expect-error duplicate geometry role
+  tangentOffset(line,base,{distance:3,line})
+  // @ts-expect-error distance numeric
+  tangentOffset(line,base,'3')
+  return good
 }

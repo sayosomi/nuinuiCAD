@@ -580,6 +580,41 @@ const testJoin=async()=>{
   write({step:'real joined mixed and closed paths, arc/Bezier hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testTangentOffset=async()=>{
+  const doc=await open('tangent-offset.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  const check=(rendered,x,y)=>{
+    const p=rendered.geometry.find(g=>g.path.join('.')==='displaced').point
+    assert.ok(Math.abs(p.x-x)<1e-9&&Math.abs(p.y-y)<1e-9,JSON.stringify(p))
+  }
+  check(first,5+Math.SQRT2,Math.SQRT2)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const slot=original.indexOf('tangentOffset(line,base')+'tangentOffset(li'.length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'offset Path pick Canvas')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'offset input ready')
+  const click=async(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  await click(ready,5,3)
+  await until(()=>doc.getText().includes('tangentOffset(alternative,base,{distance:2,angle:45})'),'selected new Path written')
+  const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
+  check(next,5-Math.SQRT2,Math.SQRT2)
+  const text=doc.getText(),source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const pos=text.indexOf('return {')+8;source.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'offset Canvas focus')
+  const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='displaced')?.point?.x<5?o:undefined},'current offset Canvas')
+  await click(displayed,5-Math.SQRT2,Math.SQRT2)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='displaced'?o:undefined},'actual displaced Point hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult')},'offset copy')
+  assert.equal(copied.expression,'displaced')
+  await until(canvasActive,'offset F12');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='tangentOffset(alternative,base,{distance:2,angle:45})','offset F12 source')
+  await cmd('nuinuiCAD.revealInCanvas')
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='displaced')?o:undefined},'offset Reveal')
+  write({step:'native tangent offset actual Path repick, Point hit, Copy/F12/Reveal',copied,revealed})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testCommonTangent=async()=>{
   const doc=await open('common-tangent.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -817,6 +852,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='tangentOffset'){await testTangentOffset();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commonTangent'){await testCommonTangent();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='intersection'){await testIntersection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}

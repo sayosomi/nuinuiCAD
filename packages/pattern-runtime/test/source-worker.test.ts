@@ -903,6 +903,46 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(verifyReferenceProposal(tangentSites,changedTangentPattern.sourceSites!,tangentEdit,tangentSite,'second',tangentReplacement,tangentUses,tangentAfter.sourceOutputs!,tangentAfter.sourceUses!),true)
     const newTangent=tangentAfter.canvasGeometry!.find(g=>g.path.join('.')==='tangent')
     assert.ok(newTangent?.kind==='segment');assert.deepEqual(newTangent.end,{x:30,y:5})
+    const offsetText=`import {canvas,definePart,point,segment,bezier,tangentOffset} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0),b=point(10,0),base=point(5,0)
+  const line=segment(a,b),alternative=segment(point(5,-5),point(5,5))
+  const displaced=tangentOffset(line,base,{distance:2,angle:45})
+  const curve=bezier(a,b,{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  const side=tangentOffset({line:curve,base:point(5,7.5),distance:1,curveSide:'convex'})
+  return {line,alternative,base,displaced,curve,side}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const offsetSnapshot={...preview,revision:'tangent-offset-preview',files:[{path:'entry.ts',text:offsetText}]}
+    const offsetPattern=await preparePattern(offsetSnapshot,entry,auth(offsetSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(offsetSnapshot))
+    const offsetRun=await run(offsetPattern,{})
+    assert.equal(offsetRun.status,'success',JSON.stringify(offsetRun))
+    if(offsetRun.status!=='success')throw Error('tangent offset Worker failed')
+    const offsetSites=offsetPattern.sourceSites!,offsetOutputs=offsetRun.sourceOutputs!,offsetUses=offsetRun.sourceUses!,offsetInspections=offsetRun.sourceInspections!
+    const offsetCall=offsetSites.calls.find(c=>c.operation==='tangentOffset'&&c.arguments.some(a=>a.role==='angle'))!,offsetOutput=offsetOutputs.find(o=>o.path.join('.')==='displaced')!
+    const sideCall=offsetSites.calls.find(c=>c.operation==='tangentOffset'&&c.arguments.some(a=>a.role==='curveSide'))!,sideOutput=offsetOutputs.find(o=>o.path.join('.')==='side')!
+    assert.equal(validInspectionSites(offsetSites,offsetInspections),true)
+    for(const [call,output,role,value,unit] of [[offsetCall,offsetOutput,'angle','45','deg'],[sideCall,sideOutput,'curveSide','convex','none']] as const){
+      const span=call.arguments.find(a=>a.role===role)!.value
+      assert.deepEqual(inspectSourceEvaluation(offsetSites,offsetInspections,{file:'entry.ts',offset:span.start,start:span.start,end:span.end},offsetOutputs,output),{status:'ok',rows:[{role,value,copy:value,unit}],path:output.path})
+    }
+    const mode=offsetInspections.find(r=>r.target.site===sideCall.id&&r.role==='curveSide')!
+    assert.equal(validInspectionSites(offsetSites,offsetInspections.filter(r=>r!==mode)),false)
+    assert.equal(validInspectionSites(offsetSites,[...offsetInspections,{...mode,role:'angle',value:{kind:'number',value:0}}]),false)
+    const replacementLine=offsetOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(offsetSites,offsetSnapshot,entry,auth(offsetSnapshot),offsetCall.id,'line',replacementLine,offsetUses).some(c=>c.expression==='alternative'))
+    const offsetEdit=planSourceEdit(offsetSites,offsetSnapshot,entry,auth(offsetSnapshot),offsetCall.id,'line','alternative')!
+    const changedOffset={...offsetSnapshot,revision:'tangent-offset-pick',files:[{path:'entry.ts',text:offsetText.slice(0,offsetEdit.range.start)+offsetEdit.newText+offsetText.slice(offsetEdit.range.end)}]}
+    const changedOffsetPattern=await preparePattern(changedOffset,entry,auth(changedOffset),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changedOffset))
+    const offsetAfter=await run(changedOffsetPattern,{})
+    assert.equal(offsetAfter.status,'success',JSON.stringify(offsetAfter))
+    if(offsetAfter.status!=='success')throw Error('tangent offset pick failed')
+    assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPattern.sourceSites!,offsetEdit,offsetCall,'line',replacementLine,offsetUses,offsetAfter.sourceOutputs!,offsetAfter.sourceUses!),true)
+    const displaced=offsetAfter.canvasGeometry!.find(g=>g.path.join('.')==='displaced')
+    assert.ok(displaced?.kind==='point');assert.ok(Math.abs(displaced.point.x-(5-Math.SQRT2))<1e-9&&Math.abs(displaced.point.y-Math.SQRT2)<1e-9)
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))
