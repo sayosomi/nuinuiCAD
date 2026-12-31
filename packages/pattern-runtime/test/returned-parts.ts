@@ -1,0 +1,151 @@
+import type { captureParts } from './capture-parts.ts'
+import assert from 'node:assert/strict'
+import { inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
+import type { ExecutionResult, PreparedPattern, WorkerReply } from '../src/contracts.ts'
+import { acceptReturnedParts, containsReturnedBody, visibleReturnedBodies } from '../src/returned-parts.ts'
+import { createCanvasNavigation } from '../src/canvas-navigation.ts'
+import { PatternSession } from '../src/session.ts'
+
+export async function checkReturnedParts(run:(pattern:PreparedPattern)=>ReturnType<typeof captureParts>){
+  const snapshot={projectId:'returned',revision:'1',dependencies:[],files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,segment,arc} from '@nuinuicad/sdk'
+const Leaf=definePart((_:object)=>({dot:point(1,1)}))
+const Empty=definePart((_:object)=>({}))
+const Branch=definePart(({input}:{input:ReturnType<typeof point>})=>{
+  const child=Leaf({})
+  const flat=Leaf({})
+  Leaf({})
+  point(99,99)
+  return {input,child,again:child,flat:flat.dot,empty:Empty({})}
+})
+const Root=definePart((_:object)=>{
+  const input=point(1,1),branches=[]
+  for(let i=0;i<3;i++)if(i!==1)branches.push(Branch({input}))
+  const line=segment(input,point(8,1))
+  return {branches,input,line,endpoint:line.end,circle:arc(input,4),'branches.0.child':branches[0]!.child}
+})
+export const view=canvas({draw:()=>Root({})})
+`}]}
+  const entry={file:'entry.ts',exportName:'view'}
+  const authority={...inspectPatternIdentity(snapshot,entry),trusted:true}
+  const pattern=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+  const {result,tree,receipt,publication}=await run(pattern)
+  assert.equal(result.status,'success')
+  assert.ok(tree&&publication&&result.canvasGeometry&&result.sourceOutputs)
+  assert.ok(!('returnedParts' in result))
+  const {parts,bodies}=tree
+  assert.deepEqual(parts.map(p=>[p.parent,p.start,p.end]),[
+    [-1,0,13],[0,0,4],[1,1,2],[1,2,3],[1,4,4],[0,4,8],[5,5,6],[5,6,7],[5,8,8],[0,12,13]
+  ])
+  assert.deepEqual(bodies.map(b=>b.path),[...['0','1'].flatMap(i=>[
+    ['branches',i,'input'],['branches',i,'child','dot'],['branches',i,'again','dot'],['branches',i,'flat']
+  ]),['input'],['line'],['endpoint'],['circle'],['branches.0.child','dot']])
+  assert.deepEqual(bodies.map(b=>b.owner),[1,2,3,1,5,6,7,5,0,0,0,0,9])
+  assert.equal(parts[2]!.object,parts[9]!.object)
+  assert.deepEqual(parts[2]!.frames,parts[9]!.frames)
+  assert.equal(containsReturnedBody(tree,1,12),false)
+  assert.equal(parts[2]!.object,parts[3]!.object)
+  assert.deepEqual(parts[2]!.frames,parts[3]!.frames)
+  assert.notEqual(parts[2]!.object,parts[6]!.object)
+  assert.equal(parts[1]!.frames.at(-1)!.site,parts[5]!.frames.at(-1)!.site)
+  assert.deepEqual([parts[1],parts[5]].map(p=>p!.frames.at(-1)!.ordinal),[0,1])
+  assert.equal(bodies[0]!.object,bodies[8]!.object)
+  assert.equal(bodies[1]!.object,bodies[2]!.object)
+  assert.notEqual(bodies[1]!.object,bodies[3]!.object)
+  assert.equal(containsReturnedBody(tree,1,2),true)
+  assert.equal(containsReturnedBody(tree,2,2),false)
+  assert.equal(containsReturnedBody(tree,0,8),false)
+  const sites=pattern.sourceSites!,geometry=result.canvasGeometry
+  const shown=new Map(geometry.filter(g=>g.kind!=='point').map(g=>[JSON.stringify(g.path),g.path]))
+  assert.deepEqual(visibleReturnedBodies(tree,shown).map(b=>b.path),[['line'],['circle']])
+  assert.equal(containsReturnedBody(tree,1,0),true)
+  assert.ok(geometry.some(g=>g.path.join('.')==='circle.center'))
+  const navigation=createCanvasNavigation(sites,result.sourceOutputs,geometry.map(g=>g.path))
+  assert.equal(navigation.owningInstance(bodies[0]!.path),undefined)
+  assert.deepEqual(navigation.owningInstance(bodies[1]!.path)?.paths,[bodies[1]!.path,bodies[2]!.path,bodies[12]!.path])
+  assert.deepEqual(navigation.owningInstance(bodies[3]!.path)?.paths,[bodies[3]!.path])
+  const wire=receipt as {rows:[string[],number,number,string|{ordinal:number}[]][];census:string}
+  const accept=(raw:unknown,g=geometry)=>acceptReturnedParts(raw,publication,sites,result.value,g)
+  assert.deepEqual(accept(wire),tree)
+  assert.equal(acceptReturnedParts(wire,publication,{...sites,calls:sites.calls.filter(c=>c.id!==parts[2]!.frames.at(-1)!.site)},result.value,geometry),undefined)
+  assert.equal(accept(undefined),undefined)
+  assert.equal(accept(wire,geometry.slice(1)),undefined)
+  assert.equal(accept(wire,[...geometry,geometry[0]!]),undefined)
+  assert.equal(accept({...wire,extra:true}),undefined)
+  for(const mutate of [
+    (w:typeof wire)=>w.rows.pop(),
+    (w:typeof wire)=>w.rows.push(w.rows[1]!),
+    (w:typeof wire)=>{w.rows[2]![1]=0},
+    (w:typeof wire)=>{w.rows[3]![2]=0},
+    (w:typeof wire)=>{const frames=w.rows[1]![3];if(typeof frames!=='string')frames.at(-1)!.ordinal++},
+    (w:typeof wire)=>{w.census='x'.repeat(1024*1024+1)}
+  ]){
+    const bad=structuredClone(wire)
+    mutate(bad)
+    assert.equal(accept(bad),undefined)
+  }
+  // Even identical source, geometry and frame coordinates cannot revive
+  // another publication. Other current source/navigation evidence survives.
+  const stale=new PatternSession(()=>authority,()=>({run:async(...args)=>{args[6]?.capture(result,wire);return result},dispose(){}}),5000)
+  const replay:ExecutionResult=await stale.run(pattern,new Uint8Array([1]),{})
+  assert.deepEqual(replay,result)
+  assert.ok(stale.sourceOccurrence(['input']))
+  assert.equal(stale.returnedParts(replay),undefined)
+  stale.stop()
+
+  // A post-receipt substitution of both the rows and their census cannot
+  // replace the snapshot pinned at the private channel boundary.
+  for(const fault of ['duplicate','substitute','alias','frame','missing']){
+    const session=new PatternSession(()=>authority,()=>({
+      async run(...args):Promise<WorkerReply>{
+        const sink=args[6]!
+        const current=structuredClone(wire)
+        current.census=JSON.stringify([sink.id,current.rows])
+        if(fault!=='missing')sink.capture(result,current)
+        if(fault==='duplicate')sink.capture(result,current)
+        if(fault==='alias')current.rows[3]![2]=current.rows[1]![2]
+        if(fault==='frame')current.rows[3]![3]=current.rows[1]![3]
+        current.census=JSON.stringify([sink.id,current.rows])
+        return fault==='substitute'?{...result}:result
+      },dispose(){}
+    }),5000)
+    const reply=await session.run(pattern,new Uint8Array([1]),{})
+    assert.deepEqual(reply,result)
+    assert.equal(session.returnedParts(reply),undefined,fault)
+    assert.ok(session.sourceOccurrence(['input']))
+    session.stop()
+  }
+
+  // A real SDK Point can lack construction evidence. The emitted body
+  // remains structural, without gaining a Source target. Conversely an
+  // untraced Part cannot be silently treated as an ordinary object.
+  for(const indirect of [false,true]){
+    const partial={...snapshot,revision:indirect?'indirect':'direct',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point} from '@nuinuicad/sdk'
+const Leaf=definePart((_:object)=>({dot:Reflect.apply(point,undefined,[1,1])}))
+const Root=definePart((_:object)=>({marker:point(1,1),leaf:${indirect?'Reflect.apply(Leaf,undefined,[{}])':'Leaf({})'}}))
+export const view=canvas({draw:()=>Root({})})
+`}]}
+    const probe=await run(await preparePattern(partial,entry,{...inspectPatternIdentity(partial,entry),trusted:true},{canvasPreview:true}))
+    assert.equal(probe.result.status,'success')
+    assert.deepEqual(probe.result.sourceOutputs?.map(o=>o.path),[['marker']])
+    assert.deepEqual(probe.result.canvasGeometry?.map(g=>g.path),[['marker'],['leaf','dot']])
+    if(indirect)assert.equal(probe.tree,undefined)
+    else assert.deepEqual(probe.tree?.bodies.map(body=>body.owner),[0,1])
+  }
+
+  // A single empty object emitted many times overflows only membership.
+  // The valid geometry and current source table must still be admitted.
+  const large={...snapshot,revision:'2',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point} from '@nuinuicad/sdk'
+const Empty=definePart((_:object)=>({}))
+const Root=definePart((_:object)=>({marker:point(2,3),copies:Array(10001).fill(Empty({}))}))
+export const view=canvas({draw:()=>Root({})})
+`}]}
+  const overflow=await run(await preparePattern(large,entry,{...inspectPatternIdentity(large,entry),trusted:true},{canvasPreview:true}))
+  assert.equal(overflow.tree,undefined)
+  assert.equal(overflow.receipt,undefined)
+  assert.equal(overflow.result.status,'success')
+  assert.deepEqual(overflow.result.canvasGeometry?.map(g=>g.path),[['marker']])
+  assert.deepEqual(overflow.result.sourceOutputs?.map(o=>o.path),[['marker']])
+}

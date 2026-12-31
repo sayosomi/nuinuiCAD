@@ -1,6 +1,6 @@
 import { validOffsetWarnings } from './contracts.ts'
 import { isPairProjection } from './source-operation.ts'
-import type { ExecutionTransport, WorkerReply } from './contracts.ts'
+import type { ExecutionTransport, PartPublication, WorkerReply } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import { validSourceInspections, validBindingInspections, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
@@ -37,7 +37,7 @@ addEventListener('message', function receive(event) {
     };
     if (persistent) host.onmessage = message => { currentRequestId=message.data.requestId; channel.port1.postMessage(message.data); };
     worker.onerror = () => finish({ status: 'error', requestId: currentRequestId, diagnostic: 'Isolated Worker failed to start or run' });
-    worker.postMessage({ wasm, exportName, input, maxResultChars, requestId: currentRequestId }, [channel.port2]);
+    worker.postMessage({ publication:event.data.publication, wasm, exportName, input, maxResultChars, requestId: currentRequestId }, [channel.port2]);
   } catch (error) {
     finish({ status: 'error', requestId: currentRequestId, diagnostic: String(error instanceof Error ? error.message : error) });
   }
@@ -131,7 +131,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
 
   constructor(private readonly owner: Document, private readonly parentNonce?:string) {}
 
-  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false,transientCanvas=false): Promise<WorkerReply> {
+  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false,transientCanvas=false,publication?:PartPublication): Promise<WorkerReply> {
     if(transientCanvas&&!persistent)return Promise.resolve({status:'error',diagnostic:'Transient Canvas requires reuse'})
     if (!bundle || bundle.length > MAX_BUNDLE_CHARS) return Promise.resolve({ status: 'error', diagnostic: 'Worker bundle exceeds development limit' })
     let artifact:Uint8Array
@@ -229,6 +229,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
                 if(this.persistent&&!this.transientCanvas||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
                 reply={...reply,canvasGeometry:message.canvasGeometry}
+                if(publication&&!this.persistent&&'returnedParts' in message)publication.capture(reply,message.returnedParts)
               }
               if(this.persistent){
                 if(!('trace' in message)||!validTrace(message.trace)||!('reuseFallback' in message)||typeof message.reuseFallback!=='boolean')throw new Error('Invalid part trace')
@@ -257,7 +258,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
         try {
           if (!frame.contentWindow) throw new Error('Sandbox frame did not initialize')
           this.pendingId=++this.requests
-          frame.contentWindow.postMessage({ bundle, wasm:artifact, exportName, input: JSON.parse(inputJson),
+          frame.contentWindow.postMessage({ publication:publication?.id, bundle, wasm:artifact, exportName, input: JSON.parse(inputJson),
             maxResultChars: MAX_RESULT_CHARS, persistent, requestId:this.pendingId }, '*', [channel.port2])
           this.pendingPort = undefined
         } catch (error) {

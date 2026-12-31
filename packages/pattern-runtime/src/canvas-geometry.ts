@@ -123,3 +123,16 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
 
 // Exact deterministic geometry data from two independently evaluated Canvas results.
 export const sameCanvasGeometry=(a:readonly CanvasGeometry[],b:readonly CanvasGeometry[])=>JSON.stringify(a)===JSON.stringify(b)
+
+/** Exclude only the direct Point projections of an actually emitted path. */
+export function canvasBodyKeys(geometry:readonly CanvasGeometry[]){
+  const key=(path:readonly string[])=>JSON.stringify(path)
+  const drawnPaths = new Set(geometry.filter(item=>item.kind!=='point').map(item=>key(item.path)))
+  const result = new Set(geometry.map(item=>key(item.path)))
+  for(const item of geometry){
+    if(item.kind!=='point'||item.path.length<2)continue
+    const role=item.path.at(-1)
+    if((role==='start'||role==='end'||role==='center')&&drawnPaths.has(key(item.path.slice(0,-1))))result.delete(key(item.path))
+  }
+  return result
+}

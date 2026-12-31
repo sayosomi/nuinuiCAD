@@ -1,3 +1,4 @@
+import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
 import { matchingCornerBindings, completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
@@ -9,7 +10,7 @@ import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCens
 import type { SourceSites } from './source-sites.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
-import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
+import type { PartPublication, ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
 
 // Host-owned lifecycle. The transport is replaceable; this development
@@ -20,7 +21,7 @@ export class PatternSession {
   private active: ExecutionTransport | undefined
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean}|undefined
   private runningIdentity: ExecutionIdentity | undefined
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; sourceSites?: SourceSites } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; sourceSites?: SourceSites } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number) {
@@ -32,6 +33,11 @@ export class PatternSession {
     // Retire an observed stale result, not just an in-flight response.
     this.authorityChanged()
     return this.latest?.result
+  }
+
+  returnedParts(expected:ExecutionResult) {
+    this.authorityChanged()
+    return this.latest?.result===expected?this.latest.membership:undefined
   }
 
   // The selection resolves only against the admitted current evaluation.
@@ -117,8 +123,18 @@ export class PatternSession {
           transport?.dispose()
         }, this.timeoutMs)
       })
-      let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable,transientCanvas)])
+      const id=preview&&sites?globalThis.crypto?.randomUUID?.():undefined
+      let captured:ExecutionResult|undefined,receipt:unknown,duplicate=false
+      const publication:PartPublication|undefined=id?{id,capture(reply,evidence){
+        if(captured){duplicate=true;return}
+        captured=reply
+        // Pin the independent string census before returning control to
+        // the adapter. Any later mutation of the rows fails comparison.
+        if(evidence&&typeof evidence==='object')receipt={...evidence}
+      }}:undefined
+      let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable,transientCanvas,publication)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
+      if(duplicate||captured!==result)receipt=undefined
       if(result.status==='success'&&result.offsetWarnings!==undefined&&(!preview||!validOffsetWarnings(result.offsetWarnings))){
         const failure={status:'error',diagnostic:'Invalid offset warning receipt'} as const
         this.latest={identity,result:failure};return failure
@@ -164,7 +180,9 @@ export class PatternSession {
         if(preview&&!matchingScalarLedgers(result.sourceUses,result.sourceInspections)){
           const safe={...result};if(safe.sourceUses)safe.sourceUses=safe.sourceUses.filter(use=>use.target.projection!=='scalar');if(safe.sourceInspections)safe.sourceInspections=safe.sourceInspections.filter(item=>item.target.projection!=='scalar');result=safe
         }
-        this.latest={identity,result,sourceSites:sites}
+        const membership=id&&result.canvasGeometry
+          ?acceptReturnedParts(receipt,id,sites,result.value,result.canvasGeometry):undefined
+        this.latest={identity,result,sourceSites:sites,...(membership?{membership}:{})}
       }else if(result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
         const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
         this.latest={identity,result:ordinary}

@@ -1,3 +1,4 @@
+import { captureParts } from './capture-parts.ts'
 // Trusted test fixture, loaded in the host page, never in the author's Worker.
 import { BrowserWorkerTransport } from '../src/browser.ts'
 import { PatternSession } from '../src/session.ts'
@@ -17,6 +18,7 @@ function reset(next: ExecutionAuthority, timeoutMs: number) {
   }, timeoutMs)
 }
 const host = {
+  parts: async (pattern:PreparedPattern,wasm:number[])=>captureParts(pattern,Uint8Array.from(wasm),new BrowserWorkerTransport(document)),
   reset,
   authority: (next: ExecutionAuthority) => { authority = next }, // delayed notification control
   notifyAuthority: (next: ExecutionAuthority) => { authority = next; session.authorityChanged() },

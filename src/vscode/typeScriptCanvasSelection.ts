@@ -1,3 +1,4 @@
+import { canvasBodyKeys } from '../../packages/pattern-runtime/src/canvas-geometry'
 import type { CanvasGeometry } from '@nuinuicad/sdk/development'
 import type { CanvasNavigationSelection } from '../../packages/pattern-runtime/src/canvas-navigation'
 import { toggleOrderedSelectionMember, updateOrderedSelectionMembers, type OrderedSelectionUpdateMode } from '../model/documentSelection'
@@ -35,14 +36,8 @@ export function rectangleSelection(
 // an actual structural output path, not a dotted caption or coordinate. An
 // independently returned/aliased point remains a body even at the same position.
 export function rectangleBodyPaths(geometry: readonly CanvasGeometry[], visible: ReadonlyMap<string, readonly string[]>) {
-  const drawnPaths = new Set(geometry.filter(item=>item.kind!=='point').map(item=>key(item.path)))
-  const result = new Map(visible)
-  for(const item of geometry){
-    if(item.kind!=='point'||item.path.length<2)continue
-    const role=item.path.at(-1)
-    if((role==='start'||role==='end'||role==='center')&&drawnPaths.has(key(item.path.slice(0,-1))))result.delete(key(item.path))
-  }
-  return result
+  const bodies=canvasBodyKeys(geometry)
+  return new Map([...visible].filter(([id])=>bodies.has(id)))
 }
 
 /** Apply exact ordinary single-body selection and preserve the last member.
