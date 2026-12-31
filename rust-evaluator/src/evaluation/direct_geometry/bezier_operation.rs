@@ -57,6 +57,10 @@ pub(super) enum Operation {
         end_angle: WireNumber,
         end_length: WireNumber,
     },
+    Transform {
+        source: Object<Receipt>,
+        transform: Object<transform::Spec>,
+    },
     Reverse {
         source: Object<Receipt>,
     },
@@ -99,7 +103,8 @@ impl Operation {
     ) -> Result<Value, String> {
         match &self {
             Self::Construct { .. } => {}
-            Self::Reverse { source }
+            Self::Transform { source, .. }
+            | Self::Reverse { source }
             | Self::Split { source, .. }
             | Self::ExtendTrim { source, .. } => {
                 source.0.resolve_bezier()?;
@@ -162,6 +167,9 @@ impl Operation {
                 }
                 .apply(&mut path);
                 path
+            }
+            Self::Transform { source, transform } => {
+                transform.0.bezier(&source.0.resolve_bezier()?)?
             }
             Self::Reverse { source } => {
                 let path = source.0.resolve_bezier()?;

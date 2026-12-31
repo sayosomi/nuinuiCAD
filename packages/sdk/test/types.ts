@@ -1,4 +1,4 @@
-import { transform,mirrorMove,corner,polyline,edge as connect,extendTrim,type Segment,type Arc } from '../src/index.ts'
+import { transform,mirrorMove,corner,polyline,edge as connect,extendTrim,type Segment,type Arc,type Bezier } from '../src/index.ts'
 import { join, reverse, type ExtractedPath, type JoinedPath, offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, spreadAngle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
@@ -34,8 +34,13 @@ export function checkTypes() {
   mirrorMove({source:join([edge]),axisPoint1:a,axisPoint2:b})
   // @ts-expect-error offsets are unsupported
   transform(offsetLine([edge],1),{from:a})
-  // @ts-expect-error Beziers are unsupported
-  mirrorMove(bezier(a,b,{startAngle:0,startLength:1,endAngle:180,endLength:1}),a,b)
+  const cubic=bezier(a,b,{startAngle:0,startLength:1,endAngle:180,endLength:1})
+  const curves=[transform(cubic,{from:a}),transform({source:cubic,from:b}),
+    mirrorMove(cubic,a,b),mirrorMove({source:cubic,axisPoint1:a,axisPoint2:b})] as const
+  const exactCurves:Assert<Equal<typeof curves,readonly [Bezier,Bezier,Bezier,Bezier]>>=true
+  void [curves,exactCurves]
+  // @ts-expect-error reflection still excludes polylines
+  mirrorMove({source:poly,axisPoint1:a,axisPoint2:b})
   // @ts-expect-error origin is required
   transform({source:a,angle:90})
   // @ts-expect-error mirrorX is boolean

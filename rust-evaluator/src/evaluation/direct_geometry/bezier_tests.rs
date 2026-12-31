@@ -215,3 +215,118 @@ fn certified_signed_bezier_reads_match_materialized_features_and_join() {
             .to_string()
     );
 }
+
+#[test]
+fn transforms_match_materialized_cubics_handles_and_children() {
+    native_path_reference::initialize("d".repeat(32)).unwrap();
+    let coord = |x, y| json!({"mode":"coordinate","x":x,"y":y});
+    let moved = json!({"id":"op","name":"op","activity":"visible","type":"move","baseLineIds":["curve"],
+        "startPoint":coord(2,3),"endPoint":coord(10,-5),"angleDeg":90,"scale":1.5,"mirrorX":true});
+    let spec =
+        json!({"kind":"move","from":[2,3],"to":[10,-5],"angle":90,"scale":1.5,"mirrorX":true});
+    let reflected = json!({"id":"op","name":"op","activity":"visible","type":"symmetricMove","baseLineIds":["curve"],
+        "axisPoint1":coord(2,3),"axisPoint2":coord(5,7)});
+    let reflect = json!({"kind":"reflect","axisPoint1":[2,3],"axisPoint2":[5,7]});
+    let apply = |source: &Value, transform: &Value| {
+        process(json!({"kind":"transform","source":source,"transform":transform}))
+    };
+    for (multi, start, end, looped) in [
+        (true, 4, 2, false),
+        (false, -4, 2, false),
+        (false, 0, 2, false),
+        (false, 4, 0, true),
+    ] {
+        let mut authored = curve(150., start as f64);
+        let (x, y) = if looped { (5, 7) } else { (7, 4) };
+        authored["startPoint"] = coord(5, 7);
+        authored["endPoint"] = coord(x, y);
+        authored["endHandleAngleDeg"] = json!(-160);
+        authored["endHandleLength"] = json!(end);
+        let mut root = json!({"kind":"construct","start":[5,7],"startAngle":150,"startLength":start,"end":[x,y],"endAngle":-160,"endLength":end,"intermediates":[]});
+        if multi {
+            authored["intermediatePoints"] = json!([{"id":"mid","point":coord(3,-2),"handleAngleDeg":-80,"incomingHandleLength":2,"outgoingHandleLength":5}]);
+            root["intermediates"] = json!([{"point":[3,-2],"angle":-80,"incoming":2,"outgoing":5}]);
+        }
+        let source = process(root);
+        for (op, transform) in [(&moved, &spec), (&reflected, &reflect)] {
+            let child = apply(&source, transform);
+            compare(&child, &[authored.clone(), op.clone()], "curve");
+            compare(
+                &process(json!({"kind":"reverse","source":child})),
+                &[authored.clone(), op.clone(), reverse()],
+                "curve",
+            );
+            let backwards = process(json!({"kind":"reverse","source":source}));
+            compare(
+                &apply(&backwards, transform),
+                &[authored.clone(), reverse(), op.clone()],
+                "curve",
+            );
+        }
+    }
+    let source = process(
+        json!({"kind":"construct","start":[0,0],"startAngle":0,"startLength":3,"end":[10,0],"endAngle":0,"endLength":3,"intermediates":[]}),
+    );
+    // A valid construction with no travel is rejected by both legacy operations.
+    let mut flat = curve(0., 0.);
+    flat["endPoint"] = coord(0, 0);
+    flat["endHandleLength"] = json!(0);
+    for op in [&moved, &reflected] {
+        let result =
+            evaluate_document_input(serde_json::from_value(json!({"elements":[flat,op]})).unwrap());
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(
+            result
+                .computed_geometry
+                .iter()
+                .find(|v| v["elementId"] == "curve")
+                .unwrap()["length"],
+            0.
+        );
+    }
+    let mut scale = moved;
+    scale["startPoint"] = coord(0, 0);
+    scale["endPoint"] = coord(0, 0);
+    scale["angleDeg"] = json!(0);
+    scale["mirrorX"] = json!(false);
+    scale["scale"] = json!(2);
+    let child = apply(
+        &source,
+        &json!({"kind":"move","from":[0,0],"to":[0,0],"angle":0,"scale":2,"mirrorX":false}),
+    );
+    let call = |request| construct(serde_json::from_value(request).unwrap()).unwrap();
+    let guide = call(
+        json!({"op":"certifiedPrimitive","construction":{"op":"segment","start":[24,2],"end":[24,4]}}),
+    );
+    let edge = call(
+        json!({"op":"retainedEdge","operation":{"sources":[child,guide],
+        "endpoints":["end","start"],"intersectionIndex":0}}),
+    );
+    let doc = [
+        curve(0., 3.),
+        scale.clone(),
+        json!({"id":"guide","name":"guide","activity":"visible","type":"line","startPoint":coord(24,2),"endPoint":coord(24,4)}),
+        json!({"id":"edge","name":"edge","activity":"visible","type":"edge","intersectionIndex":0,
+        "endpoint1":{"lineId":"curve","endpointKey":"end"},"endpoint2":{"lineId":"guide","endpointKey":"start"}}),
+    ];
+    compare(&edge["outputs"][0], &doc, "curve");
+    assert_eq!(
+        edge["outputs"][1]["path"],
+        identity_free_geometry_value(&legacy(&doc, "guide")).unwrap()
+    );
+    let mut cut = split();
+    cut["splitPoint"] = coord(10, 0);
+    let halves = process(json!({"kind":"split","source":child,"at":[10,0]}));
+    for (side, id, key, x) in [("near", "curve", "start", -2.), ("far", "far", "end", 22.)] {
+        let mut doc = vec![curve(0., 3.), scale.clone(), cut.clone()];
+        compare(&halves[side], &doc, id);
+        doc.push(movement("extend", id, key, x, 0.));
+        compare(
+            &process(
+                json!({"kind":"extendTrim","source":halves[side],"endpoint":key,"target":[x,0]}),
+            ),
+            &doc,
+            id,
+        );
+    }
+}

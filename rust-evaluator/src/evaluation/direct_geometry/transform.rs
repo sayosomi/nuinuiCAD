@@ -1,4 +1,4 @@
-//! Shared strict request for point application and certified segment and arc derivation.
+//! Shared strict request for point application and certified path derivation.
 use super::super::line_transform::{transform_line_like_geometry, LineTransform};
 use super::super::offset_types::EPSILON;
 use super::*;
@@ -144,6 +144,65 @@ impl Spec {
         Ok(json!({"point":[result.x,result.y]}))
     }
 
+    fn validate_length(self, source: &Value, result: &Value) -> Result<f64, String> {
+        let scale = match self {
+            Self::Move { scale, .. } => scale.0,
+            Self::Reflect { .. } => 1.0,
+        };
+        if !consistent(
+            native_number(source, "length")? * scale,
+            native_number(result, "length")?,
+        ) {
+            return Err("Transform path length loses precision".into());
+        }
+        Ok(scale)
+    }
+
+    pub(super) fn bezier(self, source: &Value) -> Result<Value, String> {
+        let result = transform_line_like_geometry(source, &self.native()?)
+            .ok_or("Cannot transform Bezier")?;
+        let scale = self.validate_length(source, &result)?;
+        if native_number(source, "length")? <= 0. || native_number(&result, "length")? <= EPSILON {
+            return Err("Degenerate Bezier transform".into());
+        }
+        for key in ["startTangentAngleDeg", "endTangentAngleDeg"] {
+            native_number(&result, key)?;
+        }
+        let before = source["segments"]
+            .as_array()
+            .ok_or("Missing source cubics")?;
+        let after = result["segments"]
+            .as_array()
+            .ok_or("Missing transformed cubics")?;
+        if before.is_empty()
+            || before.len() != after.len()
+            || after
+                .windows(2)
+                .any(|pair| pair[0]["end"] != pair[1]["start"])
+        {
+            return Err("Invalid transformed Bezier topology".into());
+        }
+        // Authored intermediate parameters can survive scaling unchanged.
+        // Check the actual control polygon, including both endpoint handles.
+        for (input, output) in before.iter().zip(after) {
+            let mut previous: Option<(OffsetPoint, OffsetPoint)> = None;
+            for key in ["start", "control1", "control2", "end"] {
+                let a = endpoint(input, key)?;
+                let b = endpoint(output, key)?;
+                self.validate_result(a, b)?;
+                if let Some((p, q)) = previous {
+                    let expected = (a.x - p.x).hypot(a.y - p.y) * scale;
+                    let actual = (b.x - q.x).hypot(b.y - q.y);
+                    if !consistent(expected, actual) || (expected > 0. && actual == 0.) {
+                        return Err("Transform Bezier control distance loses precision".into());
+                    }
+                }
+                previous = Some((a, b));
+            }
+        }
+        Ok(result)
+    }
+
     pub(super) fn path(self, source: &Value) -> Result<Value, String> {
         let result = transform_line_like_geometry(source, &self.native()?)
             .ok_or("Cannot transform segment or arc")?;
@@ -160,16 +219,7 @@ impl Spec {
         for key in ["start", "end"] {
             self.validate_result(endpoint(source, key)?, endpoint(&result, key)?)?;
         }
-        let scale = match self {
-            Self::Move { scale, .. } => scale.0,
-            Self::Reflect { .. } => 1.0,
-        };
-        if !consistent(
-            native_number(source, "length")? * scale,
-            native_number(&result, "length")?,
-        ) {
-            return Err("Transform path length loses precision".into());
-        }
+        let scale = self.validate_length(source, &result)?;
         if source["kind"] == "arcLine" {
             self.validate_result(endpoint(source, "center")?, endpoint(&result, "center")?)?;
             // The legacy owner measures radius at the start only. Check both
