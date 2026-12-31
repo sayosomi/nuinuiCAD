@@ -1413,6 +1413,62 @@ try{
       await probe.dispose()
     }
     writeFileSync(join(workspace,'legacy-zoom'),'ok')
+    const palette=window.locator('.quick-input-widget:visible')
+    const viewportPaletteCommand=async(title)=>{
+      await window.keyboard.press('F1')
+      await palette.waitFor({state:'visible'})
+      const field=palette.locator('.quick-input-box input').first()
+      await field.fill('>nuinuiCAD: '+title)
+      // Match the complete command label, not a highlighted search
+      // substring (e.g. Toggle Grid also occurs inside Toggle Grid Snap).
+      const label=palette.locator('a').filter({hasText:new RegExp('^nuinuiCAD: '+title+'$','u')})
+      await label.waitFor({state:'visible',timeout:15000})
+      const row=label.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+      assert.equal(await row.count(),1,'exact native palette row '+title)
+      process.stdout.write('Palette action '+title+': '+JSON.stringify(await row.innerText())+'\n')
+      await label.click()
+      await palette.waitFor({state:'hidden',timeout:15000})
+    }
+    const paletteGridSettings=async()=>{
+      await window.keyboard.press('F1')
+      const field=palette.locator('.quick-input-box input').first()
+      await field.fill('>Configure Canvas Grid')
+      const label=palette.locator('a').filter({hasText:/^nuinuiCAD: Configure Canvas Grid…$/u})
+      await label.waitFor({state:'visible',timeout:15000})
+      await label.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]').click()
+      await palette.getByText(/^Spacing: /u).first().waitFor({state:'visible',timeout:15000})
+      await palette.getByText(/^Major interval: /u).first().waitFor({state:'visible',timeout:15000})
+      await window.keyboard.press('Escape')
+      await palette.waitFor({state:'hidden'})
+    }
+    const verifyPalette=async(frame,expectedFit,gridOn,snapOn,leaveCentered,lane)=>{
+      let step=0
+      const done=()=>writeFileSync(join(workspace,lane+'-palette-step-'+(++step)),'ok')
+      const ribbon=frame.locator('[data-ribbon-id="viewport"]')
+      const percent=async(value)=>ribbon.getByText(value+'%',{exact:true}).waitFor({state:'visible',timeout:15000})
+      const button=(id,state)=>frame.locator(`[data-command-id="${id}"][aria-pressed="${state}"]`).waitFor({state:'visible',timeout:15000})
+      await viewportPaletteCommand('Reset View');await percent(100);done()
+      await viewportPaletteCommand('Zoom In');await percent(110);done()
+      await viewportPaletteCommand('Zoom Out');await percent(100);done()
+      await viewportPaletteCommand('Fit Drawing');await percent(expectedFit);done()
+      if(leaveCentered){await viewportPaletteCommand('Zoom In');done()}
+      await viewportPaletteCommand('Toggle Grid');await button('toggleCanvasGrid',!gridOn);done()
+      await viewportPaletteCommand('Toggle Grid');await button('toggleCanvasGrid',gridOn);done()
+      await viewportPaletteCommand('Toggle Grid Snap');await button('toggleCanvasGridSnap',!snapOn);done()
+      await viewportPaletteCommand('Toggle Grid Snap');await button('toggleCanvasGridSnap',snapOn);done()
+      await paletteGridSettings();done()
+    }
+    await waitStep('legacy viewport palette commands')
+    await verifyPalette(legacy,Math.round(100*Math.min((rect.width-64)/10,(rect.height-64)/5)),true,false,false,'legacy')
+    writeFileSync(join(workspace,'legacy-viewport-palette-done'),'ok')
+    await waitStep('legacy element alias before')
+    const pointNames=legacy.locator('[data-command-id="toggleCanvasPointNames"]')
+    const initialPointNames=(await pointNames.getAttribute('aria-pressed'))==='true'
+    writeFileSync(join(workspace,'legacy-element-alias-before'),'ok')
+    await pressed('toggleCanvasPointNames',!initialPointNames)
+    writeFileSync(join(workspace,'legacy-element-alias-toggled'),'ok')
+    await pressed('toggleCanvasPointNames',initialPointNames)
+    writeFileSync(join(workspace,'legacy-element-alias-restored'),'ok')
     await pressed('toggleCanvasGrid',false)
     await pressed('toggleCanvasGridSnap',true)
     writeFileSync(join(workspace,'legacy-grid'),'ok')
@@ -1428,9 +1484,8 @@ try{
     await preview.locator('[data-ribbon-id="grid"]').waitFor()
     assert.deepEqual(await ribbonStyle(preview),legacyRibbonStyle,'actual old/TS shared ribbon appearance')
 
-    for(const id of ['toggleCanvasFills','toggleCanvasDraggableTargets']){
-      assert.equal(await ribbonButton(id).isDisabled(),true,`unimplemented display command ${id} must be disabled`)
-    }
+    assert.equal(await ribbonButton('toggleCanvasFills').isDisabled(),true,'unimplemented fill display command must be disabled')
+    assert.equal(await ribbonButton('toggleCanvasDraggableTargets').isDisabled(),false,'restored draggable-target command is available')
     await ribbonButton('zoomOutCanvas').click()
     await waitStep('ribbon zoom in')
     await ribbonButton('zoomInCanvas').click()
@@ -1475,6 +1530,10 @@ try{
     await input.press('Escape')
     await picker.waitFor({state:'hidden'})
     writeFileSync(join(workspace,'ribbon-config-done'),'ok')
+    await waitStep('TS viewport palette commands')
+    const tsRect=await preview.locator('[data-preview-viewport]').boundingBox()
+    await verifyPalette(preview,Math.round(100*Math.min((tsRect.width-64)/10,(tsRect.height-64)/5)),true,true,true,'ts')
+    writeFileSync(join(workspace,'ts-viewport-palette-done'),'ok')
     await waitStep('grid input')
     await input.press('=')
     await input.press('Enter')
