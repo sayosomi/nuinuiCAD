@@ -65,8 +65,11 @@ pub(super) fn join(paths: &[Object<PathInput>], closed: bool) -> Result<[u8; 32]
     digest(("join", paths, closed))
 }
 fn transform_origin(path: &WirePath, spec: transform::Spec) -> Result<[u8; 32], String> {
-    if !matches!(path, WirePath::NativeRef { .. }) {
-        return Err("Transform requires a live native reference".into());
+    if !matches!(
+        path,
+        WirePath::NativeRef { .. } | WirePath::OffsetLine { .. }
+    ) {
+        return Err("Expected a native reference or raw offset".into());
     }
     digest(("transform", path, spec))
 }
@@ -78,7 +81,7 @@ pub(super) fn transform_path(path: WirePath, spec: transform::Spec) -> Result<Va
     if source["kind"] != if joined { "joinedPath" } else { "offsetLine" } {
         return Err("Invalid retained transform source".into());
     }
-    let result = segmented_result(&spec.joined(&source)?, true)?;
+    let result = segmented_result(&spec.joined(&source, true)?, true)?;
     let measurement = forward_measurement(&result, None)?;
     let references = native_path_reference::retain_packet(
         &[(&result, Some(&measurement))],

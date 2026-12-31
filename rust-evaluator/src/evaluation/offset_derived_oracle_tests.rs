@@ -875,6 +875,43 @@ fn retained_transform_matches_materialized_identity_and_binds_exact_measurement(
             "path":root["reference"],"transform":spec},"outputs":[{"path":out["path"],
             "measurement":out["measurement"],"reference":out["reference"]}]});
         run(proof.clone());
+        let raw = run(json!({"op":"nativePathTransform","path":root["path"],"transform":spec}));
+        assert_eq!(raw["path"], expected);
+        assert_eq!(raw["measurement"], out["measurement"]);
+        let mut raw_proof = proof.clone();
+        raw_proof["outputs"][0]["reference"] = raw["reference"].clone();
+        assert_eq!(test_request(raw_proof.clone())["ok"], false);
+        raw_proof["operation"]["path"] = root["path"].clone();
+        run(raw_proof.clone());
+        let reversed = run(json!({"op":"reverse","path":root["reference"]}));
+        assert!(reversed.get("reference").is_none());
+        let request = json!({"op":"nativePathTransform","path":reversed["path"],"transform":spec});
+        // Reverse before the move, just as the raw SDK path was reversed.
+        // The old native owner remeasures a trimmed arc at its actual new start.
+        let mut reversed_doc = doc.clone();
+        reversed_doc.insert(reversed_doc.len() - 1, json!({"id":"undo","name":"","type":"pathReverse","activity":"visible","targetLineId":"ofs"}));
+        let reversed_legacy = native(&reversed_doc);
+        assert!(
+            reversed_legacy.errors.is_empty(),
+            "{:?}",
+            reversed_legacy.errors
+        );
+        let reversed_expected =
+            identity_free_geometry_value(geometry(&reversed_legacy, "ofs")).unwrap();
+        let moved = run(request);
+        assert_eq!(moved["path"], reversed_expected);
+        assert_eq!(moved["path"]["start"], expected["end"]);
+        assert_eq!(moved["path"]["end"], expected["start"]);
+        run(json!({"op":"nativePathRelease","reference":moved["reference"]}));
+        raw_proof["operation"]["path"] = reversed["path"].clone();
+        assert_eq!(test_request(raw_proof.clone())["ok"], false);
+        let mut invalid = root["path"].clone();
+        invalid["length"] = expected["length"].clone();
+        raw_proof["operation"]["path"] = invalid.clone();
+        assert_eq!(test_request(raw_proof)["ok"], false);
+        let request = json!({"op":"nativePathTransform","path":invalid,"transform":spec});
+        assert_eq!(test_request(request)["ok"], false);
+        run(json!({"op":"nativePathRelease","reference":raw["reference"]}));
         let mut wrong = proof.clone();
         wrong["operation"]["transform"]["scale"] = json!(2);
         assert_eq!(test_request(wrong)["ok"], false);
