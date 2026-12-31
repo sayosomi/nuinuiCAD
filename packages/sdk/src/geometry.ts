@@ -1373,6 +1373,14 @@ export function angle(input:PointMeasurementInput):number
 export function angle(input:unknown,...rest:unknown[]):number {
   return measure('angle',input,rest,['point1','point2'])
 }
+/** Central angle in degrees for radius length and chord spread, in millimetres. */
+export type SpreadAngleInput=Readonly<{length:number;spread:number}>
+export function spreadAngle(length:number,spread:number):number
+export function spreadAngle(input:SpreadAngleInput):number
+export function spreadAngle(input:unknown,...rest:unknown[]):number{
+  const o=namedOrPositional(input,rest,['length','spread'])
+  return scalarResult(construct('spreadAngle',{length:finite(o.length,'length'),spread:finite(o.spread,'spread')}))
+}
 /** Distance in mm along the path between two uniquely located points (shorter route on a closed path). */
 /** Perpendicular distance in mm to an infinite strict line (Segment), not its finite extent. */
 export function lineDistance(point:Point,line:Segment):number

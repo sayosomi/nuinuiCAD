@@ -2340,3 +2340,16 @@ test('atomic corner reserves both pools and all generations before publishing',a
   success.outputs.forEach(release)
   dispose()
 })
+
+test('real wasm: existing native spreadAngle degree/domain and failure recovery',async()=>{
+  const h=await host()
+  for(const [length,spread,expected] of [[50,50,60],[100,20,11.4783409545],[100,0,0],[100,200,180],[Number.MAX_VALUE,Number.MAX_VALUE,60],[Number.MIN_VALUE,Number.MIN_VALUE,60]]){
+    const actual=h.call({op:'spreadAngle',length,spread})
+    assert.equal(actual.ok,true,JSON.stringify(actual));close(actual.geometry.value,expected)
+  }
+  for(const bad of [{length:0,spread:0},{length:-100,spread:20},{length:100,spread:-1},{length:100,spread:201},{length:100},{length:100,spread:20,extra:0},{length:100,spread:null},{length:null,spread:20}]){
+    assert.equal(h.call({op:'spreadAngle',...bad}).ok,false,JSON.stringify(bad))
+  }
+  assert.equal(h.raw('{"version":1,"geometry":{"op":"spreadAngle","length":1e999,"spread":20}}').ok,false)
+  close(h.call({op:'spreadAngle',length:50,spread:50}).geometry.value,60)
+})

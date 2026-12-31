@@ -40,6 +40,8 @@ mod types;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use angle_math::atan2_degrees_360;
 pub(crate) use angle_math::{degrees_to_radians, normalize_degrees_360};
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) use builtin_function_semantics::spread_angle;
 
 #[cfg(test)]
 mod bindings_tests;

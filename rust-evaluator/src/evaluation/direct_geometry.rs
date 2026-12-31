@@ -34,7 +34,7 @@ use super::offset_types::{
     offset_line_endpoint_measurements_from_values, OffsetPoint, OffsetSegment,
 };
 use super::path_reverse_geometry::{reverse_bezier_segment_shape, reverse_identity_free_path};
-use super::scalars::{atan2_degrees_360, degrees_to_radians, normalize_degrees_360};
+use super::scalars::{atan2_degrees_360, degrees_to_radians, normalize_degrees_360, spread_angle};
 use super::split_line_evaluator::{split_identity_free_measured, SplitOrigin};
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -330,6 +330,10 @@ enum Geometry {
     Angle {
         point1: [WireNumber; 2],
         point2: [WireNumber; 2],
+    },
+    SpreadAngle {
+        length: WireNumber,
+        spread: WireNumber,
     },
     LineDistance {
         point: [WireNumber; 2],
@@ -2451,6 +2455,11 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             let a = measurement_point(point1)?;
             let b = measurement_point(point2)?;
             scalar_result(atan2_degrees_360(b.y - a.y, b.x - a.x))
+        }
+        Geometry::SpreadAngle { length, spread } => {
+            scalar_result(spread_angle(length.0, spread.0).ok_or_else(|| {
+                "spreadAngle requires positive radius and 0 <= chord <= 2 * radius".to_owned()
+            })?)
         }
         Geometry::LineDistance { point, line } => {
             let line = line.0.traversal()?;
