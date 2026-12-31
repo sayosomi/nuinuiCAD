@@ -313,6 +313,16 @@ const testNumericStep=async()=>{
   assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:-17,y:2})
   assert.equal(doc.getText(),competing);assert.equal(doc.version,competingVersion,'late steps must not cross external revision')
   await replace(doc,source);view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+  // Invoking another actual Source command at the identical selection
+  // retires a held keyboard transaction rather than committing it later.
+  await selectDx();await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+  const competingCommandVersion=doc.version,competingCommandGeneration=view.generation
+  await stepKey(1);await stepKey(1)
+  await until(async()=>{const o=await observation();return o?.type==='numericDragVerified'&&o.generation===competingCommandGeneration&&o.outputs?o:undefined},'actual keyboard proof held before competing Reveal')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+  view=await renderedAfter(competingCommandGeneration)
+  assert.equal(doc.getText(),source);assert.equal(doc.version,competingCommandVersion,'competing Source command retires held keyboard write')
   // A real verified but held proposal must be retired when its source
   // selection changes. Do not rely on a timeout or on text inequality alone.
   const holdEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
@@ -327,6 +337,7 @@ const testNumericStep=async()=>{
   await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'&&o.generation===held.generation)},'keyboard source selection retired')
   await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
   assert.equal(doc.getText(),source);assert.equal(doc.version,beforeCancel)
+  view=await renderedAfter(held.generation)
   write({step:'native source Step forward/backward shares certified actual Worker and one source write; held proof retired after selection change',view})
   const readonlyEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const readonlyAt=source.indexOf('dx: -18')+4

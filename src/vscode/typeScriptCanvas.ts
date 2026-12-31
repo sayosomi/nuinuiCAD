@@ -320,8 +320,8 @@ window.addEventListener('message',async event=>{
   send({type:'candidate',generation,sourceFingerprint:message.pattern.sourceFingerprint})
 })
 const screen=(event:MouseEvent)=>{const rect=canvas.getBoundingClientRect();return{x:event.clientX-rect.left,y:event.clientY-rect.top}}
-fit.addEventListener('click',()=>{if(!activeDrag){clearPendingPointer();fitDrawing();paint()}})
-canvas.addEventListener('wheel',event=>{event.preventDefault();if(activeDrag)return;clearPendingPointer();viewport=zoomViewportAt(viewport,event.deltaY<0?1.1:1/1.1,{...screen(event),...size()},zoom=>Number.isFinite(zoom)&&zoom>0?zoom:null);paint()},{passive:false})
+fit.addEventListener('click',()=>{if(activeDrag?.step)resetNumericDrag(true,true);if(!activeDrag){clearPendingPointer();fitDrawing();paint()}})
+canvas.addEventListener('wheel',event=>{event.preventDefault();if(activeDrag?.step)resetNumericDrag(true,true);if(activeDrag)return;clearPendingPointer();viewport=zoomViewportAt(viewport,event.deltaY<0?1.1:1/1.1,{...screen(event),...size()},zoom=>Number.isFinite(zoom)&&zoom>0?zoom:null);paint()},{passive:false})
 function numericDragCandidate(screenPoint:CanvasPosition):SourceOutput|undefined{
   const normal=navigationData
   if(!normal||activePick||activeDrag||provisionalDisplay||commitDisplay)return undefined
@@ -363,7 +363,9 @@ function clearPendingPointer(){
 }
 
 canvas.addEventListener('pointerdown',event=>{
-  if(activeDrag||(event.button!==0&&event.button!==1))return
+  if(event.button!==0&&event.button!==1)return
+  if(activeDrag?.step)resetNumericDrag(true,true)
+  if(activeDrag)return
   clearPendingPointer()
   const p=screen(event),candidate=event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey?numericDragCandidate(p):undefined
   drag={id:event.pointerId,start:p,last:p,moved:false,zoom:viewport.zoom,...(candidate?{candidate}:{})}
