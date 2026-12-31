@@ -1,7 +1,8 @@
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { completeConstructionUseRosters, directConstructionBindingValidator } from './split-invocation.ts'
-import { isEndpointOperation, sourceReferenceKind, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
+import { transformReferenceReady } from './transform-invocation.ts'
+import { isTransform, sourcePathKind, isEndpointOperation, sourceReferenceKind, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
 import type { BindingReference, SourceOccurrence, SourceInvocation, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import { completeScalarRosters } from './scalar-invocation.ts'
 import type { ArgumentEdit, ArgumentSite, CallSite, SourceSites, ExistingDraftChange } from './source-sites.ts'
@@ -28,6 +29,13 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
   selected:SourceOutput,uses:readonly SourceUse[]):readonly BindingReference[]{
   const argument=target.arguments.find(a=>a.role===role)
   if(!argument?.referenceKind||referenceKind(table,selected)!==argument.referenceKind)return []
+  if(isTransform(target.operation)){
+    if(!transformReferenceReady(table,target,uses))return []
+    if(role==='source'&&argument.referenceKind==='path'){
+      const kind=sourcePathKind(table.calls.find(c=>c.id===selected.site)?.operation??'')??selected.pathKind
+      if(uses.some(u=>u.target.site===target.id&&u.target.pathKind!==kind))return []
+    }
+  }
   if(isEndpointOperation(target.operation)&&(!endpointReferenceReady(table,target,role,uses)
     ||target.operation!=='corner'&&argument.referenceKind==='path'&&(selected.pathKind==='polyline'||table.calls.find(c=>c.id===selected.site)?.operation==='polyline')
     ||(target.operation==='edge'||target.operation==='corner')&&uses.some(u=>u.target.site===target.id&&u.role!==role&&u.input&&sameReferenceOccurrence(selected,u.input))))return []
@@ -64,6 +72,7 @@ export function siteAfterEdits(before:SourceSites,after:SourceSites,edits:readon
 }
 export function correspondsEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],old:SourceInvocation,next:SourceInvocation){
   return siteAfterEdits(before,after,edits,old.site)===next.site&&old.ordinal===next.ordinal&&old.projection===next.projection
+    &&(!isTransform(before.calls.find(c=>c.id===old.site)?.operation??'')||old.resultKind===next.resultKind&&old.pathKind===next.pathKind)
     &&old.frames.length===next.frames.length&&old.frames.every((frame,i)=>{
       const actual=next.frames[i]!
       return siteAfterEdits(before,after,edits,frame.site)===actual.site&&frame.ordinal===actual.ordinal&&frame.definition===actual.definition
@@ -78,7 +87,12 @@ function verifyExistingRole(before:SourceSites,after:SourceSites,edits:readonly 
   if(target.operation==='polarLine'&&(!completeFixedConstructionUses(before,oldUses,'polarLine')||!completeFixedConstructionUses(after,newUses,'polarLine')))return false
   const site=siteAfterEdits(before,after,edits,target.id)
   if(!site||!after.calls.find(c=>c.id===site)?.arguments.some(a=>a.role===role&&a.referenceKind))return false
-  if(target.operation==='offsetLine'||target.operation==='between'||isEndpointOperation(target.operation)){
+  if(isTransform(target.operation)){
+    const next=after.calls.find(c=>c.id===site)!
+    if(!transformReferenceReady(before,target,oldUses)||!transformReferenceReady(after,next,newUses)
+      ||target.arguments.find(a=>a.role===role)?.referenceKind!==referenceKind(before,selected))return false
+  }
+  if(isTransform(target.operation)||target.operation==='offsetLine'||target.operation==='between'||isEndpointOperation(target.operation)){
     if(target.operation==='offsetLine'&&(!completeOffsetRosters(before,oldUses,false)||!completeOffsetRosters(after,newUses,false))||target.operation==='between'&&(!completeBetweenUses(before,oldUses)||!completeBetweenUses(after,newUses)))return false
     const oldRoster=oldUses.filter(use=>use.target.site===target.id)
     const nextRoster=newUses.filter(use=>use.target.site===site)
@@ -169,6 +183,7 @@ export function verifyFreshReferenceProposal(before:SourceSites,after:SourceSite
   if(targets.length!==1)return false
   const target=targets[0]!
   if(sourceProducesScalar(target.operation)&&!completeScalarRosters(after,newUses,false)||(target.operation==='split'||isEndpointOperation(target.operation))&&!completeConstructionUseRosters(after,newUses)||target.operation==='offsetLine'&&!completeOffsetRosters(after,newUses,false)||target.operation==='between'&&!completeBetweenUses(after,newUses)||target.operation==='polarLine'&&!completeFixedConstructionUses(after,newUses,'polarLine'))return false
+  if(isTransform(operation)&&!transformReferenceReady(after,target,newUses))return false
   if(isEndpointOperation(operation)&&newUses.some(u=>u.target.site===target.id&&!u.input))return false
   return choices.every(({role,selected})=>{
     if(!target.arguments.some(a=>a.role===role&&a.kind==='reference'&&a.referenceKind===referenceKind(before,selected)))return false

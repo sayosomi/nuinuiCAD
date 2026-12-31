@@ -2654,3 +2654,93 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.equal(navRun.sourceOutputs!.find(o=>o.path.join('.')==='copies.0')?.resultKind,'point')
   assert.equal(navRun.sourceOutputs!.find(o=>o.path.join('.')==='copies.2')?.pathKind,'arc')
 }))
+
+test('transform reference picks preserve actual source and anchor occurrences through Worker proposals',()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,arc,transform as move,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0),b=point(5,0),twin=point(0,0),c=point(2,3)
+  const source=segment(a,b),other=segment(twin,b),circle=arc(a,2,{startAngle:0,endAngle:90})
+  const shifted=move(a,{from:b,to:c,scale:2})
+  const moved=move({source,from:a})
+  const reflected=mirrorMove(source,a,b)
+  const flipped=mirrorMove({source:c,axisPoint1:a,axisPoint2:b})
+  const sweep=move(circle,{from:a})
+  const mixed=[a,source].map(item=>move(item,{from:b}))
+  const copies=[a,b].map(from=>move(source,{from,to:c}))
+  return {a,b,twin,c,source,other,circle,shifted,moved,reflected,flipped,sweep,center:sweep.center,mixed,copies}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot=(text:string,revision:string):PatternSnapshot=>({projectId:'transform-pick',revision,dependencies:[],files:[{path:'entry.ts',text}]})
+  async function evaluate(s:PatternSnapshot){
+    const pattern=await preparePattern(s,entry,auth(s),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,10000),auth(s))
+    const run=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    if(run.status!=='success')assert.fail(JSON.stringify(run))
+    return {sites:pattern.sourceSites!,outputs:run.sourceOutputs!,uses:run.sourceUses!}
+  }
+  const prior=snapshot(text,'base'),{sites,outputs,uses}=await evaluate(prior)
+  const at=(path:string)=>outputs.find(o=>o.path.join('.')===path)!
+  const target=(path:string)=>sites.calls.find(call=>call.id===at(path).site)!
+  const candidates=(path:string,role:string,value:string)=>referencePickExpressions(sites,prior,entry,auth(prior),target(path).id,role,at(value),uses)
+  assert.equal(target('moved').arguments.some(a=>a.role==='to'),false)
+  assert.deepEqual(candidates('mixed.0','from','a'),[])
+  assert.deepEqual(candidates('shifted','source','other'),[])
+  assert.deepEqual(candidates('moved','source','circle'),[])
+  const sourceSlot=target('reflected').arguments.find(a=>a.role==='source')!.value
+  const copyAtSource=(name:string)=>referenceCopyCandidates(sites,prior,entry,auth(prior),'entry.ts',sourceSlot,at(name),uses).choices
+  assert.ok(copyAtSource('moved').some(c=>c.expression==='moved'&&!c.requiresProposal))
+  assert.deepEqual(copyAtSource('shifted'),[])
+  for(const [path,expression] of [['shifted','shifted'],['moved','moved'],['moved.end','moved.end'],['center','sweep.center']] as const){
+    const copy=referenceCopyExpressions(sites,prior,entry,auth(prior),'entry.ts',text.indexOf('return {'),at(path),uses)
+    assert.ok(copy.some(c=>c.expression===expression),expression)
+  }
+  for(const [path,role,name] of [
+    ['copies.0','source','other'],['copies.0','to','b'],
+    ['shifted','source','twin'],['shifted','to','twin'],['moved','source','other'],['moved','from','twin'],
+    ['reflected','axisPoint1','c'],['flipped','axisPoint2','c'],['reflected','source','other'],['flipped','source','a'],
+  ] as const){
+    const call=target(path),argument=call.arguments.find(a=>a.role===role)!
+    assert.equal(inspectReferencePick(sites,prior,entry,auth(prior),'entry.ts',argument.value)?.argument.role,role)
+    assert.ok(candidates(path,role,name).some(c=>c.expression===name),path+'.'+role)
+    const edit=planSourceEdit(sites,prior,entry,auth(prior),call.id,role,name)!
+    assert.ok(edit)
+    const next=await evaluate(snapshot(text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end),path+role))
+    const oldRoster=uses.filter(u=>u.target.site===call.id)
+    if(path==='copies.0')assert.equal(oldRoster.filter(u=>u.role==='source').length,2)
+    const verify=(selected:string)=>verifyReferenceProposal(sites,next.sites,edit,call,role,at(selected),oldRoster,next.outputs,next.uses)
+    assert.equal(verify(name),true,path+'.'+role)
+    if(name==='twin')assert.equal(verify('a'),false)
+  }
+  const insertion=text.indexOf('  return {')
+  const snippet='  const extra=move(source,{from: ,to:b})\n'
+  const blank=text.slice(0,insertion)+snippet+text.slice(insertion)
+  const draft=snapshot(blank,'draft'),start=blank.indexOf(' ,to:b'),selection={start,end:start}
+  const proof=inspectFreshReferenceDraft(sites,prior,draft,entry,auth(draft),'entry.ts',selection)
+  assert.equal(proof?.selected.role,'from')
+  const choice=freshReferenceExpressions(sites,prior,draft,entry,auth(draft),'entry.ts',selection,at('twin'),proof,uses).find(c=>c.expression==='twin')!
+  const plan=planFreshReference(sites,prior,draft,entry,auth(draft),'entry.ts',selection,choice,proof)!
+  assert.ok(plan.completed)
+  const complete=blank.slice(0,start)+plan.write.newText+blank.slice(start)
+  const next=await evaluate(snapshot(complete,'fresh'))
+  const edit={file:'entry.ts',oldText:'',range:{start:plan.insertion.start,end:plan.insertion.start},newText:complete.slice(plan.insertion.start,plan.insertion.end)}
+  assert.ok(verifyFreshReferenceProposal(sites,next.sites,edit,plan.call,'transform',[{role:'from',selected:at('twin')}],next.outputs,next.uses))
+
+  const erased=text.replace('mirrorMove(source,a,b)','mirrorMove( , ,b)')
+  const first=snapshot(erased,'existing'),pos=erased.indexOf(' ,b)'),axis={start:pos,end:pos+1}
+  const initial=inspectExistingReferenceDraft(sites,prior,first,entry,auth(first),'entry.ts',axis)!
+  assert.deepEqual(initial.holes.map(h=>[h.role,h.referenceKind]),[['source','path'],['axisPoint1','point']])
+  const anchor=freshReferenceExpressions(sites,prior,first,entry,auth(first),'entry.ts',axis,at('c'),initial,uses).find(c=>c.expression==='c')!
+  const partial=planFreshReference(sites,prior,first,entry,auth(first),'entry.ts',axis,anchor,initial)!
+  assert.ok(partial.changes&&!partial.completed)
+  const middle=erased.slice(0,pos)+partial.write.newText+erased.slice(pos+1)
+  const second=snapshot(middle,'partial'),slot=middle.indexOf(' ,c,b)'),hole={start:slot,end:slot+1}
+  const retained=inspectExistingReferenceDraft(sites,prior,second,entry,auth(second),'entry.ts',hole,partial.changes)!
+  const path=freshReferenceExpressions(sites,prior,second,entry,auth(second),'entry.ts',hole,at('other'),retained,uses).find(c=>c.expression==='other')!
+  const final=planFreshReference(sites,prior,second,entry,auth(second),'entry.ts',hole,path,retained)!
+  assert.ok(final.completed&&final.changes)
+  const proposed=await evaluate(snapshot(middle.slice(0,slot)+final.write.newText+middle.slice(slot+1),'completed'))
+  assert.ok(verifyExistingReferenceProposal(sites,proposed.sites,target('reflected'),final.changes,
+    [{role:'axisPoint1',selected:at('c'),uses},{role:'source',selected:at('other'),uses}],proposed.outputs,proposed.uses))
+}))

@@ -714,3 +714,30 @@ const b=spreadAngle({spread:25,length:radius})`)
     assert.equal(matchingScalarLedgers(uses,receipts.map(r=>r.role==='result'?{...r,value:{kind:'number',value:30}}:r)),false)
   }
 })
+
+test('transform draft roles require static source evidence and preserve typed axes',async()=>{
+  const {freshReferenceDraft,planArgumentEdit}=await import('../src/source-sites.ts')
+  const before=`import {point,segment,arc,canvas,definePart,transform as move,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0),b=point(2,3),line=segment(a,b),circle=arc(a,2,{startAngle:0,endAngle:90})
+  const result=move(circle,{from:a})
+  const radius=result.radius
+  return {line,radius}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+  const old=new Map([['entry.ts',before]])
+  const sites=inspect(before),call=sites.calls.find(c=>c.operation==='transform')!
+  const files=new Map(old).set('origin.ts',origin)
+  assert.equal(planArgumentEdit(sites,sites.identity,files,sdk,call.id,'source','line'),undefined)
+  const insert=(marked:string)=>{
+    const raw=before.replace('  return','  const added='+marked+'\n  return')
+    const start=raw.lastIndexOf('@'),text=raw.slice(0,start)+raw.slice(start+1)
+    const identity=inspectPatternIdentity({projectId:'moves',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]},{file:'entry.ts',exportName:'view'})
+    return freshReferenceDraft(old,new Map([['entry.ts',text]]),identity,sdk,'entry.ts',{start,end:start})
+  }
+  assert.equal(insert('move( @,{from:a})'),undefined)
+  assert.equal(insert('move<typeof line>( @,{from:a})')?.selected.referenceKind,'path')
+  assert.equal(insert('mirrorMove<typeof a>({source: @,axisPoint1:a,axisPoint2:b})')?.selected.referenceKind,'point')
+  assert.deepEqual(insert('mirrorMove(line, @, )')?.holes.map(a=>a.role),['axisPoint1','axisPoint2'])
+  assert.equal(insert('move({source:line,from:a,to: @})')?.selected.role,'to')
+})

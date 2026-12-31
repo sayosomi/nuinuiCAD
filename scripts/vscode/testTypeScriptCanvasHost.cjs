@@ -1580,6 +1580,74 @@ const testPolarLine=async()=>{
   write({step:'native polar line input Pick, exact Copy/F12/Reveal',copied,revealed,passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testTransform=async()=>{
+  const doc=await open('transform.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0),text=original
+  assert.ok(!view.diagnostic)
+  const geometry=(view,name)=>view.geometry.find(g=>g.path.join('.')===name)
+  assert.deepEqual(geometry(view,'movedPoint').point,{x:24,y:12})
+  assert.deepEqual(geometry(view,'movedLine').start,{x:-10,y:0})
+  const click=(v,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:v.size.width/2+v.viewport.panX+x*v.viewport.zoom,y:v.size.height/2+v.viewport.panY-y*v.viewport.zoom})
+  const repick=async (prefix,operand,replacement,x,y)=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=text.indexOf(prefix+operand)+prefix.length
+    assert.ok(at>=prefix.length&&text.slice(at,at+operand.length)===operand)
+    editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+operand.length))
+    await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'transform reference Pick focus')
+    const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'transform actual reference slot ready')
+    await click(ready,x,y)
+    text=text.slice(0,at)+replacement+text.slice(at+operand.length)
+    await until(()=>doc.getText()===text,'transform exact source patch')
+    view=await renderedAfter(view.generation)
+    assert.ok(!view.diagnostic,view.diagnostic)
+  }
+  await repick('transform({source:sourcePoint,from:a,to:','destination','otherDestination',30,25)
+  assert.deepEqual(geometry(view,'movedPoint').point,{x:34,y:27})
+  assert.deepEqual(geometry(view,'movedLine').start,{x:-10,y:0})
+  await repick('transform(','line','alternative',-25,15)
+  assert.deepEqual(geometry(view,'movedLine').start,{x:-10,y:25})
+  assert.deepEqual(geometry(view,'movedLine').end,{x:0,y:25})
+  await repick('mirrorMove(movedLine,a,','axisX','axisY',0,40)
+  const reflected=geometry(view,'reflected')
+  assert.ok(Math.abs(reflected.start.x-10)<1e-8&&Math.abs(reflected.start.y-25)<1e-8)
+  assert.ok(Math.abs(reflected.end.x)<1e-8&&Math.abs(reflected.end.y-25)<1e-8)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const ret=text.indexOf('return {')+8
+  editor.selection=new vscode.Selection(doc.positionAt(ret),doc.positionAt(ret))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'transform current Canvas')
+  const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&geometry(o,'movedPoint')?.point?.x===34?o:undefined},'transform exact updated Canvas')
+  await click(displayed,34,27)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='movedPoint'?o:undefined},'transformed point actual hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='movedPoint')},'transformed point actual reference Copy')
+  await until(canvasActive,'transform F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='transform({source:sourcePoint,from:a,to:otherDestination})','transformed point F12 actual call')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='movedPoint')?o:undefined},'transformed point exact Reveal')
+  // The point F12 left the source caret before the reflected declaration.
+  // Copy is only valid at a location where that actual binding is in scope.
+  const pathEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  pathEditor.selection=new vscode.Selection(doc.positionAt(ret),doc.positionAt(ret))
+  await cmd('nuinuiCAD.openCanvas')
+  await until(canvasActive,'transformed path Canvas focus')
+  // Reveal fits the selected point; reacquire the actual full-drawing viewport
+  // before calculating the real screen hit for a different geometry.
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0})
+  const fitted=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'actual transform viewport after Reveal')
+  await click(fitted,5,25)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='reflected'?o:undefined},'transformed Path actual hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='reflected')},'transformed Path actual reference Copy')
+  await until(canvasActive,'transformed Path F12 focus')
+  await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='mirrorMove(movedLine,a,axisY)','transformed Path F12 actual call')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='reflected')?o:undefined},'transformed Path exact Reveal')
+  assert.equal(doc.getText(),text)
+  write({step:'native transform named Point and positional Path Pick; mirror axis Pick; actual Point and Path Copy/F12/Reveal',passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testBetween=async()=>{
   const doc=await open('between.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -2102,6 +2170,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='between'){await testBetween();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='onLine'){await testOnLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='join'){await testJoin();write({pass:true});return}
