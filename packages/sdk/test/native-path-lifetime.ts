@@ -55,7 +55,18 @@ for(let i=0;i<30&&stats().entries!==1;i++){
   await nextJob();globalThis.gc();await nextJob();sweepNativePathReferences()
 }
 assert.equal(stats().entries,1)
+// All these owners are intentionally live, so capacity cannot be handled
+// by evicting one of them. The admitted ordinary 4097th offset remains a
+// strict raw path and is usable without a native reference.
+const livePaths=Array.from({length:4096},make)
+assert.equal(stats().entries,4096)
+assert.deepEqual(onLine(livePaths[0]!,{ratio:.3}),point(3,-2))
+const rawFallback=livePaths.at(-1)!
+assert.deepEqual(onLine(rawFallback,{ratio:.3}),point(3,-2))
+assert.deepEqual(onLine(moduleRoot,{ratio:.3}),point(3,-2))
 disposeNativePathReferences()
 assert.deepEqual(stats(),{entries:0,bytes:0,primitives:0})
 assert.throws(()=>onLine(moduleRoot,{ratio:.5}),/disposed/)
+assert.throws(()=>onLine(livePaths[0]!,{ratio:.5}),/disposed/)
+assert.deepEqual(onLine(rawFallback,{ratio:.5}),point(5,-2))
 console.log('PASS native reference ownership, cache and abandoned/failure collection')
