@@ -1208,6 +1208,65 @@ const testCommandBoundary=async()=>{
   write({step:'actual Source shortcut initial Open then Reveal, ordinary TS refusal, no duplicate Canvas',revealed,passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testCommandMatrix=async(menu=false)=>{
+  const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  const stateOf=(doc,available,reveal)=>async()=>{const c=await state();return c.source===doc.uri.toString()&&c.settled&&c.available===available&&c.reveal===reveal?c:undefined}
+  const doc=await open('hand.ts'),original=doc.getText(),version=doc.version
+  await until(stateOf(doc,true,false),'actual entry before Canvas')
+  await cmd('workbench.action.files.setActiveEditorReadonlyInSession')
+  await until(stateOf(doc,true,false),'readonly source context revalidated after native tab update')
+  write({step:'matrix readonly open menu'})
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic);assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=original.indexOf('point(24,14)');assert.ok(at>=0)
+  editor.selection=new vscode.Selection(doc.positionAt(at+2),doc.positionAt(at+2))
+  await until(stateOf(doc,true,true),'unique canvas on readonly source')
+  write({step:'matrix readonly reveal menu'})
+  if(menu){
+    // Invoke the actual Source context menu at the exact active caret; pointer
+    // placement may legitimately select another token. The same contributed
+    // item is selected by the native host driver.
+    await cmd('editor.action.showContextMenu')
+    await until(()=>fs.existsSync(path.join(root,'matrix-reveal-menu-clicked')),'actual source submenu action clicked')
+    const selection=editor.selection
+    write({step:'native menu selection witness',offset:doc.offsetAt(selection.active),expected:at+2})
+  }
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='upper')?o:undefined},'actual readonly source submenu Reveal')
+  await until(canvasActive,'readonly Reveal activates existing panel')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),1);assert.equal(doc.version,version);assert.equal(doc.getText(),original)
+  if(menu){write({step:'actual readonly native source submenu Open/Reveal',passGeometry:true,passSource:true});await cmd('workbench.action.closeAllEditors');return}
+  await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const emitter=new vscode.EventEmitter()
+  const terminal=vscode.window.createTerminal({name:'Synthetic command focus',pty:{onDidWrite:emitter.event,open:()=>emitter.fire('synthetic terminal> '),close:()=>{},handleInput:()=>{}}})
+  terminal.show(false)
+  await cmd('workbench.action.terminal.focus')
+  write({step:'matrix terminal chord ready'})
+  await until(()=>fs.existsSync(path.join(root,'matrix-terminal-key-done')),'actual terminal keyboard chord completed')
+  // A real terminal focus key must not route to Canvas or edit Source.
+  assert.equal(panels('nuinuiCAD.tsCanvas'),1);assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  assert.equal(await canvasActive(),false)
+  terminal.dispose();emitter.dispose();await cmd('workbench.action.closePanel')
+  const second=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'second-canvas.ts')))
+  await vscode.window.showTextDocument(second,{viewColumn:vscode.ViewColumn.Three,preserveFocus:false})
+  await until(stateOf(second,true,false),'second independent entry has no associated Canvas')
+  await cmd('nuinuiCAD.openCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='p')?o:undefined},'second actual Canvas rendered')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),2)
+  const shared=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'param.ts')))
+  const sharedEditor=await vscode.window.showTextDocument(shared,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  await until(stateOf(shared,false,false),'shared source with two visible associated previews is ambiguous')
+  await cmd('nuinuiCAD.revealInCanvas')
+  assert.equal(vscode.window.activeTextEditor,sharedEditor)
+  assert.equal(panels('nuinuiCAD.tsCanvas'),2)
+  const tabs=vscode.window.tabGroups.all.flatMap(g=>g.tabs)
+  const secondPanel=tabs.find(t=>t.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')&&t.label.includes('second'))
+  assert.ok(secondPanel);assert.ok(await vscode.window.tabGroups.close(secondPanel))
+  await vscode.window.showTextDocument(shared,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  await until(stateOf(shared,false,true),'shared source becomes uniquely associated after closing second preview')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+  write({step:'actual readonly source chord Open/Reveal, terminal negative and two-to-one association',passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testLineAngle=async()=>{
   const doc=await open('line-angle.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -1300,6 +1359,8 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineDistance'){await testLineDistance();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commandBoundary'){await testCommandBoundary();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commandMatrix'){await testCommandMatrix();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commandMenu'){await testCommandMatrix(true);write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}

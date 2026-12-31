@@ -7,8 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--command-boundary','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--command-boundary|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -19,6 +19,14 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
+if(testScenario==='commandMenu'){
+  // macOS stable defaults to the native OS menu outside Electron DOM.
+  // Exercise the same real VS Code menu contributions through its supported
+  // custom menu renderer in only this synthetic profile, not user settings.
+  mkdirSync(join(profile,'User'),{recursive:true})
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'window.menuStyle':'custom'}))
+}
+
 writeFileSync(join(workspace,'hand.ts'),`import {canvas,definePart,point,bezier,segment} from '@nuinuicad/sdk'
 import {tipX} from './param.ts'
 const Hand=definePart((_:object)=>{
@@ -26,6 +34,11 @@ const Hand=definePart((_:object)=>{
   return {upper,lower,tip,curve:bezier({start:upper,startAngle:150,startLength:7,intermediates:[{point:tip,angle:-80,incoming:4,outgoing:6}],end:lower,endAngle:-160,endLength:9}),base:segment(lower,upper)}
 })
 export const hand=canvas({draw:()=>Hand({})})
+`);
+writeFileSync(join(workspace,'second-canvas.ts'),`import {canvas,definePart,point} from '@nuinuicad/sdk'
+import {tipX} from './param.ts'
+const Part=definePart(()=>({p:point(tipX,40)}))
+export const second=canvas({draw:()=>Part({})})
 `);
 writeFileSync(join(workspace,'arc.ts'),`import {canvas,definePart,point,arc,through} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
@@ -404,6 +417,49 @@ try{
       while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"'+step+'"')))await new Promise(r=>setTimeout(r,50))
       if(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"'+step+'"'))throw Error('Missing actual source chord readiness: '+step)
       await window.keyboard.press(process.platform==='darwin'?'Control+Shift+C':'Control+Shift+Alt+C')
+    }
+  }
+  if(testScenario==='commandMatrix'||testScenario==='commandMenu'){
+    const waitStep=async(name)=>{
+      const deadline=Date.now()+15000
+      while(Date.now()<deadline){
+        if(existsSync(log)&&readFileSync(log,'utf8').includes('"step":"'+name+'"'))return
+        await new Promise(r=>setTimeout(r,40))
+      }
+      throw Error('Native command matrix stage did not arrive: '+name)
+    }
+    const chooseSourceMenu=async(label)=>{
+      // Use a real editor view-line pointer event rather than the programmatic
+      // VS Code menu command, which did not present a visible menu in the isolated host.
+      const editor=window.locator('.monaco-editor .view-lines:visible').first()
+      await editor.waitFor({state:'visible',timeout:15000})
+      if(label==='Open Canvas')await editor.click({button:'right',position:{x:20,y:45}})
+      const menu=window.locator('.monaco-menu:visible')
+      const submenu=menu.getByText('nuinuiCAD',{exact:true}).first()
+      await submenu.waitFor({state:'visible',timeout:15000})
+      process.stdout.write('Source menu: '+JSON.stringify(await menu.locator('.action-label').allTextContents())+'\n')
+      await submenu.hover()
+      const names=label==='Open Canvas'?/^(Open Canvas|Canvasを開く)$/:/^(Reveal in Canvas|Canvasで表示)$/
+      const item=menu.getByText(names,{exact:true}).first()
+      await item.waitFor({state:'visible',timeout:15000})
+      process.stdout.write('Source submenu: '+JSON.stringify(await menu.locator('.action-label').allTextContents())+'\n')
+      // Menu hover movement between nested popups can close the submenu;
+      // focus the actual accessible menu item and activate it with Enter.
+      const row=item.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      await row.focus()
+      await row.press('Enter')
+      if(label==='Reveal in Canvas')writeFileSync(join(workspace,'matrix-reveal-menu-clicked'),'yes')
+    }
+    await waitStep('matrix readonly open menu')
+    if(testScenario==='commandMenu')await chooseSourceMenu('Open Canvas')
+    else await window.keyboard.press('Control+Shift+C')
+    await waitStep('matrix readonly reveal menu')
+    if(testScenario==='commandMenu')await chooseSourceMenu('Reveal in Canvas')
+    else{
+      await window.keyboard.press('Control+Shift+C')
+      await waitStep('matrix terminal chord ready')
+      await window.keyboard.press('Control+Shift+C')
+      writeFileSync(join(workspace,'matrix-terminal-key-done'),'yes')
     }
   }
   if(testScenario==='returnGeometry'){
