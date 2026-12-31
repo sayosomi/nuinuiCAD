@@ -607,6 +607,49 @@ const testOffsetLine=async()=>{
   write({step:'actual native offset geometry, two visible/hidden warning receipts, no gap hit, actual primitive hit, warning retirement after edit',passGeometry:true,passWarnings:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testOffsetSource=async()=>{
+  const doc=await open('offset-source.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  const pathOf=(view,name)=>view.geometry.find(g=>g.path.join('.')===name)
+  const initial=pathOf(first,'outline')
+  assert.equal(initial.kind,'offsetLine')
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const side=original.indexOf("side:'right'")+"side:".length
+  editor.selection=new vscode.Selection(doc.positionAt(side),doc.positionAt(side+7))
+  write({step:'offset side quickpick ready'});await cmd('nuinuiCAD.showEvaluationResult')
+  const inspected=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='inspectionCopied')},'actual offset side report')
+  assert.equal(inspected.copy,'right');assert.equal(doc.getText(),original)
+  const slot=original.indexOf('offsetLine([first,second')+'offsetLine([first,se'.length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'offset input Canvas focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'offset Path slot ready')
+  const click=(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  await click(ready,12.5,5)
+  const edited=original.replace('offsetLine([first,second]','offsetLine([first,alternative]')
+  await until(()=>doc.getText()===edited,'offset repick exact source edit')
+  const next=await renderedAfter(first.generation)
+  assert.ok(!next.diagnostic);assert.notDeepEqual(pathOf(next,'outline'),initial)
+  for(const name of ['first','second','alternative'])assert.deepEqual(pathOf(next,name),pathOf(first,name))
+  const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false}),pos=edited.indexOf('return {')+8
+  source.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'offset result Canvas focus')
+  const view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='outline')?o:undefined},'current offset result')
+  const s=pathOf(view,'outline').segments[0]
+  assert.equal(s.kind,'line')
+  await click(view,(s.start.x+s.end.x)/2,(s.start.y+s.end.y)/2)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='outline'?o:undefined},'actual offset result hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='outline')},'offset copy')
+  assert.equal(copied.expression,'outline')
+  await until(canvasActive,'offset F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection).startsWith('offsetLine([first,alternative]'),'offset F12 actual source')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='outline')?o:undefined},'offset exact Reveal')
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===edited)
+  write({step:'actual offset source slot repick, exact other sources, side inspection, result hit/Copy/F12/Reveal/Undo/Redo',passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testSplitGeometry=async()=>{
   const doc=await open('split-geometry.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -999,6 +1042,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSource'){await testOffsetSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetLine'){await testOffsetLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='splitGeometry'){await testSplitGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='extract'){await testExtract();write({pass:true});return}

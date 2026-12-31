@@ -1250,6 +1250,13 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPickPattern.sourceSites!,offsetEdit,offsetCall,'sources[1]',offsetReplacement,offsetUses,changedOffsetPickRun.sourceOutputs!,changedOffsetPickRun.sourceUses!),true)
     const changedOffsetSite=changedOffsetPickPattern.sourceSites!.calls.find(c=>c.operation==='offsetLine')!
     assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPickPattern.sourceSites!,offsetEdit,offsetCall,'sources[1]',offsetReplacement,offsetUses,changedOffsetPickRun.sourceOutputs!,changedOffsetPickRun.sourceUses!.filter(u=>u.target.site!==changedOffsetSite.id||u.role!=='sources[0]')),false)
+    const wrongUntouched=changedOffsetPickRun.sourceOutputs!.find(o=>o.path.join('.')==='second')!
+    assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPickPattern.sourceSites!,offsetEdit,offsetCall,'sources[1]',offsetReplacement,offsetUses,changedOffsetPickRun.sourceOutputs!,changedOffsetPickRun.sourceUses!.map(u=>u.target.site===changedOffsetSite.id&&u.role==='sources[0]'?{...u,input:wrongUntouched}:u)),false)
+    const malformedOffset=offsetPickRun.sourceInspections!.filter(r=>r.target.site!==offsetCall.id||r.role!=='sources[0]')
+    const replay=new PatternSession(()=>auth(offsetPickSnapshot),()=>({run:async()=>({...offsetPickRun,sourceInspections:malformedOffset}),dispose:()=>{}}),5000)
+    const rejected=await replay.run(offsetPickPattern,new Uint8Array(wasm),{})
+    assert.equal(rejected.status,'success')
+    if(rejected.status==='success')assert.equal(rejected.sourceOutputs,undefined,'incomplete offset roster must remove source authority')
     }
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
