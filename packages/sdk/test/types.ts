@@ -1,4 +1,4 @@
-import { offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, lineDistance, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
+import { offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -329,5 +329,18 @@ export function lineDistanceTypes(a:Point,b:Point){
   lineDistance(a,b)
   // @ts-expect-error genuine point is required
   lineDistance({point:{x:0,y:0},line})
+  return value
+}
+
+export function lineAngleTypes(a:Point,b:Point){
+  const line=segment(a,b),curve=arc(a,10)
+  const value:number=lineAngle(line,'start',curve,'end')
+  lineAngle({line1:curve,endpoint1:'start',line2:line,endpoint2:'end'})
+  // @ts-expect-error explicit endpoint selection required
+  lineAngle(line,curve)
+  // @ts-expect-error Point is not Path
+  lineAngle(a,'start',curve,'end')
+  // @ts-expect-error no arbitrary string selector
+  lineAngle(line,'center',curve,'end')
   return value
 }

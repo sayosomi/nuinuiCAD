@@ -557,3 +557,24 @@ test('real WASM lineDistance measures strict line extension and refuses cutoff/n
   assert.equal(exact({op:'lineDistance',point:[10,3],line:arc}).ok,false)
   assert.equal(exact({op:'lineDistance',point:[10,3],line}).ok,true)
 })
+
+test('real WASM lineAngle uses selected native inward tangents and directionless angle',async()=>{
+  const h=await host(),exact=geometry=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const wireLine=geometry=>{
+    const r=exact(geometry);assert.equal(r.ok,true,JSON.stringify(r))
+    const g=r.geometry
+    return {kind:'line',start:{x:g.start[0],y:g.start[1]},end:{x:g.end[0],y:g.end[1]},length:g.length,startAngleDeg:g.startTangentAngle,endAngleDeg:g.endTangentAngle}
+  }
+  const first=wireLine({op:'segment',start:[0,0],end:[10,0]})
+  const second=exact({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).geometry.path
+  function measure(line1,endpoint1,line2,endpoint2,expected){
+    const r=exact({op:'lineAngle',line1,endpoint1,line2,endpoint2});assert.equal(r.ok,true,JSON.stringify(r));close(r.geometry.value,expected)
+  }
+  measure(first,'start',second,'start',90);measure(first,'end',second,'end',0)
+  measure(second,'start',first,'end',90)
+  measure(first,'start',wireLine({op:'polarLine',start:[100,3],angle:150,length:10}),'end',30)
+  const zero=wireLine({op:'segment',start:[0,0],end:[0,0]})
+  assert.equal(exact({op:'lineAngle',line1:zero,endpoint1:'start',line2:second,endpoint2:'end'}).ok,false)
+  assert.equal(exact({op:'lineAngle',line1:first,endpoint1:'center',line2:second,endpoint2:'end'}).ok,false)
+  measure(first,'start',second,'start',90)
+})

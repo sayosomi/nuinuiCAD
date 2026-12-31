@@ -742,6 +742,22 @@ pub(crate) fn computed_reference_value(geometry: &Value, property: &str) -> Opti
     }
 }
 
+/// Legacy directionless angle between two explicitly chosen inward tangents.
+pub(crate) fn line_angle_between_endpoints(
+    first: &Value,
+    first_property: &str,
+    second: &Value,
+    second_property: &str,
+) -> Option<f64> {
+    let first_angle = computed_reference_value(first, first_property)?;
+    let second_angle = computed_reference_value(second, second_property)?;
+    if !first_angle.is_finite() || !second_angle.is_finite() {
+        return None;
+    }
+    let delta = (first_angle - second_angle).abs().rem_euclid(180.0);
+    Some(delta.min(180.0 - delta))
+}
+
 fn intermediate_point_value(segments: &[Value], property: &str) -> Option<f64> {
     let rest = property.strip_prefix("intermediatePoints[")?;
     let (index_text, property_name) = rest.split_once("].")?;

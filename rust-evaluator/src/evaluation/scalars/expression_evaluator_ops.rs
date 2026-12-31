@@ -10,7 +10,7 @@
 //! its exact `evaluation-*` issue-code vocabulary.
 
 use super::super::geometry_value_kernels::{line_distance_geometry_kernel, StructuralPoint};
-use super::super::numeric_expression::computed_reference_value;
+use super::super::numeric_expression::line_angle_between_endpoints;
 use super::angle_math::atan2_degrees_360;
 use super::builtin_function_semantics::{
     evaluate_builtin_function, BuiltinFunctionError, BuiltinFunctionValue,
@@ -309,11 +309,12 @@ pub(crate) fn evaluate_geometry_builtin_call<'node>(
                         context: None,
                     };
                 };
-                let first_angle =
-                    computed_reference_value(first_geometry, first_key.property_name());
-                let second_angle =
-                    computed_reference_value(second_geometry, second_key.property_name());
-                let (Some(first_angle), Some(second_angle)) = (first_angle, second_angle) else {
+                let Some(value) = line_angle_between_endpoints(
+                    first_geometry,
+                    first_key.property_name(),
+                    second_geometry,
+                    second_key.property_name(),
+                ) else {
                     return ScalarEvaluation::Error {
                         r#type,
                         issue_code: "evaluation-geometry-endpoint-tangent-unavailable".to_owned(),
@@ -321,16 +322,7 @@ pub(crate) fn evaluate_geometry_builtin_call<'node>(
                         context: None,
                     };
                 };
-                if !first_angle.is_finite() || !second_angle.is_finite() {
-                    return ScalarEvaluation::Error {
-                        r#type,
-                        issue_code: "evaluation-geometry-endpoint-tangent-unavailable".to_owned(),
-                        binding_id: None,
-                        context: None,
-                    };
-                }
-                let delta = (first_angle - second_angle).abs().rem_euclid(180.0);
-                return finite_number_result(r#type, delta.min(180.0 - delta));
+                return finite_number_result(r#type, value);
             }
             if name == BuiltinFunctionName::PathDistance {
                 if let [path, first, second] = runtime_targets.as_slice() {

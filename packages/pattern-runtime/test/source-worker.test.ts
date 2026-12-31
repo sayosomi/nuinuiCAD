@@ -1335,6 +1335,50 @@ export const view=canvas({draw:()=>Drawing({})})
     if(ldNextResult.status!=='success')throw Error('Line distance proposal failed')
     assert.equal(verifyReferenceProposal(ldSites,ldNext.sourceSites!,ldEdit,ldCall,'line',ldAlternative,ldUses,ldNextResult.sourceOutputs!,ldNextResult.sourceUses!),true)
     assert.deepEqual(ldNextResult.canvasGeometry!.find(g=>g.path.join('.')==='result'),{kind:'point',path:['result'],point:{x:20,y:3}})
+    const laText=`import {canvas,definePart,point,segment,polarLine,arc,lineAngle,offset} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const p=point(0,0),line=segment(p,point(10,0)),curve=arc(point(0,20),5)
+  const diagonal=polarLine(point(3,5),45,10)
+  const measured=lineAngle(line,'end',curve,'start')
+  const result=offset(p,measured,0)
+  return {p,line,curve,diagonal,result}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const laSnapshot:PatternSnapshot={...preview,revision:'line-angle',files:[{path:'entry.ts',text:laText}]}
+    const laPattern=await preparePattern(laSnapshot,entry,auth(laSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(laSnapshot))
+    const laRun=await run(laPattern,{})
+    assert.equal(laRun.status,'success',JSON.stringify(laRun))
+    if(laRun.status!=='success')throw Error('Line angle Worker failed')
+    const laSites=laPattern.sourceSites!,laOutputs=laRun.sourceOutputs!,laUses=laRun.sourceUses!,laInspections=laRun.sourceInspections!
+    const laCall=laSites.calls.find(c=>c.operation==='lineAngle')!
+    const laRows=laInspections.filter(r=>r.target.site===laCall.id)
+    assert.deepEqual(laRows.filter(r=>r.value.kind==='choice').map(r=>[r.role,r.value]),[['endpoint1',{kind:'choice',value:'end'}],['endpoint2',{kind:'choice',value:'start'}]])
+    assert.equal(validInspectionSites(laSites,laInspections),true)
+    assert.deepEqual(laRows.find(r=>r.role==='result')?.value,{kind:'number',value:90})
+    for(const invalid of [
+      laInspections.filter(r=>r.target.site!==laCall.id||r.role!=='endpoint2'),
+      laInspections.map(r=>r.target.site===laCall.id&&r.role==='endpoint1'?{...r,value:{kind:'choice' as const,value:'left' as const}}:r),
+      laInspections.map(r=>r.target.site===laCall.id&&r.role==='result'?{...r,value:{kind:'number' as const,value:91}}:r),
+    ])assert.equal(validInspectionSites(laSites,invalid),false)
+    const laQuery=inspectSourceEvaluation(laSites,laInspections,{file:'entry.ts',offset:laCall.call.start,start:laCall.call.start,end:laCall.call.end},laOutputs,undefined,laRun.bindingInspections)
+    assert.equal(laQuery.status,'ok')
+    if(laQuery.status==='ok')assert.deepEqual(laQuery.rows,[{role:'result',value:'90',copy:'90',unit:'deg'}])
+    assert.deepEqual(laRun.canvasGeometry!.find(g=>g.path.join('.')==='result'),{kind:'point',path:['result'],point:{x:90,y:0}})
+    const laAlternative=laOutputs.find(o=>o.path.join('.')==='diagonal')!,laPoint=laOutputs.find(o=>o.path.join('.')==='p')!
+    assert.ok(referencePickExpressions(laSites,laSnapshot,entry,auth(laSnapshot),laCall.id,'line2',laAlternative,laUses).some(c=>c.expression==='diagonal'))
+    assert.deepEqual(referencePickExpressions(laSites,laSnapshot,entry,auth(laSnapshot),laCall.id,'line2',laPoint,laUses),[])
+    const laEdit=planSourceEdit(laSites,laSnapshot,entry,auth(laSnapshot),laCall.id,'line2','diagonal')!
+    const laNextSnapshot:PatternSnapshot={...laSnapshot,revision:'line-angle-repick',files:[{path:'entry.ts',text:laText.slice(0,laEdit.range.start)+laEdit.newText+laText.slice(laEdit.range.end)}]}
+    const laNext=await preparePattern(laNextSnapshot,entry,auth(laNextSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(laNextSnapshot))
+    const laNextRun=await run(laNext,{})
+    assert.equal(laNextRun.status,'success',JSON.stringify(laNextRun))
+    if(laNextRun.status!=='success')throw Error('Line angle proposal failed')
+    assert.equal(verifyReferenceProposal(laSites,laNext.sourceSites!,laEdit,laCall,'line2',laAlternative,laUses,laNextRun.sourceOutputs!,laNextRun.sourceUses!),true)
+    const laNextPoint=laNextRun.canvasGeometry!.find(g=>g.path.join('.')==='result')
+    assert.ok(laNextPoint?.kind==='point'&&Math.abs(laNextPoint.point.x-45)<1e-9&&laNextPoint.point.y===0)
     const betweenText=`import {canvas,definePart,point,between,offset,polyline} from '@nuinuicad/sdk'
 import type {Point} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{

@@ -1097,6 +1097,31 @@ const testLineDistance=async()=>{
   write({step:'native infinite line distance exact result Copy, Segment Pick and dependent geometry',copied,passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testLineAngle=async()=>{
+  const doc=await open('line-angle.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  assert.deepEqual(first.geometry.find(g=>g.path.join('.')==='result').point,{x:90,y:0})
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const expression="lineAngle(line,'end',curve,'start')",start=original.indexOf(expression)
+  assert.ok(start>=0)
+  editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+expression.length))
+  await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===expression,'actual line angle selection')
+  write({step:'line angle quickpick ready'});await cmd('nuinuiCAD.showEvaluationResult')
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='inspectionCopied')},'actual line angle result copy')
+  assert.equal(copied.copy,'90');assert.equal(doc.getText(),original)
+  const slot=start+"lineAngle(line,'end',".length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot+5))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'line angle Path Pick focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'line angle Path slot ready')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+25*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-15*ready.viewport.zoom})
+  await until(()=>doc.getText()===original.replace(expression,"lineAngle(line,'end',diagonal,'start')"),'actual line angle Path Pick')
+  const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
+  const p=next.geometry.find(g=>g.path.join('.')==='result').point
+  assert.ok(Math.abs(p.x-45)<1e-9&&p.y===0)
+  write({step:'native endpoint angle exact result Copy, Path Pick preserving endpoint selectors and dependent geometry',copied,passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testScalarMeasure=async()=>{
   const doc=await open('scalar-measure.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -1162,6 +1187,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='intersection'){await testIntersection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineDistance'){await testLineDistance();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='between'){await testBetween();write({pass:true});return}
