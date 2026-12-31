@@ -150,6 +150,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
     entryWatcherRoot=root
   }
   let entryProjection={source:'',available:false,settled:false}
+  const commandEvents:string[]=[]
+  const noteCommand=(phase:string)=>{
+    // The test-only witness never participates in normal command admission.
+    // Minimal host mocks have no extension mode; do not consult the VS Code
+    // enum in that case or accidentally make observation a prerequisite.
+    if(context.extensionMode!==undefined&&context.extensionMode===vscode.ExtensionMode.Test){commandEvents.push(phase);if(commandEvents.length>32)commandEvents.shift()}
+  }
   const publishEntryContext=(source:string,available:boolean,settled:boolean)=>{
     entryProjection={source,available,settled}
     void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',available)
@@ -291,10 +298,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   let discovered:readonly string[]=[]
   const dispose=()=>{opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
   const open=async(document:vscode.TextDocument):Promise<void>=>{
+    noteCommand('open:feature')
     const token=++opening
     if(!isTypeScriptCanvasSource(document)||!vscode.workspace.isTrusted){void vscode.window.showErrorMessage('Canvas preview requires a trusted TypeScript source.');return}
     const initiatingEditor=activeEntryEditor()
-    if(initiatingEditor?.document!==document)return
+    if(initiatingEditor?.document!==document){noteCommand('open:initial-target-rejected');return}
     const currentTarget=()=>token===opening&&activeEntryEditor()===initiatingEditor&&!document.isClosed
     try{
       const key=document.uri.toString()
@@ -303,22 +311,23 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       // Selecting again with the explicit source command replaces the selected
       // preview; no execution is triggered by an ordinary tab or trust event.
       const {compiler,wasm}=await getRuntime()
-      if(!currentTarget())return
+      if(!currentTarget()){noteCommand('open:runtime-target-rejected');return}
       const reader=canvasSourceReader(document,compiler)
       const {root,canonicalPath,entryFile,snapshot}=reader
       let generation=0
       const initial=snapshot('discovery')
-      const entries=compiler.inspectCanvasEntries(initial,entryFile)
+      const entries=compiler.inspectCanvasEntries(initial,entryFile);noteCommand('open:entries:'+entries.length)
       if(context.extensionMode===vscode.ExtensionMode.Test)discovered=entries
       if(!entries.length){void vscode.window.showInformationMessage('This TypeScript source has no explicit Canvas preview.');return}
       const selected=entries.length===1?entries[0]:await nativeShowQuickPick([...entries],{placeHolder:'Select a Canvas preview'})
-      if(!selected||!currentTarget())return
+      if(!selected||!currentTarget()){noteCommand('open:choice-target-rejected');return}
       // The graph and entry roster may have changed during native QuickPick.
       // Revalidate the selected declaration against the current confined graph.
       const confirmationSnapshot=snapshot('open-confirmation')
       if(!compiler.inspectCanvasEntries(confirmationSnapshot,entryFile).includes(selected)||
         compiler.inspectPatternIdentity(initial,{file:entryFile,exportName:selected}).sourceFingerprint!==
           compiler.inspectPatternIdentity(confirmationSnapshot,{file:entryFile,exportName:selected}).sourceFingerprint)return
+      noteCommand('open:creating-panel')
       existing?.dispose()
       latestObservation=undefined
       const entry={file:entryFile,exportName:selected}
@@ -1206,7 +1215,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {open,dispose,reveal,inspect,definition,pick,copy,step,addReturnGeometry,commandContext:()=>({...entryProjection,reveal:revealContextAvailable}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
+  return {open,dispose,reveal,inspect,definition,pick,copy,step,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
     setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}}}
 }

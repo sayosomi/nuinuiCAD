@@ -23,6 +23,7 @@ describe('explicit TypeScript Canvas host admission',()=>{
     expect(mock.error).toHaveBeenCalledWith(expect.stringContaining('trusted'))
     expect(mock.create).not.toHaveBeenCalled()
     expect(mock.read).not.toHaveBeenCalled()
+    expect(feature.commandContext().commandEvents).toEqual([])
     expect(mock.context).toHaveBeenCalledWith('setContext','nuinuiCAD.tsReturnGeometryAvailable',false)
     feature.dispose()
     expect(mock.context).toHaveBeenCalledWith('setContext','nuinuiCAD.tsCanvasEntryAvailable',false)
