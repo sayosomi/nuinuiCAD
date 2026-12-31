@@ -21,6 +21,7 @@ import { DEFAULT_CANVAS_DISPLAY, canvasDisplayDefaultsDataAttribute, decodeCanva
 import { representativeCanvasScreenRun } from '../components/canvasDirectionArrow'
 import type { CanvasTheme } from '../components/canvasTheme'
 import { pickCandidateIndex, pickOptionIndex } from '../model/pickCursorIndex'
+import { vscodeCanvasContextDataFor } from './protocol'
 import { CanvasSpaceInput, isCanvasSpaceKey } from '../components/canvasSpaceInput'
 import { TypeScriptCanvasDisplayOverlay, type TypeScriptDisplayPath } from './typeScriptCanvasDisplayOverlay'
 import { createElement } from 'react'
@@ -309,8 +310,9 @@ function toggleDisplay(command:PreviewDisplayCommand){
   paint()
   reportInteraction()
 }
+let blankContextEligible=false
 function paint(){
-  canvas.dataset.vscodeContext=JSON.stringify({webviewSection:selected&&!activePick&&!activeDrag?'element':'canvas'})
+  publishCurrentContext()
   const d=data(),s=size(),dpr=window.devicePixelRatio||1
   if(s.width<=0||s.height<=0)return
   if(fitPending){fitPending=false;fitDrawing()}
@@ -330,7 +332,7 @@ function paint(){
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){clearPendingPointer();resetNumericDrag(false);resetCopy();resetPick();session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearPendingPointer();resetNumericDrag(false);resetCopy();resetPick();session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -634,8 +636,47 @@ function clearPendingPointer(){
   if(pointer&&canvas.hasPointerCapture(pointer.id))canvas.releasePointerCapture(pointer.id)
 }
 
+// The same geometry and paint-order hit test serves clicks and the actual
+// blank context menu. Context probing never changes a selection or source.
+function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition){
+  const toScreen=(p:CanvasPosition)=>worldToScreen(p,size(),viewport)
+  const lines=(activePick?.kind==='point'?[]:d.lines).map(line=>({line,start:toScreen(line.start),end:toScreen(line.end)}))
+  const curves=(activePick?.kind==='point'?[]:d.curves).map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)}))
+  const arcs=(activePick?.kind==='point'?[]:d.arcs).map(arc=>({arc,points:sampleArcLineScreenPoints(arc,toScreen)}))
+  const polylines=(activePick?.kind==='point'?[]:d.polylines).map(polyline=>({polyline,points:samplePolylineScreenPoints(polyline,toScreen)}))
+  const joinedPaths=(activePick?.kind==='point'?[]:d.joinedPaths).map(line=>line.preserveGaps?
+    {line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}:{line,points:sampleOffsetLineScreenPoints(line,toScreen)})
+  const offsetLines=(activePick?.kind==='point'?[]:d.offsetLines).map(line=>({line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}))
+  const points=(activePick?.kind==='path'||(!display.showCanvasPoints&&activePick?.kind!=='point')?[]:d.points).map(point=>({point,screen:toScreen(point)}))
+  const rank=new Map(d.ids.map((id,index)=>[id,index]))
+  return (exclude:ReadonlySet<string>=new Set<string>())=>hitTestCanvasGeometry({screen:position,
+    lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),polylines:polylines.filter(v=>!exclude.has(v.polyline.elementId)),
+    joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),offsetLines:offsetLines.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
+}
+const hasContextSelection=()=>selected!==null||!!selectedNavigation?.paths.length
+function publishCurrentContext(){
+  if(activePick||activeDrag||activeCopy||drag||hasContextSelection()||commitDisplay||provisionalDisplay)blankContextEligible=false
+  if(blankContextEligible){
+    canvas.dataset.vscodeContext=vscodeCanvasContextDataFor('blank',false,undefined,false,false,{
+      showCanvasPoints:display.showCanvasPoints,showCanvasPointNames:display.showCanvasPointNames,
+      showCanvasGeometryNames:display.showCanvasGeometryNames,showCanvasDirectionArrows:display.showCanvasDirectionArrows,
+      canvasGridEnabled:grid.enabled,canvasGridSnapEnabled:grid.snapEnabled
+    })
+  }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:selected&&!activePick&&!activeDrag?'element':'canvas'})
+}
+function publishBlankContext(event:MouseEvent){
+  // The native event's hit classification survives unrelated paint updates
+  // between pointerdown and menu dispatch. Flags always reflect current state.
+  // Selection/overlap priority and modal context menus belong to later stages.
+  blankContextEligible=!activePick&&!activeDrag&&!activeCopy&&!drag&&!hasContextSelection()&&!commitDisplay&&!provisionalDisplay&&
+      !hitTestAt(data(),screen(event))()
+  publishCurrentContext()
+}
+canvas.addEventListener('contextmenu',publishBlankContext,{capture:true})
 canvas.addEventListener('pointerdown',event=>{
+  if(event.button===2){publishBlankContext(event);return}
   if(event.button!==0&&event.button!==1)return
+  blankContextEligible=false;publishCurrentContext()
   if(activeDrag?.step)resetNumericDrag(true,true)
   if(activeDrag)return
   clearPendingPointer()
@@ -673,19 +714,7 @@ canvas.addEventListener('pointerup',event=>{
   if(moved&&activeDrag){movePoint(drag,screen(event));releaseNumericDrag(activeDrag)}
   drag=undefined
   if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick)return
-  const d=data(),toScreen=(p:CanvasPosition)=>worldToScreen(p,size(),viewport)
-  const lines=(activePick?.kind==='point'?[]:d.lines).map(line=>({line,start:toScreen(line.start),end:toScreen(line.end)}))
-  const curves=(activePick?.kind==='point'?[]:d.curves).map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)}))
-  const arcs=(activePick?.kind==='point'?[]:d.arcs).map(arc=>({arc,points:sampleArcLineScreenPoints(arc,toScreen)}))
-  const polylines=(activePick?.kind==='point'?[]:d.polylines).map(polyline=>({polyline,points:samplePolylineScreenPoints(polyline,toScreen)}))
-  const joinedPaths=(activePick?.kind==='point'?[]:d.joinedPaths).map(line=>line.preserveGaps?
-    {line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}:{line,points:sampleOffsetLineScreenPoints(line,toScreen)})
-  const offsetLines=(activePick?.kind==='point'?[]:d.offsetLines).map(line=>({line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}))
-  const points=(activePick?.kind==='path'||(!display.showCanvasPoints&&activePick?.kind!=='point')?[]:d.points).map(point=>({point,screen:toScreen(point)}))
-  const rank=new Map(d.ids.map((id,index)=>[id,index]))
-  const hit=(exclude:ReadonlySet<string>=new Set<string>())=>hitTestCanvasGeometry({screen:screen(event),
-    lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),polylines:polylines.filter(v=>!exclude.has(v.polyline.elementId)),
-    joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),offsetLines:offsetLines.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
+  const d=data(),hit=hitTestAt(d,screen(event))
   resetCopy(true);selected=hit()
   const path=selected?d.paths.get(selected)??null:null
   pendingReveal=undefined;selectedNavigation=undefined
