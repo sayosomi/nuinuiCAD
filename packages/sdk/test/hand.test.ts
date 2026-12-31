@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 47)
+  assert.equal(expected.length, 52)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -546,4 +546,46 @@ test('native measurements return numbers for ordinary TypeScript calculations',(
   near(distance({get point1(){reads++;return a},get point2(){reads++;return b}}),5)
   assert.equal(reads,2)
   xy(polar(a,tangentAngle(arcA,mid),distance(a,b)),{x:5*Math.SQRT1_2,y:5*Math.SQRT1_2})
+})
+
+test('actual SDK native intersection order, finite and extended paths, error recovery',()=>{
+  const a=point(0,0), b=point(10,0)
+  const axis=segment(a,b), vertical=segment(point(5,-5),point(5,5))
+  xy(intersection(axis,vertical),{x:5,y:0})
+  xy(intersection({line1:axis,line2:vertical}),{x:5,y:0})
+  xy(intersection(axis,vertical,{index:0,extensions:false}),{x:5,y:0})
+  xy(intersection(axis,segment(point(10,0),point(10,5))),{x:10,y:0})
+  const far=segment(point(15,-5),point(15,5))
+  assert.throws(()=>intersection(axis,far),/No intersection/)
+  xy(intersection(axis,far,0,true),{x:15,y:0})
+  xy(intersection(axis,far,{extensions:true}),{x:15,y:0})
+  assert.throws(()=>intersection(axis,axis),/same constructed Path/)
+  assert.throws(()=>intersection(axis,segment(point(5,0),point(15,0))),/重な/)
+  assert.throws(()=>intersection(axis,vertical,1),/unavailable/)
+  assert.throws(()=>intersection(axis,vertical,-1),/integer/)
+  assert.throws(()=>intersection(axis,vertical,.5),/integer/)
+  assert.throws(()=>intersection(axis,vertical,Number.MAX_VALUE),/integer/)
+  const circle=arc(a,5,0,360), cut=segment(point(-10,3),point(10,3))
+  xy(intersection(circle,cut,0),{x:4,y:3})
+  xy(intersection(circle,cut,1),{x:-4,y:3})
+  const reversed=reverse(circle)
+  xy(intersection(reversed,cut,0),{x:-4,y:3})
+  xy(intersection(reversed,cut,1),{x:4,y:3})
+  xy(intersection(circle,segment(point(-10,5),point(10,5))),{x:0,y:5})
+  assert.throws(()=>intersection(circle,segment(point(-10,5),point(10,5)),1),/unavailable/)
+  const curve=bezier(a,b,{startAngle:0,startLength:3,endAngle:0,endLength:3})
+  xy(intersection(curve,vertical),{x:5,y:0})
+  const poly=polyline([a,point(5,5),b])
+  const horizontal=segment(point(-2,2),point(12,2))
+  xy(intersection(poly,horizontal,0),{x:2,y:2})
+  xy(intersection(poly,horizontal,1),{x:8,y:2})
+  const mixed=joinPaths([segment(point(-5,0),a),arc(point(0,10),10,{startAngle:0,endAngle:270,direction:'clockwise'})])
+  const at=intersection(mixed,segment(point(5,-2),point(5,10)))
+  xy(at,{x:5,y:10-5*Math.sqrt(3)})
+  assert.throws(()=>intersection(segment(a,a),vertical))
+  assert.throws(()=>Reflect.apply(intersection,undefined,[{...axis},vertical]),/constructed Path/)
+  assert.throws(()=>Reflect.apply(intersection,undefined,[axis,vertical,{extensions:'yes'}]),/boolean/)
+  let reads=0
+  xy(intersection({get line1(){reads++;return axis},get line2(){reads++;return vertical},get index(){reads++;return 0},get extensions(){reads++;return false}}),{x:5,y:0})
+  assert.equal(reads,4)
 })

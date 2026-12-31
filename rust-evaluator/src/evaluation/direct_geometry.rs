@@ -13,6 +13,7 @@ use super::geometry_value_runtime::{
     identity_free_arc_value, identity_free_polyline_value, polyline_json,
 };
 use super::joined_path_evaluator::join_identity_free_paths;
+use super::line_intersections::find_line_intersections;
 use super::line_path::{geometry_length, point_at_distance_from_endpoint};
 use super::numeric_expression::{
     arc_public_angles, bezier_public_angles, computed_reference_value,
@@ -127,6 +128,12 @@ enum Geometry {
         path: Object<WirePath>,
         from: PathEndpoint,
         placement: Object<WirePlacement>,
+    },
+    Intersection {
+        line1: Object<WirePath>,
+        line2: Object<WirePath>,
+        index: WireNumber,
+        extensions: bool,
     },
     Distance {
         point1: [WireNumber; 2],
@@ -772,6 +779,35 @@ fn on_line_result(
         .ok_or_else(|| "Cannot determine a point on the supplied path".to_owned())?;
     Ok(json!({"point":pair(point([x,y])?)?}))
 }
+fn intersection_result(
+    line1: WirePath,
+    line2: WirePath,
+    index: f64,
+    extensions: bool,
+) -> Result<Value, String> {
+    if !index.is_finite() || index < 0.0 || index.fract() != 0.0 {
+        return Err("Intersection index must be a finite non-negative integer".into());
+    }
+    let first = traversal_path(line1)?;
+    let second = traversal_path(line2)?;
+    let result = find_line_intersections(&first, &second, extensions)
+        .ok_or_else(|| "Invalid intersection path geometry".to_owned())?;
+    if let Some(error) = result.error {
+        return Err(error);
+    }
+    let candidate = result.intersections.get(index as usize).ok_or_else(|| {
+        if result.intersections.is_empty() {
+            "No intersection between the supplied paths".to_owned()
+        } else {
+            format!(
+                "Intersection index {index} is unavailable; {} candidates",
+                result.intersections.len()
+            )
+        }
+    })?;
+    Ok(json!({"point":pair(point([candidate.x,candidate.y])?)?}))
+}
+
 fn measurement_point(input: [WireNumber; 2]) -> Result<Point, String> {
     let p = wire_point(input)?;
     Ok(Point { x: p.x, y: p.y })
@@ -923,6 +959,12 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             from,
             placement,
         } => on_line_result(path.0, from, placement.0),
+        Geometry::Intersection {
+            line1,
+            line2,
+            index,
+            extensions,
+        } => intersection_result(line1.0, line2.0, index.0, extensions),
         Geometry::Distance { point1, point2 } => scalar_result(distance(
             measurement_point(point1)?,
             measurement_point(point2)?,
@@ -1334,6 +1376,41 @@ mod native_controls {
         assert_eq!(actual, &expected);
         close(&actual["length"], &json!(12.0 + 5.0 * std::f64::consts::PI));
         assert_eq!(actual["segments"][1]["sweepAngleDeg"], 90.0);
+    }
+
+    #[test]
+    fn intersection_adapter_native_index_and_extension_oracles() {
+        let call = |geometry: Value| {
+            execute(&serde_json::to_vec(&json!({"version":1,"geometry":geometry})).unwrap())
+        };
+        let line = |a: [f64; 2], b: [f64; 2]| json!({"kind":"line","start":{"x":a[0],"y":a[1]},"end":{"x":b[0],"y":b[1]},"length":(b[0]-a[0]).hypot(b[1]-a[1])});
+        let solve = |line1: &Value, line2: &Value, index: f64, extensions: bool| {
+            call(
+                json!({"op":"intersection","line1":line1,"line2":line2,"index":index,"extensions":extensions}),
+            )
+        };
+        let edge = line([0.0, 0.0], [2.0, 0.0]);
+        let vertical = line([5.0, -2.0], [5.0, 2.0]);
+        assert_eq!(solve(&edge, &vertical, 0.0, false)["ok"], false);
+        let extended = solve(&edge, &vertical, 0.0, true);
+        assert_eq!(extended["ok"], true, "{extended}");
+        close(&extended["geometry"]["point"], &json!([5.0, 0.0]));
+        assert_eq!(solve(&edge, &vertical, 1.0, true)["ok"], false);
+        for index in [-1.0, 0.5, 1e20] {
+            assert_eq!(solve(&edge, &vertical, index, true)["ok"], false);
+        }
+        let overlap = line([1.0, 0.0], [3.0, 0.0]);
+        assert_eq!(solve(&edge, &overlap, 0.0, false)["ok"], false);
+        let circle=call(json!({"op":"arc","center":[0,0],"radius":5,"startAngle":0,"endAngle":360,"direction":"counterclockwise"}))["geometry"]["path"].clone();
+        let cut = line([-10.0, 3.0], [10.0, 3.0]);
+        for (index, x) in [(0.0, 4.0), (1.0, -4.0)] {
+            let actual = solve(&circle, &cut, index, false);
+            assert_eq!(actual["ok"], true, "{actual}");
+            close(&actual["geometry"]["point"], &json!([x, 3.0]));
+        }
+        let result = find_line_intersections(&circle, &cut, false).unwrap();
+        assert_eq!(result.intersections.len(), 2);
+        assert_eq!(solve(&circle, &cut, 2.0, false)["ok"], false);
     }
 
     #[test]

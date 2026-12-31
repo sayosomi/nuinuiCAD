@@ -27,6 +27,8 @@ export type JoinInput = Readonly<{paths:readonly Path[]}> & JoinOptions
 export type PathEndpoint = 'start' | 'end'
 export type OnLineOptions = Readonly<{from?:PathEndpoint} & ({distance:number;ratio?:never}|{ratio:number;distance?:never})>
 export type OnLineInput = Readonly<{path:Path}> & OnLineOptions
+export type IntersectionOptions = Readonly<{index?:number;extensions?:boolean}>
+export type IntersectionInput = Readonly<{line1:Path;line2:Path}> & IntersectionOptions
 export type ArcDirection = 'counterclockwise' | 'clockwise'
 export type Arc = Path & Readonly<{
   kind:'arc';center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
@@ -112,7 +114,7 @@ function makePoint(x: unknown, y: unknown): Point {
   points.add(p)
   return markPartValue(p)
 }
-type ConsumedInput={role:string;value:Point|Path|number|ArcDirection|PathEndpoint}
+type ConsumedInput={role:string;value:Point|Path|number|boolean|ArcDirection|PathEndpoint}
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
 function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
 function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
@@ -125,9 +127,10 @@ function measuredNumber(value:unknown,role:string,inputs?:ConsumedInput[],label=
   return number
 }
 function inspectionPoint(point:Point):{x:number;y:number}{return {x:point.x,y:point.y}}
-function inspectionValue(value:Point|Path|number|ArcDirection|PathEndpoint):InspectionValue{
+function inspectionValue(value:Point|Path|number|boolean|ArcDirection|PathEndpoint):InspectionValue{
   if(typeof value==='string')return {kind:'choice',value}
   if(typeof value==='number')return {kind:'number',value}
+  if(typeof value==='boolean')return {kind:'boolean',value}
   if(points.has(value))return {kind:'point',point:inspectionPoint(value as Point)}
   const path=value as Path
   const arc=path.kind==='arc'?path as Arc:undefined
@@ -339,10 +342,10 @@ export function inspectArcEvidence(arc:Arc):ArcEvidence{
   if(!evidence)throw new TypeError('Expected a constructed Arc')
   return evidence
 }
-function angularOptions(rest:readonly unknown[],allowed:readonly string[]):Record<string,unknown>{
+function positionalOrNamedOptions(rest:readonly unknown[],allowed:readonly string[]):Record<string,unknown>{
   if(!rest.length||rest.length===1&&rest[0]===undefined)return {}
   if(rest.length===1&&typeof rest[0]==='object'&&rest[0]!==null)return objectRecord(rest[0],[],allowed)
-  if(rest.length>allowed.length)throw new TypeError('Too many angular arguments')
+  if(rest.length>allowed.length)throw new TypeError('Too many optional arguments')
   return Object.fromEntries(rest.map((value,i)=>[allowed[i]!,value]))
 }
 function arcAngles(o:Record<string,unknown>,inputs?:ConsumedInput[]){
@@ -369,7 +372,7 @@ export function arc<O extends ArcOptions>(center:Point,radius:number,options?:Ch
 export function arc(center:Point,radius:number,startAngle:number,endAngle?:number,direction?:ArcDirection):Arc
 export function arc(input:unknown,...rest:unknown[]):Arc{
   const named=rest.length===0
-  const o=named?objectRecord(input,['center','radius'],['startAngle','endAngle','direction']):angularOptions(rest.slice(1),['startAngle','endAngle','direction'])
+  const o=named?objectRecord(input,['center','radius'],['startAngle','endAngle','direction']):positionalOrNamedOptions(rest.slice(1),['startAngle','endAngle','direction'])
   const inputs=captureInputs(),centerValue=named?o.center:input,center=tuple(centerValue,inputs,'center'),radius=measuredNumber(named?o.radius:rest[0],'radius',inputs)
   const angles=arcAngles(o,inputs),choice=Object.hasOwn(o,'direction')?o.direction:undefined,directionValue=arcDirection(choice===undefined?'counterclockwise':choice)
   if(inputs&&sourceInspectionActive())inputs.push({role:'direction',value:directionValue})
@@ -388,7 +391,7 @@ export function through(point1:Point,point2:Point,point3:Point,startAngle:number
 export function through(input:unknown,...rest:unknown[]):Arc{
   if(rest.length===1)throw new TypeError('Expected three points')
   const named=rest.length===0
-  const o=named?objectRecord(input,['point1','point2','point3'],['startAngle','endAngle']):angularOptions(rest.slice(2),['startAngle','endAngle'])
+  const o=named?objectRecord(input,['point1','point2','point3'],['startAngle','endAngle']):positionalOrNamedOptions(rest.slice(2),['startAngle','endAngle'])
   const inputs=captureInputs(),point1=tuple(named?o.point1:input,inputs,'point1'),point2=tuple(named?o.point2:rest[0],inputs,'point2'),point3=tuple(named?o.point3:rest[1],inputs,'point3')
   return retainInputs(arcResult(construct('through',{point1,point2,point3,...arcAngles(o,inputs)})),inputs)
 }
@@ -552,9 +555,9 @@ export type TangentAngleInput = Readonly<{path:Path;point:Point}>
 function scalarResult(value:unknown):number {
   return finite(objectRecord(value,['value']).value,'measurement')
 }
-function measurementPath(value:unknown,inputs?:ConsumedInput[]):object {
+function nativePathInput(value:unknown,inputs?:ConsumedInput[],role='path'):object {
   if(!value||typeof value!=='object'||!paths.has(value))throw new TypeError('Expected a constructed Path')
-  if(inputs)inputs.push({role:'path',value:value as Path})
+  if(inputs)inputs.push({role,value:value as Path})
   return canonicalPath(value as Path)
 }
 type MeasurementOperation='distance'|'angle'|'pathDistance'|'tangentAngle'
@@ -565,12 +568,29 @@ function measure(operation:MeasurementOperation,input:unknown,rest:readonly unkn
   const inputs:ConsumedInput[]|undefined=capture?[]:undefined
   const o=namedOrPositional(input,rest,roles)
   const args:Record<string,unknown>={}
-  for(const role of roles)args[role]=role==='path'?measurementPath(o[role],inputs):tuple(o[role],inputs,role)
+  for(const role of roles)args[role]=role==='path'?nativePathInput(o[role],inputs):tuple(o[role],inputs,role)
   const value=scalarResult(construct(operation,args))
   // A named getter may call this operation recursively. Only the successful
   // outer invocation publishes its own local operands; no argument reread.
   if(capture)capture.inputs=inputs!
   return value
+}
+/** Select a native intersection by zero-based traversal order; extensions are off by default. */
+export function intersection(input:IntersectionInput):Point
+export function intersection<O extends IntersectionOptions>(line1:Path,line2:Path,options?:CheckedAngularOptions<O,IntersectionOptions>):Point
+export function intersection(line1:Path,line2:Path,index:number,extensions?:boolean):Point
+export function intersection(input:unknown,...rest:unknown[]):Point{
+  const named=rest.length===0
+  const o=named?objectRecord(input,['line1','line2'],['index','extensions']):positionalOrNamedOptions(rest.slice(1),['index','extensions'])
+  const inputs=captureInputs(),first=named?o.line1:input,second=named?o.line2:rest[0]
+  const line1=nativePathInput(first,inputs,'line1'),line2=nativePathInput(second,inputs,'line2')
+  if(first===second)throw new TypeError('Cannot intersect the same constructed Path twice')
+  const indexValue=Object.hasOwn(o,'index')?o.index:undefined,index=measuredNumber(indexValue===undefined?0:indexValue,'index',inputs)
+  if(!Number.isSafeInteger(index)||index<0)throw new TypeError('Intersection index must be a non-negative safe integer')
+  const extensionValue=Object.hasOwn(o,'extensions')?o.extensions:undefined,extensions=extensionValue===undefined?false:extensionValue
+  if(typeof extensions!=='boolean')throw new TypeError('extensions must be boolean')
+  if(inputs&&sourceInspectionActive())inputs.push({role:'extensions',value:extensions})
+  return retainInputs(pointResult(construct('intersection',{line1,line2,index,extensions})),inputs)
 }
 /** Euclidean distance between two points in mm. */
 export function distance(point1:Point,point2:Point):number
@@ -725,12 +745,12 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     }finally{measurementTrace=previous}
   }
   const value=applySourceFunction(fn,undefined,args)
-  if(fn===point||fn===offset||fn===polar||fn===onLine)recordSourceGeometry(site,value as Point)
+  if(fn===point||fn===offset||fn===polar||fn===onLine||fn===intersection)recordSourceGeometry(site,value as Point)
   else if(fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
   }
-  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===intersection||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
