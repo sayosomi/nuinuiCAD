@@ -77,6 +77,6 @@ test('native offset carrier admits genuine discontinuities without relaxing join
   const value={offset:{kind:'offsetLine',start:a,end:d,closed:false,length:40,startAngleDeg:0,endAngleDeg:180,warnings:[]}}
   assert.equal(validCanvasGeometry(value,[shape]),true)
   assert.equal(validCanvasGeometry({offset:{...value.offset,kind:'joinedPath'}},[{...shape,kind:'joinedPath'}]),false)
-  assert.equal(validCanvasGeometry(value,[{...shape,reverseSum:true}]),false)
+  assert.equal(validCanvasGeometry(value,[{...shape,reverseSum:true}]),true)
   assert.equal(validCanvasGeometry(value,[{...shape,segments:[shape.segments[0]!,{...shape.segments[1]!,length:0}]}]),false)
 })

@@ -791,12 +791,14 @@ export function reverse(path:Bezier):Bezier
 export function reverse(path:Arc):Arc
 export function reverse(path:Polyline):Polyline
 export function reverse(path:JoinedPath):JoinedPath
+export function reverse(path:OffsetPath):OffsetPath
 export function reverse(path:Path):Path
 export function reverse(input:Readonly<{path:Segment}>):Segment
 export function reverse(input:Readonly<{path:Bezier}>):Bezier
 export function reverse(input:Readonly<{path:Arc}>):Arc
 export function reverse(input:Readonly<{path:Polyline}>):Polyline
 export function reverse(input:Readonly<{path:JoinedPath}>):JoinedPath
+export function reverse(input:Readonly<{path:OffsetPath}>):OffsetPath
 export function reverse(input:ReverseInput):Path
 export function reverse(input:unknown,...rest:unknown[]):Path{
   if(rest.length)throw new TypeError('Too many reverse arguments')
@@ -814,7 +816,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
     case 'arc': result=arcResult(raw,(path as Arc).center);break
     case 'polyline': result=polylineResult(raw,!polylineReverseSum.get(path as Polyline));break
     case 'joinedPath': result=joinedPathResult(raw);break
-    case 'offsetLine':throw Error('Reversing offset paths is not yet supported')
+    case 'offsetLine':result=segmentedPathResult(raw,'offsetLine');break
   }
   return retainInputs(result,inputs)
 }

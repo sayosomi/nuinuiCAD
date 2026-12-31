@@ -85,7 +85,7 @@ function validBindingReferences(value:unknown):boolean{
   })
 }
 
-const validPathKind=(v:unknown)=>v==='segment'||v==='bezier'||v==='arc'||v==='polyline'||v==='joinedPath'
+const validPathKind=(v:unknown)=>v==='segment'||v==='bezier'||v==='arc'||v==='polyline'||v==='joinedPath'||v==='offsetLine'
 function validOccurrence(value:unknown,scalarAllowed=false):boolean{
   if(!value||typeof value!=='object')return false
   const r=value as Record<string,unknown>
