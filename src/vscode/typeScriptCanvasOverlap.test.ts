@@ -190,10 +190,10 @@ it('admits drag only for the committed editable owner, never the provisional fro
   pointer('pointercancel')
 })
 
-it('does not silently select a front body when an overlapping roster has incomplete or duplicate actual output authority',async()=>{
+it('does not silently select a front body when an overlapping roster has missing, incomplete or duplicate actual output authority',async()=>{
   click(280)
   expect(highlight()).toEqual(new Set([JSON.stringify(single)]))
-  for(const sourceOutputs of [outputs.filter(o=>o.path!==first),[...outputs,{...outputs[0]}]]){
+  for(const sourceOutputs of [undefined,outputs.filter(o=>o.path!==first),[...outputs,{...outputs[0]}]]){
     // New generation with an invalid/partial actual output roster. A
     // visible geometric collision alone cannot authorize an occurrence.
     generation++

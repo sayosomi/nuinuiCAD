@@ -865,11 +865,11 @@ canvas.addEventListener('pointerup',event=>{
   const anchor=screen(event),d=data(),hit=hitTestAt(d,anchor)
   resetCopy(true,false)
   let id:string|null
-  if(ordinaryClick&&unmodified(event)&&Math.hypot(anchor.x-start.x,anchor.y-start.y)<=3&&navigationData&&!activePick&&!activeDrag){
+  if(ordinaryClick&&unmodified(event)&&Math.hypot(anchor.x-start.x,anchor.y-start.y)<=3&&!activePick&&!activeDrag){
     const frame={generation,geometry,viewport,display,navigationData},bounds=size()
     pendingReveal=undefined
     const hits=hit.all()
-    if(overlap.open({hits,outputs:navigationData.outputs,anchor,size:bounds,
+    if(navigationData&&overlap.open({hits,outputs:navigationData.outputs,anchor,size:bounds,
       presentation:webviewCanvasChromePresentationFor(ribbonPresentation),
       current:()=>generation===frame.generation&&geometry===frame.geometry&&viewport===frame.viewport&&
         display===frame.display&&navigationData===frame.navigationData&&!activeDrag&&!activePick&&!activeCopy&&!drag&&
