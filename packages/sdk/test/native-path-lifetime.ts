@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { setImmediate as nextJob } from 'node:timers/promises'
-import { point,segment,offsetLine,onLine,join,split,definePart,type OffsetPath } from '@nuinuicad/sdk'
+import { point,segment,offsetLine,onLine,join,split,extract,definePart,type OffsetPath } from '@nuinuicad/sdk'
 import { initializeGeometryWasm,nativePathReferenceStats,sweepNativePathReferences,disposeNativePathReferences,runReusableEvaluation,canvasGeometry } from '@nuinuicad/sdk/development'
 const artifact=process.env.NUI_GEOMETRY_WASM
 if(!artifact||typeof globalThis.gc!=='function')throw Error('Expected real WASM and explicit GC')
@@ -72,7 +72,11 @@ for(const source of [moduleRoot,rawFallback]){
 }
 assert.throws(()=>split(moduleRoot,point(4,-2)),/capacity/);assert.deepEqual(stats(),capacity)
 assert.throws(()=>split(rawFallback,point(4,-2)),/capacity/);assert.deepEqual(stats(),capacity)
+assert.throws(()=>extract(moduleRoot,'start','end'),/capacity/)
+assert.throws(()=>extract(rawFallback,'start','end'),/reference unavailable/)
+assert.deepEqual(stats(),capacity)
 disposeNativePathReferences()
+assert.throws(()=>extract(moduleRoot,'start','end'),/disposed/)
 assert.deepEqual(stats(),{entries:0,bytes:0,primitives:0})
 assert.throws(()=>onLine(moduleRoot,{ratio:.5}),/disposed/)
 assert.throws(()=>onLine(livePaths[0]!,{ratio:.5}),/disposed/)

@@ -1055,7 +1055,7 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(verifyReferenceProposal(featureSites,changedFeaturePattern.sourceSites!,featureEdit,extremeCall,'source',replacementCurve,featureUses,featureAfter.sourceOutputs!,featureAfter.sourceUses!),true)
     const extreme=featureAfter.canvasGeometry!.find(g=>g.path.join('.')==='extreme')
     assert.ok(extreme?.kind==='point');assert.ok(Math.abs(extreme.point.x-25)<1e-9&&Math.abs(extreme.point.y-6)<1e-9)
-    const extractText=`import {canvas,definePart,point,segment,bezier,join,intersection,extract} from '@nuinuicad/sdk'
+    const extractText=`import {canvas,definePart,point,segment,bezier,join,intersection,extract,offsetLine,arc,reverse,pathDistance} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const lead=segment(point(-8,0),point(0,0))
   const curve=bezier(point(0,0),point(12,0),{startAngle:45,startLength:Math.sqrt(32),endAngle:315,endLength:Math.sqrt(32)})
@@ -1064,7 +1064,16 @@ const Drawing=definePart(()=>{
   const alternative=intersection(source,segment(point(8,1),point(8,5)))
   const suffix=extract(source,cut,'end')
   const prefix=extract({source,left:'start',right:cut})
-  return {source,cut,alternative,suffix,prefix}
+  const allowance=offsetLine([segment(point(0,0),point(10,0))],2)
+  const chain=join([allowance])
+  const mark=point(4,-2)
+  const direct=extract(allowance,mark,'end')
+  const backward=extract(chain,'end',mark)
+  const forward=reverse(backward)
+  const measured=pathDistance(backward,backward.start,backward.end)
+  const ccw=extract(offsetLine([arc(point(0,0),10,350,400,'counterclockwise')],3),'end','start')
+  const cw=extract(offsetLine([arc(point(0,0),10,10,-40,'clockwise')],3),'end','start')
+  return {source,cut,alternative,suffix,prefix,allowance,chain,mark,direct,backward,forward,measured,ccw,cw}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `
@@ -1077,6 +1086,31 @@ export const view=canvas({draw:()=>Drawing({})})
     const extractSites=extractPattern.sourceSites!,extractOutputs=extractRun.sourceOutputs!,extractUses=extractRun.sourceUses!,extractInspections=extractRun.sourceInspections!
     const suffixSite=extractSites.calls.find(c=>c.operation==='extract'&&c.arguments.some(a=>a.role==='left'&&a.referenceKind==='point'))!,suffixOutput=extractOutputs.find(o=>o.path.join('.')==='suffix')!
     assert.equal(validInspectionSites(extractSites,extractInspections),true)
+    assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    const intervalValue=extractRun.value as {measured:number;backward:{extractionStations:unknown};forward:object}
+    assert.equal(intervalValue.measured,6)
+    assert.deepEqual(intervalValue.backward.extractionStations,{left:{segmentIndex:0,t:1},right:{segmentIndex:0,t:.4}})
+    assert.ok(!Object.hasOwn(intervalValue.forward,'extractionStations'))
+    assert.ok(!JSON.stringify(extractRun).includes('nativeRef'))
+    const forwardOutput=extractOutputs.find(o=>o.path.join('.')==='forward')!
+    for(const [name,parent] of [['direct','allowance'],['backward','chain']] as const){
+      const output=extractOutputs.find(o=>o.path.join('.')===name)!
+      assert.equal(extractSites.calls.find(c=>c.id===output.site)?.operation,'extract')
+      assert.equal(extractUses.find(u=>u.target.site===output.site&&u.role==='source')?.input?.site,extractOutputs.find(o=>o.path.join('.')===parent)!.site)
+      assert.ok(referenceCopyExpressions(extractSites,extractSnapshot,entry,auth(extractSnapshot),'entry.ts',extractText.indexOf('return {'),output,extractUses).some(c=>c.expression===name))
+      assert.ok(referencePickExpressions(extractSites,extractSnapshot,entry,auth(extractSnapshot),forwardOutput.site,'path',output,extractUses).some(c=>c.expression===name))
+      const row=extractRun.canvasGeometry!.find(g=>g.path.join('.')===name)
+      assert.ok(row?.kind==='joinedPath'&&row.offsetDerived&&!row.closed)
+      assert.deepEqual(row.measurement,{contributions:[6],reverseSum:name==='backward'})
+      assert.ok(!('source' in row)&&!('extractionStations' in row))
+    }
+    for(const [name,angle] of [['ccw',40],['cw',320]] as const){
+      const row=extractRun.canvasGeometry!.find(g=>g.path.join('.')===name)
+      assert.ok(row?.kind==='joinedPath'&&row.measurement?.reverseSum)
+      const primitive=row.segments[0]!
+      assert.ok(primitive.kind==='arc')
+      assert.equal(primitive.startAngleDeg,angle)
+    }
     const boundSpan=suffixSite.arguments.find(a=>a.role==='right')!.value
     assert.deepEqual(inspectSourceEvaluation(extractSites,extractInspections,{file:'entry.ts',offset:boundSpan.start,start:boundSpan.start,end:boundSpan.end},extractOutputs,suffixOutput),{status:'ok',rows:[{role:'right',value:'end',copy:'end',unit:'none'}],path:['suffix']})
     const invalidBound=extractInspections.map(r=>r.target.site===suffixSite.id&&r.role==='right'?{...r,value:{kind:'choice' as const,value:'left' as const}}:r)

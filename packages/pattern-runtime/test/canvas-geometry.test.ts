@@ -59,6 +59,14 @@ test('joined geometry validates mixed primitives, physical continuity and revers
   const sampled={...shape,offsetDerived:true,end:sampledEnd,segments:[shape.segments[0],{...shape.segments[1],end:sampledEnd}]}
   const sampledValue={shape:{...value.shape,end:sampledEnd}}
   assert.equal(validCanvasGeometry(sampledValue,[sampled]),true)
+  const interval={...sampled,measurement:{contributions:[12,arcLength],reverseSum:true},reverseSum:true}
+  assert.equal(validCanvasGeometry(sampledValue,[interval]),true)
+  for(const startAngleDeg of [-40,400]){
+    assert.equal(validCanvasGeometry(sampledValue,[{...interval,segments:[interval.segments[0],{...interval.segments[1],startAngleDeg}]}]),false)
+  }
+  for(const proof of [{source:{kind:'nativeRef'}},{extractionStations:{}}]){
+    assert.equal(validCanvasGeometry(sampledValue,[{...interval,...proof}]),false)
+  }
   assert.equal(validCanvasGeometry({shape:{...sampledValue.shape,length:length-1}},[{...sampled,length:length-1,
     segments:[sampled.segments[0],{...sampled.segments[1],length:arcLength-1}]}]),false)
   const altered={...shape,segments:[shape.segments[0]!,{...shape.segments[1]!,length:arcLength-1}]}

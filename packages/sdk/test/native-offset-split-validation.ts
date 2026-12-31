@@ -2,8 +2,9 @@
 // only the decoded receipt, after the native store allocated real tokens.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { point, segment, bezier, offsetLine, join, split, reverse, pathDistance, onLine } from '@nuinuicad/sdk'
+import { point, segment, bezier, arc, extract, offsetLine, join, split, reverse, pathDistance, onLine } from '@nuinuicad/sdk'
 import { canvasGeometry, initializeGeometryWasm, nativePathReferenceStats, disposeNativePathReferences } from '@nuinuicad/sdk/development'
+import { construct, nativePathReference } from '../src/binding.ts'
 const artifact=process.env.NUI_GEOMETRY_WASM
 if(!artifact)throw Error('Expected real WASM')
 initializeGeometryWasm(new WebAssembly.Module(readFileSync(artifact)))
@@ -141,6 +142,61 @@ assert.throws(()=>badReceipt(()=>split(plain,point(4,0)),pairReceipt,g=>{
   g.far.measurement={contributions:[6],reverseSum:false}
 }),/Unknown argument/)
 assert.throws(()=>badReceipt(()=>join([ordinary]),joinReceipt,g=>{g.offsetDerived=true}))
+type IntervalReceipt=JoinReceipt & {extractionStations:{left:{segmentIndex:number;t:number};right:{segmentIndex:number;t:number}}}
+const intervalReceipt=(g:unknown):g is IntervalReceipt=>joinReceipt(g)&&'extractionStations' in g
+const intervalCorruptions:((g:IntervalReceipt)=>void)[]=[
+  ...joinCorruptions,
+  g=>{delete g.measurement},
+  g=>{g.measurement!.reverseSum=false},
+  g=>{g.extractionStations.left.segmentIndex=1},
+  g=>{g.extractionStations.left.segmentIndex=.5},
+  g=>{g.extractionStations.right.t=-1},
+  g=>{Object.assign(g.extractionStations,{extra:true})},
+  g=>{Object.assign(g.extractionStations.left,{extra:true})},
+]
+for(const parent of [source,joined]){
+  const operation=()=>extract(parent,'end',cut)
+  const baseline=stats()
+  for(const corrupt of intervalCorruptions){
+    assert.throws(()=>badReceipt(operation,intervalReceipt,corrupt))
+    assert.deepEqual(stats(),baseline)
+  }
+  for(const corrupt of [
+    (g:IntervalReceipt)=>{g.extractionStations.right.t+=Number.EPSILON},
+    (g:IntervalReceipt)=>{g.path.startTangentAngleDeg=90},
+    (g:IntervalReceipt)=>{g.path.length+=2**-50;g.measurement!.contributions[0]=g.path.length},
+  ]){
+    assert.throws(()=>badReceipt(operation,intervalReceipt,corrupt),/Native offset join receipt inconsistent/)
+    assert.deepEqual(stats(),baseline)
+  }
+  assert.deepEqual(onLine(operation(),{ratio:.5}),point(7,-2))
+}
+const seam=offsetLine([arc(point(0,0),10,350,400,'counterclockwise')],3)
+const seamStats=stats()
+assert.throws(()=>badReceipt(()=>extract(seam,'end','start'),intervalReceipt,g=>{
+  const segment=g.path.segments[0] as {length:number;startAngleDeg:number}
+  assert.equal(segment.startAngleDeg,400)
+  segment.startAngleDeg=40
+}),/Native offset join receipt inconsistent/)
+assert.deepEqual(stats(),seamStats)
+assert.throws(()=>badReceipt(()=>extract(ordinary,'start','end'),intervalReceipt,g=>{g.offsetDerived=true}),/Unknown argument/)
+// A released unpublished result is a stale reference even if its slot is reused.
+let stale:unknown
+assert.throws(()=>badReceipt(()=>extract(source,'start','end'),intervalReceipt,g=>{
+  stale=g.reference;g.extra=true
+}),/Unknown argument/)
+assert.ok(stale)
+let saved:IntervalReceipt|undefined
+const interval=badReceipt(()=>extract(source,'start','end'),intervalReceipt,g=>{saved=g})
+assert.ok(saved)
+const {reference,path,measurement,extractionStations}=saved
+const proof={reference,path,measurement,extractionStations,source:nativePathReference(source)}
+assert.deepEqual(construct('nativePathVerifyOffsetJoined',proof),{})
+for(const wrong of [nativePathReference(joined),stale,{...proof.source,generation:'0'},undefined]){
+  assert.throws(()=>construct('nativePathVerifyOffsetJoined',{...proof,source:wrong}))
+  assert.throws(()=>construct('nativePathVerifyOffsetJoined',{...proof,reference:wrong}))
+}
+assert.deepEqual(onLine(interval,{ratio:.5}),point(5,-2))
 // A malformed response that duplicates a still-live source's native token
 // must never revoke that source. A missing actual token cannot be recovered
 // from the malformed receipt; terminal disposal owns all remaining data.
