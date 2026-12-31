@@ -66,7 +66,7 @@ self.addEventListener('message', async (event) => {
       const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined) : {json:stringify(value)};
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
-      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent) close();
     } catch(error) {
       post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
@@ -340,7 +340,7 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
   const target=referencePickArgument(table,identity,file,selection)
   const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
   const bindings=(selected.bindings??[]).filter(b=>b.totalCount===1||applicable.includes(b))
-  const declarations=new Map(table.bindings?.map(b=>[b.id,b])??[])
+  const declarations=new Map(table.bindings?.filter(b=>b.inspection!=='number').map(b=>[b.id,b])??[])
   const slots=target?uses.filter(u=>u.target.site===target.call.id&&u.role===target.argument.role):[]
   const alreadyConsumed=slots.length>0&&slots.every(u=>u.input&&sameReferenceOccurrence(u.input,selected))
   const currentReference=target&&sources.get(file)?.slice(target.argument.value.start,target.argument.value.end)

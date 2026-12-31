@@ -1,9 +1,9 @@
 // @vitest-environment node
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import type { SourceInspection } from '@nuinuicad/sdk/development'
+import type { SourceInspection, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from '../src/source-sites.ts'
-import { inspectSourceEvaluation, validSourceInspections, validInspectionSites } from '../src/source-inspection.ts'
+import { inspectSourceEvaluation, validSourceInspections, validInspectionSites, validBindingInspections, validBindingInspectionSites } from '../src/source-inspection.ts'
 
 const call={id:'part.ts:10',file:'part.ts',fileHash:'hash',call:{start:10,end:50},operation:'polar',calleeEnd:15,argsStart:16,
   arguments:[
@@ -75,4 +75,34 @@ test('selected parent qualifies its own nested child but cannot borrow other par
   assert.equal(outerQuery.status==='ok'&&outerQuery.rows[0]?.copy,'-15')
   assert.equal(innerQuery.status==='ok'&&innerQuery.rows[0]?.copy,'37')
 
+})
+
+
+test('binding census preserves unavailable iterations and distinct actual geometry even at identical coordinates',()=>{
+  const scalar={id:'part.ts:binding:60',file:'part.ts',fileHash:'hash',name:{start:60,end:61},initializer:{start:64,end:66},arrayLiteral:false,inspection:'number',inspectionName:'n'} as const
+  const alias={...scalar,id:'part.ts:binding:70',name:{start:70,end:71},initializer:{start:74,end:76},inspection:'point',inspectionName:'p'} as const
+  const table:SourceSites={...sites,bindings:[scalar,alias]}
+  const one:BindingInspection={binding:scalar.id,instance:'entry',ordinal:0,frames:[],value:{kind:'number',value:15}}
+  const missing:BindingInspection={...one,ordinal:1,value:{kind:'unavailable'}}
+  const p0:BindingInspection={...one,binding:alias.id,value:{kind:'point',point:{x:2,y:3}},geometry:target}
+  const p1:BindingInspection={...p0,ordinal:1,geometry:second.target}
+  const selectConst=(name:typeof scalar|typeof alias,receipts:readonly BindingInspection[],selected?:typeof outputs[number])=>inspectSourceEvaluation(table,[],{file:'part.ts',offset:name.name.start,start:name.name.start,end:name.name.end},outputs,selected,receipts)
+  assert.equal(validBindingInspectionSites(table,[one,missing,p0,p1]),true)
+  assert.equal(selectConst(scalar,[one,missing]).status,'ambiguous')
+  assert.deepEqual(selectConst(scalar,[one]),{status:'ok',rows:[{role:'n',value:'15',copy:'15',unit:'none'}]})
+  for(const caret of [scalar.name.start,scalar.name.end,scalar.initializer.start,scalar.initializer.end]){
+    assert.equal(inspectSourceEvaluation(table,[],{file:'part.ts',offset:caret,start:caret,end:caret},outputs,undefined,[one]).status,'ok')
+  }
+  assert.equal(selectConst(alias,[p0,p1]).status,'ambiguous')
+  assert.equal(selectConst(alias,[p0,p1],outputs[1]).status,'ok')
+  assert.equal(selectConst(alias,[p0],outputs[1]).status,'not-executed','a singleton alias receipt cannot borrow another loop ordinal')
+  const selected=selectConst(alias,[p0,p1],outputs[1])
+  assert.equal(selected.status==='ok'&&selected.path?.join('.'),'b')
+  assert.equal(validBindingInspectionSites(table,[missing]),false,'a missing first ordinal is not a complete census')
+  assert.equal(validBindingInspectionSites(table,[one,one]),false)
+  assert.equal(validBindingInspections(new Array(1)),false)
+  assert.equal(validBindingInspections([{...one,frames:new Array(1)}]),false)
+  assert.equal(validBindingInspectionSites(table,[{...p0,geometry:{...target,projection:'start'}}]),false)
+  assert.equal(validBindingInspectionSites(table,[{...p0,binding:scalar.id}]),false)
+  assert.equal(validBindingInspections([{...one,geometry:target}]),false)
 })

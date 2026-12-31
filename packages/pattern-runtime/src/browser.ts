@@ -1,7 +1,7 @@
 import type { ExecutionTransport, WorkerReply } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { snapshotWasm, sameWasm } from './artifact.ts'
-import { validSourceInspections } from './source-inspection.ts'
+import { validSourceInspections, validBindingInspections } from './source-inspection.ts'
 import type { PartTrace, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 
 const MAX_RESULT_CHARS = 2 * 1024 * 1024
@@ -187,6 +187,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               if('sourceInspections' in message&&message.sourceInspections!==undefined){
                 if(this.persistent)throw new Error('Invalid transient inspection receipt')
                 if(validSourceInspections(message.sourceInspections))reply={...reply,sourceInspections:message.sourceInspections}
+              }
+              if('bindingInspections' in message&&message.bindingInspections!==undefined){
+                if(this.persistent)throw new Error('Invalid transient binding inspection receipt')
+                if(validBindingInspections(message.bindingInspections))reply={...reply,bindingInspections:message.bindingInspections}
               }
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
                 if(this.persistent&&!this.transientCanvas||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')

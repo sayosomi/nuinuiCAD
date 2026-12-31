@@ -417,7 +417,7 @@ const testInspection=async()=>{
   const doc=await open('inspection.ts');await cmd('nuinuiCAD.openCanvas')
   const first=await renderedAfter(0);assert.ok(!first.diagnostic,first.diagnostic)
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
-  const original=doc.getText(),version=doc.version,offset=original.indexOf('40-55')
+  const original=doc.getText(),version=doc.version,offset=original.indexOf('startAngle:40-55')+'startAngle:'.length
   editor.selection=new vscode.Selection(doc.positionAt(offset),doc.positionAt(offset+5))
   await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)==='40-55','actual selected calculation')
   write({step:'inspection quickpick ready'})
@@ -425,16 +425,32 @@ const testInspection=async()=>{
   const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='inspectionCopied')},'actual native measurement copy')
   assert.equal(copied.copy,'-15');assert.equal(doc.getText(),original);assert.equal(doc.version,version)
   assert.equal(copied.generation,first.generation);write({step:'native signed calculation result, unchanged source and Canvas',copied})
+  const selectName=async(name)=>{
+    const at=original.indexOf('const '+name)+'const '.length
+    editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+name.length))
+    await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===name,'actual const name selection')
+  }
+  await selectName('signed')
+  write({step:'inspection scalar quickpick ready'});await cmd('nuinuiCAD.showEvaluationResult')
+  const scalar=await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='inspectionCopied');return h.length===2&&h[1]},'actual unitless const copy')
+  assert.equal(scalar.copy,'-15')
+  await selectName('alias')
+  write({step:'inspection alias quickpick ready'});await cmd('nuinuiCAD.showEvaluationResult')
+  const alias=await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='inspectionCopied');return h.length===3&&h[2]},'actual const path alias copy')
+  assert.equal(alias.copy,'(0, 0)');assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  editor.selection=new vscode.Selection(doc.positionAt(offset),doc.positionAt(offset+5))
+  await until(()=>doc.getText(editor.selection)==='40-55','original argument selected again')
+
   write({step:'inspection stale quickpick ready'});await cmd('nuinuiCAD.showEvaluationResult')
   await until(()=>fs.existsSync(path.join(root,'inspection-stale-ready')),'native inspection picker visibility')
-  await replace(doc,original.replace('40-55','40-60'))
+  await replace(doc,original.replace('startAngle:40-55','startAngle:40-60'))
   const second=await renderedAfter(first.generation)
   assert.ok(!second.diagnostic)
   write({step:'inspection stale source updated'})
   await until(()=>fs.existsSync(path.join(root,'inspection-stale-accepted')),'stale native picker dismissed')
   const history=await cmd('nuinuiCAD.testTsCanvasHistory')
-  assert.equal(history.filter(o=>o.type==='inspectionCopied').length,1,'old picker cannot copy after source update')
-  assert.equal(doc.getText(),original.replace('40-55','40-60'))
+  assert.equal(history.filter(o=>o.type==='inspectionCopied').length,3,'old picker cannot copy after source update')
+  assert.equal(doc.getText(),original.replace('startAngle:40-55','startAngle:40-60'))
   await cmd('workbench.action.closeAllEditors')
 }
 exports.run=async()=>{try{

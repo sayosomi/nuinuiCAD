@@ -1,6 +1,6 @@
 import type { InspectionValue } from './part-reuse.ts'
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections } from './part-reuse.ts'
+import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -373,10 +373,15 @@ export function captureNumericDragPoint(site:string,result:Point):Point{
 const bindingArrays=new WeakSet<object>()
 const bindingKeys=Object.keys
 const bindingDescriptor=Object.getOwnPropertyDescriptor
-export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:T):T{
-  if(typeof value==='object'&&value!==null){
+export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:T,inspection?:'number'|'point'|'path'):T{
+  if(inspection!=='number'&&typeof value==='object'&&value!==null){
     if(literalArray)bindingArrays.add(value)
     if(points.has(value)||paths.has(value)||partResults.has(value)||bindingArrays.has(value))recordSourceBinding(binding,value)
+  }
+  if(inspection&&bindingInspectionActive()){
+    if(inspection==='number'&&typeof value==='number'&&Number.isFinite(value))recordBindingInspection(binding,inspectionValue(value))
+    else if(typeof value==='object'&&value!==null&&(inspection==='point'&&points.has(value)||inspection==='path'&&paths.has(value)))recordBindingInspection(binding,inspectionValue(value as unknown as Point|Path),value)
+    else recordBindingInspection(binding,{kind:'unavailable'})
   }
   return value
 }

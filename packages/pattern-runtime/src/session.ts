@@ -1,6 +1,6 @@
 import { authorized } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
-import { validInspectionSites } from './source-inspection.ts'
+import { validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import type { SourceSites } from './source-sites.ts'
 import type { SourceOutput, BindingReference, SourceUse } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
@@ -118,11 +118,14 @@ export class PatternSession {
         const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const
         this.latest={identity,result:failure};return failure
       }
-      if(transientCanvas&&result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.reuseFallback||!result.trace)){
+      if(transientCanvas&&result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.bindingInspections!==undefined||result.reuseFallback||!result.trace)){
         const failure={status:'error',diagnostic:'Invalid transient Canvas result'} as const;this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'&&result.sourceInspections!==undefined&&(!preview||!sites||!validInspectionSites(sites,result.sourceInspections))){
         const safe={...result};delete safe.sourceInspections;result=safe
+      }
+      if(result.status==='success'&&result.bindingInspections!==undefined&&(!preview||!sites||!validBindingInspectionSites(sites,result.bindingInspections))){
+        const safe={...result};delete safe.bindingInspections;result=safe
       }
       if(result.status==='success'&&sites){
         if(!authorized({...identity,trusted:true},sites.identity)||!validOutputs(sites,result.value,result.sourceOutputs)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))){
@@ -161,7 +164,7 @@ export class PatternSession {
 function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined):boolean {
   if(!Array.isArray(outputs)||outputs.length>10000)return false
   const calls=new Map(sites.calls.map(c=>[c.id,c]))
-  const bindings=new Set(sites.bindings?.map(b=>b.id)??[])
+  const bindings=new Set(sites.bindings?.filter(b=>b.inspection!=='number').map(b=>b.id)??[])
   const seen=new Set<string>()
   for(const output of outputs){
     const call=calls.get(output.site)
