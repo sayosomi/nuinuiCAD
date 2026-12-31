@@ -72,4 +72,4 @@ copyPackage("esbuild",["package.json","LICENSE.md","lib/main.js"]);
 const nativePackage="@esbuild/"+process.platform+"-"+process.arch;
 copyPackage(nativePackage,["package.json",process.platform==="win32"?"esbuild.exe":"bin/esbuild"]);
 await build({entryPoints:[resolve(repositoryRoot,"src/vscode/typeScriptCanvas.ts")],bundle:true,platform:"browser",format:"iife",target:"es2022",
-  define:webviewEnvironmentDefines,loader:{".css":"css"},outfile:resolve(outputDirectory,"pattern-webview/webview.js")});
+  jsx:"automatic",define:{...webviewEnvironmentDefines,"process.env.NODE_ENV":JSON.stringify("production")},loader:{".css":"css"},outfile:resolve(outputDirectory,"pattern-webview/webview.js")});

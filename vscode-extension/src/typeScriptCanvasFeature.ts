@@ -13,6 +13,8 @@ import { canvasSourceLocation } from '../../packages/pattern-runtime/src/canvas-
 import { sameCanvasGeometry } from '../../packages/pattern-runtime/src/canvas-geometry'
 import type { SourceOutput, SourceUse, CanvasGeometry } from '@nuinuicad/sdk/development'
 import { DEFAULT_CANVAS_GRID_SETTINGS, type CanvasGridSettings } from '../../src/components/canvasGrid'
+import type { VscodeCanvasRibbonPositions } from '../../src/vscode/vscodeCanvasRibbonConfig'
+import type { VscodeWebviewPresentation } from '../../src/vscode/webviewPresentation'
 import type { PreviewViewportCommand, PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
 
 type Compiler = typeof import('../../packages/pattern-runtime/src/compiler')
@@ -80,16 +82,19 @@ function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel):
   const nonce=randomBytes(16).toString('hex')
   // New TS surface only. The opaque child srcdoc inherits this nonce and its
   // own stricter policy. Author code exists only in its bounded Blob Worker.
-  return `<!doctype html><html data-preview-nonce="${nonce}" data-preview-observation="${context.extensionMode===vscode.ExtensionMode.Test}"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}' blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><link rel="stylesheet" href="${css}"></head><body><header><button data-fit type="button">Fit</button><span role="status">Loading Canvas…</span></header><div role="alert"></div><canvas aria-label="Canvas" tabindex="0"></canvas><script nonce="${nonce}" src="${js}"></script></body></html>`
+  return `<!doctype html><html data-preview-nonce="${nonce}" data-preview-observation="${context.extensionMode===vscode.ExtensionMode.Test}"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}' blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><link rel="stylesheet" href="${css}"></head><body class="vscode-canvas-webview"><header><span role="status">Loading Canvas…</span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-ribbon-root></div></div><script nonce="${nonce}" src="${js}"></script></body></html>`
 }
 
-export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,getGrid:()=>CanvasGridSettings=()=>DEFAULT_CANVAS_GRID_SETTINGS) {
+type RibbonPresentation = {positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation}
+type RibbonHost = {get:()=>RibbonPresentation;commit:(ribbonId:string,x:number,y:number)=>Promise<void>}
+export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,getGrid:()=>CanvasGridSettings=()=>DEFAULT_CANVAS_GRID_SETTINGS,ribbonHost?:RibbonHost) {
   let runtime:Promise<{compiler:Compiler;wasm:number[]}>|undefined
   const viewType='nuinuiCAD.tsCanvas'
   type PreviewSession={
     live:()=>boolean
     viewport:(commandId:PreviewViewportCommand)=>void
     grid:(settings:CanvasGridSettings)=>void
+    ribbon:()=>void
     dispose:()=>void;active:()=>boolean;canReveal:(doc:vscode.TextDocument)=>boolean;reveal:(editor:vscode.TextEditor)=>void;inspect:(editor:vscode.TextEditor)=>void;definition:()=>void;pick:(editor:vscode.TextEditor)=>void;copy:()=>void;step:(editor:vscode.TextEditor,direction:1|-1)=>void}
   const sessions=new Map<string,PreviewSession>()
   const activeCanvas=()=>{
@@ -102,6 +107,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const broadcastGrid=(settings:CanvasGridSettings)=>{
     for(const session of sessions.values())session.grid(settings)
   }
+  const broadcastRibbon=()=>{for(const session of sessions.values())session.ribbon()}
   let editorListener:vscode.Disposable|undefined
   const matching=(doc:vscode.TextDocument)=>[...sessions.values()].filter(session=>session.canReveal(doc))
   let revealContextAvailable=false
@@ -1080,10 +1086,19 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         gridPending=!ready||!panel.visible
         if(!gridPending&&!retired)post({type:'canvasGrid',generation,grid:settings})
       }
+      let lastRibbonKey:string|undefined
+      const ribbon=()=>{
+        if(!ribbonHost||!ready||!panel.visible||retired)return
+        const data=ribbonHost.get()
+        const key=JSON.stringify([generation,data.positions,data.presentation.locale])
+        if(key===lastRibbonKey)return
+        lastRibbonKey=key
+        post({type:'canvasRibbonPresentation',generation,...data})
+      }
       sessions.set(key,{
         live:()=>ready&&!retired&&panel.visible&&vscode.workspace.isTrusted,
         viewport:commandId=>post({type:'canvasCommand',generation,commandId}),
-        grid,dispose:sessionDispose,active:()=>!disposed&&panel.active,canReveal:doc=>!disposed&&panel.visible&&doc.uri.scheme==='file'&&reader.tracked.has(canonicalPath(doc.uri)),reveal:requestReveal,inspect:requestInspection,definition:requestDefinition,pick:requestPick,copy:requestCopy,step:requestStep})
+        grid,ribbon,dispose:sessionDispose,active:()=>!disposed&&panel.active,canReveal:doc=>!disposed&&panel.visible&&doc.uri.scheme==='file'&&reader.tracked.has(canonicalPath(doc.uri)),reveal:requestReveal,inspect:requestInspection,definition:requestDefinition,pick:requestPick,copy:requestCopy,step:requestStep})
       editorListener??=vscode.window.onDidChangeActiveTextEditor(refreshContext)
       refreshContext()
       const admitCandidate=(raw:Extract<PreviewViewMessage,{type:'candidate'}>)=>{
@@ -1100,10 +1115,19 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(!panel.visible){const step=pendingStep??pendingDrag?.step;if(step)recoverStep(step);if(stepContinuation)retireStepContinuation()}
         else if(stepResyncOnShow){stepResyncOnShow=false;schedule()}
         if(gridPending&&ready&&panel.visible)grid(getGrid())
+        ribbon()
         if(pendingCopy&&!panel.active)finishCopy(pendingCopy)
         if(pendingDrag&&(pendingDrag.step?!stepCurrent(pendingDrag.step):!panel.active))finishDrag(pendingDrag)
       }),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
-        if(!disposed&&raw?.type==='ready'&&!ready){ready=true;schedule();grid(getGrid())}
+        if(!disposed&&raw?.type==='ready'&&!ready){ready=true;schedule();grid(getGrid());ribbon()}
+        else if(raw?.type==='ribbonGridCommand'||raw?.type==='ribbonPositionCommit'){
+          if(disposed||retired||raw.generation!==generation||!panel.visible||!panel.active||activeCanvas()!==sessions.get(key)||!vscode.workspace.isTrusted)return
+          if(raw.type==='ribbonGridCommand'){
+            if(raw.commandId==='toggleCanvasGrid'||raw.commandId==='toggleCanvasGridSnap'||raw.commandId==='configureCanvasGrid')void vscode.commands.executeCommand('nuinuiCAD.'+raw.commandId)
+          }else if(ribbonHost&&typeof raw.ribbonId==='string'&&Number.isFinite(raw.x)&&Number.isFinite(raw.y)){
+            void ribbonHost.commit(raw.ribbonId,raw.x,raw.y).catch(()=>undefined)
+          }
+        }
         else if(!disposed&&raw?.type==='candidate'){
           if(context.extensionMode===vscode.ExtensionMode.Test&&holdCandidate){
             heldCandidates.push(()=>admitCandidate(raw));latestObservation=raw
@@ -1240,7 +1264,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {activeCanvas,broadcastGrid,open,dispose,reveal,inspect,definition,pick,copy,step,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
+  return {activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
     setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}}}
 }

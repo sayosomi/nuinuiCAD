@@ -818,7 +818,10 @@ export const activate = (
 ): void => {
   activeCanvasThemeGeneration = 0;
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
-  const typeScriptCanvas = createTypeScriptCanvasFeature(context, normalizedCanvasGridConfiguration);
+  const typeScriptCanvas = createTypeScriptCanvasFeature(context, normalizedCanvasGridConfiguration, {
+    get:()=>({positions:canvasRibbonPositions(),presentation:webviewPresentationFor(extensionDisplayLanguage())}),
+    commit:(ribbonId,x,y)=>commitCanvasRibbonPosition(ribbonId,x,y)
+  });
   context.subscriptions.push(typeScriptCanvas);
   context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.addReturnGeometry",typeScriptCanvas.addReturnGeometry));
   if (context.extensionMode !== undefined && context.extensionMode === vscode.ExtensionMode.Test) {
@@ -1352,7 +1355,17 @@ export const activate = (
 
   const broadcastCanvasRibbonPositions = (): void => {
     const positions = canvasRibbonPositions();
+    typeScriptCanvas.broadcastRibbon();
     for (const session of sessions.valuesForSurface("canvas")) postCanvasRibbonPositions(session.panel, positions);
+  };
+
+  const commitCanvasRibbonPosition = async (ribbonId:string,x:number,y:number): Promise<void> => {
+    if (!ribbonId || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const current = context.globalState.get<unknown>(CANVAS_RIBBON_POSITIONS_STATE_KEY);
+    const patched = patchVscodeCanvasRibbonPosition(current,ribbonId,{x,y});
+    if (!patched) return;
+    await context.globalState.update(CANVAS_RIBBON_POSITIONS_STATE_KEY, patched);
+    broadcastCanvasRibbonPositions();
   };
 
   const broadcastCanvasGridConfiguration = (): void => {
@@ -5430,16 +5443,7 @@ export const activate = (
         return;
       }
       if (message.type === "canvasRibbonPositionCommit") {
-        if (!message.ribbonId || !Number.isFinite(message.x) || !Number.isFinite(message.y)) return;
-        const current = context.globalState.get<unknown>(CANVAS_RIBBON_POSITIONS_STATE_KEY);
-        const patched = patchVscodeCanvasRibbonPosition(
-          current,
-          message.ribbonId,
-          { x: message.x, y: message.y }
-        );
-        if (!patched) return;
-        await context.globalState.update(CANVAS_RIBBON_POSITIONS_STATE_KEY, patched);
-        broadcastCanvasRibbonPositions();
+        await commitCanvasRibbonPosition(message.ribbonId,message.x,message.y);
         return;
       }
       if (message.type === "toggleCanvasGridSnap") {
