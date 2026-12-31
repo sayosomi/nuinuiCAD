@@ -1296,7 +1296,7 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(rejectedHidden.status,'success')
     if(rejectedHidden.status==='success')assert.equal(rejectedHidden.sourceOutputs,undefined,'hidden whole offset invocation suffix cannot disappear')
     }
-    const betweenText=`import {canvas,definePart,point,between} from '@nuinuicad/sdk'
+    const betweenText=`import {canvas,definePart,point,between,offset,polyline} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const a=point(0,0), b=point(10,0), alternative=point(20,10)
   const mid=between(a,b,{ratio:.5}), directed=between({start:a,end:b,distance:-4})
