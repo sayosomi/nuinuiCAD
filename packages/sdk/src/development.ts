@@ -1,6 +1,6 @@
 // Explicit test/host initialization; never imported by authored drafting modules.
 export { initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, nativePathReferenceStats, ordinaryPathCertificateStats } from './binding.ts'
-export { inspectBezierEvidence, inspectArcEvidence, traceSourceCall, traceSourceBinding, traceSourceArrayMap, captureNumericDragPoint, sourceBindingLeaves, runCanvas, canvasGeometry } from './geometry.ts'
+export { ensureOrdinaryPathCertificate, inspectBezierEvidence, inspectArcEvidence, traceSourceCall, traceSourceBinding, traceSourceArrayMap, captureNumericDragPoint, sourceBindingLeaves, runCanvas, canvasGeometry } from './geometry.ts'
 
 export { runReusableEvaluation, runNumericDragEvaluation, readNumericDragLiteral, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult } from './part-reuse.ts'
 export type { PartTrace, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue, SourceOccurrence, SourceInvocation, NumericDragTarget, NumericDragValues } from './part-reuse.ts'

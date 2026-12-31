@@ -1,5 +1,5 @@
 import type { InspectionValue } from './part-reuse.ts'
-import { bindNativePath, bindNativePaths, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
+import { bindNativePath, bindNativePaths, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
 import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordSplitGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
@@ -273,6 +273,40 @@ export function between(input:unknown,...rest:unknown[]):Point {
   const value=measuredNumber(o[kind],kind,inputs)
   return retainInputs(pointResult(construct('between',{start,end,placement:{kind,value}})),inputs)
 }
+// Keep the actual authored constructor receipt without a native allocation
+// on the ordinary drawing path. The first operation needing native custody
+// replays that exact construction and proves its existing canonical output.
+type DirectOrdinaryOrigin = Readonly<{kind:'primitive';construction:object}|{kind:'bezier';operation:object}>
+const directOrdinaryOrigins=new WeakMap<Path,DirectOrdinaryOrigin>()
+function recordDirectOrdinaryOrigin<P extends Path>(path:P,origin:DirectOrdinaryOrigin):P{
+  directOrdinaryOrigins.set(path,origin)
+  return path
+}
+export function ensureOrdinaryPathCertificate(path:Path):object{
+  const existing=ordinaryPathCertificate(path)
+  if(existing)return existing
+  const origin=directOrdinaryOrigins.get(path)
+  if(!origin)throw Error('Native ordinary path provenance unavailable')
+  requireNativePathStore()
+  const result=origin.kind==='primitive'
+    ?construct('certifiedPrimitive',{construction:origin.construction})
+    :construct('bezierProcess',{operation:origin.operation})
+  let certificate:unknown
+  try{
+    const issued=objectRecord(result,['path','certificate'])
+    certificate=issued.certificate
+    const canonical=canonicalPath(path)
+    objectRecord(origin.kind==='primitive'
+      ?construct('verifyCertifiedPrimitive',{construction:origin.construction,certificate,path:canonical})
+      :construct('bezierVerify',{operation:origin.operation,certificate,path:canonical}),[])
+    bindOrdinaryPathCertificate(path,certificate)
+    directOrdinaryOrigins.delete(path)
+    return ordinaryPathCertificate(path)!
+  }catch(error){
+    discardUnownedOrdinaryCertificate(certificate)
+    throw error
+  }
+}
 const pathFields = ['start', 'end', 'length', 'startAngle', 'endAngle', 'startTangentAngle', 'endTangentAngle'] as const
 /** Construct a straight segment from start to end, measured in mm.
  * @param start Starting endpoint.
@@ -286,7 +320,8 @@ export function segment(input: SegmentInput): Segment
 export function segment(input: unknown, ...rest: unknown[]): Segment {
   const o = namedOrPositional(input, rest, ['start', 'end'])
   const inputs=captureInputs()
-  return retainInputs(pathResult('segment', objectRecord(construct('segment', { start: tuple(o.start,inputs,'start'), end: tuple(o.end,inputs,'end') }), pathFields)),inputs)
+  const args={start:tuple(o.start,inputs,'start'),end:tuple(o.end,inputs,'end')}
+  return retainInputs(recordDirectOrdinaryOrigin(pathResult('segment',objectRecord(construct('segment',args),pathFields)),{kind:'primitive',construction:{op:'segment',...args}}),inputs)
 }
 
 /** Construct a straight segment from a Point, Y-up angle and signed length. */
@@ -295,7 +330,8 @@ export function polarLine(input:PolarLineInput):Segment
 export function polarLine(input:unknown,...rest:unknown[]):Segment{
   const o=namedOrPositional(input,rest,['start','angle','length'])
   const inputs=captureInputs()
-  return retainInputs(pathResult('segment',objectRecord(construct('polarLine',{start:tuple(o.start,inputs,'start'),angle:measuredNumber(o.angle,'angle',inputs),length:measuredNumber(o.length,'length',inputs)}),pathFields)),inputs)
+  const args={start:tuple(o.start,inputs,'start'),angle:measuredNumber(o.angle,'angle',inputs),length:measuredNumber(o.length,'length',inputs)}
+  return retainInputs(recordDirectOrdinaryOrigin(pathResult('segment',objectRecord(construct('polarLine',args),pathFields)),{kind:'primitive',construction:{op:'polarLine',...args}}),inputs)
 }
 
 type Cubic = Readonly<{ start: Point; control1: Point; control2: Point; end: Point }>
@@ -331,11 +367,12 @@ export function bezier(input: unknown, ...rest: unknown[]): Bezier {
     return { point: tuple(knot.point,inputs,'intermediates['+index+'].point'), angle: measuredNumber(knot.angle,'intermediates['+index+'].angle',inputs,'angle'),
       incoming: measuredNumber(knot.incoming,'intermediates['+index+'].incoming',inputs,'incoming'), outgoing: measuredNumber(knot.outgoing,'intermediates['+index+'].outgoing',inputs,'outgoing') }
   })
-  const result = construct('bezier', {
+  const args = {
     start: tuple(named ? o.start : input,inputs,'start'), startAngle: measuredNumber(o.startAngle,'startAngle',inputs), startLength: measuredNumber(o.startLength,'startLength',inputs),
     intermediates, end: tuple(named ? o.end : rest[0],inputs,'end'), endAngle: measuredNumber(o.endAngle,'endAngle',inputs), endLength: measuredNumber(o.endLength,'endLength',inputs),
-  })
-  return retainInputs(bezierResult(result,intermediates.length),inputs)
+  }
+  const result=construct('bezier',args)
+  return retainInputs(recordDirectOrdinaryOrigin(bezierResult(result,intermediates.length),{kind:'bezier',operation:{kind:'construct',...args}}),inputs)
 }
 function bezierResult(value:unknown,joinCount?:number):Bezier{
   const result=objectRecord(value,[...pathFields,'joins','segments','publicStartAngle','publicEndAngle'])
@@ -432,7 +469,8 @@ export function arc(input:unknown,...rest:unknown[]):Arc{
   const inputs=captureInputs(),centerValue=named?o.center:input,center=tuple(centerValue,inputs,'center'),radius=measuredNumber(named?o.radius:rest[0],'radius',inputs)
   const angles=arcAngles(o,inputs),choice=Object.hasOwn(o,'direction')?o.direction:undefined,directionValue=arcDirection(choice===undefined?'counterclockwise':choice)
   if(inputs&&sourceInspectionActive())inputs.push({role:'direction',value:directionValue})
-  return retainInputs(arcResult(construct('arc',{center,radius,...angles,direction:directionValue}),centerValue as Point),inputs)
+  const args={center,radius,...angles,direction:directionValue}
+  return retainInputs(recordDirectOrdinaryOrigin(arcResult(construct('arc',args),centerValue as Point),{kind:'primitive',construction:{op:'arc',...args}}),inputs)
 }
 /** Construct a counterclockwise arc on the circle defined by three points. Angles select its endpoints. */
 export function through(input:ThroughInput):Arc
@@ -449,7 +487,8 @@ export function through(input:unknown,...rest:unknown[]):Arc{
   const named=rest.length===0
   const o=named?objectRecord(input,['point1','point2','point3'],['startAngle','endAngle']):positionalOrNamedOptions(rest.slice(2),['startAngle','endAngle'])
   const inputs=captureInputs(),point1=tuple(named?o.point1:input,inputs,'point1'),point2=tuple(named?o.point2:rest[0],inputs,'point2'),point3=tuple(named?o.point3:rest[1],inputs,'point3')
-  return retainInputs(arcResult(construct('through',{point1,point2,point3,...arcAngles(o,inputs)})),inputs)
+  const args={point1,point2,point3,...arcAngles(o,inputs)}
+  return retainInputs(recordDirectOrdinaryOrigin(arcResult(construct('through',args)),{kind:'primitive',construction:{op:'through',...args}}),inputs)
 }
 
 type PolylineSegment=Readonly<{start:Point;end:Point;length:number}>
