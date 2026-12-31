@@ -11,13 +11,14 @@ import ts from 'typescript'
 import { authorized } from './contracts.ts'
 import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
 import type { SourceSites, Span, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange } from './source-sites.ts'
-import type { SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
+import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
 import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal} from './reference-pick.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import { certifiedDragTargets, selectedDragTarget, instrumentDragTarget } from './drag-target.ts'
-export type { CertifiedDragTarget, DragLiteral, DragValues } from './drag-target.ts'
-export {planNumericDragEdits,verifyNumericDragProposal,selectedNumericDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
+export type { PolarDragValues, PolarEvidence } from '@nuinuicad/sdk/development'
+export type { CertifiedDragTarget, CertifiedPolarDragTarget, DragLiteral, DragValues } from './drag-target.ts'
+export {planNumericDragEdits,verifyNumericDragProposal,selectedNumericDragLiteral,selectedPolarDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
 import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
 import type { DependencySnapshot, SourceFile } from './dependencies.ts'
@@ -77,7 +78,7 @@ self.addEventListener('message', async (event) => {
         geometry.push(item);
         return item.kind;
       } : undefined;
-      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined) : {json:stringify(value)};
+      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,dragTarget.operation==="polar")} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined) : {json:stringify(value)};
       if (serialized.returned && capture) {
         try {
           const groups = capture.finish(geometry,serialized.returned,stringify);
@@ -87,7 +88,7 @@ self.addEventListener('message', async (event) => {
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       if (!persistent || evaluation.fallback) disposeNativePathReferences();
-      post({status:'success',requestId,json,returnedParts:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      post({status:'success',requestId,json,polarEvidence:evaluation.polar,returnedParts:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent || evaluation.fallback) close();
     } catch(error) {
       try { disposeNativePathReferences(); } catch {}
@@ -214,7 +215,7 @@ export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string):read
 }
 
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput}> }> = {}): Promise<PreparedPattern> {
+  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -238,15 +239,18 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   // Derive both variants from the same compiler-owned source site analysis.
   // The drag variant never exports that table or authorizes source actions.
   const dragSites=dragProof?analyzeCanvasSourceSites(identity,sources,sdk):undefined
-  const dragTarget=dragSites&&dragProof&&options.numericDrag?selectedDragTarget(certifiedDragTargets(dragSites,sources,dragProof),options.numericDrag.selected):undefined
+  const dragTarget=dragSites&&dragProof&&options.numericDrag?selectedDragTarget(certifiedDragTargets(dragSites,sources,dragProof,options.numericDrag.inspections),options.numericDrag.selected):undefined
   if(options.numericDrag&&!dragTarget)throw Error('Numeric drag target is not certified')
   const certified=dragTarget&&dragProof?applyReuseEdits(sources,instrumentDragTarget(sources,dragProof,dragTarget))
     :!options.forceFresh&&!options.sourceIdentity&&!options.canvasPreview&&deps.size===0?proveReusableParts(sources,entry):undefined
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
   const sites = deps.size!==0?undefined:options.canvasPreview?analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
   const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
-  const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',writable:'+JSON.stringify(dragTarget.writable)+',original:{dx:'
-    +numberLiteral(dragTarget.original.dx)+',dy:'+numberLiteral(dragTarget.original.dy)+'}})':'undefined'
+  const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',operation:'+JSON.stringify(dragTarget.operation)
+    +',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',writable:'+JSON.stringify(dragTarget.writable)
+    +(dragTarget.operation==='polar'
+      ?',from:{x:'+numberLiteral(dragTarget.from.x)+',y:'+numberLiteral(dragTarget.from.y)+'},original:{angle:'+numberLiteral(dragTarget.original.angle)+',distance:'+numberLiteral(dragTarget.original.distance)
+      :',original:{dx:'+numberLiteral(dragTarget.original.dx)+',dy:'+numberLiteral(dragTarget.original.dy))+'}})':'undefined'
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',
     setup(b) {
@@ -311,7 +315,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   }
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
-  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget?{dragTarget}:{}) })
+  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
 }
 
 // Host-facing source queries share the same compiler SDK and snapshot
@@ -373,20 +377,21 @@ export function referencePickExpressionRoster(table:SourceSites,snapshot:Pattern
  * Reuse the numeric drag admission proof once for the whole roster. The
  * actual drag still needs its own fresh baseline and commit verification. */
 export function inspectNumericDragRoster(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
-  outputs:readonly SourceOutput[]):readonly (readonly string[])[]{
+  outputs:readonly SourceOutput[],inspections?:readonly SourceInspection[]):readonly (readonly string[])[]{
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length>0||!authorized(authority,identity)||!authorized({...identity,trusted:true},table.identity))return []
   const proof=proveReusableCanvasParts(sources,entry)
   if(!proof)return []
-  const targets=new Map(certifiedDragTargets(table,sources,proof).map(target=>[target.site,target]))
-  const counts=new Map<string,number>()
+  const targets=new Map(certifiedDragTargets(table,sources,proof,inspections).map(target=>[target.site,target]))
+  const counts=new Map<string,number>(),sites=new Map<string,number>()
   for(const output of outputs){
+    sites.set(output.site,(sites.get(output.site)??0)+1)
     const key=JSON.stringify(output.path)
     counts.set(key,(counts.get(key)??0)+1)
   }
   return outputs.flatMap(output=>{
     const target=targets.get(output.site)
-    return target&&counts.get(JSON.stringify(output.path))===1&&selectedDragTarget([target],output)
+    return target&&(target.operation!=='polar'||sites.get(output.site)===1&&!(target.writable.length===1&&target.writable[0]==='angle'&&target.original.distance===0))&&counts.get(JSON.stringify(output.path))===1&&selectedDragTarget([target],output)
       ? [[...output.path]] : []
   })
 }

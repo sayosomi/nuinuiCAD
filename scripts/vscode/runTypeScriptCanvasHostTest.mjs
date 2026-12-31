@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--legacy-cartesian','--copy-identity','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--polar-drag','--legacy-cartesian','--copy-identity','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -20,7 +20,7 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
-if(testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
+if(testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
@@ -194,6 +194,20 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
+writeFileSync(join(workspace,'polar-drag.ts'),`import {canvas,definePart,point,polar} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const origin=point(10,10),anchor=point(110,80)
+  const free=polar(origin,30,30)
+  const ray=polar({from:origin,angle:90+0,distance:30})
+  const circle=polar(origin,0,-18*2)
+  const negative=polar(origin,0+0,-20)
+  const locked=polar(origin,45+0,12+0)
+  const signed=polar(origin,-0,60)
+  const signRay=polar({from:origin,angle:-0*2,distance:-60})
+  return {origin,anchor,free,ray,circle,negative,locked,signed,signRay}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'cartesian.ts'),`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const origin=point(0,0),anchor=point(100,80)
@@ -608,6 +622,45 @@ try{
     }),{screenBox,candidates:blankCandidates})
     assert.ok(blank,'Fixture has no uncovered blank Canvas position')
     return blank
+  }
+  if(testScenario==='polarDrag'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas'),rings=frame.locator('[data-draggable-point]')
+    const markerNames=async()=>rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort())
+    await waitCommandStep('TS polar rings')
+    const expected=['origin','anchor','free','ray','circle','negative','signed','signRay'].map(name=>JSON.stringify([name])).sort()
+    const deadline=Date.now()+15000
+    let paths=[]
+    do{paths=await markerNames();if(JSON.stringify(paths)===JSON.stringify(expected))break;await new Promise(r=>setTimeout(r,30))}while(Date.now()<deadline)
+    assert.deepEqual(paths,expected)
+    writeFileSync(join(workspace,'ts-polar-rings'),'ok')
+    await waitCommandStep('TS polar rings hidden');await rings.first().waitFor({state:'detached'})
+    const center=async name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+    for(const [name,dx,dy,shift,guide] of [['free',32,-6,true,'axis'],['ray',60,-24,true,'ray'],['circle',10,-20,false,'circle'],['negative',-15,12,false,'ray'],['signed',25,3,true,'axis'],['signRay',-20,10,false,'ray'],['cancel',20,-24,false,'ray'],['blur',20,-24,false,'ray']]){
+      await waitCommandStep('TS polar '+name)
+      await window.bringToFront();await canvas.focus()
+      assert.ok(await canvas.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el))
+      const point=await center(name==='cancel'||name==='blur'?'ray':name),box=await canvas.boundingBox();assert.ok(box)
+      await window.mouse.move(box.x+point.x,box.y+point.y)
+      if(shift)await window.keyboard.down('Shift')
+      try{
+        await window.mouse.down();await window.mouse.move(box.x+point.x+dx,box.y+point.y+dy,{steps:8})
+        const locus=guide==='axis'?frame.locator('[data-point-drag-axis-guide="x"]'):frame.locator('[data-mixed-polar-drag-guide="'+guide+'"] '+(guide==='circle'?'circle':'line'))
+        // Horizontal and vertical SVG guides can have an exact zero bbox;
+        // the stroke, rather than the line's bounding box, is the oracle.
+        await locus.waitFor({state:'attached',timeout:5000})
+        const ink=await locus.evaluate(el=>({stroke:getComputedStyle(el).stroke,opacity:Number(getComputedStyle(el).opacity),width:Number.parseFloat(getComputedStyle(el).strokeWidth)}))
+        assert.notEqual(ink.stroke,'none');assert.ok(ink.opacity>0&&ink.width>0)
+        if(guide!=='axis')assert.equal(await frame.locator('[data-point-drag-axis-guide]').count(),0)
+        writeFileSync(join(workspace,'ts-polar-'+name+'-guide'),'ok')
+        await waitCommandStep('TS polar '+name+' frame')
+        if(name==='cancel')await window.keyboard.press('Escape')
+        if(name==='blur')await waitCommandStep('TS polar blur source focused')
+        await window.mouse.up()
+      }finally{if(shift)await window.keyboard.up('Shift')}
+      await frame.locator('[data-point-drag-axis-lock-feedback], [data-mixed-polar-drag-guide]').first().waitFor({state:'detached'})
+      writeFileSync(join(workspace,'ts-polar-'+name),'ok')
+    }
   }
   if(testScenario==='legacyCartesian'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

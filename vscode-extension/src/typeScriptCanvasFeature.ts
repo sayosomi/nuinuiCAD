@@ -6,18 +6,21 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
-import type { PatternSnapshot, CertifiedDragTarget, DragValues } from '../../packages/pattern-runtime/src/compiler'
+import type { PatternSnapshot, CertifiedDragTarget, CertifiedPolarDragTarget } from '../../packages/pattern-runtime/src/compiler'
 import type { InspectionQuery, InspectionRow } from '../../packages/pattern-runtime/src/source-inspection'
 import type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, FreshReferenceDraft, ExistingDraftChange } from '../../packages/pattern-runtime/src/source-sites'
 import { canvasSourceLocation } from '../../packages/pattern-runtime/src/canvas-navigation'
 import { sameCanvasGeometry } from '../../packages/pattern-runtime/src/canvas-geometry'
-import type { SourceOutput, SourceUse, CanvasGeometry } from '@nuinuicad/sdk/development'
+import type { SourceOutput, SourceUse, CanvasGeometry, NumericDragValues, PolarDragValues } from '@nuinuicad/sdk/development'
 import { DEFAULT_CANVAS_GRID_SETTINGS, type CanvasGridSettings } from '../../src/components/canvasGrid'
 import type { VscodeCanvasRibbonPositions } from '../../src/vscode/vscodeCanvasRibbonConfig'
 import type { VscodeWebviewPresentation } from '../../src/vscode/webviewPresentation'
 import { canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../../src/state/canvasDisplayDefaults'
+import {decodePolarInspections,restoreMotionZeros,targetZeros} from '../../src/vscode/typeScriptPolarTransport'
 import type { PreviewCanvasCommand, PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
 
+type DragValues=NumericDragValues|PolarDragValues
+type DragRole=keyof NumericDragValues|keyof PolarDragValues
 type Compiler = typeof import('../../packages/pattern-runtime/src/compiler')
 const message=(error:unknown)=>String(error instanceof Error?error.message:error).slice(0,4096)
 export function isTypeScriptCanvasSource(document:vscode.TextDocument):boolean {
@@ -408,10 +411,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         state:'choosing'|'planning'|'verifying'|'claimed';
         proposal?:{before:SourceSites;after:SourceSites;fingerprint:string;target:CallSite;role:string;edit:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];expression:string}}
       let pendingCopy:CopyRequest|undefined
-      type StepRequest={id:number;generation:number;editor:vscode.TextEditor;version:number;anchor:number;active:number;site:string;file:string;role:'dx'|'dy';delta:number;tail:number;lastInput:number;released:boolean;timer?:ReturnType<typeof setTimeout>;watchdog?:ReturnType<typeof setTimeout>}
+      type StepRequest={id:number;generation:number;editor:vscode.TextEditor;version:number;anchor:number;active:number;site:string;file:string;role:DragRole;delta:number;tail:number;lastInput:number;released:boolean;timer?:ReturnType<typeof setTimeout>;watchdog?:ReturnType<typeof setTimeout>}
       let pendingStep:StepRequest|undefined
       type DragRequest={id:number;generation:number;snapshot:PatternSnapshot;sites:SourceSites;selected:SourceOutput;
-        step?:StepRequest;target?:CertifiedDragTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
+        step?:StepRequest;target?:CertifiedDragTarget|CertifiedPolarDragTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
         proposal?:{sites:SourceSites;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
       let pendingDrag:DragRequest|undefined
       let pendingDraggableRoster:{raw:Extract<PreviewViewMessage,{type:'draggableRosterRequest'}>;paths?:readonly (readonly string[])[];sending?:boolean;retryOnVisible?:boolean}|undefined
@@ -541,7 +544,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         try{
           if(request.paths===undefined){
             const identity=compiler.inspectPatternIdentity(prior.snapshot,entry)
-            request.paths=compiler.inspectNumericDragRoster(prior.sites!,prior.snapshot,entry,{...identity,trusted:true},request.raw.outputs)
+            request.paths=compiler.inspectNumericDragRoster(prior.sites!,prior.snapshot,entry,{...identity,trusted:true},request.raw.outputs,decodePolarInspections(request.raw.polarInspections))
           }
           if(pendingDraggableRoster!==request||published!==prior||!current())return
           const message={type:'draggableRoster' as const,generation,request:request.raw.request,paths:request.paths}
@@ -801,8 +804,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
         const selection={start:editor.document.offsetAt(editor.selection.start),end:editor.document.offsetAt(editor.selection.end)}
         const target=compiler.selectedNumericDragLiteral(published!.sites!,file,editor.document.getText(),selection)
+          ??compiler.selectedPolarDragLiteral(published!.sites!,file,editor.document.getText(),selection)
         if(!target){
-          const selected=compiler.selectedNumericDragArgument(published!.sites!,file,editor.document.getText(),selection)
+          const selected=compiler.selectedNumericDragArgument(published!.sites!,file,editor.document.getText(),selection,true)
           if(selected&&(selected.argument.kind==='reference'||selected.argument.kind==='expression')){
             const definition=selected.argument.definition??{file:selected.call.file,range:selected.argument.value}
             const prior=published!,sourceGeneration=generation,version=editor.document.version
@@ -821,7 +825,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
                 void vscode.window.showInformationMessage('This value is calculated or shared. Edit its definition instead.')
               }catch{/* Missing or changed source; never edit it. */}
             })()
-          }else void vscode.window.showInformationMessage('Select a direct x, y, dx or dy numeric literal.')
+          }else void vscode.window.showInformationMessage('Select a direct x, y, dx, dy, angle or distance numeric literal.')
           return
         }
         const request:StepRequest={id:++sequence,generation,editor,version:editor.document.version,
@@ -862,23 +866,23 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(step)armStepWatchdog(step)
         try{
           const identity=compiler.inspectPatternIdentity(request.snapshot,entry),authority={...identity,trusted:true}
-          const pattern=await compiler.preparePattern(request.snapshot,entry,authority,{numericDrag:{sites:request.sites,selected:request.selected}})
-          if(!dragCurrent(request)||!pattern.dragTarget){if(step)stepObservation(step.id,'stale after prepare');finishDrag(request);return}
-          const target=pattern.dragTarget
-          if(request.step&&(target.file!==request.step.file||target.site!==request.step.site)){stepObservation(request.step.id,'target mismatch');finishDrag(request);return}
+          const pattern=await compiler.preparePattern(request.snapshot,entry,authority,{numericDrag:{sites:request.sites,selected:request.selected,inspections:decodePolarInspections(raw.polarInspections)}})
+          if(!dragCurrent(request)||(!pattern.dragTarget&&!pattern.polarDragTarget)){if(step)stepObservation(step.id,'stale after prepare');finishDrag(request);return}
+          const target=pattern.dragTarget??pattern.polarDragTarget!
+          if(request.step&&(target.file!==request.step.file||target.site!==request.step.site||!target.writable.some(role=>role===request.step!.role))){stepObservation(request.step.id,'target mismatch');finishDrag(request);return}
           const filename=regular(resolve(root,...target.file.split('/')),root)
           const document=await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
           if(!dragCurrent(request)||(step&&step.editor.document!==document)||document.getText()!==request.snapshot.files.find(file=>file.path===target.file)?.text){if(step)stepObservation(step.id,'stale after document');finishDrag(request);return}
           request.target=target;request.document=document;request.version=document.version;request.state='moving'
           if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericDragPrepared',generation,request:request.id})
           if(request.step){
-            clearStepWatchdog(request.step);postStep(request.step,{type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm});settleStep(request)
-          }else post({type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm})
+            clearStepWatchdog(request.step);postStep(request.step,{type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm,...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{})});settleStep(request)
+          }else post({type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm,...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{})})
         }catch(error){
           if(step)stepObservation(step.id,'prepare failed: '+message(error))
           if(!dragCurrent(request)){finishDrag(request);return}
           const call=request.sites.calls.find(site=>site.id===request.selected.site)
-          const unsupported=call?.arguments.find(arg=>['x','y','dx','dy'].includes(arg.role)&&arg.kind!=='literal')
+          const unsupported=call?.arguments.find(arg=>['x','y','dx','dy','angle','distance'].includes(arg.role)&&arg.kind!=='literal')
           const definition=unsupported?.definition??(unsupported&&call?{file:call.file,range:unsupported.value}:undefined)
           finishDrag(request,'This point cannot be directly dragged: '+message(error))
           if(definition&&vscode.workspace.isTrusted){
@@ -898,16 +902,25 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const receiveDragCommit=async(raw:Extract<PreviewViewMessage,{type:'numericDragCommit'}>)=>{
         const request=pendingDrag,target=request?.target,doc=request?.document
         if(!request||!target||!doc||request.state!=='moving'||request.id!==raw.request||raw.generation!==generation||!dragCurrent(request))return
+        const values=target.operation==='polar'?'angle' in raw.values?restoreMotionZeros(raw.values,raw.polarZeros):undefined:raw.values
+        if(!values){finishDrag(request);return}
         request.state='verifying'
         if(request.step)armStepWatchdog(request.step)
         try{
           if(request.step){
             const {role,delta,released}=request.step
             if(!released){finishDrag(request);return}
-            const expected={...target.original,[role]:delta===0?target.original[role]:target.original[role]+delta}
-            if(!Object.is(expected.dx,raw.values.dx)||!Object.is(expected.dy,raw.values.dy)){finishDrag(request);return}
+            if(target.operation==='polar'){
+              if((role!=='angle'&&role!=='distance')||!('angle' in values)){finishDrag(request);return}
+              const expected={...target.original,[role]:delta===0?target.original[role]:target.original[role]+delta}
+              if(!Object.is(expected.angle,values.angle)||!Object.is(expected.distance,values.distance)){finishDrag(request);return}
+            }else{
+              if((role!=='dx'&&role!=='dy')||!('dx' in values)){finishDrag(request);return}
+              const expected={...target.original,[role]:delta===0?target.original[role]:target.original[role]+delta}
+              if(!Object.is(expected.dx,values.dx)||!Object.is(expected.dy,values.dy)){finishDrag(request);return}
+            }
           }
-          const old=doc.getText(),edits=compiler.planNumericDragEdits(target,old,raw.values)
+          const old=doc.getText(),edits=compiler.planNumericDragEdits(target,old,values)
           if(!edits){finishDrag(request,'Numeric drag literals changed.');return}
           if(!edits.length){
             const step=request.step,tail=step?.tail??0
@@ -921,7 +934,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const authority={...compiler.inspectPatternIdentity(proposed,entry),trusted:true}
           const pattern=await compiler.preparePattern(proposed,entry,authority,{canvasPreview:true})
           if(!dragCurrent(request)||!pattern.sourceSites){finishDrag(request);return}
-          request.proposal={sites:pattern.sourceSites,fingerprint:pattern.sourceFingerprint,edits,text,values:raw.values,geometry:raw.geometry}
+          request.proposal={sites:pattern.sourceSites,fingerprint:pattern.sourceFingerprint,edits,text,values,geometry:raw.geometry}
           if(request.step)postStep(request.step,{type:'verifyNumericDrag',generation,request:request.id,pattern,authority,wasm})
           else post({type:'verifyNumericDrag',generation,request:request.id,pattern,authority,wasm})
         }catch(error){finishDrag(request,'Numeric drag: '+message(error))}
@@ -933,7 +946,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         clearStepWatchdog(request.step)
         const verified=raw.sourceFingerprint===proposal.fingerprint&&raw.outputs&&raw.geometry
           &&sameCanvasGeometry(raw.geometry,proposal.geometry)
-          &&compiler.verifyNumericDragProposal(request.sites,proposal.sites,target,request.selected,proposal.edits,proposal.text,proposal.values,raw.outputs)
+          &&compiler.verifyNumericDragProposal(request.sites,proposal.sites,target,request.selected,proposal.edits,proposal.text,proposal.values,raw.outputs,decodePolarInspections(raw.polarInspections))
         if(!verified){finishDrag(request,'Numeric drag proposal does not match the selected geometry.');return}
         if(!dragCurrent(request)||proposal.edits.some(edit=>doc.getText().slice(edit.range.start,edit.range.end)!==edit.oldText)){finishDrag(request);return}
         const change=new vscode.WorkspaceEdit()

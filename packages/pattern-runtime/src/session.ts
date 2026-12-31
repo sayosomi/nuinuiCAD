@@ -93,9 +93,9 @@ export class PatternSession {
     }
     const sites=pattern.sourceSites?structuredClone(pattern.sourceSites):undefined
     const bundle=pattern.bundle
-    const preview=pattern.canvasPreview===true,transientCanvas=pattern.dragTarget!==undefined
+    const preview=pattern.canvasPreview===true,transientCanvas=pattern.dragTarget!==undefined||pattern.polarDragTarget!==undefined
     const reusable=pattern.reusable===true&&!preview
-    if(transientCanvas&&(!reusable||sites)){
+    if(transientCanvas&&(!reusable||sites||pattern.dragTarget&&pattern.polarDragTarget)){
       this.stop();return {status:'error',diagnostic:'Invalid transient Canvas authority'}
     }
     const identity: ExecutionIdentity = Object.freeze({
@@ -134,6 +134,14 @@ export class PatternSession {
       if(result.status==='success'&&result.offsetWarnings!==undefined&&(!preview||!validOffsetWarnings(result.offsetWarnings))){
         const failure={status:'error',diagnostic:'Invalid offset warning receipt'} as const
         this.latest={identity,result:failure};return failure
+      }
+      if(result.status==='success'&&(pattern.polarDragTarget||result.polarEvidence)){
+        const target=pattern.polarDragTarget,evidence=result.polarEvidence
+        const motion=input as Partial<import('@nuinuicad/sdk/development').PolarDragValues>
+        if(!target||!evidence||!Object.is(evidence.from.x,target.from.x)||!Object.is(evidence.from.y,target.from.y)
+          ||evidence.angle!==motion?.angle||evidence.distance!==motion?.distance
+          ||!target.angle&&!Object.is(evidence.angle,target.original.angle)||!target.distance&&!Object.is(evidence.distance,target.original.distance))
+          return {status:'error',diagnostic:'Invalid polar motion evidence'}
       }
       if(result.status==='success'&&(preview||transientCanvas?!validCanvasGeometry(result.value,result.canvasGeometry):result.canvasGeometry!==undefined)){
         const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const

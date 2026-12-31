@@ -38,7 +38,14 @@ type SourceRecording = { emptyTransforms:Map<string,number[]>; partCount:number;
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
-export type NumericDragTarget = Readonly<{site:string;path:readonly string[];outputPath:readonly string[];writable:readonly (keyof NumericDragValues)[];original:NumericDragValues}>
+type Target<V> = Readonly<{site:string;path:readonly string[];outputPath:readonly string[];writable:readonly (keyof V)[];original:V}>
+export type NumericDragTarget = Target<NumericDragValues> & {operation:'point'|'offset'}
+export type PolarDragValues = Readonly<{angle:number;distance:number}>
+export type PolarEvidence = PolarDragValues & {from:InspectionPoint}
+export type PolarDragTarget = Target<PolarDragValues> & {operation:'polar';from:InspectionPoint}
+type DragTarget = NumericDragTarget | PolarDragTarget
+type Role = keyof NumericDragValues | keyof PolarDragValues
+export function polarDragActive(){return transaction?.drag?.target.operation==='polar'}
 export type NumericDragValues = Readonly<{dx:number;dy:number}>
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
 type Receipt = { instance: string; version: number; ordinal: number }
@@ -47,7 +54,7 @@ type Frame = { returnedCall?:ReturnedCall; dragFrame?:Readonly<{site:string;ordi
 const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
 let saved = new Map<string, CacheEntry>()
-type DragTransaction = {target:NumericDragTarget;values:NumericDragValues;hits:Set<keyof NumericDragValues>;result?:object}
+type DragTransaction = {target:DragTarget;values:Partial<Record<Role,number>>;hits:Set<Role>;result?:object;polar?:PolarEvidence}
 let transaction: { drag?:DragTransaction; next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording } | undefined
 let definitionCounter = 0
 let receiptCounter = 0
@@ -267,45 +274,49 @@ export function runReusableEvaluation<T>(draw:()=>T): {value:T;trace:readonly Pa
 // certified drag artifact. The actual call chain, original value, role
 // and exactly-once execution must all agree; no normal source receipt
 // can be fabricated by this geometry-only session.
-export function readNumericDragLiteral(site:string,role:keyof NumericDragValues,original:number):number{
+export function readNumericDragLiteral(site:string,role:Role,original:number):number{
   const pending=transaction,drag=pending?.drag
-  if(!pending||!drag||site!==drag.target.site||!drag.target.writable.includes(role)||drag.hits.has(role)
-    ||!Object.is(original,drag.target.original[role])||pending.stack.length!==drag.target.path.length
+  if(!pending||!drag||site!==drag.target.site||!drag.target.writable.some(key=>key===role)||drag.hits.has(role)
+    ||!Object.is(original,(drag.target.original as Partial<Record<Role,number>>)[role])||pending.stack.length!==drag.target.path.length
     ||!pending.stack.every((frame,i)=>frame.dragFrame?.site===drag.target.path[i]&&frame.dragFrame?.ordinal===0)){
     throw new Error('Numeric drag target could not be proved')
   }
   drag.hits.add(role)
-  return drag.values[role]
+  return drag.values[role]!
 }
-export function recordNumericDragPoint(site:string,point:object):void{
+export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvidence):void{
   const drag=transaction?.drag
   if(!drag||drag.result||site!==drag.target.site||drag.hits.size!==drag.target.writable.length)throw Error('Numeric drag result could not be proved')
+  if(drag.target.operation==='polar'){
+    if(!polar||!Object.is(polar.from.x,drag.target.from.x)||!Object.is(polar.from.y,drag.target.from.y)
+      ||!Object.is(polar.angle,drag.values.angle)||!Object.is(polar.distance,drag.values.distance))throw Error('Polar construction changed')
+    drag.polar=polar
+  }
   drag.result=point
 }
-export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unknown,draw:()=>T):{value:T;trace:readonly PartTrace[];fallback:false;targetObject:object}{
+export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw:()=>T){
   const value=input&&typeof input==='object'&&!Array.isArray(input)?input as Record<string,unknown>:undefined
-  if(!value||Object.keys(value).length!==2||typeof value.dx!=='number'||!Number.isFinite(value.dx)
-    ||typeof value.dy!=='number'||!Number.isFinite(value.dy)||!target.path.length||target.path.length>128
-    ||!target.writable.length||target.writable.length>2||new Set(target.writable).size!==target.writable.length
-    ||target.writable.some(role=>role!=='dx'&&role!=='dy')
-    ||(!target.writable.includes('dx')&&(target.original.dx!==0||value.dx!==0))
-    ||(!target.writable.includes('dy')&&(target.original.dy!==0||value.dy!==0))
-    ||!Number.isFinite(target.original.dx)||!Number.isFinite(target.original.dy))throw new Error('Invalid numeric drag input')
-  // A newly created transient session must prove the untouched source
-  // before admitting motion. JSON transports zero without its sign;
-  // use the original signed zero when an axis has not changed.
-  if(!saved.size&&(value.dx!==target.original.dx||value.dy!==target.original.dy))throw Error('Numeric drag baseline must be evaluated first')
+  const roles:readonly Role[]=target.operation==='polar'?['angle','distance']:['dx','dy']
+  if(!value||Object.keys(value).length!==2||!target.path.length||target.path.length>128
+    ||!target.writable.length||target.writable.length>2||new Set<Role>(target.writable).size!==target.writable.length
+    ||target.writable.some(role=>!roles.includes(role)))throw Error('Invalid numeric drag input')
+  const values:Partial<Record<Role,number>>={}
+  for(const role of roles){
+    const next=value[role],original=(target.original as Partial<Record<Role,number>>)[role]
+    if(!Object.hasOwn(value,role)||typeof next!=='number'||!Number.isFinite(next)||original===undefined||!Number.isFinite(original)
+      ||!target.writable.some(key=>key===role)&&(original!==next||target.operation!=='polar'&&original!==0))throw Error('Invalid numeric drag input')
+    if(!saved.size&&next!==original)throw Error('Numeric drag baseline must be evaluated first')
+    // Restore signed zero after JSON transport.
+    values[role]=next===original?original:next
+  }
   beginPartEvaluation()
-  const drag:DragTransaction={target,values:{
-    dx:value.dx===target.original.dx?target.original.dx:value.dx,
-    dy:value.dy===target.original.dy?target.original.dy:value.dy
-  },hits:new Set()}
+  const drag:DragTransaction={target,values,hits:new Set()}
   transaction!.drag=drag
   try{
     const result=draw()
     freezeData(result)
     if(drag.hits.size!==drag.target.writable.length||!drag.result)throw Error('Numeric drag target was not uniquely consumed')
-    return {value:result,trace:finishPartEvaluation(true),fallback:false,targetObject:drag.result}
+    return {value:result,trace:finishPartEvaluation(true),fallback:false as const,targetObject:drag.result,polar:drag.polar}
   }catch(error){
     // Unlike ordinary reuse, a transient drag must NEVER fall back to
     // a second/full evaluation. The caller retires the session.
@@ -600,7 +611,7 @@ function serializeObservedObjects(value:unknown,stringify:typeof JSON.stringify,
   })
 }
 export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.stringify,observe:(object:object,path:readonly string[])=>void,
-  expectedPath:readonly string[],target:object):string|undefined{
+  expectedPath:readonly string[],target:object,unique=false):string|undefined{
   let matched=0
   const json=serializeObservedObjects(value,stringify,(current,path)=>{
     if(path.length>1024)throw Error('Canvas result exceeds path limit')
@@ -609,6 +620,7 @@ export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.s
         if(current!==target)throw Error('Numeric drag output path has a different object')
         matched++
       }
+      else if(unique&&current===target)throw Error('Ambiguous polar output')
       observe(current,path);return true
     }
     return false

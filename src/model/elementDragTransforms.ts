@@ -1,6 +1,7 @@
 import { immutablePointInputForAnchor, runtimeGeometryValuePointAtOccurrence } from "../geometry/runtimeGeometryValuePublication";
 import { runtimeDrawableAtStage } from "../geometry/runtimeDrawablePublication";
 import { evaluateElements } from "../geometry/evaluate";
+import { projectFreePolarDrag } from "./mixedPolarDrag";
 import {
   isLineLikeGeometry,
   tangentAtPointOnLineLikeGeometry
@@ -137,6 +138,10 @@ const movePolarOffsetPointByDelta = ({
   const prerequisite = polarOffsetDragTarget(element, context);
   if (!prerequisite) return element;
   const { point, fromPoint } = prerequisite;
+  if (!angleLocked && !distanceLocked) {
+    const projected = projectFreePolarDrag(fromPoint, point, dx, dy);
+    return projected ? { ...element, ...projected } : element;
+  }
 
   const currentVector = {
     x: point.x - fromPoint.x,
@@ -165,24 +170,10 @@ const movePolarOffsetPointByDelta = ({
     return { ...element, distance: projectedDistance };
   }
 
-  if (distanceLocked) {
-    if (Math.hypot(vector.x, vector.y) === 0) return element;
-    const angleDeg = normalizeDegrees(radiansToDegrees(Math.atan2(vector.y, vector.x)));
-    if (angleDeg === currentAngleDeg) return element;
-    return { ...element, angleDeg };
-  }
-
-  const distance = Math.hypot(vector.x, vector.y);
-  const angleDeg =
-    distance === 0
-      ? currentAngleDeg
-      : normalizeDegrees(radiansToDegrees(Math.atan2(vector.y, vector.x)));
-  if (distance === currentDistance && angleDeg === currentAngleDeg) return element;
-  return {
-    ...element,
-    distance,
-    angleDeg
-  };
+  if (Math.hypot(vector.x, vector.y) === 0) return element;
+  const angleDeg = normalizeDegrees(radiansToDegrees(Math.atan2(vector.y, vector.x)));
+  if (angleDeg === currentAngleDeg) return element;
+  return { ...element, angleDeg };
 };
 
 const divisionPointDragTarget = ({

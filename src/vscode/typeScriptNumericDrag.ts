@@ -1,40 +1,42 @@
-import type { CanvasGeometry, NumericDragValues, PartTrace } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, NumericDragValues, PolarDragValues, PartTrace } from '@nuinuicad/sdk/development'
 import type { PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 import type { PatternSession } from '../../packages/pattern-runtime/src/session'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
 
-type DragFrame = Readonly<{values:NumericDragValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]}>
+type DragValues=NumericDragValues|PolarDragValues
+type DragFrame<V extends DragValues> = Readonly<{values:V;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]}>
 type DragSession = Pick<PatternSession,'run'|'stop'>
-type Callbacks = {
-  frame:(frame:DragFrame)=>void
-  complete:(frame:DragFrame)=>void
+type Callbacks<V extends DragValues> = {
+  frame:(frame:DragFrame<V>)=>void
+  complete:(frame:DragFrame<V>)=>void
   failed:(diagnostic:string)=>void
 }
-const same=(a:NumericDragValues,b:NumericDragValues)=>Object.is(a.dx,b.dx)&&Object.is(a.dy,b.dy)
+const sameCartesian=(a:NumericDragValues,b:NumericDragValues)=>Object.is(a.dx,b.dx)&&Object.is(a.dy,b.dy)
+const samePolar=(a:PolarDragValues,b:PolarDragValues)=>Object.is(a.angle,b.angle)&&Object.is(a.distance,b.distance)
 
 // The caller provides one separately certified pattern, never recompiles
 // while the pointer is moving, and retains only the most recent queued input.
 // No source edit or ordinary source authority exists in this controller.
-export class TypeScriptNumericDrag {
+class DragController<V extends DragValues> {
   private stopped=false
   private started=false
   private busy=false
   private released=false
-  private pending:NumericDragValues
-  private last:DragFrame|undefined
+  private pending:V
+  private last:DragFrame<V>|undefined
   constructor(private readonly session:DragSession,private readonly pattern:PreparedPattern,
-    private readonly wasm:Uint8Array,private readonly originalGeometry:readonly CanvasGeometry[],private readonly callbacks:Callbacks){
-    if(!pattern.dragTarget)throw Error('Numeric drag requires a certified artifact')
-    this.pending=pattern.dragTarget.original
+    private readonly wasm:Uint8Array,private readonly originalGeometry:readonly CanvasGeometry[],private readonly callbacks:Callbacks<V>,
+    private readonly original:V,private readonly same:(a:V,b:V)=>boolean,private readonly finite:(values:V)=>boolean){
+    this.pending=original
   }
   start():void{
     if(this.started||this.stopped)return
     this.started=true
-    void this.run(this.pattern.dragTarget!.original,true)
+    void this.run(this.original,true)
   }
-  update(values:NumericDragValues):void{
+  update(values:V):void{
     if(this.stopped||this.released)return
-    if(!Number.isFinite(values.dx)||!Number.isFinite(values.dy)){this.fail('Invalid numeric drag values');return}
+    if(!this.finite(values)){this.fail('Invalid numeric drag values');return}
     this.pending={...values}
     this.pump()
   }
@@ -55,14 +57,14 @@ export class TypeScriptNumericDrag {
   }
   private pump():void{
     if(this.stopped||!this.started||this.busy||!this.last)return
-    if(!same(this.pending,this.last.values)){void this.run(this.pending,false);return}
+    if(!this.same(this.pending,this.last.values)){void this.run(this.pending,false);return}
     if(this.released){
       const frame=this.last
       this.cancel()
       this.callbacks.complete(frame)
     }
   }
-  private async run(values:NumericDragValues,baseline:boolean):Promise<void>{
+  private async run(values:V,baseline:boolean):Promise<void>{
     this.busy=true
     try{
       const result=await this.session.run(this.pattern,this.wasm,values)
@@ -76,5 +78,18 @@ export class TypeScriptNumericDrag {
     }catch(error){this.fail(String(error));return}
     finally{this.busy=false}
     this.pump()
+  }
+}
+
+export class TypeScriptNumericDrag extends DragController<NumericDragValues>{
+  constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],callbacks:Callbacks<NumericDragValues>){
+    if(!pattern.dragTarget||pattern.polarDragTarget)throw Error('Numeric drag requires a certified Cartesian artifact')
+    super(session,pattern,wasm,geometry,callbacks,pattern.dragTarget.original,sameCartesian,v=>Number.isFinite(v.dx)&&Number.isFinite(v.dy))
+  }
+}
+export class TypeScriptPolarDrag extends DragController<PolarDragValues>{
+  constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],callbacks:Callbacks<PolarDragValues>){
+    if(!pattern.polarDragTarget||pattern.dragTarget)throw Error('Numeric drag requires a certified polar artifact')
+    super(session,pattern,wasm,geometry,callbacks,pattern.polarDragTarget.original,samePolar,v=>Number.isFinite(v.angle)&&Number.isFinite(v.distance))
   }
 }

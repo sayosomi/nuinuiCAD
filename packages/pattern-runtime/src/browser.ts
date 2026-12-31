@@ -256,6 +256,12 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                 if(this.persistent||!validOffsetWarnings(message.offsetWarnings))throw new Error('Invalid offset warnings')
                 reply={...reply,offsetWarnings:message.offsetWarnings}
               }
+              if('polarEvidence' in message&&message.polarEvidence!==undefined){
+                const evidence=message.polarEvidence as import('@nuinuicad/sdk/development').PolarEvidence
+                if(!this.transientCanvas||!evidence?.from||Object.keys(evidence).length!==3||Object.keys(evidence.from).length!==2
+                  ||![evidence.from.x,evidence.from.y,evidence.angle,evidence.distance].every(Number.isFinite))throw Error('Invalid polar evidence')
+                reply={...reply,polarEvidence:evidence}
+              }
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
                 if(this.persistent&&!this.transientCanvas||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
                 reply={...reply,canvasGeometry:message.canvasGeometry}

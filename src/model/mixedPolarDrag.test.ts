@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mixedPolarDragLocus, projectMixedPolarDrag, type MixedPolarDragConstraint } from "./mixedPolarDrag";
+import { mixedPolarDragLocus, projectFreePolarDrag, projectMixedPolarDrag, type MixedPolarDragConstraint } from "./mixedPolarDrag";
 
 describe("fixed-operand polar drag", () => {
   const angled: MixedPolarDragConstraint = {
@@ -78,4 +78,17 @@ it("shows the same oblique signed ray or circle used by projection", () => {
   expect(circular).toEqual({ kind: "circle", origin: ray.origin, radius: 35 });
   const moved = projectMixedPolarDrag(circle, -10, 12);
   expect(Math.hypot(moved!.point.x - circle.origin.x, moved!.point.y - circle.origin.y)).toBeCloseTo(35,10);
+});
+
+describe("free polar projection", () => {
+  const origin = { x: 5, y: 3 };
+  it("moves in world coordinates and normalizes the visual angle", () => {
+    expect(projectFreePolarDrag(origin, {x:15,y:3}, -10,-10)).toEqual({distance:10,angleDeg:270});
+    expect(projectFreePolarDrag(origin, {x:-5,y:3}, 0,10)).toEqual({distance:Math.sqrt(200),angleDeg:135});
+  });
+  it("retains the last direction at zero distance and leaves unchanged geometry untouched", () => {
+    expect(projectFreePolarDrag(origin, {x:5,y:13}, 0,-10)).toEqual({distance:0,angleDeg:90});
+    expect(projectFreePolarDrag(origin, {x:5,y:13}, 0,0)).toBeNull();
+    expect(projectFreePolarDrag(origin, origin, 0,0)).toBeNull();
+  });
 });

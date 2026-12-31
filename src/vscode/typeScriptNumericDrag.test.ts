@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { TypeScriptNumericDrag } from './typeScriptNumericDrag'
-import type { CanvasGeometry, NumericDragValues } from '@nuinuicad/sdk/development'
+import { TypeScriptNumericDrag, TypeScriptPolarDrag } from './typeScriptNumericDrag'
+import type { CanvasGeometry, NumericDragValues, PolarDragValues } from '@nuinuicad/sdk/development'
 import type { ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 const values=(dx:number,dy:number):NumericDragValues=>({dx,dy})
 const geometry=(dx:number,dy:number):readonly CanvasGeometry[]=>[{kind:'point',path:['tip'],point:{x:dx,y:dy}}]
@@ -53,4 +53,26 @@ describe('certified drag motion scheduling',()=>{
     const g=fixture();g.drag.start();await g.finish(0,{...frame(-18,2),sourceOutputs:[]})
     expect(g.failures).toEqual(['Numeric drag evaluation was not certified'])
   })
+})
+
+it('polar motion uses the same latest-frame scheduler and one release',async()=>{
+  const original:PolarDragValues={angle:30,distance:-12}
+  const pattern={polarDragTarget:{original}} as PreparedPattern
+  const calls:{values:PolarDragValues;resolve:(result:ExecutionResult)=>void}[]=[]
+  const frames:PolarDragValues[]=[],commits:PolarDragValues[]=[],errors:string[]=[]
+  let stops=0
+  const session={run:(_pattern:PreparedPattern,_wasm:Uint8Array,input:unknown)=>new Promise<ExecutionResult>(resolve=>calls.push({values:input as PolarDragValues,resolve})),stop:()=>{stops++}}
+  const drag=new TypeScriptPolarDrag(session,pattern,new Uint8Array(),geometry(1,2),{
+    frame:f=>frames.push(f.values),complete:f=>commits.push(f.values),failed:d=>errors.push(d)
+  })
+  drag.start()
+  drag.update({angle:30,distance:-15})
+  drag.update({angle:30,distance:-16})
+  calls[0]!.resolve(frame(1,2));await Promise.resolve()
+  expect(calls.map(c=>c.values)).toEqual([original,{angle:30,distance:-16}])
+  drag.update({angle:30,distance:-18});drag.release()
+  calls[1]!.resolve(frame(3,4));await Promise.resolve()
+  calls[2]!.resolve(frame(5,6));await Promise.resolve()
+  expect(frames).toEqual([{angle:30,distance:-16},{angle:30,distance:-18}])
+  expect(commits).toEqual([{angle:30,distance:-18}]);expect(stops).toBe(1);expect(errors).toEqual([])
 })
