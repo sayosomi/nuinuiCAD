@@ -33,6 +33,10 @@ pub(super) enum Operation {
         paths: Vec<Object<PathInput>>,
         closed: bool,
     },
+    Transform {
+        path: Object<WirePath>,
+        transform: Object<transform::Spec>,
+    },
     Reverse {
         path: Object<WirePath>,
     },
@@ -60,6 +64,30 @@ pub(super) fn offset(
 pub(super) fn join(paths: &[Object<PathInput>], closed: bool) -> Result<[u8; 32], String> {
     digest(("join", paths, closed))
 }
+fn transform_origin(path: &WirePath, spec: transform::Spec) -> Result<[u8; 32], String> {
+    if !matches!(path, WirePath::NativeRef { .. }) {
+        return Err("Transform requires a live native reference".into());
+    }
+    digest(("transform", path, spec))
+}
+
+pub(super) fn transform_path(path: WirePath, spec: transform::Spec) -> Result<Value, String> {
+    let origin = transform_origin(&path, spec)?;
+    let joined = offset_joined_origin(&path)?;
+    let source = resolved_path(path)?;
+    if source["kind"] != if joined { "joinedPath" } else { "offsetLine" } {
+        return Err("Invalid retained transform source".into());
+    }
+    let result = segmented_result(&spec.joined(&source)?, true)?;
+    let measurement = forward_measurement(&result, None)?;
+    let references = native_path_reference::retain_packet(
+        &[(&result, Some(&measurement))],
+        joined,
+        Some(origin),
+    )?;
+    Ok(moved_output(&result, &measurement, &references[0], joined))
+}
+
 pub(super) fn reverse(path: &WirePath) -> Result<[u8; 32], String> {
     digest(("reverse", path))
 }
@@ -108,6 +136,10 @@ impl Operation {
             Self::Join { paths, closed } => {
                 live(&paths)?;
                 join(&paths, closed)?
+            }
+            Self::Transform { path, transform } => {
+                offset_joined_origin(&path.0)?;
+                transform_origin(&path.0, transform.0)?
             }
             Self::Reverse { path } => {
                 offset_joined_origin(&path.0)?;

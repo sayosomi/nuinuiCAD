@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { point,segment,transform,mirrorMove,reverse,split,pathDistance,onLine,corner,arc,through,polyline,join,offsetLine,bezier,extract,extendTrim,edge } from '../src/index.ts'
-import { initializeGeometryWasm,inspectBezierEvidence,canvasGeometry,ordinaryPathCertificateStats,disposeNativePathReferences } from '../src/development.ts'
+import { initializeGeometryWasm,inspectBezierEvidence,canvasGeometry,ordinaryPathCertificateStats,nativePathReferenceStats,disposeNativePathReferences } from '../src/development.ts'
 import { construct,ordinaryPathCertificate,discardPacket } from '../src/binding.ts'
 
 const artifact=process.env.NUI_GEOMETRY_WASM
@@ -253,15 +253,86 @@ assert.equal(trimmed.kind,'offsetLine');near(trimmed.length,18)
 near(edge(straightJoin,'end',segment(point(24,2),point(24,4)),'start').first.length,24)
 assert.throws(()=>transform(mixed,{from:zero,scale:1e-15}))
 // The canonical segmented owner can reject collapse before the boundary guard.
-assert.throws(()=>transform(mixed,{from:point(1e20,0)}),/precision|Cannot transform ordinary join/)
+assert.throws(()=>transform(mixed,{from:point(1e20,0)}),/precision|Cannot transform segmented path/)
 assert.throws(()=>transform(join([large]),{from:zero,scale:1.25}),/precision/)
 assert.deepEqual(joinedView(mixed),beforeJoin)
-const offsetJoin=join([offsetLine([line],1)])
-assert.throws(()=>transform(offsetJoin,opts),/offset-derived JoinedPath/)
-assert.throws(()=>mirrorMove(offsetJoin,from,a),/offset-derived JoinedPath/)
+// Materialized move and symmetricMove on the legacy offsetLine and joinedPath.
+const asymmetric=bezier(zero,point(100,0),{startAngle:0,startLength:65,endAngle:45,endLength:65})
+const warned=offsetLine([asymmetric],30,{side:'left'})
+const warnings=[...warned.warnings]
+assert.equal(warnings.length,1)
+assert.deepEqual(transform(warned,opts).warnings,[])
+assert.deepEqual(warned.warnings,warnings)
+const rawOffset=offsetLine([asymmetric],3)
+const snapshot=structuredClone(canvasGeometry(rawOffset,[]))
+near(rawOffset.length,113.21845370992855)
+const identityOffset=transform(rawOffset,{from:zero})
+near(identityOffset.length,113.22419557661999)
+assert.deepEqual(identityOffset.warnings,[])
+const measuredOffset=transform({source:rawOffset,...opts})
+near(measuredOffset.length,169.83629336493)
+near(mirrorMove(rawOffset,from,a).length,113.22419557661996)
+const contributions=[88.77687032188604,30.101595552462676,50.957827490581266]
+for(const [value,reverseSum] of [[measuredOffset,false],[reverse(measuredOffset),true],[reverse(reverse(measuredOffset)),false]] as const){
+  const view=canvasGeometry(value,[])
+  assert.ok(view?.kind==='offsetLine')
+  assert.deepEqual(view.measurement,{contributions:reverseSum?[...contributions].reverse():contributions,reverseSum})
+  assert.equal(value.length,measuredOffset.length)
+}
+xy(onLine(measuredOffset,contributions[0]!),44.352259927812995,-85.64477355443216)
+xy(onLine(measuredOffset,contributions[1]!+contributions[2]!,'end'),44.352259927812995,-85.64477355443216)
+near(transform(reverse(measuredOffset),{from:zero}).length,measuredOffset.length)
+const offsetJoin=join([rawOffset,segment(rawOffset.end,point(114.12132034355965,4.878679656440357))])
+near(offsetJoin.length,127.11089769937836)
+const movedJoined=transform(offsetJoin,opts)
+near(movedJoined.length,190.67495934910468)
+assert.equal(joinedView(movedJoined).offsetDerived,true)
+near(mirrorMove({source:offsetJoin,axisPoint1:from,axisPoint2:a}).length,127.11663956606975)
+const mixedOffset=offsetLine([arc(zero,10,0,90,'counterclockwise'),
+  bezier(point(0,10),point(50,60),{startAngle:30,startLength:20,endAngle:60,endLength:20})],3)
+near(mixedOffset.length,79.26070908420937)
+near(transform(mixedOffset,{from:zero}).length,79.2623585568357)
+const rectangle=offsetLine([polyline([zero,point(50,0),point(50,30),point(0,30)],true)],3,{closed:true})
+near(rectangle.length,184)
+const closedOffset=transform(rectangle,opts)
+for(const value of [closedOffset,reverse(closedOffset),reverse(reverse(closedOffset))]){
+  assert.equal(value.closed,true);near(value.length,276)
+  assert.throws(()=>split(value,value.start))
+}
+const flatOffset=offsetLine([segment(point(0,1),point(10,1))],1)
+const longOffset=transform(flatOffset,{from:zero,scale:2})
+xy(onLine(longOffset,{ratio:.25}),5,0)
+near(pathDistance(longOffset,zero,cut),10)
+near(transform(split(longOffset,cut).near,{from:zero}).length,10)
+const extractedOffset=extract(longOffset,'start',cut)
+assert.ok(!Object.hasOwn(transform(extractedOffset,{from:zero}),'extractionStations'))
+near(corner(longOffset,'end',vertical,'start',2).first.length,18)
+near(edge(longOffset,'end',segment(point(24,2),point(24,4)),'start').first.length,24)
+const retainedSeam=transform(join([flatOffset,segment(cut,point(0,8e-10))],true),{from:zero,scale:2})
+assert.equal(retainedSeam.closed,true)
+xy(reverse(retainedSeam).start,0,1.6e-9)
+assert.throws(()=>transform(reverse(flatOffset),opts),/live native/)
+assert.throws(()=>transform(rawOffset,{from:zero,to:point(1e20,0)}))
+for(const field of ['contributions','closed','warnings']){
+  const parse=JSON.parse,before=nativePathReferenceStats()
+  let changed=false
+  JSON.parse=(text,reviver)=>{
+    const response=parse(text,reviver),g=response?.geometry
+    if(!changed&&g?.measurement){
+      changed=true
+      if(field==='contributions')g.measurement.contributions.reverse()
+      else if(field==='closed')g.path.closed=true
+      else g.warnings=['unexpected']
+    }
+    return response
+  }
+  try{assert.throws(()=>transform(rawOffset,opts))}finally{JSON.parse=parse}
+  assert.ok(changed);assert.deepEqual(nativePathReferenceStats(),before)
+}
+assert.deepEqual(canvasGeometry(rawOffset,[]),snapshot)
 
 const unchecked=transform as (...args:unknown[])=>unknown
-for(const invalid of [{...a},{...line},{...original},{...samplePoly},{...mixed},offsetLine([line],1),
+for(const invalid of [{...a},{...line},{...original},{...samplePoly},{...mixed},{...rawOffset},
   {...curve}]){
   assert.throws(()=>unchecked(invalid,{from}))
   assert.throws(()=>Reflect.apply(mirrorMove,null,[invalid,from,a]))
@@ -407,4 +478,5 @@ xy(line.start,5,7);xy(line.end,7,4)
 assert.deepEqual(transform(line,opts),moved)
 assert.deepEqual(inspectBezierEvidence(transform(curve,opts)),inspectBezierEvidence(scaled))
 disposeNativePathReferences()
+assert.throws(()=>transform(measuredOffset,opts),/disposed/)
 console.log('PASS native transforms')
