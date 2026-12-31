@@ -17,13 +17,21 @@ import { pointDragDeltaForScreenDisplacement } from '../components/canvasViewpor
 import { DEFAULT_CANVAS_GRID_SETTINGS, normalizeCanvasGridSettings, type CanvasGridSettings } from '../components/canvasGrid'
 import {TypeScriptNumericDrag} from './typeScriptNumericDrag'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
+import { createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { VSCodeCanvasRibbonOverlay } from './VSCodeCanvasRibbonOverlay'
+import { normalizeVscodeCanvasRibbonPositions, type VscodeCanvasRibbonPositions, type VscodeCanvasRibbonCommandId } from './vscodeCanvasRibbonConfig'
+import { webviewCanvasChromePresentationFor, type VscodeWebviewPresentation } from './webviewPresentation'
+import '../styles.css'
 import './typeScriptCanvas.css'
 
 export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:number;y:number} | {action:'dragStart'|'dragMove'|'dragEnd';x:number;y:number}
+export type PreviewGridCommand = 'toggleCanvasGrid'|'toggleCanvasGridSnap'|'configureCanvasGrid'
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
 export type PreviewHostMessage =
   | {type:'canvasCommand';generation:number;commandId:PreviewViewportCommand}
   | {type:'canvasGrid';generation:number;grid:CanvasGridSettings}
+  | {type:'canvasRibbonPresentation';generation:number;positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation}
   | {type:'inspectSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'startNumericStep';generation:number;request:number;site:string;role:'dx'|'dy';delta:number} | {type:'updateNumericStep'|'releaseNumericStep';generation:number;request:number;delta:number} | {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishNumericDrag';generation:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick'|'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
@@ -36,6 +44,8 @@ export type PreviewViewMessage = {type:'inspectionResult';generation:number;requ
   | {type:'numericDragFrame';generation:number;request:number;values:NumericDragValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;alternatives?:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
   | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
+  {type:'ribbonGridCommand';generation:number;commandId:PreviewGridCommand} |
+  {type:'ribbonPositionCommit';generation:number;ribbonId:string;x:number;y:number} |
   {type:'selection';generation:number;path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport;grid:CanvasGridSettings;size:ViewportSize}
 
 const api=(window as Window & {acquireVsCodeApi?:()=>{postMessage(m:PreviewViewMessage):void}}).acquireVsCodeApi?.()
@@ -43,17 +53,47 @@ if(!api)throw Error('VS Code Webview API required')
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
 const observe=document.documentElement.dataset.previewObservation==='true'
-const send=(m:PreviewViewMessage)=>{if(m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
-const fit=document.querySelector<HTMLButtonElement>('[data-fit]')!
+const viewportElement=document.querySelector<HTMLDivElement>('[data-preview-viewport]')!
+const ribbonRoot=createRoot(document.querySelector<HTMLElement>('[data-ribbon-root]')!)
+const canvasFocusRef={current:viewportElement}
+const implementedRibbonCommands=new Set<VscodeCanvasRibbonCommandId>([
+  'zoomInCanvas','zoomOutCanvas','resetCanvasView','fitDrawing','toggleCanvasGrid','toggleCanvasGridSnap','configureCanvasGrid'
+])
 const context=canvas.getContext('2d')
 if(!context)throw Error('Canvas context unavailable')
 let authority:ExecutionAuthority|undefined
 const session=new PatternSession(()=>authority??{projectId:'',revision:'',sourceFingerprint:'',entry:{file:'',exportName:''},dependencies:[],trusted:false},()=>new BrowserWorkerTransport(document,nonce),5000)
 let generation=0,selected:string|null=null,geometry:readonly CanvasGeometry[]=[],viewport:Viewport=DEFAULT_CANVAS_VIEWPORT,fitPending=false
 let grid=DEFAULT_CANVAS_GRID_SETTINGS
+let ribbonPositions:VscodeCanvasRibbonPositions={}
+let ribbonPresentation:VscodeWebviewPresentation|undefined
+let ribbonFrame:{viewport:Viewport;grid:CanvasGridSettings;positions:VscodeCanvasRibbonPositions;presentation?:VscodeWebviewPresentation;size:ViewportSize}|undefined
+function paintRibbon(s:ViewportSize){
+  if(ribbonFrame&&ribbonFrame.viewport===viewport&&ribbonFrame.grid===grid&&ribbonFrame.positions===ribbonPositions&&ribbonFrame.presentation===ribbonPresentation&&ribbonFrame.size.width===s.width&&ribbonFrame.size.height===s.height)return
+  ribbonFrame={viewport,grid,positions:ribbonPositions,presentation:ribbonPresentation,size:s}
+  ribbonRoot.render(createElement(VSCodeCanvasRibbonOverlay,{
+    canvasFocusRef,canvasViewport:viewport,canvasRibbonPositions:ribbonPositions,viewportSize:s,
+    presentation:webviewCanvasChromePresentationFor(ribbonPresentation),
+    ribbonCommandContext:{
+      showCanvasPoints:true,showCanvasPointNames:false,showCanvasGeometryNames:false,
+      canvasGridEnabled:grid.enabled,canvasGridSpacingMm:grid.spacingMm,canvasGridMajorEvery:grid.majorEvery,
+      canvasGridSnapEnabled:grid.snapEnabled,canvasGridSnapAvailable:true,
+      availableCommandIds:implementedRibbonCommands
+    },
+    onCommand:item=>{
+      if(!item.available)return
+      const command=item.commandId
+      canvas.focus()
+      if(command==='zoomInCanvas'||command==='zoomOutCanvas'||command==='fitDrawing'||command==='resetCanvasView')runViewportCommand(command)
+      else if(command==='toggleCanvasGrid'||command==='toggleCanvasGridSnap'||command==='configureCanvasGrid')send({type:'ribbonGridCommand',generation,commandId:command})
+    },
+    onPositionCommit:(ribbonId,position)=>send({type:'ribbonPositionCommit',generation,ribbonId,x:position.x,y:position.y})
+  }))
+}
 let initialEntry:string|undefined
 let pending:{result:ExecutionResult;entry:string;name:string;sites?:SourceSites}|undefined
 let navigation:ReturnType<typeof createCanvasNavigation>|undefined
@@ -174,6 +214,7 @@ function paint(){
   renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
     visibleElementIds:new Set(d.ids),selectedElementIdSet:new Set(selectedNavigation?.paths.map(path=>JSON.stringify(path))??(selected?[selected]:[])),selectedElementId:selected,
     canvasTheme:resolveVSCodeCanvasTheme(getComputedStyle(document.body)),canvasGridSettings:grid,showCanvasPoints:true,isPointPickActive:activePick?.kind==='point',isNumericReferencePickActive:false,isLinePickActive:activePick?.kind==='path'})
+  paintRibbon(s)
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
@@ -182,6 +223,13 @@ function report(error:string){if(commitDisplay){geometry=[];commitDisplay=false;
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
   if(!message||!Number.isSafeInteger(message.generation)||message.generation!<generation)return
+  if(message.type==='canvasRibbonPresentation'){
+    if(message.generation!==generation||!message.presentation)return
+    ribbonPositions=normalizeVscodeCanvasRibbonPositions(message.positions)
+    ribbonPresentation=message.presentation
+    paintRibbon(size())
+    return
+  }
   if(message.type==='canvasGrid'){
     if(message.generation!==generation||!message.grid)return
     grid=normalizeCanvasGridSettings(message.grid)
@@ -199,7 +247,7 @@ window.addEventListener('message',async event=>{
     if(!Number.isFinite(x)||!Number.isFinite(y))return
     const r=canvas.getBoundingClientRect(),cx=r.left+x,cy=r.top+y
     if(action==='cancel')canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))
-    else if(action==='fit')fit.click()
+    else if(action==='fit')runViewportCommand('fitDrawing')
     else if(action==='zoom')canvas.dispatchEvent(new WheelEvent('wheel',{clientX:cx,clientY:cy,deltaY:-100,cancelable:true}))
     else if(action==='dragStart'||action==='dragMove'||action==='dragEnd'){
       const type=action==='dragStart'?'pointerdown':action==='dragMove'?'pointermove':'pointerup'
@@ -399,7 +447,6 @@ function runViewportCommand(command:PreviewViewportCommand,anchor?:CanvasPositio
   paint()
   if(!anchor)reportInteraction()
 }
-fit.addEventListener('click',()=>runViewportCommand('fitDrawing'))
 canvas.addEventListener('wheel',event=>{
   event.preventDefault()
   runViewportCommand(event.deltaY<0?'zoomInCanvas':'zoomOutCanvas',screen(event))
@@ -530,5 +577,5 @@ canvas.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&activeCopy){resetCopy(true);status.textContent=initialEntry?.split(':').at(-1)??'';paint();event.preventDefault();return}
   if(event.key==='Escape'&&activePick){const request=activePick.request;resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint();send({type:'referencePickCancelled',generation,request});event.preventDefault()}
 })
-window.addEventListener('pagehide',()=>{resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect()})
+window.addEventListener('pagehide',()=>{resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();ribbonRoot.unmount()})
 paint();send({type:'ready'})

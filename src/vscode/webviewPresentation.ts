@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { CanvasPresentation } from "../components/canvasPresentation";
 import type { DslDiagnosticPresentation } from "@nuinuicad/nui-language";
 
 export type VscodeWebviewLocale = "ja" | "en";
@@ -32,6 +33,18 @@ export const webviewPresentationTextFor = (
   fallback: string,
   parameters?: WebviewPresentationParameters
 ): string => interpolate(presentation?.strings[key] ?? fallback, parameters);
+
+/** Lightweight shared chrome presentation. No language evaluator or geometry catalog. */
+export const webviewCanvasChromePresentationFor = (
+  presentation: VscodeWebviewPresentation | null | undefined
+): CanvasPresentation => ({
+  text: (key, fallback, parameters) => webviewPresentationTextFor(presentation,key,fallback,parameters),
+  statusFields: {
+    zoom: webviewPresentationTextFor(presentation,"viewport.status.zoom","ZOOM"),
+    x: webviewPresentationTextFor(presentation,"viewport.status.x","X"),
+    y: webviewPresentationTextFor(presentation,"viewport.status.y","Y")
+  }
+});
 
 export const webviewDiagnosticTextFor = (
   presentation: VscodeWebviewPresentation | null | undefined,

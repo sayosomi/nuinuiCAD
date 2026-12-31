@@ -1,3 +1,4 @@
+import { canvasViewportDisplayCommandLabels } from "./canvasViewportDisplayCommandLabels";
 import { effectiveElements, useCadDocumentStore } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
 import { currentCanvasFitDrawingBounds, visibleCanvasDrawingBounds } from "../geometry/canvasDrawingBounds";
@@ -95,7 +96,7 @@ export const viewModeCommandDefinitions = {
   },
   resetCanvasView: {
     id: "resetCanvasView",
-    label: "キャンバス表示をリセット",
+    label: canvasViewportDisplayCommandLabels.resetCanvasView,
     run: () => {
       const state = useCadUiStore.getState();
       state.resetCanvasViewport();
@@ -103,12 +104,12 @@ export const viewModeCommandDefinitions = {
   },
   fitDrawing: {
     id: "fitDrawing",
-    label: "描画全体を表示",
+    label: canvasViewportDisplayCommandLabels.fitDrawing,
     run: (context) => fitDrawing(context)
   },
   toggleCanvasPointNames: {
     id: "toggleCanvasPointNames",
-    label: "Toggle Point Names",
+    label: canvasViewportDisplayCommandLabels.toggleCanvasPointNames,
     run: () => {
       const { showCanvasPointNames } = useCadUiStore.getState();
       useCadUiStore.getState().setShowCanvasPointNames(!showCanvasPointNames);
@@ -116,7 +117,7 @@ export const viewModeCommandDefinitions = {
   },
   toggleCanvasGeometryNames: {
     id: "toggleCanvasGeometryNames",
-    label: "Toggle Geometry Names",
+    label: canvasViewportDisplayCommandLabels.toggleCanvasGeometryNames,
     run: () => {
       const { showCanvasGeometryNames } = useCadUiStore.getState();
       useCadUiStore.getState().setShowCanvasGeometryNames(!showCanvasGeometryNames);
@@ -133,7 +134,7 @@ export const viewModeCommandDefinitions = {
   },
   toggleCanvasPoints: {
     id: "toggleCanvasPoints",
-    label: "キャンバス点を表示/非表示",
+    label: canvasViewportDisplayCommandLabels.toggleCanvasPoints,
     run: () => {
       const { showCanvasPoints } = useCadUiStore.getState();
       useCadUiStore.getState().setShowCanvasPoints(!showCanvasPoints);
@@ -141,7 +142,7 @@ export const viewModeCommandDefinitions = {
   },
   toggleCanvasDirectionArrows: {
     id: "toggleCanvasDirectionArrows",
-    label: "Toggle Canvas Direction Arrows",
+    label: canvasViewportDisplayCommandLabels.toggleCanvasDirectionArrows,
     run: () => {
       const { showCanvasDirectionArrows } = useCadUiStore.getState();
       useCadUiStore.getState().setShowCanvasDirectionArrows(!showCanvasDirectionArrows);
@@ -149,7 +150,7 @@ export const viewModeCommandDefinitions = {
   },
   toggleCanvasFills: {
     id: "toggleCanvasFills",
-    label: "Toggle Canvas Fills",
+    label: canvasViewportDisplayCommandLabels.toggleCanvasFills,
     flushPolicy: "editor-owned",
     run: () => {
       const { showCanvasFills, setShowCanvasFills } = useCadUiStore.getState();
@@ -158,7 +159,7 @@ export const viewModeCommandDefinitions = {
   },
   toggleCanvasDraggableTargets: {
     id: "toggleCanvasDraggableTargets",
-    label: "Toggle Draggable Targets",
+    label: canvasViewportDisplayCommandLabels.toggleCanvasDraggableTargets,
     flushPolicy: "editor-owned",
     run: () => {
       const { showCanvasDraggableTargets, setShowCanvasDraggableTargets } = useCadUiStore.getState();

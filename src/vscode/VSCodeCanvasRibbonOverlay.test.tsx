@@ -28,6 +28,7 @@ const renderOverlay = (
     onCommand?: (item: Parameters<NonNullable<Parameters<typeof VSCodeCanvasRibbonOverlay>[0]["onCommand"]>>[0]) => void;
     onPositionCommit?: (ribbonId: string, position: { x: number; y: number }) => void;
     canvasViewport?: CanvasViewport;
+    availableCommandIds?: Parameters<typeof VSCodeCanvasRibbonOverlay>[0]["ribbonCommandContext"]["availableCommandIds"];
   } = {}
 ) => {
   const canvasFocusRef = createRef<HTMLDivElement>();
@@ -39,7 +40,7 @@ const renderOverlay = (
         canvasRibbonPositions={options.positions ?? {}}
         viewportSize={options.viewportSize ?? { width: 640, height: 480 }}
         canvasModeChromeHeight={options.topInset}
-        ribbonCommandContext={commandContext}
+        ribbonCommandContext={{...commandContext,availableCommandIds:options.availableCommandIds}}
         onCommand={options.onCommand}
         onPositionCommit={options.onPositionCommit}
       />
@@ -84,6 +85,20 @@ describe("VSCodeCanvasRibbonOverlay", () => {
     expect(onCommand).toHaveBeenCalledWith(expect.objectContaining({ commandId: "zoomInCanvas" }));
     expect(view.container.querySelector(".command-ribbon[data-ribbon-id='viewport']"))
       .not.toHaveAttribute("data-vscode-context");
+  });
+
+  it("keeps the existing ribbon layout but disables unsupported surface commands without claiming a pressed state", () => {
+    const onCommand=vi.fn();
+    const view=renderOverlay({onCommand,availableCommandIds:new Set(["zoomInCanvas","toggleCanvasGrid"])});
+    expect(view.container.querySelectorAll("[data-command-id]")).toHaveLength(13);
+    const unsupported=screen.getByRole("button",{name:"Point Names"});
+    expect(unsupported).toHaveAttribute("aria-disabled","true");
+    expect(unsupported).not.toHaveAttribute("aria-pressed");
+    expect(screen.getByRole("button",{name:"Grid Settings: 10 mm · ×5"})).toHaveAttribute("aria-disabled","true");
+    fireEvent.click(unsupported);
+    expect(onCommand).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button",{name:"Grid"}));
+    expect(onCommand).toHaveBeenCalledWith(expect.objectContaining({commandId:"toggleCanvasGrid"}));
   });
 
   it("uses the current Canvas status presentation without making it actionable", () => {

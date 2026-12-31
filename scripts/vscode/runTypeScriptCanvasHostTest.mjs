@@ -1,5 +1,6 @@
 // Local, isolated, automated real product Extension Host verification.
 import { _electron } from 'playwright';
+import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,7 +26,7 @@ if(testScenario==='viewportGrid'){
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode'}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':false,
@@ -462,6 +463,13 @@ try{
     await pressed('toggleCanvasGrid',true)
     await pressed('toggleCanvasGridSnap',false)
     await legacy.getByRole('button',{name:/10 mm · ×5/}).waitFor()
+    const ribbonStyle=frame=>frame.locator('[data-command-id="zoomInCanvas"]').evaluate(el=>{
+      const cs=getComputedStyle(el),r=getComputedStyle(el.closest('.command-ribbon'))
+      return {button:[cs.backgroundColor,cs.color,cs.minWidth,cs.minHeight,cs.padding,cs.borderRadius],
+        ribbon:[r.backgroundColor,r.color,r.borderColor,r.borderRadius,r.boxShadow]}
+    })
+    const legacyRibbonStyle=await ribbonStyle(legacy)
+
     const legacyBox=await viewport.boundingBox()
     await viewport.click({position:{x:legacyBox.width/2,y:legacyBox.height*0.75}})
     const focusDeadline=Date.now()+10000
@@ -517,7 +525,49 @@ try{
       await waitStep('preview '+step)
       await window.keyboard.press(key)
     }
+    const preview=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const ribbonButton=id=>preview.locator(`[data-command-id="${id}"]`)
+    await waitStep('ribbon zoom out')
+    await preview.locator('[data-ribbon-id="viewport"]').waitFor()
+    await preview.locator('[data-ribbon-id="display"]').waitFor()
+    await preview.locator('[data-ribbon-id="grid"]').waitFor()
+    assert.deepEqual(await ribbonStyle(preview),legacyRibbonStyle,'actual old/TS shared ribbon appearance')
+
+    for(const id of ['toggleCanvasPoints','toggleCanvasPointNames','toggleCanvasGeometryNames','toggleCanvasDirectionArrows','toggleCanvasFills','toggleCanvasDraggableTargets']){
+      assert.equal(await ribbonButton(id).isDisabled(),true,`unimplemented display command ${id} must be disabled`)
+    }
+    await ribbonButton('zoomOutCanvas').click()
+    await waitStep('ribbon zoom in')
+    await ribbonButton('zoomInCanvas').click()
+    await waitStep('ribbon reset')
+    await ribbonButton('resetCanvasView').click()
+    await waitStep('ribbon fit')
+    await ribbonButton('fitDrawing').click()
+    await waitStep('ribbon zoom centered')
+    await ribbonButton('zoomInCanvas').click()
+    await waitStep('ribbon placement')
+    const viewportRibbon=preview.locator('[data-ribbon-id="viewport"]')
+    const before=await viewportRibbon.boundingBox(),handle=await viewportRibbon.locator('.command-ribbon-handle').boundingBox()
+    await window.mouse.move(handle.x+handle.width/2,handle.y+handle.height/2)
+    await window.mouse.down()
+    await window.mouse.move(handle.x+handle.width/2,handle.y+handle.height/2+100,{steps:6})
+    await window.mouse.up()
+    const movementDeadline=Date.now()+5000
+    while((await viewportRibbon.boundingBox()).y<=before.y+30){
+      if(Date.now()>movementDeadline)throw Error('Floating ribbon movement not observed')
+      await new Promise(r=>setTimeout(r,30))
+    }
+    const moved=await viewportRibbon.boundingBox()
+    assert.ok(moved.y>before.y+30,'actual floating ribbon moved')
+    const movedRelativeY=await viewportRibbon.evaluate(el=>el.getBoundingClientRect().top-el.closest('[data-preview-viewport]').getBoundingClientRect().top)
+    writeFileSync(join(workspace,'ribbon-moved'),'ok')
+    for(const [step,id,pressed] of [['ribbon grid on','toggleCanvasGrid','true'],['ribbon snap off','toggleCanvasGridSnap','false'],['ribbon snap on','toggleCanvasGridSnap','true']]){
+      await waitStep(step)
+      await ribbonButton(id).click()
+      await preview.locator(`[data-command-id="${id}"][aria-pressed="${pressed}"]`).waitFor()
+    }
     await waitStep('configure grid')
+    await ribbonButton('configureCanvasGrid').click()
     const picker=window.locator('.quick-input-widget:visible')
     const input=picker.locator('.quick-input-box input').first()
     for(const [label,value] of [['Spacing: 10 mm','8'],['Major interval: ×5','3']]){
@@ -528,6 +578,8 @@ try{
     }
     await picker.getByText('Major interval: ×3',{exact:true}).waitFor()
     await input.press('Escape')
+    await picker.waitFor({state:'hidden'})
+    writeFileSync(join(workspace,'ribbon-config-done'),'ok')
     await waitStep('grid input')
     await input.press('=')
     await input.press('Enter')
@@ -540,6 +592,15 @@ try{
     await waitStep('grid ordinary')
     await window.locator('.monaco-editor.focused .view-lines').first().waitFor()
     await window.keyboard.press('=')
+    await waitStep('ribbon restored')
+    const restored=preview.locator('[data-ribbon-id="viewport"]')
+    await restored.waitFor()
+    const deadline=Date.now()+10000
+    while(Math.abs(await restored.evaluate(el=>el.getBoundingClientRect().top-el.closest('[data-preview-viewport]').getBoundingClientRect().top)-movedRelativeY)>1){
+      if(Date.now()>deadline)throw Error('Ribbon position was not restored on reopening')
+      await new Promise(r=>setTimeout(r,30))
+    }
+    writeFileSync(join(workspace,'ribbon-restored'),'ok')
   }
   if(testScenario==='commandMatrix'||testScenario==='commandMenu'){
     const waitStep=waitCommandStep

@@ -67,7 +67,8 @@ const ribbonItemPresentationFor = (
     `canvas.ribbon.command.${item.commandId}.description`,
     definition?.description ?? "This command is unavailable."
   ) ?? definition?.description ?? "This command is unavailable.";
-  const pressed = definition?.isPressed?.(ribbonCommandContext);
+  const supported = ribbonCommandContext.availableCommandIds?.has(item.commandId) ?? true;
+  const pressed = supported ? definition?.isPressed?.(ribbonCommandContext) : undefined;
   const state = productLabels[item.commandId] !== undefined && pressed !== undefined
     ? pressed ? presentation?.text("canvas.ribbon.state.on", "State: On") ?? "State: On"
       : presentation?.text("canvas.ribbon.state.off", "State: Off") ?? "State: Off"
@@ -80,7 +81,7 @@ const ribbonItemPresentationFor = (
     label,
     description,
     showLabel: item.showLabel,
-    available: definition?.isAvailable(ribbonCommandContext) ?? false,
+    available: supported && (definition?.isAvailable(ribbonCommandContext) ?? false),
     ...(pressed !== undefined ? { pressed } : {}),
     ...(state ? { tooltipText: `${label}: ${description} ${state}` } : {})
   };
@@ -109,7 +110,7 @@ const gridSettingsPresentationFor = (
     label,
     description,
     valueText: `${spacingMm} mm · ×${majorEvery}`,
-    available: definition?.isAvailable(ribbonCommandContext) ?? false
+    available: (ribbonCommandContext.availableCommandIds?.has("configureCanvasGrid") ?? true) && (definition?.isAvailable(ribbonCommandContext) ?? false)
   };
 };
 

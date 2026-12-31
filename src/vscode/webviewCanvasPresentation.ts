@@ -3,6 +3,7 @@ import { propertyLabels } from "@nuinuicad/nui-language";
 import type { NumericMeasurementKey } from "@nuinuicad/nui-language";
 import {
   webviewPresentationTextFor,
+  webviewCanvasChromePresentationFor,
   type VscodeWebviewPresentation
 } from "./webviewPresentation";
 
@@ -21,22 +22,12 @@ const numericMeasurementKeys: readonly NumericMeasurementKey[] = [
 export const webviewCanvasPresentationFor = (
   presentation: VscodeWebviewPresentation | null | undefined
 ): CanvasPresentation => ({
-  text: (key, fallback, parameters) => webviewPresentationTextFor(
-    presentation,
-    key,
-    fallback,
-    parameters
-  ),
+  ...webviewCanvasChromePresentationFor(presentation),
   undefinedValue: webviewPresentationTextFor(presentation, "geometry.undefined", "未定義"),
   numericReferenceLabels: Object.fromEntries(numericMeasurementKeys.map((key) => [
     key,
     webviewPresentationTextFor(presentation, `geometry.property.${key}`, propertyLabels[key])
   ])) as Partial<Record<NumericMeasurementKey, string>>,
-  statusFields: {
-    zoom: webviewPresentationTextFor(presentation, "viewport.status.zoom", "ZOOM"),
-    x: webviewPresentationTextFor(presentation, "viewport.status.x", "X"),
-    y: webviewPresentationTextFor(presentation, "viewport.status.y", "Y")
-  },
   axisLock: {
     holdShift: webviewPresentationTextFor(presentation, "canvas.axisLock.holdShift", "Hold Shift for "),
     horizontal: webviewPresentationTextFor(presentation, "canvas.axisLock.horizontal", "Horizontal"),

@@ -1,5 +1,4 @@
-import { selectionCommandDefinitions } from "../commands/selectionCommandDefinitions";
-import { viewModeCommandDefinitions } from "../commands/viewModeCommandDefinitions";
+import { canvasViewportDisplayCommandLabels } from "../commands/canvasViewportDisplayCommandLabels";
 import type { CommandId } from "../commands/commandTypes";
 import type { CanvasModalMode } from "./pickModeCanvasPolicy";
 import type { VscodeLucideIconName } from "./vscodeCanvasRibbonIcons";
@@ -35,6 +34,8 @@ export type VscodeCanvasRibbonCommandContext = {
   canvasGridSnapAvailable?: boolean;
   pickModeActive?: boolean;
   canvasModalMode?: CanvasModalMode | null;
+  /** An incomplete surface must visibly disable controls it cannot yet execute. */
+  availableCommandIds?: ReadonlySet<VscodeCanvasRibbonCommandId>;
 };
 
 export type VscodeCanvasRibbonCommandDefinition = {
@@ -48,20 +49,8 @@ export type VscodeCanvasRibbonCommandDefinition = {
   isPressed?: (context: VscodeCanvasRibbonCommandContext) => boolean;
 };
 
-const sharedLabel = (commandId: Exclude<
-  VscodeCanvasRibbonCommandId,
-  "zoomInCanvas" | "zoomOutCanvas" | "toggleCanvasGrid" | "configureCanvasGrid" | "toggleCanvasGridSnap"
->): string => ({
-  clearCanvasSelection: selectionCommandDefinitions.clearCanvasSelection,
-  resetCanvasView: viewModeCommandDefinitions.resetCanvasView,
-  fitDrawing: viewModeCommandDefinitions.fitDrawing,
-  toggleCanvasPointNames: viewModeCommandDefinitions.toggleCanvasPointNames,
-  toggleCanvasGeometryNames: viewModeCommandDefinitions.toggleCanvasGeometryNames,
-  toggleCanvasPoints: viewModeCommandDefinitions.toggleCanvasPoints,
-  toggleCanvasFills: viewModeCommandDefinitions.toggleCanvasFills,
-  toggleCanvasDraggableTargets: viewModeCommandDefinitions.toggleCanvasDraggableTargets,
-  toggleCanvasDirectionArrows: viewModeCommandDefinitions.toggleCanvasDirectionArrows
-} as Record<string, { label: string }>)[commandId].label;
+const sharedLabel = (commandId: keyof typeof canvasViewportDisplayCommandLabels): string =>
+  canvasViewportDisplayCommandLabels[commandId];
 
 const available = (): boolean => true;
 
