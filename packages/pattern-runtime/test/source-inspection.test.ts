@@ -1,8 +1,9 @@
 // @vitest-environment node
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import type { SourceInspection, BindingInspection } from '@nuinuicad/sdk/development'
+import type { SourceInspection, BindingInspection, SourceUse } from '@nuinuicad/sdk/development'
 import type { SourceSites } from '../src/source-sites.ts'
+import { completeBetweenUses } from '../src/between-invocation.ts'
 import { inspectSourceEvaluation, validSourceInspections, validInspectionSites, validBindingInspections, validBindingInspectionSites } from '../src/source-inspection.ts'
 
 const call={id:'part.ts:10',file:'part.ts',fileHash:'hash',call:{start:10,end:50},operation:'polar',calleeEnd:15,argsStart:16,
@@ -208,4 +209,38 @@ test('offset receipt validates every ordered path, option and actual result; inc
   assert.equal(validInspectionSites(table,rows.map(r=>r.role==='closed'?{...r,value:{kind:'number',value:1}}:r)),false)
   assert.equal(validInspectionSites(table,rows.map(r=>r.role==='result'?{...r,value:line}:r)),false)
   assert.equal(inspectSourceEvaluation(table,rows,{file:'part.ts',offset:30,start:30,end:30},[{...o,path:['offset']}]).status,'ok')
+})
+
+test('between inspection and Point-use rosters retain the explicit mode and both actual operands',()=>{
+  const pointValue={kind:'point' as const,point:{x:0,y:0}}
+  const resultValue={kind:'point' as const,point:{x:5,y:0}}
+  const placement={...call.arguments[1],role:'ratio'}
+  const between={...call,operation:'between',arguments:[placement]}
+  const pointCall={...call,id:'part.ts:1',operation:'point'}
+  const pathCall={...call,id:'part.ts:2',operation:'segment'}
+  const table:SourceSites={...sites,calls:[pointCall,pathCall,between]}
+  const pointOrigin={...target,site:pointCall.id}
+  const pathOrigin={...target,site:pathCall.id}
+  const rows:SourceInspection[]=[
+    {target,role:'start',value:pointValue},{target,role:'end',value:pointValue},
+    {target,role:'ratio',value:{kind:'number',value:.5}},
+    {target,role:'result',value:resultValue,betweenSources:[pointOrigin,pointOrigin]}
+  ]
+  const wrong=rows.map(r=>r.role==='ratio'?{...r,role:'distance'}:r)
+  assert.equal(validInspectionSites(table,rows),true)
+  assert.equal(validInspectionSites(table,wrong),false)
+  const distanceTable:SourceSites={...table,calls:[pointCall,pathCall,{...between,arguments:[{...placement,role:'distance'}]}]}
+  assert.equal(validInspectionSites(distanceTable,wrong),true)
+  assert.equal(validInspectionSites(distanceTable,rows),false)
+  const opaqueTable:SourceSites={...table,calls:[pointCall,pathCall,{...between,arguments:[]}]}
+  assert.equal(validInspectionSites(opaqueTable,rows),true)
+  assert.equal(validInspectionSites(opaqueTable,wrong),true)
+  assert.equal(validInspectionSites(table,rows.filter(r=>r.role!=='start')),false)
+  const pair:SourceUse[]=[{target,role:'start',input:pointOrigin},{target,role:'end',input:pointOrigin}]
+  assert.equal(completeBetweenUses(table,pair),true)
+  assert.equal(completeBetweenUses(table,pair.slice(1)),false)
+  assert.equal(completeBetweenUses(table,[...pair,{target,role:'bogus'}]),false)
+  assert.equal(completeBetweenUses(table,[...pair,pair[0]!]),false)
+  assert.equal(completeBetweenUses(table,[{target,role:'start',input:pathOrigin},pair[1]!]),false)
+  assert.equal(completeBetweenUses(opaqueTable,[{target,role:'start'},pair[1]!]),true)
 })
