@@ -9,7 +9,7 @@ export type SourceUse = Readonly<{target:SourceOccurrence;role:string;input?:Sou
 export type InspectionPoint = Readonly<{x:number;y:number}>
 export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'choice';value:'clockwise'|'counterclockwise'} | {kind:'point';point:InspectionPoint} |
-  {kind:'path';pathKind:'segment'|'bezier'|'arc';start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
+  {kind:'path';pathKind:'segment'|'bezier'|'arc'|'polyline';start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
 export type SourceInspection = Readonly<{target:SourceOccurrence;role:string;value:InspectionValue}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>

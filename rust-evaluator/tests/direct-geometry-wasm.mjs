@@ -140,3 +140,18 @@ test('invalid input, ownership, independent instances, memory reuse',async()=>{
   assert.equal(a.e.nui_geometry_result_len(),0);
   close(b.call(valid).geometry.point,[1,2]);
 });
+
+test('real wasm: polyline uses exact ordered segments, closure and failure recovery',async()=>{
+  const h=await host();
+  const points=[[0,0],[3,0],[3,4]];
+  for(const [closed,length,count,angle] of [[false,7,2,270],[true,12,3,Math.atan2(4,3)*180/Math.PI]]){
+    const r=h.call({op:'polyline',points,closed});assert.equal(r.ok,true,JSON.stringify(r));
+    const p=r.geometry.path;assert.equal(p.kind,'polyline');assert.equal(p.closed,closed);assert.equal(p.length,length);assert.equal(p.segments.length,count);
+    close(xy(p.start),points[0]);close(xy(p.end),closed?points[0]:points[2]);close(p.startTangentAngleDeg,0);close(p.endTangentAngleDeg,angle);
+  }
+  const repeated=h.call({op:'polyline',points:[[0,0],[0,0],[0,0]],closed:true});assert.equal(repeated.ok,true);assert.equal(repeated.geometry.path.length,0);assert.equal(repeated.geometry.path.startTangentAngleDeg,null);
+  const nearClosed=h.call({op:'polyline',points:[[0,0],[3,0],[5e-10,0]],closed:true});assert.equal(nearClosed.ok,true);assert.equal(nearClosed.geometry.path.segments.length,2);close(xy(nearClosed.geometry.path.end),[0,0]);
+  const boundary=h.call({op:'polyline',points:[[0,0],[3,4],[9.998955814026944e-10,1.4450823207274258e-11]],closed:true});assert.equal(boundary.ok,true);assert.equal(boundary.geometry.path.segments.length,2);
+  for(const invalid of [{points:[[0,0]],closed:false},{points:[[0,0],[3,4]],closed:true},{points:[[-1e308,0],[1e308,0]],closed:false},{points:[[0,0],null],closed:false}])assert.equal(h.call({op:'polyline',...invalid}).ok,false);
+  assert.equal(h.call({op:'polyline',points,closed:true}).ok,true);
+});

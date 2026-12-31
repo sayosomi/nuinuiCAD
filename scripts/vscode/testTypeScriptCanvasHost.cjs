@@ -495,8 +495,39 @@ const testArcs=async()=>{
   write({step:'actual arc/through geometry, full bounds, signed sweep, path hit/Copy and Reveal/F12',selected,copied,copiedCenter,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testPolyline=async()=>{
+  const doc=await open('polyline.ts'),original=doc.getText(),editor=vscode.window.activeTextEditor
+  const returnAt=original.indexOf('return {')+8
+  editor.selection=new vscode.Selection(doc.positionAt(returnAt),doc.positionAt(returnAt))
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic,first.diagnostic)
+  const polys=first.geometry.filter(g=>g.kind==='polyline');assert.equal(polys.length,3)
+  assert.equal(polys.find(g=>g.path.join('.')==='boundary').segments.length,2)
+  assert.equal(polys.find(g=>g.path.join('.')==='open').length,40)
+  assert.equal(polys.find(g=>g.path.join('.')==='closed').segments.length,3)
+  const toScreen=(x,y)=>({x:first.size.width/2+first.viewport.panX+x*first.viewport.zoom,y:first.size.height/2+first.viewport.panY-y*first.viewport.zoom})
+  for(const [x,y] of [[0,0],[20,20],[-40,-40],[-20,-20]]){
+    const p=toScreen(x,y);assert.ok(p.x>=0&&p.y>=0&&p.x<=first.size.width&&p.y<=first.size.height,'polyline bounds missing '+JSON.stringify(p))
+  }
+  await until(canvasActive,'polyline Canvas activation')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(-30,-30)})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='closed'?o:undefined},'actual closing edge hit')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(20,10)})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='open'?o:undefined},'actual open edge hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='referenceCopyResult')},'actual polyline path copy')
+  assert.equal(copied.expression,'open')
+  await until(canvasActive,'polyline F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='polyline([a,b,c])','polyline F12 actual definition')
+  await cmd('nuinuiCAD.revealInCanvas')
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='open')?o:undefined},'exact polyline Reveal')
+  assert.equal(doc.getText(),original)
+  write({step:'real polyline geometry, full bounds, closing edge hit, Copy, Reveal/F12',copied,revealed})
+  await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polyline'){await testPolyline();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='arc'){await testArcs();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='inspection'){await testInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}

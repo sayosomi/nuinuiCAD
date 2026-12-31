@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -352,4 +352,25 @@ const d=bezier(a,b,{/*EMPTY*/}); const p=polar(a,/*ANGLE_DRAFT*/ );`
     assert.deepEqual(completions.entries.map(entry => entry.name).sort(),
       ['endAngle', 'endLength', 'intermediates', 'startAngle', 'startLength'])
   } finally { service.dispose() }
+})
+
+test('actual SDK polyline preserves exact native endpoints and ordered lengths',()=>{
+  const a=point(0,0),b=point(3,0),c=point(3,4),points=[a,b,c]
+  const open=polyline(points),named=polyline({points}),mixed=polyline(points,{closed:true}),closed=polyline(points,true)
+  assert.deepEqual(open,named);assert.deepEqual(mixed,closed)
+  assert.equal(open.length,7);assert.equal(open.closed,false);assert.equal(open.startAngleDeg,0);assert.equal(open.endAngleDeg,270)
+  assert.equal(closed.length,12);assert.equal(closed.closed,true);assert.deepEqual(closed.start,closed.end)
+  assert.equal(polyline([a,a,a],true).startAngleDeg,undefined)
+  assert.equal(polyline([a,a,b]).length,3)
+  assert.throws(()=>polyline([a]),/Polyline/)
+  assert.throws(()=>polyline([a,b],true),/Polyline/)
+  assert.throws(()=>polyline([a,point(-1e308,0),point(1e308,0)]),/Polyline/)
+  const sparse=[a,b];delete sparse[0];assert.throws(()=>polyline(sparse),/dense/)
+  // @ts-expect-error coordinates are not a constructed Point
+  assert.throws(()=>polyline([a,{x:3,y:4}]),/constructed Point/)
+  // @ts-expect-error closed is boolean
+  assert.throws(()=>polyline(points,'yes'),/boolean/)
+  // @ts-expect-error mixed form cannot duplicate points
+  assert.throws(()=>polyline(points,{points}),/Unknown argument/)
+  assert.equal(polyline(points).length,7)
 })

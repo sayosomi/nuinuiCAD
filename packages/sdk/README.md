@@ -2,7 +2,7 @@
 
 Use ordinary TypeScript imports and inferred named part results. Construction
 functions accept both short positional arguments and named objects. Mixed
-endpoints and options are available for Beziers. All forms use the same SDK
+required arguments and options are available for Beziers, arcs and polylines. All forms use the same SDK
 validation and synchronous native operation; they are not distinct geometry
 commands.
 
@@ -13,6 +13,9 @@ commands.
 | Polar | `polar(from, angle, distance)` | `polar({ from, angle, distance })` |
 | Segment | `segment(start, end)` | `segment({ start, end })` |
 | Bezier | `bezier(start, end, { startAngle, startLength, endAngle, endLength })` | `bezier({ start, end, startAngle, startLength, endAngle, endLength })` |
+| Arc | `arc(center, radius, { startAngle, endAngle, direction })` | `arc({ center, radius, startAngle, endAngle, direction })` |
+| Three-point circle arc | `through(point1, point2, point3, { startAngle, endAngle })` | `through({ point1, point2, point3, startAngle, endAngle })` |
+| Polyline | `polyline([a, b, c], true)` or `polyline([a, b, c], { closed: true })` | `polyline({ points: [a, b, c], closed: true })` |
 
 Named keys need not follow declaration order; TypeScript shorthand and aliases
 work normally (`segment({ start: upper, end: lower })`). Optional
@@ -21,7 +24,11 @@ inside mixed options. All coordinates, offsets, distances and handle lengths
 use mm; angles use degrees counterclockwise from +X with +Y up. Polar angle
 and distance are both ordinary numbers: TypeScript cannot diagnose swapping
 two valid numbers, so signature help and named arguments communicate their
-roles. See the original `examples/hand.ts`, `examples/measure.ts` and the
+roles. Polylines are open by default and connect points in the specified
+order; open paths require at least two points, closed paths at least three.
+Repeated vertices are permitted and contribute zero length. A closed path
+returns to its start; the native geometry tolerance avoids a redundant
+closing edge for coincident endpoints. See the original `examples/hand.ts`, `examples/measure.ts` and the
 comparison `examples/argumentForms.ts`.
 The workspace package is private and is not a production execution entry.
 

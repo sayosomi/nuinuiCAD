@@ -2254,6 +2254,28 @@ pub(crate) fn identity_free_arc_value(geometry: &Value) -> Option<Value> {
     }))
 }
 
+pub(crate) fn identity_free_polyline_value(geometry: &Value) -> Option<Value> {
+    if geometry.get("kind").and_then(Value::as_str) != Some("polyline") {
+        return None;
+    }
+    Some(json!({
+        "kind": "polyline",
+        "segments": geometry.get("segments")?.as_array()?.iter().map(|segment| {
+            Some(json!({
+                "start": geometry_value_point(segment.get("start")?)?,
+                "end": geometry_value_point(segment.get("end")?)?,
+                "length": geometry_value_number(segment, "length")?
+            }))
+        }).collect::<Option<Vec<_>>>()?,
+        "closed": geometry.get("closed").filter(|value| value.is_boolean())?,
+        "start": geometry_value_point(geometry.get("start")?)?,
+        "end": geometry_value_point(geometry.get("end")?)?,
+        "length": geometry_value_number(geometry, "length")?,
+        "startTangentAngleDeg": geometry_value_nullable_number(geometry, "startTangentAngleDeg")?,
+        "endTangentAngleDeg": geometry_value_nullable_number(geometry, "endTangentAngleDeg")?
+    }))
+}
+
 pub(crate) fn identity_free_geometry_value(geometry: &Value) -> Option<Value> {
     match geometry.get("kind")?.as_str()? {
         "point" => Some(json!({
@@ -2284,22 +2306,7 @@ pub(crate) fn identity_free_geometry_value(geometry: &Value) -> Option<Value> {
             }).collect::<Option<Vec<_>>>()?,
             "length": geometry_value_number(geometry, "length")?
         })),
-        "polyline" => Some(json!({
-            "kind": "polyline",
-            "segments": geometry.get("segments")?.as_array()?.iter().map(|segment| {
-                Some(json!({
-                    "start": geometry_value_point(segment.get("start")?)?,
-                    "end": geometry_value_point(segment.get("end")?)?,
-                    "length": geometry_value_number(segment, "length")?
-                }))
-            }).collect::<Option<Vec<_>>>()?,
-            "closed": geometry.get("closed").filter(|value| value.is_boolean())?,
-            "start": geometry_value_point(geometry.get("start")?)?,
-            "end": geometry_value_point(geometry.get("end")?)?,
-            "length": geometry_value_number(geometry, "length")?,
-            "startTangentAngleDeg": geometry_value_nullable_number(geometry, "startTangentAngleDeg")?,
-            "endTangentAngleDeg": geometry_value_nullable_number(geometry, "endTangentAngleDeg")?
-        })),
+        "polyline" => identity_free_polyline_value(geometry),
         "offsetLine" | "joinedPath" => Some(json!({
             "kind": geometry.get("kind")?,
             "start": geometry_value_optional_point(geometry.get("start")?)?,
@@ -2432,7 +2439,7 @@ fn bezier_json(
     })
 }
 
-fn polyline_json(points: &[StructuralPoint], closed: bool) -> Option<Value> {
+pub(crate) fn polyline_json(points: &[StructuralPoint], closed: bool) -> Option<Value> {
     let structural = polyline_geometry_kernel(points, closed)?;
     let segments = structural
         .segments

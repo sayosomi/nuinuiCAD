@@ -14,10 +14,13 @@ export type Path = Readonly<{
   // segment has no direction, not a fabricated zero.
   startAngleDeg: number | undefined
   endAngleDeg: number | undefined
-  kind: 'segment' | 'bezier' | 'arc'
+  kind: 'segment' | 'bezier' | 'arc' | 'polyline'
 }>
 export type Segment = Path & Readonly<{ kind: 'segment' }>
 export type Bezier = Path & Readonly<{ kind: 'bezier' }>
+export type Polyline = Path & Readonly<{kind:'polyline';closed:boolean}>
+export type PolylineOptions = Readonly<{closed?:boolean}>
+export type PolylineInput = Readonly<{points:readonly Point[]}> & PolylineOptions
 export type ArcDirection = 'counterclockwise' | 'clockwise'
 export type Arc = Path & Readonly<{
   kind:'arc';center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
@@ -380,12 +383,55 @@ export function through(input:unknown,...rest:unknown[]):Arc{
   return retainInputs(arcResult(construct('through',{point1,point2,point3,...arcAngles(o,inputs)})),inputs)
 }
 
+type PolylineSegment=Readonly<{start:Point;end:Point;length:number}>
+const polylineEvidence=new WeakMap<Polyline,readonly PolylineSegment[]>()
+function polylineResult(value:unknown):Polyline{
+  const raw=objectRecord(objectRecord(value,['path']).path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
+  if(raw.kind!=='polyline'||typeof raw.closed!=='boolean'||!Array.isArray(raw.segments)||!raw.segments.length)throw Error('Invalid WASM polyline')
+  const start=objectPoint(raw.start),end=objectPoint(raw.end),length=finite(raw.length,'length')
+  const same=(a:Point,b:Point)=>a.x===b.x&&a.y===b.y
+  let previous=start
+  const segments=Object.freeze(Array.from(raw.segments,(value:unknown)=>{
+    const s=objectRecord(value,['start','end','length']),a=objectPoint(s.start),b=objectPoint(s.end),n=finite(s.length,'segment length')
+    if(n<0||!same(a,previous))throw Error('Invalid WASM polyline segment')
+    previous=b
+    return Object.freeze({start:a,end:b,length:n})
+  }))
+  if(length<0||(!raw.closed&&!same(previous,end))||(raw.closed&&!same(start,end)))throw Error('Invalid WASM polyline endpoints')
+  const polyline:Polyline=Object.freeze({kind:'polyline',closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)})
+  paths.add(polyline);polylineEvidence.set(polyline,segments)
+  return markPartValue(polyline)
+}
+/** Construct an open or closed straight-sided path in point traversal order. */
+export function polyline(input:PolylineInput):Polyline
+/** Construct a straight-sided path. Closed paths require at least three points. */
+export function polyline(points:readonly Point[],closed?:boolean):Polyline
+/** Construct a straight-sided path with named options. */
+export function polyline<O extends object & PolylineOptions>(points:readonly Point[],options:CheckedAngularOptions<O,PolylineOptions>):Polyline
+export function polyline(input:unknown,...rest:unknown[]):Polyline{
+  if(rest.length>1)throw new TypeError('Too many polyline arguments')
+  const named=!Array.isArray(input)
+  if(named&&rest.length)throw new TypeError('Expected a named polyline object or points array')
+  const o=named?objectRecord(input,['points'],['closed']):rest.length&&typeof rest[0]==='object'&&rest[0]!==null?objectRecord(rest[0],[],['closed']):{closed:rest[0]}
+  const list=named?o.points:input
+  const closed=Object.hasOwn(o,'closed')?o.closed:undefined
+  if(closed!==undefined&&typeof closed!=='boolean')throw new TypeError('closed must be boolean')
+  if(!Array.isArray(list))throw new TypeError('Expected a points array')
+  const inputs=captureInputs()
+  const points=Array.from({length:list.length},(_,i)=>{
+    if(!Object.hasOwn(list,i))throw new TypeError('Expected a dense points array')
+    return tuple(list[i],inputs,'points['+i+']')
+  })
+  return retainInputs(polylineResult(construct('polyline',{points,closed:closed??false})),inputs)
+}
+
 export type CanvasPosition = Readonly<{ x:number; y:number }>
 export type CanvasCubic = Readonly<{start:CanvasPosition;control1:CanvasPosition;control2:CanvasPosition;end:CanvasPosition}>
 export type CanvasGeometry = Readonly<{path:readonly string[]} & (
   {kind:'point';point:CanvasPosition} |
   {kind:'segment';start:CanvasPosition;end:CanvasPosition} |
   {kind:'bezier';segments:readonly CanvasCubic[]} |
+  {kind:'polyline';start:CanvasPosition;end:CanvasPosition;segments:readonly Readonly<{start:CanvasPosition;end:CanvasPosition;length:number}>[];closed:boolean;length:number;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
   {kind:'arc';center:CanvasPosition;start:CanvasPosition;end:CanvasPosition;radius:number;startAngleDeg:number;endAngleDeg:number;sweepAngleDeg:number;startTangentAngleDeg:number;endTangentAngleDeg:number;length:number;presentationStartAngleDeg:number}
 )>
 const position = (p:Point):CanvasPosition => ({x:p.x,y:p.y})
@@ -397,6 +443,7 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
   const item=value as Path
   if(item.kind==='segment')return {kind:'segment',path,start:position(item.start),end:position(item.end)}
   if(item.kind==='arc'){const a=inspectArcEvidence(item as Arc);return {kind:'arc',path,center:position(a.center),start:position(a.start),end:position(a.end),radius:a.radius,startAngleDeg:a.startAngleDeg,endAngleDeg:a.endAngleDeg,sweepAngleDeg:a.sweepAngleDeg,startTangentAngleDeg:a.startTangentAngleDeg,endTangentAngleDeg:a.endTangentAngleDeg,length:a.length,presentationStartAngleDeg:arcPresentationStart.get(item as Arc)!}}
+  if(item.kind==='polyline'){const polyline=item as Polyline;return {kind:'polyline',path,start:position(item.start),end:position(item.end),closed:polyline.closed,length:item.length,startTangentAngleDeg:item.startAngleDeg??null,endTangentAngleDeg:item.endAngleDeg??null,segments:polylineEvidence.get(polyline)!.map(s=>({start:position(s.start),end:position(s.end),length:s.length}))}}
   return {kind:'bezier',path,segments:inspectBezierEvidence(item as Bezier).segments.map(c=>({
     start:position(c.start),control1:position(c.control1),control2:position(c.control2),end:position(c.end)
   }))}
@@ -450,11 +497,11 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
   const value=applySourceFunction(fn,undefined,args)
   if(fn===point||fn===offset||fn===polar)recordSourceGeometry(site,value as Point)
-  else if(fn===segment||fn===bezier||fn===arc||fn===through){
+  else if(fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined)
   }
-  if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier||fn===arc||fn===through)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point}=>typeof input.value==='object')

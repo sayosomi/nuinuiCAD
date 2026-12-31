@@ -439,3 +439,23 @@ export const view=canvas({draw:()=>Piece({})})
   assert.equal(inspect(positional.replace('/* keep */','/* changed */'),'segment( '),undefined)
   assert.equal(inspect(text.replace('segment(a, /* keep */ b)','segment( , /* keep */ c)'),'segment( '),undefined)
 })
+
+test('polyline admits actual typed literal point slots, not a dynamic list or spread',()=>{
+  const source=`import {point,polyline} from '@nuinuicad/sdk'
+const a=point(0,0),b=point(3,0),c=point(3,4)
+const list=[a,b,c]
+const one=polyline({points:[a,b,c]})
+const two=polyline([a,b,c],true)
+const three=polyline([a,b,c],{closed:true})
+const four=polyline(list)
+const five=polyline({points:[a,...list]})
+`
+  const calls=inspect(source).calls.filter(c=>c.operation==='polyline')
+  assert.equal(calls.length,5)
+  for(const call of calls.slice(0,3)){
+    const slots=call.arguments.filter(a=>a.referenceKind==='point')
+    assert.deepEqual(slots.map(a=>a.role),['points[0]','points[1]','points[2]'])
+    assert.deepEqual(slots.map(a=>source.slice(a.value.start,a.value.end)),['a','b','c'])
+  }
+  for(const call of calls.slice(3))assert.equal(call.arguments.some(a=>a.referenceKind),false)
+})
