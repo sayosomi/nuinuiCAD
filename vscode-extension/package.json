@@ -162,23 +162,23 @@
       {
         "command": "nuinuiCAD.zoomInCanvas",
         "key": "=",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.zoomInCanvas",
         "key": "shift+=",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.zoomOutCanvas",
         "key": "-",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.fitDrawing",
         "key": "ctrl+shift+alt+f",
         "mac": "ctrl+shift+f",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.fitOutputPreview",
@@ -190,7 +190,7 @@
         "command": "nuinuiCAD.resetCanvasView",
         "key": "ctrl+shift+alt+r",
         "mac": "ctrl+shift+r",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.resetOutputPreviewView",
@@ -280,23 +280,23 @@
         },
         {
           "command": "nuinuiCAD.zoomInCanvas",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.zoomOutCanvas",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.toggleCanvasGridSnap",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.toggleCanvasGrid",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.configureCanvasGrid",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.copyCanvasReference",
@@ -400,11 +400,11 @@
         },
         {
           "command": "nuinuiCAD.resetCanvasView",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.fitDrawing",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.resetOutputPreviewView",

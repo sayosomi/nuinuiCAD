@@ -68,8 +68,7 @@ import {
 } from "./canvasInteractionHitTest";
 import {
   type ViewportSize,
-  constrainedWorldDelta,
-  pointDragAxisForScreenDelta,
+  pointDragDeltaForScreenDisplacement,
   screenToWorld,
   worldToScreen
 } from "./canvasViewport";
@@ -425,39 +424,6 @@ const rectangleSelectionModeFor = (intent: PendingCanvasPointerIntent): CanvasRe
     : intent.modifiers.shiftKey
       ? "add"
       : "replace";
-
-const pointDragDeltaForScreenDisplacement = ({
-  originWorldPoint,
-  screenDx,
-  screenDy,
-  zoom,
-  shiftKey,
-  snapEnabled,
-  spacingMm
-}: {
-  originWorldPoint: CanvasWorldPoint | null;
-  screenDx: number;
-  screenDy: number;
-  zoom: number;
-  shiftKey: boolean;
-  snapEnabled: boolean;
-  spacingMm: number;
-}) => {
-  const rawDelta = constrainedWorldDelta({ screenDx, screenDy, zoom, shiftKey });
-  if (!snapEnabled || !originWorldPoint) return rawDelta;
-
-  const axis = pointDragAxisForScreenDelta({ screenDx, screenDy, shiftKey });
-  const snappedTarget = snapWorldPointToGrid({
-    x: originWorldPoint.x + rawDelta.dx,
-    y: originWorldPoint.y + rawDelta.dy
-  }, spacingMm);
-  if (axis === "horizontal") snappedTarget.y = originWorldPoint.y;
-  if (axis === "vertical") snappedTarget.x = originWorldPoint.x;
-  return {
-    dx: snappedTarget.x - originWorldPoint.x,
-    dy: snappedTarget.y - originWorldPoint.y
-  };
-};
 
 const pointWorldPositionFor = (
   evaluation: EvaluationResult | undefined,

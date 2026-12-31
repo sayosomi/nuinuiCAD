@@ -155,6 +155,41 @@ describe("Canvas Grid native commands", () => {
     expect(feature.updates).toEqual([]);
   });
 
+  it("does not write a stale configuration selection after the active Canvas changes", async () => {
+    const feature = createFeature();
+    const previous = {};
+    let current = previous;
+    feature.dependencies.activeSession = () => current;
+    mocks.showQuickPick.mockImplementationOnce(async (items: Array<{ setting: string }>) => {
+      current = {};
+      return items[1];
+    });
+    await feature.handlers.get("nuinuiCAD.configureCanvasGrid")?.();
+    expect(feature.updates).toEqual([]);
+    expect(mocks.showInputBox).not.toHaveBeenCalled();
+  });
+
+  it("finishes the single confirmed defaults reset if focus changes during its writes", async () => {
+    const feature = createFeature(true, { enabled: false, spacingMm: 4, majorEvery: 2, snapEnabled: true });
+    const previous = {};
+    let current = previous;
+    feature.dependencies.activeSession = () => current;
+    const originalUpdate = feature.dependencies.updateSetting;
+    feature.dependencies.updateSetting = async (key, value) => {
+      await originalUpdate(key, value);
+      current = {};
+    };
+    mocks.showQuickPick.mockImplementationOnce(async (items: Array<{ setting: string }>) => items[4]);
+    await feature.handlers.get("nuinuiCAD.configureCanvasGrid")?.();
+    expect(feature.updates).toEqual([
+      { key: CANVAS_GRID_ENABLED_SETTING, value: DEFAULT_CANVAS_GRID_SETTINGS.enabled },
+      { key: CANVAS_GRID_SPACING_SETTING, value: DEFAULT_CANVAS_GRID_SETTINGS.spacingMm },
+      { key: CANVAS_GRID_MAJOR_EVERY_SETTING, value: DEFAULT_CANVAS_GRID_SETTINGS.majorEvery },
+      { key: CANVAS_GRID_SNAP_ENABLED_SETTING, value: DEFAULT_CANVAS_GRID_SETTINGS.snapEnabled }
+    ]);
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+  });
+
   it("resets all Canvas Grid settings and refreshes the picker from canonical defaults", async () => {
     const feature = createFeature(true, {
       enabled: false,

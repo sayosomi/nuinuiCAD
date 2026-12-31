@@ -246,6 +246,8 @@ const sourceKeybindingWhen = `editorTextFocus && ${sourcePaletteWhen}`;
 const canvasKeybindingWhen = `${canvasPaletteWhen}`;
 const webviewEditableFocusGuard = "!inputFocus && !nuinuiCAD.webviewEditableFocus";
 const canvasFocusKeybindingWhen = `${canvasKeybindingWhen} && ${webviewEditableFocusGuard}`;
+const viewportPaletteWhen = `${canvasPaletteWhen} || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'`;
+const viewportFocusKeybindingWhen = `(${canvasPaletteWhen} || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && ${webviewEditableFocusGuard}`;
 const outputPreviewKeybindingWhen = `activeWebviewPanelId == 'nuinuiCAD.outputPreview' && ${webviewEditableFocusGuard}`;
 const canvasDefinitionWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)";
 const canvasDefinitionKeybindingWhen = `${canvasKeybindingWhen} && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection && !nuinuiCAD.canvasCanExplainOverlap) || ((nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainMissingDefinition) && !nuinuiCAD.webviewEditableFocus) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus)) && !inputFocus`;
@@ -732,7 +734,7 @@ describe("VS Code extension manifest command contributions", () => {
     expect(resolveNlsToken(command!.title, english)).toBe("nuinuiCAD: Toggle Grid Snap");
     expect(resolveNlsToken(command!.title, japanese)).toBe("nuinuiCAD: グリッドスナップを切り替え");
     expect(palette.filter(({ command: id }) => id === "nuinuiCAD.toggleCanvasGridSnap")).toEqual([
-      { command: "nuinuiCAD.toggleCanvasGridSnap", when: canvasPaletteWhen }
+      { command: "nuinuiCAD.toggleCanvasGridSnap", when: viewportPaletteWhen }
     ]);
     expect(manifest.contributes?.keybindings?.some(({ command: id }) => id === "nuinuiCAD.toggleCanvasGridSnap")).toBe(false);
 
@@ -766,7 +768,7 @@ describe("VS Code extension manifest command contributions", () => {
       expect(resolveNlsToken(command!.title, english)).toBe(englishTitle);
       expect(resolveNlsToken(command!.title, japanese)).toBe(japaneseTitle);
       expect(palette.filter(({ command: id }) => id === commandId)).toEqual([
-        { command: commandId, when: canvasPaletteWhen }
+        { command: commandId, when: viewportPaletteWhen }
       ]);
       expect(keybindings.some(({ command: id }) => id === commandId)).toBe(false);
     }
@@ -900,11 +902,11 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.exportSewingJson", when: sourcePaletteWhen },
       { command: "nuinuiCAD.showSeamLengths", when: sourcePaletteWhen },
       { command: "nuinuiCAD.openOutputPreview", when: sourceOrCanvasPaletteWhen },
-      { command: "nuinuiCAD.zoomInCanvas", when: canvasPaletteWhen },
-      { command: "nuinuiCAD.zoomOutCanvas", when: canvasPaletteWhen },
-      { command: "nuinuiCAD.toggleCanvasGridSnap", when: canvasPaletteWhen },
-      { command: "nuinuiCAD.toggleCanvasGrid", when: canvasPaletteWhen },
-      { command: "nuinuiCAD.configureCanvasGrid", when: canvasPaletteWhen },
+      { command: "nuinuiCAD.zoomInCanvas", when: viewportPaletteWhen },
+      { command: "nuinuiCAD.zoomOutCanvas", when: viewportPaletteWhen },
+      { command: "nuinuiCAD.toggleCanvasGridSnap", when: viewportPaletteWhen },
+      { command: "nuinuiCAD.toggleCanvasGrid", when: viewportPaletteWhen },
+      { command: "nuinuiCAD.configureCanvasGrid", when: viewportPaletteWhen },
       { command: "nuinuiCAD.copyCanvasReference", when: canvasDefinitionPaletteWhen },
       { command: "nuinuiCAD.goToSourceDefinition", when: canvasDefinitionPaletteWhen },
       { command: "nuinuiCAD.revealInCanvas", when: sourceRevealPaletteWhen },
@@ -925,8 +927,8 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.clearCanvasSelection", when: canvasPaletteWhen },
       { command: "nuinuiCAD.selectParentGroup", when: canvasPaletteWhen },
       { command: "nuinuiCAD.selectInstance", when: canvasPaletteWhen },
-      { command: "nuinuiCAD.resetCanvasView", when: canvasPaletteWhen },
-      { command: "nuinuiCAD.fitDrawing", when: canvasPaletteWhen },
+      { command: "nuinuiCAD.resetCanvasView", when: viewportPaletteWhen },
+      { command: "nuinuiCAD.fitDrawing", when: viewportPaletteWhen },
       { command: "nuinuiCAD.resetOutputPreviewView", when: "activeWebviewPanelId == 'nuinuiCAD.outputPreview'" },
       { command: "nuinuiCAD.fitOutputPreview", when: "activeWebviewPanelId == 'nuinuiCAD.outputPreview'" },
       { command: "nuinuiCAD.clearOutputPreviewFocus", when: "activeWebviewPanelId == 'nuinuiCAD.outputPreview'" },
@@ -1264,23 +1266,23 @@ describe("VS Code extension manifest keybindings", () => {
       {
         command: "nuinuiCAD.zoomInCanvas",
         key: "=",
-        when: canvasFocusKeybindingWhen
+        when: viewportFocusKeybindingWhen
       },
       {
         command: "nuinuiCAD.zoomInCanvas",
         key: "shift+=",
-        when: canvasFocusKeybindingWhen
+        when: viewportFocusKeybindingWhen
       },
       {
         command: "nuinuiCAD.zoomOutCanvas",
         key: "-",
-        when: canvasFocusKeybindingWhen
+        when: viewportFocusKeybindingWhen
       },
       {
         command: "nuinuiCAD.fitDrawing",
         key: "ctrl+shift+alt+f",
         mac: "ctrl+shift+f",
-        when: canvasFocusKeybindingWhen
+        when: viewportFocusKeybindingWhen
       },
       {
         command: "nuinuiCAD.fitOutputPreview",
@@ -1292,7 +1294,7 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.resetCanvasView",
         key: "ctrl+shift+alt+r",
         mac: "ctrl+shift+r",
-        when: canvasFocusKeybindingWhen
+        when: viewportFocusKeybindingWhen
       },
       {
         command: "nuinuiCAD.resetOutputPreviewView",
@@ -1476,19 +1478,19 @@ describe("VS Code Canvas fixed Ribbon contract", () => {
       expect(command?.enablement).toBeUndefined();
       expect(resolveNlsToken(command!.title, english)).toBe(englishTitle);
       expect(resolveNlsToken(command!.title, japanese)).toBe(japaneseTitle);
-      expect(palette.filter(({ command: candidate }) => candidate === id)).toEqual([{ command: id, when: canvasPaletteWhen }]);
+      expect(palette.filter(({ command: candidate }) => candidate === id)).toEqual([{ command: id, when: viewportPaletteWhen }]);
     }
 
     expect(keybindings.filter(({ command }) => command === "nuinuiCAD.zoomInCanvas" || command === "nuinuiCAD.zoomOutCanvas"))
       .toEqual([
-        { command: "nuinuiCAD.zoomInCanvas", key: "=", when: canvasFocusKeybindingWhen },
-        { command: "nuinuiCAD.zoomInCanvas", key: "shift+=", when: canvasFocusKeybindingWhen },
-        { command: "nuinuiCAD.zoomOutCanvas", key: "-", when: canvasFocusKeybindingWhen }
+        { command: "nuinuiCAD.zoomInCanvas", key: "=", when: viewportFocusKeybindingWhen },
+        { command: "nuinuiCAD.zoomInCanvas", key: "shift+=", when: viewportFocusKeybindingWhen },
+        { command: "nuinuiCAD.zoomOutCanvas", key: "-", when: viewportFocusKeybindingWhen }
       ]);
     expect(keybindings.find(({ command }) => command === "nuinuiCAD.resetCanvasView"))
-      .toEqual({ command: "nuinuiCAD.resetCanvasView", key: "ctrl+shift+alt+r", mac: "ctrl+shift+r", when: canvasFocusKeybindingWhen });
+      .toEqual({ command: "nuinuiCAD.resetCanvasView", key: "ctrl+shift+alt+r", mac: "ctrl+shift+r", when: viewportFocusKeybindingWhen });
     expect(keybindings.find(({ command }) => command === "nuinuiCAD.fitDrawing"))
-      .toEqual({ command: "nuinuiCAD.fitDrawing", key: "ctrl+shift+alt+f", mac: "ctrl+shift+f", when: canvasFocusKeybindingWhen });
+      .toEqual({ command: "nuinuiCAD.fitDrawing", key: "ctrl+shift+alt+f", mac: "ctrl+shift+f", when: viewportFocusKeybindingWhen });
   });
 
   it("localizes the fixed Viewport, Display, and Grid context submenu names", async () => {

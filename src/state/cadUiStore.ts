@@ -21,6 +21,8 @@ import {
   type PickModeSession
 } from "../model/pickModeSession";
 import {
+  DEFAULT_CANVAS_VIEWPORT,
+  normalizeCanvasZoom,
   panViewportByScreenDelta,
   zoomViewportAt,
   type Viewport
@@ -89,14 +91,7 @@ export type ActivePickCursor = {
 
 export type CanvasViewport = Viewport;
 
-export const DEFAULT_CANVAS_VIEWPORT: CanvasViewport = {
-  panX: 0,
-  panY: 0,
-  zoom: 1
-};
-
-export const MIN_CANVAS_ZOOM = 0.1;
-export const MAX_CANVAS_ZOOM = 20;
+export { DEFAULT_CANVAS_VIEWPORT, MAX_CANVAS_ZOOM, MIN_CANVAS_ZOOM } from "../geometry/viewport";
 const uniqueElementIds = (ids: ElementId[]) => Array.from(new Set(ids));
 
 const currentDocumentElements = () => useCadDocumentStore.getState().elements;
@@ -529,11 +524,6 @@ export const initialCadUiState = (): Omit<
   canvasViewport: DEFAULT_CANVAS_VIEWPORT,
 });
 
-const isFinitePositive = (value: number): boolean => Number.isFinite(value) && value > 0;
-
-const normalizeCanvasZoom = (zoom: number): number | null =>
-  isFinitePositive(zoom) ? zoom : null;
-
 export const useCadUiStore = create<CadUiState>((set) => ({
   ...initialCadUiState(),
   setActivePointPickTarget: (activePointPickTarget) =>
@@ -674,7 +664,7 @@ export const useCadUiStore = create<CadUiState>((set) => ({
   }),
   setCanvasViewport: (canvasViewport) =>
     set(() => {
-      if (!isFinitePositive(canvasViewport.zoom) || !Number.isFinite(canvasViewport.panX) || !Number.isFinite(canvasViewport.panY)) {
+      if (normalizeCanvasZoom(canvasViewport.zoom) === null || !Number.isFinite(canvasViewport.panX) || !Number.isFinite(canvasViewport.panY)) {
         return {};
       }
       return { canvasViewport };

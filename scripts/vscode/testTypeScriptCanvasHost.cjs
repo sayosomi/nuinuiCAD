@@ -53,6 +53,117 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 // forced focus in place of the command's own navigation.
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
+const testViewportGrid=async()=>{
+  const settings=()=>vscode.workspace.getConfiguration('nuinuiCAD.canvas.grid')
+  const initial={enabled:true,snapEnabled:false,spacingMm:10,majorEvery:5}
+  const persisted=expected=>{
+    for(const [key,value] of Object.entries(expected)){
+      const scope=settings().inspect(key)
+      assert.equal(scope.workspaceValue,value)
+      assert.equal(scope.globalValue,undefined)
+    }
+  }
+  assert.deepEqual(vscode.workspace.workspaceFolders.map(f=>fs.realpathSync(f.uri.fsPath)),[fs.realpathSync(root)])
+  persisted(initial)
+  const legacy=await open('viewport.nui')
+  await cmd('nuinuiCAD.openCanvas')
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),name)
+  write({step:'legacy viewport'})
+  await barrier('legacy-zoom')
+  await cmd('nuinuiCAD.toggleCanvasGrid')
+  await cmd('nuinuiCAD.toggleCanvasGridSnap')
+  await barrier('legacy-grid')
+  const toggled={...initial,enabled:false,snapEnabled:true}
+  persisted(toggled)
+  assert.equal(legacy.isDirty,false)
+  await cmd('workbench.action.closeAllEditors')
+
+  const doc=await open('viewport.ts'),original=doc.getText()
+  await cmd('workbench.action.keepEditor')
+  const preview=async()=>{
+    await cmd('nuinuiCAD.openCanvas')
+    const view=await renderedAfter(0)
+    await until(canvasActive,'active preview')
+    assert.ok(!view.diagnostic,view.diagnostic)
+    assert.deepEqual(view.geometry.map(g=>g.point),[{x:3,y:4},{x:13,y:9}])
+    return view
+  }
+  const first=await preview()
+  assert.deepEqual(first.grid,toggled)
+  const interaction=async(predicate,label)=>until(async()=>{
+    const o=await observation()
+    return o?.type==='interaction'&&predicate(o)?o:undefined
+  },label)
+  for(const [step,zoom] of [['reset',1],['in',1.1],['plus',1.21],['out',1.1],['fit',null]]){
+    write({step:'preview '+step})
+    const view=await interaction(o=>zoom===null?o.viewport.zoom>1.1:Math.abs(o.viewport.zoom-zoom)<1e-9,step)
+    const fit=Math.min((view.size.width-64)/10,(view.size.height-64)/5)
+    if(zoom===null)assert.deepEqual(view.viewport,{zoom:fit,panX:-8*fit,panY:6.5*fit})
+    else assert.ok(view.viewport.panX===0&&view.viewport.panY===0)
+  }
+  await cmd('nuinuiCAD.zoomInCanvas')
+  const centered=await interaction(o=>Math.abs(o.viewport.zoom-1.1*Math.min((o.size.width-64)/10,(o.size.height-64)/5))<1e-8,'zoom around center')
+  assert.ok(Math.abs(centered.viewport.panX+8*centered.viewport.zoom)<1e-8)
+  assert.ok(Math.abs(centered.viewport.panY-6.5*centered.viewport.zoom)<1e-8)
+  await cmd('nuinuiCAD.toggleCanvasGrid')
+  await interaction(o=>o.grid.enabled,'grid on')
+  await cmd('nuinuiCAD.toggleCanvasGridSnap')
+  await interaction(o=>!o.grid.snapEnabled,'snap off')
+  await cmd('nuinuiCAD.toggleCanvasGridSnap')
+  await interaction(o=>o.grid.snapEnabled,'snap on')
+  write({step:'configure grid'})
+  await cmd('nuinuiCAD.configureCanvasGrid')
+  const configured={enabled:true,snapEnabled:true,spacingMm:8,majorEvery:3}
+  const changed=await interaction(o=>o.grid.spacingMm===8&&o.grid.majorEvery===3,'grid configuration repaint')
+  assert.deepEqual(changed.viewport,centered.viewport)
+  assert.equal(changed.generation,first.generation)
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,1)
+  persisted(configured)
+  const input=vscode.window.showInputBox({prompt:'Viewport focus'})
+  write({step:'grid input'})
+  assert.equal(await input,'=')
+  let received=''
+  const emitter=new vscode.EventEmitter()
+  const terminal=vscode.window.createTerminal({name:'Viewport focus',pty:{
+    onDidWrite:emitter.event,open:()=>{},close:()=>{},handleInput:text=>{received+=text}
+  }})
+  try{
+    terminal.show(false)
+    await cmd('workbench.action.terminal.focus')
+    write({step:'grid terminal'})
+    await until(()=>received.includes('='),'terminal receives zoom key')
+  }finally{terminal.dispose();emitter.dispose();await cmd('workbench.action.closePanel')}
+  const ordinary=await open('plain.ts'),text=ordinary.getText()
+  await until(async()=>!(await canvasActive())&&vscode.window.activeTextEditor?.document===ordinary,'ordinary TS active')
+  write({step:'grid ordinary'})
+  await until(()=>ordinary.getText()==='='+text,'ordinary TS receives zoom key')
+  await cmd('nuinuiCAD.toggleCanvasGrid')
+  persisted(configured)
+  assert.deepEqual((await observation()).viewport,centered.viewport)
+  await cmd('undo')
+  await until(()=>!ordinary.isDirty,'ordinary TS restored')
+  await cmd('workbench.action.closeAllEditors')
+  const source=await open('viewport.ts')
+  const view=await preview()
+  assert.deepEqual(view.grid,configured)
+  const version=source.version
+  const pointer=(action,dx,dy)=>cmd('nuinuiCAD.testTsCanvasInput',{action,
+    x:view.size.width/2+view.viewport.panX+(13+dx)*view.viewport.zoom+2,
+    y:view.size.height/2+view.viewport.panY-(9+dy)*view.viewport.zoom})
+  await pointer('dragStart',0,0)
+  await pointer('dragMove',4,-3)
+  const frame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'&&o},'snapped Worker frame')
+  assert.deepEqual(frame.values,{dx:13,dy:4})
+  assert.equal(source.getText(),original)
+  // Release across a grid boundary before another move frame.
+  await pointer('dragEnd',-2,-3)
+  const committed=await renderedAfter(view.generation)
+  assert.deepEqual(committed.geometry.find(g=>g.path.join('.')==='tip').point,{x:8,y:8})
+  assert.equal(source.getText(),original.replace('offset(base, 10, 5)','offset(base, 5, 4)'))
+  assert.equal(source.version,version+1)
+  write({step:'legacy and TS viewport, grid persistence, focus exclusions and snapped offset',passGeometry:true,passSource:true})
+}
+
 const testNumericDrag=async()=>{
   // Numeric drag uses a real retained certified Worker. The renderer
   // receives actual pointer events through the test-only registered input
@@ -1452,6 +1563,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='viewportGrid'){await testViewportGrid();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSource'){await testOffsetSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetLine'){await testOffsetLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='splitGeometry'){await testSplitGeometry();write({pass:true});return}

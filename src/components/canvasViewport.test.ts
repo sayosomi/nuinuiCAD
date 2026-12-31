@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   constrainedWorldDelta,
+  pointDragDeltaForScreenDisplacement,
   screenToWorld,
   visibleGridStep,
   visibleWorldBounds,
@@ -91,4 +92,12 @@ describe("canvasViewport", () => {
       })
     ).toEqual({ dx: 10, dy: 0 });
   });
+});
+
+it("snaps the displaced world point, preserving Y-up, axis lock and unsnapped motion", () => {
+  const input = { originWorldPoint: { x: 3, y: -2 }, screenDx: 9, screenDy: 6,
+    zoom: 2, shiftKey: false, snapEnabled: true, spacingMm: 10 };
+  expect(pointDragDeltaForScreenDisplacement(input)).toEqual({ dx: 7, dy: -8 });
+  expect(pointDragDeltaForScreenDisplacement({ ...input, shiftKey: true })).toEqual({ dx: 7, dy: 0 });
+  expect(pointDragDeltaForScreenDisplacement({ ...input, snapEnabled: false })).toEqual({ dx: 4.5, dy: -3 });
 });

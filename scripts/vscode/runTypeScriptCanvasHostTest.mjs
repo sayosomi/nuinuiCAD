@@ -7,8 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -19,6 +19,25 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
+if(testScenario==='viewportGrid'){
+  mkdirSync(join(workspace,'.vscode'))
+  writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
+    'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':false,
+    'nuinuiCAD.canvas.grid.spacingMm':10,'nuinuiCAD.canvas.grid.majorEvery':5
+  }))
+  writeFileSync(join(workspace,'viewport.nui'),`nui 1
+point Base = coordinate(x: 3, y: 4)
+point Tip = coordinate(x: 13, y: 9)
+`)
+  writeFileSync(join(workspace,'viewport.ts'),`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Drawing=definePart((_:object)=>{
+  const base=point(3,4)
+  const tip=offset(base, 10, 5)
+  return {base,tip}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+}
 if(testScenario==='commandMenu'){
   // macOS stable defaults to the native OS menu outside Electron DOM.
   // Exercise the same real VS Code menu contributions through its supported
@@ -392,7 +411,7 @@ const Slow=definePart((_:object)=>{while(true){} return {marker:point(1,2)}})
 export const slow=canvas({draw:()=>Slow({})})
 `);
 console.log('Synthetic automated host evidence:',scratch);
-const args=['--new-window','--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+const args=['--new-window',...(testScenario==='viewportGrid'?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
 // Use the actual Electron test window's focus emulation instead of
@@ -419,15 +438,67 @@ try{
       await window.keyboard.press(process.platform==='darwin'?'Control+Shift+C':'Control+Shift+Alt+C')
     }
   }
-  if(testScenario==='commandMatrix'||testScenario==='commandMenu'){
-    const waitStep=async(name)=>{
-      const deadline=Date.now()+15000
-      while(Date.now()<deadline){
-        if(existsSync(log)&&readFileSync(log,'utf8').includes('"step":"'+name+'"'))return
-        await new Promise(r=>setTimeout(r,40))
-      }
-      throw Error('Native command matrix stage did not arrive: '+name)
+  const waitCommandStep=async(name)=>{
+    const deadline=Date.now()+15000
+    while(Date.now()<deadline){
+      if(existsSync(log)&&readFileSync(log,'utf8').includes('"step":"'+name+'"'))return
+      await new Promise(r=>setTimeout(r,40))
     }
+    throw Error('Native command matrix stage did not arrive: '+name)
+  }
+  if(testScenario==='viewportGrid'){
+    const waitStep=waitCommandStep
+    const chord=process.platform==='darwin'?'Control+Shift+':'Control+Shift+Alt+'
+    await waitStep('legacy viewport')
+    const legacy=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const viewport=legacy.locator('[data-canvas-viewport]')
+    const pressed=(id,value)=>legacy.locator(`[data-command-id="${id}"][aria-pressed="${value}"]`).waitFor()
+    await pressed('toggleCanvasGrid',true)
+    await pressed('toggleCanvasGridSnap',false)
+    await legacy.getByRole('button',{name:/10 mm · ×5/}).waitFor()
+    await viewport.focus()
+    const scale=async(key,percent)=>{
+      await window.keyboard.press(key)
+      await legacy.locator('[data-ribbon-id="viewport"]').getByText(percent+'%',{exact:true}).waitFor()
+    }
+    await scale(chord+'R',100)
+    await scale('=',110)
+    await scale('-',100)
+    await scale('Shift+=',110)
+    await scale(chord+'R',100)
+    const rect=await viewport.boundingBox()
+    await scale(chord+'F',Math.round(100*Math.min((rect.width-64)/10,(rect.height-64)/5)))
+    writeFileSync(join(workspace,'legacy-zoom'),'ok')
+    await pressed('toggleCanvasGrid',false)
+    await pressed('toggleCanvasGridSnap',true)
+    writeFileSync(join(workspace,'legacy-grid'),'ok')
+    for(const [step,key] of [['reset',chord+'R'],['in','='],['plus','Shift+='],['out','-'],['fit',chord+'F']]){
+      await waitStep('preview '+step)
+      await window.keyboard.press(key)
+    }
+    await waitStep('configure grid')
+    const picker=window.locator('.quick-input-widget:visible')
+    const input=picker.locator('.quick-input-box input').first()
+    for(const [label,value] of [['Spacing: 10 mm','8'],['Major interval: ×5','3']]){
+      await picker.getByText(label,{exact:true}).click()
+      await picker.getByText(/^Canvas Grid (Spacing|Major Interval)$/).first().waitFor()
+      await input.fill(value)
+      await input.press('Enter')
+    }
+    await picker.getByText('Major interval: ×3',{exact:true}).waitFor()
+    await input.press('Escape')
+    await waitStep('grid input')
+    await input.press('=')
+    await input.press('Enter')
+    await waitStep('grid terminal')
+    await window.locator('.terminal-wrapper .xterm:focus-within').first().waitFor({state:'attached'})
+    await window.keyboard.press('=')
+    await waitStep('grid ordinary')
+    await window.locator('.monaco-editor.focused .view-lines').first().waitFor()
+    await window.keyboard.press('=')
+  }
+  if(testScenario==='commandMatrix'||testScenario==='commandMenu'){
+    const waitStep=waitCommandStep
     const chooseSourceMenu=async(label)=>{
       // Right-click for Open. The Host opens Reveal at the exact Source caret.
       const editor=window.locator('.monaco-editor .view-lines:visible').first()

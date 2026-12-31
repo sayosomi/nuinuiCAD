@@ -18,6 +18,18 @@ export type ViewportZoomAnchor = ViewportSize & ViewportPoint;
 
 export type ViewportZoomNormalizer = (candidateZoom: number) => number | null;
 
+export const DEFAULT_CANVAS_VIEWPORT: Viewport = {
+  panX: 0,
+  panY: 0,
+  zoom: 1
+};
+
+export const MIN_CANVAS_ZOOM = 0.1;
+export const MAX_CANVAS_ZOOM = 20;
+
+export const normalizeCanvasZoom = (zoom: number): number | null =>
+  Number.isFinite(zoom) && zoom > 0 ? zoom : null;
+
 export const VIEWPORT_ZOOM_STEP = 1.1;
 
 export const worldToScreen = (
