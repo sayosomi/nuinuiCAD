@@ -1,4 +1,4 @@
-import type { SourceInvocation, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
+import type { SourceInvocation, SourceUse, SourceInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
 import { scalarMeasurementOperands, sourceReferenceKind } from './source-operation.ts'
 
@@ -37,12 +37,35 @@ export function validScalarUse(use:SourceUse,operation:string,producer:string|un
   return !!producer&&sourceReferenceKind(producer,use.input.projection)===operands[use.role]
 }
 
+// Summaries are independently validated bounded records. Compare them only
+// after the actual producer occurrence is identified; coordinate equality
+// never establishes reference identity.
+function sameSummary(a:unknown,b:unknown):boolean{
+  if(Object.is(a,b))return true
+  if(!a||!b||typeof a!=='object'||typeof b!=='object')return false
+  const x=a as Record<string,unknown>,y=b as Record<string,unknown>,keys=Object.keys(x)
+  return keys.length===Object.keys(y).length&&keys.every(key=>Object.hasOwn(y,key)&&sameSummary(x[key],y[key]))
+}
+function projectedSummary(value:InspectionValue|undefined,projection:NonNullable<SourceUse['input']>['projection']):InspectionValue|undefined{
+  if(projection==='result')return value
+  if(value?.kind!=='path')return undefined
+  const point=projection==='start'?value.start:projection==='end'?value.end:projection==='center'?value.center:undefined
+  return point?{kind:'point',point}:undefined
+}
 export function matchingScalarLedgers(uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined):boolean{
   const u=(uses??[]).filter(item=>item.target.projection==='scalar')
   const i=(inspections??[]).filter(item=>item.target.projection==='scalar'&&item.role!=='result')
   // Both are independently bounded ledgers. Missing either removes scalar
   // authority, without invalidating useful geometry or numeric bindings.
   if(u.length!==i.length)return false
-  const slots=new Set(u.map(item=>slotKey(item.target,item.role)))
-  return i.every(item=>slots.has(slotKey(item.target,item.role)))
+  if(!u.length)return true
+  const slots=new Map(i.map(item=>[slotKey(item.target,item.role),item.value]))
+  const producers=new Map((inspections??[]).filter(r=>r.target.projection==='result'&&r.role==='result').map(r=>[invocationKey(r.target),r.value]))
+  return u.every(use=>{
+    const value=slots.get(slotKey(use.target,use.role))
+    if(!value)return false
+    if(!use.input)return true // genuine operand, no accessible reference proof
+    const expected=projectedSummary(producers.get(invocationKey(use.input)),use.input.projection)
+    return expected!==undefined&&sameSummary(expected,value)
+  })
 }

@@ -704,6 +704,17 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(incomplete.sourceInspections?.some(r=>r.target.projection==='scalar'),false)
     const forgedPath=measOutputs.find(o=>o.path.join('.')==='first.edge')!
     const pointUse=scalarUses.find(u=>measSites.calls.find(c=>c.id===u.target.site)?.operation==='distance'&&u.role==='point1')!
+    const arcSlot=measured.sourceInspections!.find(r=>r.target.projection==='scalar'&&r.role==='path'&&r.value.kind==='path'&&r.value.pathKind==='arc')!
+    const edgeReceipt=measured.sourceInspections!.find(r=>r.target.site===forgedPath.site&&r.target.instance===forgedPath.instance&&r.role==='result')!
+    const otherArcSlot=measured.sourceInspections!.find(r=>r.target.site===arcSlot.target.site&&r.target.instance!==arcSlot.target.instance&&r.role==='path')!
+    assert.ok(arcSlot&&edgeReceipt&&otherArcSlot)
+    for(const different of [edgeReceipt.value,otherArcSlot.value]){
+      const forged=await replayScalar({...measured,sourceInspections:measured.sourceInspections!.map(r=>r===arcSlot?{...r,value:different}:r)})
+      assert.ok(forged.sourceOutputs?.length)
+      assert.equal(forged.sourceUses?.some(u=>u.target.projection==='scalar'),false)
+      assert.equal(forged.sourceInspections?.some(r=>r.target.projection==='scalar'),false)
+      assert.ok(forged.bindingInspections?.length)
+    }
     const wrongKind=await replayScalar({...measured,sourceUses:measured.sourceUses!.map(u=>u===pointUse?{...u,input:forgedPath}:u)})
     assert.equal(wrongKind.sourceOutputs,undefined)
     // Treat the typed union as untrusted at the host boundary: a scalar
