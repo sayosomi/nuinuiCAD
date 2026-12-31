@@ -88,8 +88,10 @@ export const drawing=canvas({draw:()=>Drawing({})})
 writeFileSync(join(workspace,'split-geometry.ts'),`import {canvas,definePart,point,bezier,split} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const source=bezier(point(0,0),point(12,0),{startAngle:45,startLength:Math.sqrt(32),endAngle:315,endLength:Math.sqrt(32)})
-  const halves=split(source,point(6,3))
-  return {halves}
+  const cut=point(6,3)
+  const alternative=point(8,8/3)
+  const halves=split(source,cut)
+  return {halves,cut,alternative}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);

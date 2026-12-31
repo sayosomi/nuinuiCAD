@@ -1,10 +1,11 @@
-import { completeScalarRosters, matchingScalarLedgers, validScalarUse } from './scalar-invocation.ts'
-import { validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection } from './source-operation.ts'
+import { completeSplitUseRosters, matchesSplitObject, directSplitBindingValidator } from './split-invocation.ts'
+import { completeScalarRosters, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
+import { validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import type { SourceSites } from './source-sites.ts'
-import type { SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection } from '@nuinuicad/sdk/development'
+import type { SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
@@ -130,13 +131,13 @@ export class PatternSession {
         const safe={...result};delete safe.bindingInspections;result=safe
       }
       if(result.status==='success'&&sites){
-        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview)){
+        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview)||preview&&!matchingSplitLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)){
           // The geometry result is still useful, but it carries no edit authority.
           const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{})} as const
           this.latest={identity,result:ordinary}
           return ordinary
         }
-        if(preview&&result.sourceUses&&!matchingReverseInspections(sites,result.sourceUses,result.sourceInspections,result.bindingInspections)){
+        if(preview&&result.sourceUses&&!matchingDynamicPathInspections(sites,result.sourceUses,result.sourceInspections,result.bindingInspections)){
           const safe={...result};delete safe.sourceInspections;delete safe.bindingInspections;result=safe
         }
         if(preview&&!matchingScalarLedgers(result.sourceUses,result.sourceInspections)){
@@ -169,18 +170,89 @@ export class PatternSession {
   }
 }
 
-const occurrenceKey=(o:SourceUse['target'])=>JSON.stringify([o.site,o.instance,o.ordinal,o.projection,o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
-function matchingReverseInspections(sites:SourceSites,uses:readonly SourceUse[],inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
+const occurrenceKey=(o:Pick<SourceUse['target'],'site'|'instance'|'ordinal'|'frames'>&{projection:string})=>JSON.stringify([o.site,o.instance,o.ordinal,o.projection,o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
+function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUse[],inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
   const calls=new Map(sites.calls.map(c=>[c.id,c.operation]))
   const kinds=new Map(uses.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!]))
   for(const item of inspections??[]){
-    if(calls.get(item.target.site)!=='reverse')continue
-    const recorded=kinds.get(occurrenceKey(item.target))
-    if(item.value.kind!=='path'||!recorded||item.target.pathKind!==recorded.result||item.value.pathKind!==(item.role==='path'?recorded.input:recorded.result))return false
+    const operation=calls.get(item.target.site)
+    if(!operation||!hasDynamicPathKind(operation))continue
+    const recorded=kinds.get(occurrenceKey({...item.target,projection:operandProjection(item.target.projection)}))
+    if(!recorded||item.target.pathKind!==recorded.result)return false
+    if(operation==='split'&&item.role==='at'){if(item.value.kind!=='point')return false;continue}
+    if(item.value.kind!=='path'||item.value.pathKind!==(item.role==='path'||item.role==='source'?recorded.input:recorded.result))return false
   }
   for(const item of bindings??[]){
-    if(item.value.kind!=='path'||!item.geometry||calls.get(item.geometry.site)!=='reverse')continue
-    if(item.geometry.pathKind!==item.value.pathKind||kinds.get(occurrenceKey(item.geometry))?.result!==item.value.pathKind)return false
+    if(!item.geometry)continue
+    const operation=calls.get(item.geometry.site)
+    if(!operation||!hasDynamicPathKind(operation))continue
+    const kind=kinds.get(occurrenceKey({...item.geometry,projection:operandProjection(item.geometry.projection)}))?.result
+    if(!kind||kind!==item.geometry.pathKind||item.value.kind==='path'&&item.value.pathKind!==kind)return false
+  }
+  return true
+}
+// Pair authority needs both actual result summaries, both consumed operands,
+// and the same invocation coordinate. A missing sibling is not an editable
+// single-result call. A sibling need not be returned/rendered by the author.
+function matchingSplitLedgers(sites:SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
+  const ids=new Set(sites.calls.filter(c=>c.operation==='split').map(c=>c.id))
+  if(!ids.size)return true
+  const anchor=(o:SourceUse['target'])=>occurrenceKey({...o,projection:'near'})
+  const splitUses=(uses??[]).filter(u=>ids.has(u.target.site))
+  const rows=(inspections??[]).filter(i=>ids.has(i.target.site))
+  const groups=new Map<string,{source:SourceUse;at?:SourceUse}>()
+  for(const u of splitUses)if(u.role==='source')groups.set(anchor(u.target),{source:u})
+  for(const u of splitUses)if(u.role==='at'){
+    const group=groups.get(anchor(u.target));if(!group)return false
+    group.at=u
+  }
+  const byInvocation=new Map<string,SourceInspection[]>()
+  for(const row of rows){
+    const key=anchor(row.target),group=byInvocation.get(key)??[]
+    group.push(row);byInvocation.set(key,group)
+  }
+  if(groups.size!==byInvocation.size)return false
+  const producers=new Map((inspections??[]).filter(r=>isResultProjection(r.target.projection)&&r.role==='result').map(r=>[resultReceiptKey(r.target),r.value]))
+  const exactResults=new Map(rows.filter(r=>r.role==='result').map(r=>[resultReceiptKey(r.target),r]))
+  const exactObject=(o:SourceUse['target'])=>matchesSplitObject(o,exactResults.get(resultReceiptKey(o)))
+  for(const use of uses??[]){
+    if(ids.has(use.target.site)&&!exactObject(use.target))return false
+    if(use.input&&ids.has(use.input.site)&&!exactObject(use.input))return false
+  }
+  for(const [key,{source,at}] of groups){
+    const group=byInvocation.get(key)
+    if(!at||!group||group.length!==4)return false
+    for(const row of group)if(row.target.pathKind!==source.pathKinds?.result||row.target.pathKind!==at.target.pathKind)return false
+    for(const use of [source,at]){
+      const v=group.find(r=>r.role===use.role)?.value
+      if(!v)return false
+      if(use.input){
+        const expected=projectedSummary(producers.get(resultReceiptKey(use.input)),use.input.projection)
+        if(!expected||!sameSummary(expected,v))return false
+      }
+    }
+  }
+  // Validate each displayed actual split occurrence against its specific
+  // producer summary; never infer a sibling from an equal cut coordinate.
+  const summary=(o:SourceOutput|NonNullable<BindingInspection['geometry']>)=>projectedSummary(producers.get(resultReceiptKey(o)),o.projection)
+  const comparable=(expected:InspectionValue,actual:unknown):boolean=>{
+    if(!actual||typeof actual!=='object')return false
+    const record=actual as Record<string,unknown>
+    if(expected.kind==='point')return sameSummary(expected.point,actual,true)
+    if(expected.kind!=='path'||record.kind!==expected.pathKind)return false
+    // Path representation may include additional concrete geometry fields.
+    return Object.entries(expected).every(([key,v])=>key==='kind'||key==='pathKind'||sameSummary(v,record[key],true))
+  }
+  for(const output of outputs??[])if(ids.has(output.site)){
+    const expected=summary(output)
+    if(!groups.has(anchor(output))||!expected||!exactObject(output))return false
+    let actual=value
+    for(const key of output.path){if(!actual||typeof actual!=='object'||!Object.hasOwn(actual,key))return false;actual=(actual as Record<string,unknown>)[key]}
+    if(!comparable(expected,actual))return false
+  }
+  for(const binding of bindings??[])if(binding.geometry&&ids.has(binding.geometry.site)){
+    const expected=summary(binding.geometry)
+    if(!expected||!groups.has(anchor(binding.geometry))||!exactObject(binding.geometry)||!sameSummary(expected,binding.value))return false
   }
   return true
 }
@@ -189,6 +261,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
   const calls=new Map(sites.calls.map(c=>[c.id,c]))
   const bindings=new Set(sites.bindings?.filter(b=>b.inspection!=='number').map(b=>b.id)??[])
   const seen=new Set<string>()
+  const validSplitBinding=directSplitBindingValidator(sites,uses,preview)
   const reverseKinds=new Map(uses?.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!.result])??[])
   for(const output of outputs){
     const call=calls.get(output.site)
@@ -205,9 +278,9 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
         ||b.instance!==(b.frames.at(-1)?.instance??'entry')
         ||b.frames.some((frame:SourceOutput['frames'][number],index:number)=>frame.site==='selected-entry'?index!==0||!sites.entryDefinition
           :calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition)
-        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')))return false
+        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')||!validSplitBinding(output,b)))return false
     }
-    if(!validSourceProjection(call.operation,output.projection))return false
+    if(!validSourceProjection(call.operation,output.projection)||(isSplitProjection(output.projection)?!Number.isSafeInteger(output.splitId)||output.splitId!<0:output.splitId!==undefined))return false
     const path=JSON.stringify(output.path)
     if(seen.has(path))return false
     seen.add(path)
@@ -217,12 +290,12 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
       selected=(selected as Record<string,unknown>)[key]
     }
     if(!selected||typeof selected!=='object')return false
-    if(call.operation==='reverse'){
+    if(hasDynamicPathKind(call.operation)){
       const kind=output.pathKind
       if(!sourceMatchesPathKind('reverse',kind))return false
-      if(preview&&reverseKinds.get(occurrenceKey({...output,projection:'result'}))!==kind)return false
-      if(output.projection==='result'&&(selected as Record<string,unknown>).kind!==kind)return false
-      if(output.projection!=='result'&&(!Number.isFinite((selected as Record<string,unknown>).x)||!Number.isFinite((selected as Record<string,unknown>).y)))return false
+      if(preview&&reverseKinds.get(occurrenceKey({...output,projection:operandProjection(output.projection)}))!==kind)return false
+      if(isResultProjection(output.projection)&&(selected as Record<string,unknown>).kind!==kind)return false
+      if(!isResultProjection(output.projection)&&(!Number.isFinite((selected as Record<string,unknown>).x)||!Number.isFinite((selected as Record<string,unknown>).y)))return false
     }else if(output.pathKind!==undefined)return false
   }
   return true
@@ -238,7 +311,8 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
       &&occurrence.instance===(occurrence.frames.at(-1)?.instance??'entry')
       &&occurrence.frames.every((frame:SourceOutput['frames'][number])=>calls.get(frame.site)?.operation==='part')
       &&(target?validInvocationProjection(call.operation,occurrence.projection):validSourceProjection(call.operation,occurrence.projection))
-      &&(call.operation==='reverse'?sourceMatchesPathKind('reverse',occurrence.pathKind):occurrence.pathKind===undefined)
+      &&(isSplitProjection(occurrence.projection)?Number.isSafeInteger(occurrence.splitId)&&occurrence.splitId!>=0:occurrence.splitId===undefined)
+      &&(hasDynamicPathKind(call.operation)?sourceMatchesPathKind(call.operation,occurrence.pathKind):occurrence.pathKind===undefined)
   }
   const seen=new Set<string>()
   const reverseKinds=new Map<string,NonNullable<SourceUse['pathKinds']>>()
@@ -247,9 +321,18 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     const operation=calls.get(use.target.site)?.operation
     if(operation&&sourceProducesScalar(operation)){
       if(!validScalarUse(use,operation,use.input?calls.get(use.input.site)?.operation:undefined))return false
+    }else if(operation==='split'){
+      if(use.target.projection!=='near'||use.role!=='source'&&use.role!=='at')return false
+      const key=occurrenceKey(use.target)
+      if(use.input&&sourceReferenceKind(calls.get(use.input.site)?.operation??'',use.input.projection)!==(use.role==='source'?'path':'point'))return false
+      if(use.role==='source'){
+        const kinds=use.pathKinds
+        if(!kinds||Object.keys(kinds).length!==2||kinds.input!==kinds.result||kinds.result!==use.target.pathKind)return false
+        reverseKinds.set(key,kinds)
+      }else if(use.pathKinds!==undefined)return false
     }else if(operation==='reverse'){
       const kinds=use.pathKinds
-      if(use.role!=='path'||!kinds||Object.keys(kinds).length!==2||!sourceMatchesPathKind('reverse',kinds.input)||kinds.input!==kinds.result||use.target.pathKind!==kinds.result||use.input&&use.input.projection!=='result')return false
+      if(use.role!=='path'||!kinds||Object.keys(kinds).length!==2||!sourceMatchesPathKind('reverse',kinds.input)||kinds.input!==kinds.result||use.target.pathKind!==kinds.result||use.input&&!isResultProjection(use.input.projection))return false
       const occurrence=occurrenceKey(use.target)
       if(reverseKinds.has(occurrence))return false
       reverseKinds.set(occurrence,kinds)
@@ -261,12 +344,13 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     if(seen.has(key))return false
     seen.add(key)
   }
+  if(!completeSplitUseRosters(sites,uses))return false
   for(const use of uses){
-    if(use.target.projection==='scalar'&&use.input&&calls.get(use.input.site)?.operation==='reverse'&&reverseKinds.get(occurrenceKey({...use.input,projection:'result'}))?.result!==use.input.pathKind)return false
+    if(use.input&&hasDynamicPathKind(calls.get(use.input.site)?.operation??'')&&reverseKinds.get(occurrenceKey({...use.input,projection:operandProjection(use.input.projection)}))?.result!==use.input.pathKind)return false
     if(!use.pathKinds||!use.input)continue
     const producer=calls.get(use.input.site)?.operation
     if(!producer||!sourceMatchesPathKind(producer,use.pathKinds.input))return false
-    if(producer==='reverse'&&(use.input.pathKind!==use.pathKinds.input||reverseKinds.get(occurrenceKey(use.input))?.result!==use.pathKinds.input))return false
+    if(hasDynamicPathKind(producer)&&(use.input.pathKind!==use.pathKinds.input||reverseKinds.get(occurrenceKey({...use.input,projection:operandProjection(use.input.projection)}))?.result!==use.pathKinds.input))return false
   }
   return completeScalarRosters(sites,uses,false)
 }

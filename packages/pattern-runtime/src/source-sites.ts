@@ -28,7 +28,7 @@ const AUTHOR = '/author/'
 const SDK = '/sdk/'
 const SDK_GEOMETRY = SDK + 'geometry.ts'
 const SDK_INDEX = SDK + 'index.ts'
-const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier', 'arc', 'through', 'polyline', 'join', 'reverse', 'extract', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'pathDistance', 'tangentAngle'])
+const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier', 'arc', 'through', 'polyline', 'join', 'reverse', 'extract', 'split', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'pathDistance', 'tangentAngle'])
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function containsComment(text: string): boolean {
   const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)
@@ -211,6 +211,10 @@ function referenceContainer(checker:ts.TypeChecker,type:ts.Type,depth=0):boolean
   const part=checker.getPropertiesOfType(type).some(p=>p.declarations?.some(d=>ts.isPropertySignature(d)&&ts.isComputedPropertyName(d.name)
     &&d.name.expression.getText()==='partKind'&&d.getSourceFile().fileName===SDK_GEOMETRY))
   if(part)return true
+  // Only the actual SDK SplitResult declaration admits frozen pair members.
+  // Runtime capture separately requires a genuine split return object.
+  const splitMember=(name:string)=>checker.getPropertyOfType(type,name)?.declarations?.some(d=>d.getSourceFile().fileName===SDK_GEOMETRY&&ts.isPropertySignature(d)&&ts.isTypeLiteralNode(d.parent)&&ts.isTypeReferenceNode(d.parent.parent)&&ts.isTypeAliasDeclaration(d.parent.parent.parent)&&d.parent.parent.parent.name.text==='SplitResult')
+  if(splitMember('near')&&splitMember('far'))return true
   if(checker.isArrayType(type)||checker.isTupleType(type)){
     const element=checker.getIndexTypeOfType(type,ts.IndexKind.Number)
     return !!element&&(element.isUnion()?element.types.some(t=>referenceContainer(checker,t,depth+1)):referenceContainer(checker,element,depth+1))

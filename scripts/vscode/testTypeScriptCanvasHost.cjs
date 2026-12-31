@@ -594,15 +594,39 @@ const testSplitGeometry=async()=>{
   }
   check(first,6,3)
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
-  const at=original.indexOf('point(6,3)')
-  assert.equal(await editor.edit(b=>b.replace(new vscode.Range(doc.positionAt(at),doc.positionAt(at+'point(6,3)'.length)),'point(8,8/3)')),true)
+  const slot=original.indexOf('split(source,cut')+'split(source,cu'.length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'split cut Canvas')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'split input ready')
+  const click=(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  await click(ready,8,8/3)
+  await until(()=>doc.getText().includes('split(source,alternative)'),'actual cut selection written')
   const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic);check(next,8,8/3)
   const pos=doc.getText().indexOf('return {')+8;editor.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
   await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'split geometry Canvas focus')
   const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='halves.far')?.segments[0]?.start?.x>7?o:undefined},'current split geometry')
-  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:displayed.size.width/2+displayed.viewport.panX+10*displayed.viewport.zoom,y:displayed.size.height/2+displayed.viewport.panY-(5/3)*displayed.viewport.zoom})
-  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='halves.far'?o:undefined},'actual split far cubic hit')
-  write({step:'native concrete split pair rendered, direct source cut edit reevaluated, actual far cubic hit; source receipt intentionally pending',passGeometry:true})
+  for(const [half,x,y] of [['near',2,5/3],['far',10,5/3]]){
+    // Copy is a lexical query at the current Source cursor. F12 moved
+    // it back before the pair initialization, so restore a valid use site.
+    const useEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    useEditor.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+    await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'split use-site Canvas focus')
+    // Reveal fits a single half; reacquire the actual full view before
+    // clicking the other half rather than using a stale viewport.
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0})
+    const fitted=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'split current full viewport')
+    await click({...displayed,viewport:fitted.viewport},x,y)
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='halves.'+half?o:undefined},'actual split '+half+' cubic hit')
+    await cmd('nuinuiCAD.copyCanvasReference')
+    const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='halves.'+half)},'actual split '+half+' copy')
+    assert.equal(copied.expression,'halves.'+half)
+    await until(canvasActive,'split F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+    await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='split(source,alternative)','split F12 actual call')
+    await cmd('nuinuiCAD.revealInCanvas')
+    await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='halves.'+half)?o:undefined},'exact '+half+' Reveal')
+    await until(canvasActive,'split Canvas after Reveal')
+  }
+  write({step:'native concrete split pair, actual cut repick, both independent cubic hits/Copy/F12/Reveal',passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
 const testExtract=async()=>{
