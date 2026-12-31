@@ -29,6 +29,15 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
       if(!point(row.point)||!samePoint(selected,row.point))return false
     }else if(row.kind==='segment'){
       if(selected.kind!=='segment'||!point(row.start)||!point(row.end)||!samePoint(selected.start,row.start)||!samePoint(selected.end,row.end))return false
+    }else if(row.kind==='arc'){
+      const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)
+      if(selected.kind!=='arc'||!point(row.center)||!point(row.start)||!point(row.end)||!samePoint(selected.center,row.center)
+        ||!samePoint(selected.start,row.start)||!samePoint(selected.end,row.end)||!finite(row.radius)||row.radius<=0||selected.radius!==row.radius
+        ||!finite(row.startAngleDeg)||!finite(row.endAngleDeg)||!finite(row.sweepAngleDeg)||Math.abs(row.sweepAngleDeg)>360||selected.sweepAngleDeg!==row.sweepAngleDeg
+        ||selected.direction!=='clockwise'&&selected.direction!=='counterclockwise'||row.sweepAngleDeg>0&&selected.direction!=='counterclockwise'||row.sweepAngleDeg<0&&selected.direction!=='clockwise'
+        ||!finite(row.startTangentAngleDeg)||!finite(row.endTangentAngleDeg)||!finite(row.length)||row.length<0||selected.length!==row.length
+        ||!finite(row.presentationStartAngleDeg)||row.presentationStartAngleDeg<0||row.presentationStartAngleDeg>360
+        ||selected.startRadiusAngleDeg!==undefined&&selected.startRadiusAngleDeg!==row.presentationStartAngleDeg)return false
     }else if(row.kind==='bezier'){
       if(selected.kind!=='bezier'||!Array.isArray(row.segments)||row.segments.length===0)return false
       totalSegments+=row.segments.length

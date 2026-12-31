@@ -1,3 +1,4 @@
+import { validSourceProjection } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
@@ -183,8 +184,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
           :calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition)
         ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')))return false
     }
-    if(output.projection!=='result'&&((output.projection!=='start'&&output.projection!=='end')
-      ||(call.operation!=='segment'&&call.operation!=='bezier')))return false
+    if(!validSourceProjection(call.operation,output.projection))return false
     const path=JSON.stringify(output.path)
     if(seen.has(path))return false
     seen.add(path)
@@ -207,7 +207,7 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
       &&Array.isArray(occurrence.frames)&&occurrence.frames.length<=128
       &&occurrence.instance===(occurrence.frames.at(-1)?.instance??'entry')
       &&occurrence.frames.every((frame:SourceOutput['frames'][number])=>calls.get(frame.site)?.operation==='part')
-      &&(occurrence.projection==='result'||['start','end'].includes(occurrence.projection)&&['segment','bezier'].includes(call.operation))
+      &&validSourceProjection(call.operation,occurrence.projection)
   }
   const seen=new Set<string>()
   for(const use of uses){

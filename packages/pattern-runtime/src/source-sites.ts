@@ -28,7 +28,7 @@ const AUTHOR = '/author/'
 const SDK = '/sdk/'
 const SDK_GEOMETRY = SDK + 'geometry.ts'
 const SDK_INDEX = SDK + 'index.ts'
-const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier'])
+const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier', 'arc', 'through'])
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function containsComment(text: string): boolean {
   const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)
@@ -223,7 +223,8 @@ function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expr
   const actual=checker.getTypeAtLocation(expression)
   const kind = containsComment(expression.getText()) || actual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? 'expression' : literal(expression) ? 'literal' : def ? 'reference' : 'expression'
   const referenceKind=referenceType(checker,expected)
-  return { role, type: checker.typeToString(expected), value: range(expression), kind,
+  const numericOption=expected.isUnion()&&expected.types.every(member=>!!(member.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.Undefined)))
+  return { role, type: checker.typeToString(numericOption?checker.getNonNullableType(expected):expected), value: range(expression), kind,
     ...(referenceKind?{referenceKind}:{}),
     ...(key ? { key: range(key) } : {}), ...(shorthand ? { shorthand: true } : {}),
     ...(def ? { definition: def } : {}) }
@@ -231,7 +232,8 @@ function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expr
 
 function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts.CallExpression): ArgumentSite[] | undefined {
   const parameters = signature.getParameters()
-  if (call.arguments.some(ts.isSpreadElement) || call.arguments.length !== parameters.length) return undefined
+  const isOptional=(parameter:ts.Symbol)=>!!(parameter.flags&ts.SymbolFlags.Optional)||parameter.declarations?.some(d=>ts.isParameter(d)&&!!(d.questionToken||d.initializer))
+  if (call.arguments.some(ts.isSpreadElement) || call.arguments.length>parameters.length||parameters.slice(call.arguments.length).some(parameter=>!isOptional(parameter))) return undefined
   const result: ArgumentSite[] = []
   let opaque=false
   function properties(expression: ts.Expression, type: ts.Type, prefix: string): boolean {
@@ -256,13 +258,13 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
     }
     return true
   }
-  for (const [index, parameter] of parameters.entries()) {
+  for (const [index, parameter] of parameters.slice(0,call.arguments.length).entries()) {
     const expression = call.arguments[index]!
     const expected = checker.getTypeOfSymbolAtLocation(parameter, call)
     // Only the published named/mixed overload's object parameter expands.
     if (parameter.name === 'input' || parameter.name === 'options') {
       const before=result.length
-      if (!properties(expression, expected, '')) {
+      if (!properties(expression, checker.getNonNullableType(expected), '')) {
         result.splice(before)
         result.push({...argument(checker,parameter.name,expected,expression),kind:'expression'})
         opaque=true

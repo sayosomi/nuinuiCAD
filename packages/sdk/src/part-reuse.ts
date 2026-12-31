@@ -3,13 +3,13 @@
 // cache. No geometry arithmetic or source interpretation lives here.
 type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
-export type SourceOccurrence = Readonly<{ instance:string; site:string; ordinal:number; projection:'result'|'start'|'end'; frames:readonly SourceFrame[] }>
+export type SourceOccurrence = Readonly<{ instance:string; site:string; ordinal:number; projection:'result'|'start'|'end'|'center'; frames:readonly SourceFrame[] }>
 export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
 export type SourceUse = Readonly<{target:SourceOccurrence;role:string;input?:SourceOccurrence}>
 export type InspectionPoint = Readonly<{x:number;y:number}>
 export type InspectionValue = Readonly<
-  {kind:'number';value:number} | {kind:'point';point:InspectionPoint} |
-  {kind:'path';pathKind:'segment'|'bezier';start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number}
+  {kind:'number';value:number} | {kind:'choice';value:'clockwise'|'counterclockwise'} | {kind:'point';point:InspectionPoint} |
+  {kind:'path';pathKind:'segment'|'bezier'|'arc';start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
 export type SourceInspection = Readonly<{target:SourceOccurrence;role:string;value:InspectionValue}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
@@ -271,7 +271,7 @@ export function beginSourceEvaluation(bindingMode=false) {
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
 }
-export function recordSourceGeometry(site:string, value:object, endpoints?:readonly [object,object]) {
+export function recordSourceGeometry(site:string, value:object, endpoints?:readonly [object,object],generatedCenter?:object) {
   const source=transaction?.source
   if(!source||source.disabled||currentFrame()?.sourceKnown===false)return
   if(++source.recorded>10000){source.disabled=true;return}
@@ -289,6 +289,7 @@ export function recordSourceGeometry(site:string, value:object, endpoints?:reado
     source.receipts.set(endpoints[0],{instance,site,ordinal,frames,projection:'start'})
     source.receipts.set(endpoints[1],{instance,site,ordinal,frames,projection:'end'})
   }
+  if(generatedCenter)source.receipts.set(generatedCenter,{instance,site,ordinal,frames,projection:'center'})
 }
 
 export function sourceCaptureActive():boolean {

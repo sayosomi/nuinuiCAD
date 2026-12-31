@@ -14,10 +14,20 @@ export type Path = Readonly<{
   // segment has no direction, not a fabricated zero.
   startAngleDeg: number | undefined
   endAngleDeg: number | undefined
-  kind: 'segment' | 'bezier'
+  kind: 'segment' | 'bezier' | 'arc'
 }>
 export type Segment = Path & Readonly<{ kind: 'segment' }>
 export type Bezier = Path & Readonly<{ kind: 'bezier' }>
+export type ArcDirection = 'counterclockwise' | 'clockwise'
+export type Arc = Path & Readonly<{
+  kind:'arc';center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
+  startRadiusAngleDeg:number|undefined;endRadiusAngleDeg:number|undefined
+}>
+export type ArcOptions = Readonly<{startAngle?:number;endAngle?:number;direction?:ArcDirection}>
+export type ArcInput = Readonly<{center:Point;radius:number}> & ArcOptions
+export type ThroughOptions = Readonly<{startAngle?:number;endAngle?:number}>
+export type ThroughInput = Readonly<{point1:Point;point2:Point;point3:Point}> & ThroughOptions
+
 export type PointInput = Readonly<{
   /** Horizontal coordinate in mm, positive right. */
   x: number
@@ -83,6 +93,7 @@ type MemberKeys<T> = T extends unknown ? keyof T : never
 // the base options constituent of an intersection can win inference. Keep
 // the base options in the check for contextual completion and documentation.
 type CheckedBezierOptions<O extends BezierOptions> = O & NoInfer<BezierOptions & Record<Exclude<MemberKeys<O>, keyof BezierOptions>, never>>
+type CheckedAngularOptions<O, Base> = O & NoInfer<Base & Record<Exclude<MemberKeys<O>, keyof Base>, never>>
 export type Part<O extends object> = Readonly<O> & Readonly<{ [partKind]: true }>
 
 const points = new WeakSet<object>()
@@ -92,7 +103,7 @@ function makePoint(x: unknown, y: unknown): Point {
   points.add(p)
   return markPartValue(p)
 }
-type ConsumedInput={role:string;value:Point|number}
+type ConsumedInput={role:string;value:Point|number|ArcDirection}
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
 function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
 function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
@@ -105,13 +116,18 @@ function measuredNumber(value:unknown,role:string,inputs?:ConsumedInput[],label=
   return number
 }
 function inspectionPoint(point:Point):{x:number;y:number}{return {x:point.x,y:point.y}}
-function inspectionValue(value:Point|Path|number):InspectionValue{
+function inspectionValue(value:Point|Path|number|ArcDirection):InspectionValue{
+  if(typeof value==='string')return {kind:'choice',value}
   if(typeof value==='number')return {kind:'number',value}
   if(points.has(value))return {kind:'point',point:inspectionPoint(value as Point)}
   const path=value as Path
+  const arc=path.kind==='arc'?path as Arc:undefined
   return {kind:'path',pathKind:path.kind,start:inspectionPoint(path.start),end:inspectionPoint(path.end),length:path.length,
     ...(path.startAngleDeg===undefined?{}:{startAngleDeg:path.startAngleDeg}),
-    ...(path.endAngleDeg===undefined?{}:{endAngleDeg:path.endAngleDeg})}
+    ...(path.endAngleDeg===undefined?{}:{endAngleDeg:path.endAngleDeg}),
+    ...(arc?{center:inspectionPoint(arc.center),radius:arc.radius,sweepAngleDeg:arc.sweepAngleDeg,
+      direction:arc.direction,...(arc.startRadiusAngleDeg===undefined?{}:{startRadiusAngleDeg:arc.startRadiusAngleDeg}),
+      ...(arc.endRadiusAngleDeg===undefined?{}:{endRadiusAngleDeg:arc.endRadiusAngleDeg})}:{})}
 }
 function tuple(p: unknown,inputs?:ConsumedInput[],role?:string): [number, number] {
   if (typeof p !== 'object' || p === null || !points.has(p)) {
@@ -273,12 +289,104 @@ export function inspectBezierEvidence(curve: Bezier): BezierEvidence {
   return evidence
 }
 
+// Exact, identity-owned Rust arc data. The public measurements expose
+// interior endpoint directions; raw radial angles belong to the carrier.
+type ArcEvidence=Readonly<{kind:'arcLine';center:Point;start:Point;end:Point;radius:number;startAngleDeg:number;endAngleDeg:number;
+  startTangentAngleDeg:number;endTangentAngleDeg:number;sweepAngleDeg:number;length:number}>
+const arcEvidence=new WeakMap<Arc,ArcEvidence>()
+const arcPresentationStart=new WeakMap<Arc,number>()
+function arcDirection(value:unknown):ArcDirection{
+  if(value!=='clockwise'&&value!=='counterclockwise')throw new TypeError('Expected clockwise or counterclockwise')
+  return value
+}
+function arcResult(value:unknown,authoredCenter?:Point):Arc{
+  const result=objectRecord(value,['path','direction','startAngleDeg','endAngleDeg','startRadiusAngleDeg','endRadiusAngleDeg','presentationStartAngleDeg'])
+  const raw=objectRecord(result.path,['kind','center','start','end','radius','startAngleDeg','endAngleDeg','startTangentAngleDeg','endTangentAngleDeg','sweepAngleDeg','length'])
+  if(raw.kind!=='arcLine')throw Error('Invalid WASM arc kind')
+  const actualCenter=objectPoint(raw.center),start=objectPoint(raw.start),end=objectPoint(raw.end)
+  if(authoredCenter&&(authoredCenter.x!==actualCenter.x||authoredCenter.y!==actualCenter.y))throw Error('WASM arc center changed')
+  const center=authoredCenter??actualCenter,radius=finite(raw.radius,'radius'),length=finite(raw.length,'length'),sweepAngleDeg=finite(raw.sweepAngleDeg,'sweep angle')
+  if(radius<=0||length<0||Math.abs(sweepAngleDeg)>360)throw Error('Invalid WASM arc measurement')
+  const directionValue=arcDirection(result.direction)
+  if(sweepAngleDeg>0&&directionValue!=='counterclockwise'||sweepAngleDeg<0&&directionValue!=='clockwise')throw Error('Inconsistent WASM arc direction')
+  const arc:Arc=Object.freeze({kind:'arc',center,start,end,radius,length,sweepAngleDeg,direction:directionValue,
+    startAngleDeg:direction(result.startAngleDeg),endAngleDeg:direction(result.endAngleDeg),
+    startRadiusAngleDeg:direction(result.startRadiusAngleDeg),endRadiusAngleDeg:direction(result.endRadiusAngleDeg)})
+  const presentationStart=finite(result.presentationStartAngleDeg,'arc presentation start angle')
+  if(presentationStart<0||presentationStart>360||arc.startRadiusAngleDeg!==undefined&&arc.startRadiusAngleDeg!==presentationStart)throw Error('Invalid WASM arc presentation direction')
+  paths.add(arc)
+  arcPresentationStart.set(arc,presentationStart)
+  arcEvidence.set(arc,Object.freeze({kind:'arcLine',center,start,end,radius,length,sweepAngleDeg,
+    startAngleDeg:finite(raw.startAngleDeg,'raw start angle'),endAngleDeg:finite(raw.endAngleDeg,'raw end angle'),
+    startTangentAngleDeg:finite(raw.startTangentAngleDeg,'raw start tangent'),endTangentAngleDeg:finite(raw.endTangentAngleDeg,'raw end tangent')}))
+  return markPartValue(arc)
+}
+export function inspectArcEvidence(arc:Arc):ArcEvidence{
+  const evidence=arcEvidence.get(arc)
+  if(!evidence)throw new TypeError('Expected a constructed Arc')
+  return evidence
+}
+function angularOptions(rest:readonly unknown[],allowed:readonly string[]):Record<string,unknown>{
+  if(!rest.length||rest.length===1&&rest[0]===undefined)return {}
+  if(rest.length===1&&typeof rest[0]==='object'&&rest[0]!==null)return objectRecord(rest[0],[],allowed)
+  if(rest.length>allowed.length)throw new TypeError('Too many angular arguments')
+  return Object.fromEntries(rest.map((value,i)=>[allowed[i]!,value]))
+}
+function arcAngles(o:Record<string,unknown>,inputs?:ConsumedInput[]){
+  const start=Object.hasOwn(o,'startAngle')?o.startAngle:undefined,end=Object.hasOwn(o,'endAngle')?o.endAngle:undefined
+  const startAngle=measuredNumber(start===undefined?0:start,'startAngle',inputs)
+  const endAngle=measuredNumber(end===undefined?90:end,'endAngle',inputs)
+  return {startAngle,endAngle}
+}
+/** Construct a directed circle arc. Angles locate radii in Y-up degrees. */
+export function arc(input:ArcInput):Arc
+/** Construct a directed arc with positional center/radius and optional named radial angles in degrees.
+ * @param center Circle center point.
+ * @param radius Radius in mm, strictly positive.
+ * @param options Radial angles in Y-up degrees and directed sweep.
+ */
+export function arc<O extends ArcOptions>(center:Point,radius:number,options?:CheckedAngularOptions<O,ArcOptions>):Arc
+/** Construct a directed arc using radial angles in degrees.
+ * @param center Circle center.
+ * @param radius Radius in mm, strictly positive.
+ * @param startAngle Starting radius direction, degrees.
+ * @param endAngle Ending radius direction, degrees (default 90).
+ * @param direction Traversal direction (default counterclockwise).
+ */
+export function arc(center:Point,radius:number,startAngle:number,endAngle?:number,direction?:ArcDirection):Arc
+export function arc(input:unknown,...rest:unknown[]):Arc{
+  const named=rest.length===0
+  const o=named?objectRecord(input,['center','radius'],['startAngle','endAngle','direction']):angularOptions(rest.slice(1),['startAngle','endAngle','direction'])
+  const inputs=captureInputs(),centerValue=named?o.center:input,center=tuple(centerValue,inputs,'center'),radius=measuredNumber(named?o.radius:rest[0],'radius',inputs)
+  const angles=arcAngles(o,inputs),choice=Object.hasOwn(o,'direction')?o.direction:undefined,directionValue=arcDirection(choice===undefined?'counterclockwise':choice)
+  if(inputs&&sourceInspectionActive())inputs.push({role:'direction',value:directionValue})
+  return retainInputs(arcResult(construct('arc',{center,radius,...angles,direction:directionValue}),centerValue as Point),inputs)
+}
+/** Construct a counterclockwise arc on the circle defined by three points. Angles select its endpoints. */
+export function through(input:ThroughInput):Arc
+/** Construct a circle through three points; optional named radius angles select the arc.
+ * @param point1 First circle point.
+ * @param point2 Second circle point.
+ * @param point3 Third circle point.
+ * @param options Start/end radius angles in degrees.
+ */
+export function through<O extends ThroughOptions>(point1:Point,point2:Point,point3:Point,options?:CheckedAngularOptions<O,ThroughOptions>):Arc
+export function through(point1:Point,point2:Point,point3:Point,startAngle:number,endAngle?:number):Arc
+export function through(input:unknown,...rest:unknown[]):Arc{
+  if(rest.length===1)throw new TypeError('Expected three points')
+  const named=rest.length===0
+  const o=named?objectRecord(input,['point1','point2','point3'],['startAngle','endAngle']):angularOptions(rest.slice(2),['startAngle','endAngle'])
+  const inputs=captureInputs(),point1=tuple(named?o.point1:input,inputs,'point1'),point2=tuple(named?o.point2:rest[0],inputs,'point2'),point3=tuple(named?o.point3:rest[1],inputs,'point3')
+  return retainInputs(arcResult(construct('through',{point1,point2,point3,...arcAngles(o,inputs)})),inputs)
+}
+
 export type CanvasPosition = Readonly<{ x:number; y:number }>
 export type CanvasCubic = Readonly<{start:CanvasPosition;control1:CanvasPosition;control2:CanvasPosition;end:CanvasPosition}>
 export type CanvasGeometry = Readonly<{path:readonly string[]} & (
   {kind:'point';point:CanvasPosition} |
   {kind:'segment';start:CanvasPosition;end:CanvasPosition} |
-  {kind:'bezier';segments:readonly CanvasCubic[]}
+  {kind:'bezier';segments:readonly CanvasCubic[]} |
+  {kind:'arc';center:CanvasPosition;start:CanvasPosition;end:CanvasPosition;radius:number;startAngleDeg:number;endAngleDeg:number;sweepAngleDeg:number;startTangentAngleDeg:number;endTangentAngleDeg:number;length:number;presentationStartAngleDeg:number}
 )>
 const position = (p:Point):CanvasPosition => ({x:p.x,y:p.y})
 // Exact geometry from genuine SDK identities, not shape matching or a second
@@ -288,6 +396,7 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
   if(!paths.has(value))return undefined
   const item=value as Path
   if(item.kind==='segment')return {kind:'segment',path,start:position(item.start),end:position(item.end)}
+  if(item.kind==='arc'){const a=inspectArcEvidence(item as Arc);return {kind:'arc',path,center:position(a.center),start:position(a.start),end:position(a.end),radius:a.radius,startAngleDeg:a.startAngleDeg,endAngleDeg:a.endAngleDeg,sweepAngleDeg:a.sweepAngleDeg,startTangentAngleDeg:a.startTangentAngleDeg,endTangentAngleDeg:a.endTangentAngleDeg,length:a.length,presentationStartAngleDeg:arcPresentationStart.get(item as Arc)!}}
   return {kind:'bezier',path,segments:inspectBezierEvidence(item as Bezier).segments.map(c=>({
     start:position(c.start),control1:position(c.control1),control2:position(c.control2),end:position(c.end)
   }))}
@@ -341,14 +450,14 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
   const value=applySourceFunction(fn,undefined,args)
   if(fn===point||fn===offset||fn===polar)recordSourceGeometry(site,value as Point)
-  else if(fn===segment||fn===bezier){
+  else if(fn===segment||fn===bezier||fn===arc||fn===through){
     const path=value as Path
-    recordSourceGeometry(site,path,[path.start,path.end])
+    recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined)
   }
-  if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier||fn===arc||fn===through)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
-      const references=inputs.filter((input):input is {role:string;value:Point}=>typeof input.value!=='number')
+      const references=inputs.filter((input):input is {role:string;value:Point}=>typeof input.value==='object')
       if(references.length)recordSourceUses(value,references)
       if(sourceInspectionActive())recordSourceInspections(value,[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),
         {role:'result',value:inspectionValue(value as Point|Path)}])
@@ -393,7 +502,8 @@ export function sourceBindingLeaves(value:object,visit:(object:object,members:re
     if(points.has(object)){visit(object,members);return}
     if(paths.has(object)){
       const path=object as Path
-      visit(path,members);visit(path.start,[...members,'start']);visit(path.end,[...members,'end']);return
+      visit(path,members);visit(path.start,[...members,'start']);visit(path.end,[...members,'end']);
+      if(path.kind==='arc')visit((path as Arc).center,[...members,'center']);return
     }
     const array=bindingArrays.has(object)
     if(!array&&!partResults.has(object))return

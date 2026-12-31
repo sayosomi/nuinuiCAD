@@ -7,8 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step','--return-geometry','--inspection'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step|--return-geometry|--inspection]')
-const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc]')
+const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -26,6 +26,20 @@ const Hand=definePart((_:object)=>{
   return {upper,lower,tip,curve:bezier({start:upper,startAngle:150,startLength:7,intermediates:[{point:tip,angle:-80,incoming:4,outgoing:6}],end:lower,endAngle:-160,endLength:9}),base:segment(lower,upper)}
 })
 export const hand=canvas({draw:()=>Hand({})})
+`);
+writeFileSync(join(workspace,'arc.ts'),`import {canvas,definePart,point,arc,through} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const center=point(0,0)
+  const quarter=arc({center,radius:10,startAngle:0,endAngle:90})
+  const full=arc(center,40,0,360)
+  const cw=arc(point(20,0),5,{direction:'clockwise',startAngle:0,endAngle:90})
+  const via=through(point(26,25),point(20,19),point(14,25),{startAngle:0,endAngle:90})
+  const zero=arc(center,3,{endAngle:0})
+  const huge=arc(point(-20,-20),8,1e6,1e6+90)
+  const hugeZero=arc(point(-20,20),5,1e308,1e308)
+  return {center,quarter,full,cw,via,zero,huge,hugeZero}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
 `);
 writeFileSync(join(workspace,'inspection.ts'),`import {canvas,definePart,point,bezier} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{

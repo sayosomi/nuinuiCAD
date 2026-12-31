@@ -453,8 +453,51 @@ const testInspection=async()=>{
   assert.equal(doc.getText(),original.replace('startAngle:40-55','startAngle:40-60'))
   await cmd('workbench.action.closeAllEditors')
 }
+const testArcs=async()=>{
+  const doc=await open('arc.ts'),original=doc.getText(),editor=vscode.window.activeTextEditor
+  const returnAt=original.indexOf('return {')+8
+  editor.selection=new vscode.Selection(doc.positionAt(returnAt),doc.positionAt(returnAt))
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic,first.diagnostic)
+  const arcs=first.geometry.filter(g=>g.kind==='arc');assert.equal(arcs.length,7)
+  assert.equal(arcs.find(g=>g.path.join('.')==='full').sweepAngleDeg,360)
+  assert.equal(arcs.find(g=>g.path.join('.')==='cw').sweepAngleDeg,-270)
+  const toScreen=(x,y)=>({x:first.size.width/2+first.viewport.panX+x*first.viewport.zoom,y:first.size.height/2+first.viewport.panY-y*first.viewport.zoom})
+  for(const [x,y] of [[-40,0],[40,0],[0,-40],[0,40]]){
+    const p=toScreen(x,y);assert.ok(p.x>=0&&p.y>=0&&p.x<=first.size.width&&p.y<=first.size.height,'actual full-circle fit misses a cardinal point '+JSON.stringify(p))
+  }
+  await until(canvasActive,'arc Canvas activation')
+  const huge=arcs.find(g=>g.path.join('.')==='huge'),hugeZero=arcs.find(g=>g.path.join('.')==='hugeZero')
+  assert.equal(hugeZero.startAngleDeg,1e308);assert.ok(Number.isFinite(hugeZero.presentationStartAngleDeg))
+  const angle=(huge.presentationStartAngleDeg+huge.sweepAngleDeg/2)*Math.PI/180
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(huge.center.x+huge.radius*Math.cos(angle),huge.center.y+huge.radius*Math.sin(angle))})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='huge'?o:undefined},'actual large finite angle arc hit')
+
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(10/Math.sqrt(2),10/Math.sqrt(2))})
+  const selected=await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='quarter'?o:undefined},'actual arc path hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='referenceCopyResult')},'actual arc path copy')
+  assert.equal(copied.expression,'quarter')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(20,25)})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='via.center'?o:undefined},'exact generated through center')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copiedCenter=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='referenceCopyResult'&&o.request>copied.request)},'actual generated center copy')
+  assert.equal(copiedCenter.expression,'via.center')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(10/Math.sqrt(2),10/Math.sqrt(2))})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='quarter'?o:undefined},'arc path reselected')
+  await until(canvasActive,'actual Canvas focus for arc F12')
+  await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  const callText='arc({center,radius:10,startAngle:0,endAngle:90})'
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)===callText,'arc F12 actual definition')
+  await cmd('nuinuiCAD.revealInCanvas')
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='quarter')?o:undefined},'exact arc Reveal')
+  assert.equal(doc.getText(),original)
+  write({step:'actual arc/through geometry, full bounds, signed sweep, path hit/Copy and Reveal/F12',selected,copied,copiedCenter,revealed})
+  await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='arc'){await testArcs();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='inspection'){await testInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}

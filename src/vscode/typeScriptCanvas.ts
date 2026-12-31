@@ -7,11 +7,12 @@ import { inspectSourceEvaluation, type InspectionQuery } from '../../packages/pa
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceUse, SourceInspection, BindingInspection, NumericDragValues, PartTrace } from '@nuinuicad/sdk/development'
 import { renderCanvasGeometry } from '../components/canvasRenderer'
-import { hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints } from '../components/DrawingCanvasHitTest'
+import { hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints } from '../components/DrawingCanvasHitTest'
 import { worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
+import { canvasPathSegmentsDrawingBounds } from '../geometry/canvasDrawingBounds'
 import { resolveVSCodeCanvasTheme } from './vscodeCanvasTheme'
-import type { ComputedPoint } from '../types/geometry'
+import type { ComputedPoint, ComputedArcLine } from '../types/geometry'
 import type { CanvasGridSettings } from '../components/canvasGrid'
 import {TypeScriptNumericDrag} from './typeScriptNumericDrag'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
@@ -96,20 +97,31 @@ let selectedNavigation:CanvasNavigationSelection|undefined
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
 let startedGeneration:number|undefined
 const data=()=>{
-  const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[]
+  const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[],arcs:ComputedArcLine[]=[]
   const ids:string[]=[],paths=new Map<string,readonly string[]>()
   for(const item of geometry){
     const elementId=JSON.stringify(item.path),name=item.path.join('.')
     ids.push(elementId);paths.set(elementId,item.path)
     if(item.kind==='point')points.push({kind:'point',elementId,name,...item.point})
     else if(item.kind==='segment')lines.push({elementId,name,start:item.start,end:item.end})
-    else curves.push({elementId,name,segments:item.segments})
+    else if(item.kind==='arc'){
+      const point=(p:CanvasPosition,role:string):ComputedPoint=>({kind:'point',elementId:elementId+':'+role,name:name+'.'+role,...p})
+      arcs.push({kind:'arcLine',elementId,name,centerPointId:null,center:point(item.center,'center'),start:point(item.start,'start'),end:point(item.end,'end'),
+        radius:item.radius,startAngleDeg:item.presentationStartAngleDeg,endAngleDeg:item.presentationStartAngleDeg+item.sweepAngleDeg,sweepAngleDeg:item.sweepAngleDeg,
+        startTangentAngleDeg:item.startTangentAngleDeg,endTangentAngleDeg:item.endTangentAngleDeg,length:item.length})
+    }else curves.push({elementId,name,segments:item.segments})
   }
-  return {points,lines,curves,ids,paths}
+  return {points,lines,curves,arcs,ids,paths}
 }
 const size=()=>({width:canvas.clientWidth,height:canvas.clientHeight})
 const fitDrawing=(ids?:ReadonlySet<string>)=>{
-  const positions=geometry.filter(item=>!ids||ids.has(JSON.stringify(item.path))).flatMap(item=>item.kind==='point'?[item.point]:item.kind==='segment'?[item.start,item.end]:item.segments.flatMap(s=>[s.start,s.control1,s.control2,s.end]))
+  const positions=geometry.filter(item=>!ids||ids.has(JSON.stringify(item.path))).flatMap(item=>{
+    if(item.kind==='point')return [item.point]
+    if(item.kind==='segment')return [item.start,item.end]
+    if(item.kind==='bezier')return item.segments.flatMap(s=>[s.start,s.control1,s.control2,s.end])
+    const bounds=canvasPathSegmentsDrawingBounds([{kind:'arc',center:item.center,radius:item.radius,startAngleDeg:item.presentationStartAngleDeg,sweepAngleDeg:item.sweepAngleDeg}])
+    return bounds?[item.start,item.end,{x:bounds.minX,y:bounds.minY},{x:bounds.maxX,y:bounds.maxY}]:[item.start,item.end]
+  })
   if(!positions.length)return
   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity
   for(const p of positions){minX=Math.min(minX,p.x);minY=Math.min(minY,p.y);maxX=Math.max(maxX,p.x);maxY=Math.max(maxY,p.y)}
@@ -129,7 +141,7 @@ function paint(){
   // document. Use exactly the existing Canvas painter and viewport mapping.
   const rankById=new Map(d.ids.map((id,index)=>[id,index]))
   const grid:CanvasGridSettings={enabled:false,snapEnabled:false,spacingMm:10,majorEvery:5}
-  renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:[],offsetLines:[],drawingOrder:{ids:d.ids,rankById},
+  renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,offsetLines:[],drawingOrder:{ids:d.ids,rankById},
     visibleElementIds:new Set(d.ids),selectedElementIdSet:new Set(selectedNavigation?.paths.map(path=>JSON.stringify(path))??(selected?[selected]:[])),selectedElementId:selected,
     canvasTheme:resolveVSCodeCanvasTheme(getComputedStyle(document.body)),canvasGridSettings:grid,showCanvasPoints:true,isPointPickActive:activePick?.kind==='point',isNumericReferencePickActive:false,isLinePickActive:activePick?.kind==='path'})
 }
@@ -403,10 +415,11 @@ canvas.addEventListener('pointerup',event=>{
   const d=data(),toScreen=(p:CanvasPosition)=>worldToScreen(p,size(),viewport)
   const lines=(activePick?.kind==='point'?[]:d.lines).map(line=>({line,start:toScreen(line.start),end:toScreen(line.end)}))
   const curves=(activePick?.kind==='point'?[]:d.curves).map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)}))
+  const arcs=(activePick?.kind==='point'?[]:d.arcs).map(arc=>({arc,points:sampleArcLineScreenPoints(arc,toScreen)}))
   const points=(activePick?.kind==='path'?[]:d.points).map(point=>({point,screen:toScreen(point)}))
   const rank=new Map(d.ids.map((id,index)=>[id,index]))
   const hit=(exclude:ReadonlySet<string>=new Set<string>())=>hitTestCanvasGeometry({screen:screen(event),
-    lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),
+    lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),
     points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
   resetCopy(true);selected=hit()
   const path=selected?d.paths.get(selected)??null:null

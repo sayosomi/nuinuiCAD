@@ -557,6 +557,20 @@ fn arc_endpoint_directions(geometry: &Value) -> (Option<f64>, Option<f64>) {
     (start, end)
 }
 
+/// Shared public arc measurement convention, independent of document IDs.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn arc_public_angles(
+    geometry: &Value,
+) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
+    let (start, end) = arc_endpoint_directions(geometry);
+    (
+        start,
+        end,
+        direction_angle(geometry.get("center"), geometry.get("start")),
+        direction_angle(geometry.get("center"), geometry.get("end")),
+    )
+}
+
 fn offset_segment_start_direction(segment: &Value) -> Option<f64> {
     match segment.get("kind").and_then(Value::as_str) {
         Some("line") => direction_angle(segment.get("start"), segment.get("end")),

@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment } from '@nuinuicad/sdk'
-import { initializeGeometryWasm, inspectBezierEvidence } from '@nuinuicad/sdk/development'
+import { bezier, offset, point, polar, segment, arc, through } from '@nuinuicad/sdk'
+import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
 import { nativeReference } from './native-reference.ts'
@@ -193,6 +193,46 @@ test('standalone consumer, real WASM, independent native oracle and changed inpu
   }
 })
 
+test('actual SDK arcs use Rust exact measurements and typed argument forms',()=>{
+  const center=point(0,0)
+  const named=arc({center,radius:10}),pos=arc(center,10,0,90),mixed=arc(center,10,{endAngle:90})
+  assert.notEqual(named,pos)
+  assert.equal(named.center,center)
+  assert.deepEqual(named,pos);assert.deepEqual(mixed,named)
+  near(named.length,5*Math.PI);near(named.startAngleDeg,90);near(named.endAngleDeg,0)
+  near(named.startRadiusAngleDeg,0);near(named.endRadiusAngleDeg,90)
+  const cw=arc({center,radius:10,direction:'clockwise'})
+  near(cw.sweepAngleDeg,-270);near(cw.length,15*Math.PI)
+  near(cw.startAngleDeg,270);near(cw.endAngleDeg,180)
+  const zero=arc(center,10,{startAngle:0,endAngle:0,direction:'clockwise'})
+  assert.equal(zero.direction,'clockwise');near(zero.length,0);assert.equal(zero.startAngleDeg,undefined)
+  const full=arc(center,10,0,360,'clockwise');near(full.sweepAngleDeg,-360);near(full.length,20*Math.PI)
+  near(inspectArcEvidence(full).endAngleDeg,360)
+  const tiny=arc(center,1e-10);assert.equal(tiny.startAngleDeg,undefined);assert.equal(tiny.startRadiusAngleDeg,undefined)
+  const p1=point(10,0),p2=point(0,-10),p3=point(-10,0)
+  const circleArc=through({point1:p1,point2:p2,point3:p3})
+  assert.deepEqual(circleArc,through(p1,p2,p3,0,90))
+  assert.deepEqual(circleArc,through(p1,p2,p3,{endAngle:90}))
+  near(circleArc.length,5*Math.PI);xy(circleArc.end,{x:0,y:10})
+  assert.throws(()=>arc(center,0),/positive/)
+  assert.throws(()=>arc(center,100,1e16,1e16+90),/inconsistent/)
+  assert.throws(()=>arc(center,100,1e20,1e20+16384),/inconsistent/)
+  assert.throws(()=>arc(point(1e16,1e16),1),/precision/)
+  near(arc(center,10,1e308,1e308).length,0)
+  assert.throws(()=>through(point(0,0),point(1,0),point(2,0)),/nondegenerate/)
+  assert.throws(()=>arc({center:{x:0,y:0} as never,radius:10}),/constructed Point/)
+  assert.throws(()=>arc({center,radius:10,direction:'invalid' as never}),/clockwise/)
+  near(arc(center,10).length,5*Math.PI)
+  let reads=0
+  const hiddenOption=Object.defineProperty({},'endAngle',{get(){reads++;return 90},enumerable:false})
+  near(arc(center,10,hiddenOption).length,5*Math.PI)
+  assert.equal(reads,1,'optional getter is consumed once even if non-enumerable')
+  const namedGetter={get center(){reads++;return center},get radius(){reads++;return 10},get startAngle(){reads++;return 0},get direction(){reads++;return 'clockwise' as const}}
+  near(arc(namedGetter).length,15*Math.PI);assert.equal(reads,5,'actual named options are consumed exactly once')
+  near(arc(center,10,Object.create({endAngle:180})).length,5*Math.PI)
+
+})
+
 test('strict SDK types reject invalid author arguments at the intended lines', () => {
   const configFile = join(sdk, 'tsconfig.json')
   const config = ts.readConfigFile(configFile, ts.sys.readFile)
@@ -203,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 30)
+  assert.equal(expected.length, 36)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)

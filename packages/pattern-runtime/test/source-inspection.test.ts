@@ -106,3 +106,21 @@ test('binding census preserves unavailable iterations and distinct actual geomet
   assert.equal(validBindingInspectionSites(table,[{...p0,binding:scalar.id}]),false)
   assert.equal(validBindingInspections([{...one,geometry:target}]),false)
 })
+
+test('arc and through produce the same path kind but only direct arc owns direction choice',()=>{
+  const arcCall={...call,operation:'arc',arguments:[{role:'direction',type:'ArcDirection | undefined',kind:'expression',value:{start:20,end:25}}]} as const
+  const throughCall={...arcCall,id:'through',operation:'through',arguments:[]} as const
+  const table:SourceSites={...sites,calls:[arcCall,throughCall]}
+  const arcValue={kind:'path',pathKind:'arc',start:{x:2,y:0},end:{x:0,y:2},center:{x:0,y:0},radius:2,sweepAngleDeg:90,direction:'counterclockwise',length:Math.PI} as const
+  const arcReceipt:SourceInspection={target,role:'result',value:arcValue}
+  const directionReceipt:SourceInspection={target,role:'direction',value:{kind:'choice',value:'counterclockwise'}}
+  const throughReceipt:SourceInspection={...arcReceipt,target:{...target,site:'through'}}
+  assert.equal(validInspectionSites(table,[arcReceipt,directionReceipt,throughReceipt]),true)
+  assert.equal(validInspectionSites(table,[{...arcReceipt,value:{...arcValue,pathKind:'bezier'}}]),false)
+  const q=inspectSourceEvaluation(table,[arcReceipt,directionReceipt,throughReceipt],{file:'part.ts',offset:22,start:22,end:22},[])
+  // Both static cards intentionally overlap here; a single admitted target
+  // is necessary before the actual direction can be shown.
+  assert.equal(q.status,'outside')
+  assert.deepEqual(inspectSourceEvaluation({...table,calls:[arcCall]},[arcReceipt,directionReceipt],{file:'part.ts',offset:22,start:22,end:22},[]),
+    {status:'ok',rows:[{role:'direction',value:'counterclockwise',copy:'counterclockwise',unit:'none'}]})
+})

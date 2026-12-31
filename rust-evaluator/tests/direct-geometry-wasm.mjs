@@ -56,6 +56,41 @@ test('real wasm: independent geometry controls and no imports',async()=>{
     }
   }
 });
+test('real wasm: directed arcs, three circle points, public measurement and invalid recovery',async()=>{
+  const h=await host()
+  for(const [startAngle,endAngle,radius,direction,sweep,length,start,end] of [
+    [0,90,10,'counterclockwise',90,5*Math.PI,90,0],
+    [0,90,10,'clockwise',-270,15*Math.PI,270,180],
+    [0,0,10,'clockwise',0,0,null,null],
+    [0,360,10,'counterclockwise',360,20*Math.PI,90,270],
+    [0,360,10,'clockwise',-360,20*Math.PI,270,90],
+    [0,90,1e-10,'counterclockwise',90,Math.PI/2*1e-10,null,null]
+  ]){
+    const r=h.call({op:'arc',center:[0,0],radius,startAngle,endAngle,direction})
+    assert.equal(r.ok,true,JSON.stringify(r));const g=r.geometry
+    assert.equal(g.path.kind,'arcLine');close(g.path.sweepAngleDeg,sweep);close(g.path.length,length)
+    if(start===null)assert.equal(g.startAngleDeg,null);else close(g.startAngleDeg,start)
+    if(end===null)assert.equal(g.endAngleDeg,null);else close(g.endAngleDeg,end)
+    assert.equal(g.direction,direction)
+  }
+  const huge=h.call({op:'arc',center:[0,0],radius:10,startAngle:1e308,endAngle:1e308,direction:'counterclockwise'})
+  assert.equal(huge.ok,true);assert.equal(huge.geometry.path.startAngleDeg,1e308)
+  assert.equal(huge.geometry.presentationStartAngleDeg,huge.geometry.startRadiusAngleDeg)
+  const radians=huge.geometry.presentationStartAngleDeg*(Math.PI/180)
+  close(xy(huge.geometry.path.start),[10*Math.cos(radians),10*Math.sin(radians)])
+  const through=h.call({op:'through',point1:[10,0],point2:[0,-10],point3:[-10,0],startAngle:0,endAngle:90})
+  assert.equal(through.ok,true);close(through.geometry.path.length,5*Math.PI);close(xy(through.geometry.path.end),[0,10])
+  for(const input of [{op:'arc',center:[0,0],radius:0,startAngle:0,endAngle:90,direction:'clockwise'},
+    {op:'arc',center:[1e308,0],radius:1e308,startAngle:0,endAngle:90,direction:'counterclockwise'},
+    {op:'arc',center:[0,0],radius:100,startAngle:1e16,endAngle:1e16+90,direction:'counterclockwise'},
+    {op:'arc',center:[0,0],radius:100,startAngle:1e20,endAngle:1e20+16384,direction:'counterclockwise'},
+    {op:'arc',center:[1e16,1e16],radius:1,startAngle:0,endAngle:90,direction:'counterclockwise'},
+    {op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'invalid'},
+    {op:'through',point1:[0,0],point2:[1,0],point3:[2,0],startAngle:0,endAngle:90}]){
+    assert.equal(h.call(input).ok,false)
+    assert.equal(h.call({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).ok,true)
+  }
+});
 test('invalid input, ownership, independent instances, memory reuse',async()=>{
   const a=await host(),b=await host();
   const valid={op:'point',x:1,y:2};

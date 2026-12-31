@@ -1,4 +1,4 @@
-import { bezier, point, polar, offset, segment } from '@nuinuicad/sdk'
+import { bezier, point, polar, offset, segment, arc, through } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -117,4 +117,26 @@ export function checkIntersectionOptions(a: Point, b: Point,
   // @ts-expect-error annotated intersection still contains an unknown key
   bezier(a, b, extra)
   return bezier(a, b, valid)
+}
+
+// Arc construction has the same role/type boundaries as earlier SDK calls.
+export function checkArcOptions(a:Point,b:Point,c:Point){
+  const good=arc({center:a,radius:4})
+  const mixed=arc(a,4,{startAngle:0,endAngle:90,direction:'clockwise'})
+  const fromThree=through(a,b,c,{endAngle:80})
+  const badArcOption={startAngle:0,radius:9}
+  const badThroughOption={endAngle:90,direction:'clockwise' as const}
+  // @ts-expect-error radius must be a number
+  arc({center:a,radius:'4'})
+  // @ts-expect-error invalid direction choice
+  arc(a,4,{direction:'sideways'})
+  // @ts-expect-error mixed options cannot repeat the positional radius
+  arc(a,4,badArcOption)
+  // @ts-expect-error through has no direction argument
+  through(a,b,c,{direction:'clockwise'})
+  // @ts-expect-error mixed through option variables cannot contain a direction
+  through(a,b,c,badThroughOption)
+  // @ts-expect-error through requires three actual points
+  through(a,b,good)
+  return {good,mixed,fromThree}
 }

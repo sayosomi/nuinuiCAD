@@ -1,3 +1,4 @@
+import { sourcePathKind, validSourceProjection } from './source-operation.ts'
 import type { InspectionValue, SourceInspection, SourceOccurrence, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
 
@@ -8,10 +9,17 @@ const point=(value:unknown)=>record(value)&&only(value,['x','y'])&&finite(value.
 export function validInspectionValue(value:unknown):value is InspectionValue{
   if(!record(value))return false
   if(value.kind==='number')return only(value,['kind','value'])&&finite(value.value)
+  if(value.kind==='choice')return only(value,['kind','value'])&&(value.value==='clockwise'||value.value==='counterclockwise')
   if(value.kind==='point')return only(value,['kind','point'])&&point(value.point)
-  return value.kind==='path'&&only(value,['kind','pathKind','start','end','length','startAngleDeg','endAngleDeg'])
-    &&(value.pathKind==='segment'||value.pathKind==='bezier')&&point(value.start)&&point(value.end)&&finite(value.length)&&value.length>=0
-    &&(value.startAngleDeg===undefined||finite(value.startAngleDeg))&&(value.endAngleDeg===undefined||finite(value.endAngleDeg))
+  if(value.kind!=='path'||!point(value.start)||!point(value.end)||!finite(value.length)||value.length<0
+    ||value.startAngleDeg!==undefined&&!finite(value.startAngleDeg)||value.endAngleDeg!==undefined&&!finite(value.endAngleDeg))return false
+  const base=['kind','pathKind','start','end','length','startAngleDeg','endAngleDeg']
+  if(value.pathKind==='segment'||value.pathKind==='bezier')return only(value,base)
+  return value.pathKind==='arc'&&only(value,[...base,'center','radius','sweepAngleDeg','direction','startRadiusAngleDeg','endRadiusAngleDeg'])
+    &&point(value.center)&&finite(value.radius)&&value.radius>0&&finite(value.sweepAngleDeg)&&Math.abs(value.sweepAngleDeg)<=360
+    &&(value.direction==='clockwise'||value.direction==='counterclockwise')
+    &&!(value.sweepAngleDeg>0&&value.direction!=='counterclockwise'||value.sweepAngleDeg<0&&value.direction!=='clockwise')
+    &&(value.startRadiusAngleDeg===undefined||finite(value.startRadiusAngleDeg))&&(value.endRadiusAngleDeg===undefined||finite(value.endRadiusAngleDeg))
 }
 
 const boundedText=(value:unknown):value is string=>typeof value==='string'&&value.length<=16384
@@ -22,7 +30,7 @@ function validFrames(value:unknown):value is SourceOccurrence['frames']{
 }
 function validTarget(value:unknown):value is SourceOccurrence{
   return record(value)&&only(value,['site','instance','ordinal','projection','frames'])&&boundedText(value.site)&&boundedText(value.instance)
-    &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end')&&validFrames(value.frames)
+    &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center')&&validFrames(value.frames)
 }
 export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
   if(!Array.isArray(values)||values.length>10000)return false
@@ -48,15 +56,17 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     if(seen.has(key))return false
     seen.add(key)
     if(item.role==='result'){
-      if(call.operation==='segment'||call.operation==='bezier'){
-        if(item.value.kind!=='path'||item.value.pathKind!==call.operation)return false
+      const kind=sourcePathKind(call.operation)
+      if(kind){
+        if(item.value.kind!=='path'||item.value.pathKind!==kind)return false
       }else if(item.value.kind!=='point')return false
       continue
     }
+    if(item.value.kind==='choice'&&(call.operation!=='arc'||item.role!=='direction'))return false
     const argument=call.arguments.find(argument=>argument.role===item.role)
     // Opaque options may yield real normalized receipt roles, but have no
     // exact authored source slot. Only matching typed slots can be queried.
-    if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.type==='number'&&item.value.kind!=='number')))return false
+    if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.type==='number'&&item.value.kind!=='number')||(call.operation==='arc'&&item.role==='direction'&&item.value.kind!=='choice')))return false
   }
   return true
 }
@@ -87,10 +97,10 @@ export function validBindingInspectionSites(sites:SourceSites,values:readonly Bi
     if(!expected||!validScope(item.instance,item.frames)||item.value.kind!=='unavailable'&&item.value.kind!==expected)return false
     if(item.geometry){
       const origin=calls.get(item.geometry.site)
-      if(!origin||origin.operation==='part'||!validScope(item.geometry.instance,item.geometry.frames))return false
-      const path=origin.operation==='segment'||origin.operation==='bezier'
+      if(!origin||origin.operation==='part'||!validSourceProjection(origin.operation,item.geometry.projection)||!validScope(item.geometry.instance,item.geometry.frames))return false
+      const path=sourcePathKind(origin.operation)
       if(item.value.kind==='path'){
-        if(!path||item.geometry.projection!=='result'||item.value.pathKind!==origin.operation)return false
+        if(!path||item.geometry.projection!=='result'||item.value.pathKind!==path)return false
       }else if(item.value.kind!=='point'||(path?item.geometry.projection==='result':item.geometry.projection!=='result'))return false
     }
     const key=JSON.stringify([item.binding,item.instance]),ordinals=census.get(key)??new Set<number>()
@@ -117,11 +127,17 @@ function rowsFor(role:string,value:InspectionValue,binding=false):readonly Inspe
   const pointRow=(role:string,point:{x:number;y:number}):InspectionRow=>{
     const copy=coordinate(point);return {role,value:copy,unit:'mm',copy}
   }
+  if(value.kind==='choice')return [{role,value:value.value,copy:value.value,unit:'none'}]
   if(value.kind==='number')return [numeric(role,value.value,binding?'none':/(?:^|\.)angle$|(?:start|end)Angle$/u.test(role)?'deg':'mm')]
   if(value.kind==='point')return [pointRow(role,value.point),numeric(role+'.x',value.point.x),numeric(role+'.y',value.point.y)]
   return [numeric('length',value.length),pointRow('start',value.start),pointRow('end',value.end),
     ...(value.startAngleDeg===undefined?[]:[numeric('startAngle',value.startAngleDeg,'deg')]),
-    ...(value.endAngleDeg===undefined?[]:[numeric('endAngle',value.endAngleDeg,'deg')])]
+    ...(value.endAngleDeg===undefined?[]:[numeric('endAngle',value.endAngleDeg,'deg')]),
+    ...(value.pathKind==='arc'&&value.center&&value.radius!==undefined&&value.sweepAngleDeg!==undefined&&value.direction?[
+      pointRow('center',value.center),numeric('radius',value.radius),numeric('sweepAngle',value.sweepAngleDeg,'deg'),
+      ...(value.startRadiusAngleDeg===undefined?[]:[numeric('startRadiusAngle',value.startRadiusAngleDeg,'deg')]),
+      ...(value.endRadiusAngleDeg===undefined?[]:[numeric('endRadiusAngle',value.endRadiusAngleDeg,'deg')]),
+      {role:'direction',value:value.direction,copy:value.direction,unit:'none' as const}]:[])]
 }
 
 function qualifyFrames<T>(sites:SourceSites,matches:readonly T[],selected:SourceOccurrence,framesOf:(value:T)=>SourceOccurrence['frames']):T[]{
@@ -234,7 +250,7 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   const best=pool.filter(call=>call.call.end-call.call.start===smallest)
   if(best.length!==1)return {status:'outside'}
   const call=best[0]!
-  const eligible=call.arguments.filter(argument=>argument.type==='number'||argument.referenceKind==='point')
+  const eligible=call.arguments.filter(argument=>argument.type==='number'||argument.referenceKind==='point'||call.operation==='arc'&&argument.role==='direction')
   const roleMatches=exactCall.length||bound.length?[]:eligible.filter(argument=>authored(argument.value)||!!argument.key&&authored(argument.key))
   if(roleMatches.length>1||start!==end&&!exactCall.length&&!bound.length&&!roleMatches.length)return {status:'outside'}
   const role=roleMatches[0]?.role??'result'
