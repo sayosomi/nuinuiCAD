@@ -625,6 +625,13 @@ test('native reference lane retains actual immutable offset across buffer reset,
     {op:'split',source:reference,at:[4,-2]},
     {op:'extract',source:reference,left:{kind:'start'},right:{kind:'end'}},
   ])assert.equal(wire(a,input).ok,false)
+  // Preserve the first unsupported offset diagnostic even if a later raw
+  // input is invalid; resolving all carriers before the old ordered check
+  // would change the legacy failure precedence.
+  const invalidLater={...source,length:99}
+  const firstError=wire(a,{op:'join',paths:[ordinary.geometry.path,invalidLater],closed:false})
+  assert.equal(firstError.error,'Joining offset paths is not yet supported')
+  assert.deepEqual(wire(a,{op:'join',paths:[reference,invalidLater],closed:false}),firstError)
   const stats=()=>wire(a,{op:'nativePathStats',instance:nonceA}).geometry
   const count=stats()
   assert.equal(count.entries,1);assert.ok(count.bytes>0);assert.equal(count.primitives,1)

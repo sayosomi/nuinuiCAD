@@ -931,14 +931,13 @@ fn offset_line_result(
     Ok(json!({"path":canonical, "warnings":result.warnings}))
 }
 fn join_result(paths: Vec<Object<WirePath>>, closed: bool) -> Result<Value, String> {
-    let sources = paths
-        .into_iter()
-        .map(|p| resolved_path(p.0))
-        .collect::<Result<Vec<_>, _>>()?;
-    for path in &sources {
-        if path["kind"] == "offsetLine" {
+    let mut sources = Vec::with_capacity(paths.len());
+    for Object(path) in paths {
+        let resolved = resolved_path(path)?;
+        if resolved["kind"] == "offsetLine" {
             return Err("Joining offset paths is not yet supported".into());
         }
+        sources.push(resolved);
     }
     let joined = join_identity_free_paths(&sources, closed)?;
     joined_result(&joined, true)
