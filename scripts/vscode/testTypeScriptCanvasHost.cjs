@@ -420,8 +420,8 @@ const testInspection=async()=>{
   const original=doc.getText(),version=doc.version,offset=original.indexOf('startAngle:40-55')+'startAngle:'.length
   editor.selection=new vscode.Selection(doc.positionAt(offset),doc.positionAt(offset+5))
   await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)==='40-55','actual selected calculation')
+  await until(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.reveal===true},'native evaluation result chord target')
   write({step:'inspection quickpick ready'})
-  await cmd('nuinuiCAD.showEvaluationResult')
   const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='inspectionCopied')},'actual native measurement copy')
   assert.equal(copied.copy,'-15');assert.equal(doc.getText(),original);assert.equal(doc.version,version)
   assert.equal(copied.generation,first.generation);write({step:'native signed calculation result, unchanged source and Canvas',copied})
@@ -589,10 +589,10 @@ const testJoin=async()=>{
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(x,y)})
     await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name?o:undefined},'actual joined primitive hit '+name)
   }
-  await cmd('nuinuiCAD.copyCanvasReference')
+  write({step:'joined copy chord ready'})
   const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='referenceCopyResult')},'actual joined path copy')
   assert.equal(copied.expression,'joined')
-  await until(canvasActive,'joined F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(canvasActive,'joined F12 focus');write({step:'joined F12 chord ready'})
   await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='join([line,curve,tail])','joined F12 actual definition')
   await cmd('nuinuiCAD.revealInCanvas')
   const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='joined')?o:undefined},'exact joined Reveal')

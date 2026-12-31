@@ -535,10 +535,22 @@ try{
     await row.getByText('= result',{exact:true}).waitFor({state:'visible',timeout:15000})
     await row.click()
   }
+  if(testScenario==='join'){
+    const waitJoined=async(name)=>{
+      const deadline=Date.now()+15000
+      while(Date.now()<deadline){if(existsSync(log)&&readFileSync(log,'utf8').includes('"step":"'+name+'"'))return;await new Promise(r=>setTimeout(r,40))}
+      throw Error('Native joined chord stage did not arrive: '+name)
+    }
+    await waitJoined('joined copy chord ready')
+    await window.keyboard.press(process.platform==='darwin'?'Meta+c':'Control+c')
+    await waitJoined('joined F12 chord ready')
+    await window.keyboard.press('F12')
+  }
   if(testScenario==='inspection'){
     const picker=window.locator('.quick-input-widget:visible')
     const deadline=Date.now()+15000
     while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"inspection quickpick ready"')))await new Promise(r=>setTimeout(r,50))
+    await window.keyboard.press(process.platform==='darwin'?'Control+Shift+V':'Control+Shift+Alt+V')
     await picker.getByText('-15°',{exact:true}).waitFor({state:'visible',timeout:15000})
     const row=picker.getByText('-15°',{exact:true}).locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
     await row.getByText('= startAngle',{exact:true}).waitFor({state:'visible',timeout:15000})
