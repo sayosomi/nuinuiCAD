@@ -220,7 +220,7 @@ test('real same-revision Worker reuses independent instances, tracks branch and 
     // must close this still-active Worker. Starting the 30s timer at
     // creation measured unrelated successful comparison work instead, and
     // could reject before the failure/cancellation condition even existed.
-    const [failure]=await Promise.all([run(p,failed),retained.waitForEvent('close')])
+    const [,failure]=await Promise.all([retained.waitForEvent('close'),run(p,failed)])
     assert.deepEqual(failure,await fresh(p,failed))
     assert.deepEqual(failure,await fresh(ordinary,failed))
     assert.equal(failure.status,'error')
