@@ -986,6 +986,50 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(verifyReferenceProposal(featureSites,changedFeaturePattern.sourceSites!,featureEdit,extremeCall,'source',replacementCurve,featureUses,featureAfter.sourceOutputs!,featureAfter.sourceUses!),true)
     const extreme=featureAfter.canvasGeometry!.find(g=>g.path.join('.')==='extreme')
     assert.ok(extreme?.kind==='point');assert.ok(Math.abs(extreme.point.x-25)<1e-9&&Math.abs(extreme.point.y-6)<1e-9)
+    const extractText=`import {canvas,definePart,point,segment,bezier,join,intersection,extract} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const lead=segment(point(-8,0),point(0,0))
+  const curve=bezier(point(0,0),point(12,0),{startAngle:45,startLength:Math.sqrt(32),endAngle:315,endLength:Math.sqrt(32)})
+  const source=join([lead,curve])
+  const cut=intersection(source,segment(point(6,1),point(6,5)))
+  const alternative=intersection(source,segment(point(8,1),point(8,5)))
+  const suffix=extract(source,cut,'end')
+  const prefix=extract({source,left:'start',right:cut})
+  return {source,cut,alternative,suffix,prefix}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const extractSnapshot={...preview,revision:'extract-preview',files:[{path:'entry.ts',text:extractText}]}
+    const extractPattern=await preparePattern(extractSnapshot,entry,auth(extractSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(extractSnapshot))
+    const extractRun=await run(extractPattern,{})
+    assert.equal(extractRun.status,'success',JSON.stringify(extractRun))
+    if(extractRun.status!=='success')throw Error('extract Worker failed')
+    const extractSites=extractPattern.sourceSites!,extractOutputs=extractRun.sourceOutputs!,extractUses=extractRun.sourceUses!,extractInspections=extractRun.sourceInspections!
+    const suffixSite=extractSites.calls.find(c=>c.operation==='extract'&&c.arguments.some(a=>a.role==='left'&&a.referenceKind==='point'))!,suffixOutput=extractOutputs.find(o=>o.path.join('.')==='suffix')!
+    assert.equal(validInspectionSites(extractSites,extractInspections),true)
+    const boundSpan=suffixSite.arguments.find(a=>a.role==='right')!.value
+    assert.deepEqual(inspectSourceEvaluation(extractSites,extractInspections,{file:'entry.ts',offset:boundSpan.start,start:boundSpan.start,end:boundSpan.end},extractOutputs,suffixOutput),{status:'ok',rows:[{role:'right',value:'end',copy:'end',unit:'none'}],path:['suffix']})
+    const invalidBound=extractInspections.map(r=>r.target.site===suffixSite.id&&r.role==='right'?{...r,value:{kind:'choice' as const,value:'left' as const}}:r)
+    assert.equal(validInspectionSites(extractSites,invalidBound),false)
+    const replacementBound=extractOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(extractSites,extractSnapshot,entry,auth(extractSnapshot),suffixSite.id,'left',replacementBound,extractUses).some(c=>c.expression==='alternative'))
+    const extractEdit=planSourceEdit(extractSites,extractSnapshot,entry,auth(extractSnapshot),suffixSite.id,'left','alternative')!
+    const changedExtract={...extractSnapshot,revision:'extract-pick',files:[{path:'entry.ts',text:extractText.slice(0,extractEdit.range.start)+extractEdit.newText+extractText.slice(extractEdit.range.end)}]}
+    const changedExtractPattern=await preparePattern(changedExtract,entry,auth(changedExtract),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changedExtract))
+    const extractAfter=await run(changedExtractPattern,{})
+    assert.equal(extractAfter.status,'success',JSON.stringify(extractAfter))
+    if(extractAfter.status!=='success')throw Error('extract pick failed')
+    assert.equal(verifyReferenceProposal(extractSites,changedExtractPattern.sourceSites!,extractEdit,suffixSite,'left',replacementBound,extractUses,extractAfter.sourceOutputs!,extractAfter.sourceUses!),true)
+    const suffix=extractAfter.canvasGeometry!.find(g=>g.path.join('.')==='suffix')
+    assert.ok(suffix?.kind==='joinedPath'&&suffix.segments.length===1);assert.ok(Math.abs(suffix.start.x-8)<1e-9&&Math.abs(suffix.start.y-8/3)<1e-9)
+    assert.deepEqual(extractAfter.canvasGeometry!.find(g=>g.path.join('.')==='source'),extractRun.canvasGeometry!.find(g=>g.path.join('.')==='source'))
+    assert.deepEqual(extractAfter.canvasGeometry!.find(g=>g.path.join('.')==='prefix'),extractRun.canvasGeometry!.find(g=>g.path.join('.')==='prefix'))
+    const noHit={...extractSnapshot,revision:'extract-no-hit',files:[{path:'entry.ts',text:extractText.replace('point(6,1),point(6,5)','point(6,-4),point(6,-1)')}]}
+    const noHitPattern=await preparePattern(noHit,entry,auth(noHit),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(noHit))
+    assert.equal((await run(noHitPattern,{})).status,'error')
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

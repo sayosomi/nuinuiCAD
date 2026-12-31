@@ -1,4 +1,4 @@
-import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint } from '@nuinuicad/sdk'
+import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -244,5 +244,20 @@ export function bezierFeatureTypes(source:ReturnType<typeof bezier>){
   bezierExtremePoint(source,{direction:0,source})
   // @ts-expect-error bulge has no direction parameter
   bezierBulgePoint(source,{direction:90})
+  return good
+}
+
+export function extractTypes(source:ReturnType<typeof bezier>,cut:Point){
+  const good=extract(source,'start',cut)
+  extract({source,left:cut,right:'end'})
+  extract(source,cut,cut)
+  // @ts-expect-error bounds limited to literal endpoint or Point
+  extract(source,'left','end')
+  // @ts-expect-error missing right boundary
+  extract({source,left:cut})
+  // @ts-expect-error native point required
+  extract(source,{x:1,y:1},'end')
+  // @ts-expect-error source must be a Path
+  extract(cut,'start','end')
   return good
 }

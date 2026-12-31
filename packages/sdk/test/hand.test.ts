@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 67)
+  assert.equal(expected.length, 71)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -664,4 +664,39 @@ test('native Bezier extrema and bulge use exact selected cubic and tie order',()
   assert.throws(()=>bezierExtremePoint(curve,Infinity))
   assert.throws(()=>bezierBulgePoint(bezier(a,a,{startAngle:0,startLength:2,endAngle:0,endLength:2})))
   xy(bezierBulgePoint(curve),{x:5,y:7.5})
+})
+
+test('native extract preserves exact directed interval, curve controls and source',()=>{
+  const line=segment(point(-8,0),point(0,0))
+  const curve=bezier(point(0,0),point(12,0),{startAngle:45,startLength:Math.sqrt(32),endAngle:315,endLength:Math.sqrt(32)})
+  const source=joinPaths([line,curve]),original=canvasGeometry(source,['source'])
+  const cutter=segment(point(6,1),point(6,5)),cut=intersection(source,cutter)
+  xy(cut,{x:6,y:3})
+  const suffix=extract(source,cut,'end')
+  xy(suffix.start,cut);xy(suffix.end,{x:12,y:0})
+  const evidence=canvasGeometry(suffix,['suffix'])
+  assert.ok(evidence?.kind==='joinedPath');assert.equal(evidence.segments.length,1)
+  const cubic=evidence.segments[0]!
+  assert.ok(cubic.kind==='bezier');xy(cubic.control1,{x:8,y:3});xy(cubic.control2,{x:10,y:2})
+  assert.equal(suffix.extractionStations.left.segmentIndex,1);near(suffix.extractionStations.left.t,.5)
+  assert.equal(suffix.extractionStations.right.segmentIndex,1);near(suffix.extractionStations.right.t,1)
+  const prefix=extract({source,left:'start',right:cut})
+  xy(prefix.start,{x:-8,y:0});xy(prefix.end,cut)
+  const reversed=extract(source,'end',cut)
+  near(reversed.length,suffix.length);xy(reversed.start,suffix.end);xy(reversed.end,suffix.start)
+  const shifted=extract(source,intersection(source,segment(point(8,1),point(8,5))),'end')
+  xy(shifted.start,{x:8,y:8/3})
+  assert.throws(()=>intersection(source,segment(point(6,-4),point(6,-1))))
+  assert.deepEqual(canvasGeometry(source,['source']),original)
+  xy(onLine(suffix,{ratio:.5}),onLine(reverse(suffix),{ratio:.5}))
+  const closed=polyline([point(0,0),point(10,0),point(10,10),point(0,10)],true)
+  const wrap=extract(closed,point(0,5),point(5,0));near(wrap.length,10)
+  near(extract(closed,point(5,0),point(0,5)).length,30)
+  const circle=arc(point(0,0),5,{startAngle:0,endAngle:360})
+  const quarter=extract(circle,'start',point(0,5));near(quarter.length,2.5*Math.PI)
+  const part=extract(arc(point(0,0),10),point(5*Math.SQRT2,5*Math.SQRT2),'end');near(part.length,2.5*Math.PI)
+  for(const args of [[closed,'start','end'],[source,cut,cut],[source,point(6,9),'end'],[source,'left','end'],[{...source},'start','end'],[source,{...cut},'end'],[polyline([point(0,0),point(5,5),point(10,0),point(5,5),point(15,0)]),point(5,5),'end']]){
+    assert.throws(()=>Reflect.apply(extract,undefined,args))
+  }
+  xy(extract(source,cut,'end').start,cut)
 })

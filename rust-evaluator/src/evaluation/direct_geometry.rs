@@ -5,7 +5,9 @@ use super::bezier_feature_point_evaluator::{
 };
 use super::bezier_math::{distance, Point};
 use super::bezier_path::approximate_segment_length;
-use super::extract_path_interval::{path_distance, tangent_angle};
+use super::extract_path_interval::{
+    extract_identity_free_interval, path_distance, tangent_angle, ExtractBoundary,
+};
 use super::geometry_value_kernels::{
     common_tangent_geometry_kernel, coordinate_geometry_kernel, direct_arc_geometry_kernel,
     offset_point_geometry_kernel, polar_point_geometry_kernel, segment_geometry_kernel,
@@ -155,6 +157,11 @@ enum Geometry {
         base: [WireNumber; 2],
         distance: WireNumber,
         mode: Object<TangentOffsetMode>,
+    },
+    Extract {
+        source: Object<WirePath>,
+        left: Object<WireExtractBoundary>,
+        right: Object<WireExtractBoundary>,
     },
     CommonTangent {
         first: Object<WirePath>,
@@ -314,6 +321,22 @@ enum WirePath {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum WireExtractBoundary {
+    Start {},
+    End {},
+    Point { value: [WireNumber; 2] },
+}
+impl WireExtractBoundary {
+    fn native(self) -> Result<ExtractBoundary, String> {
+        Ok(match self {
+            Self::Start {} => ExtractBoundary::Start,
+            Self::End {} => ExtractBoundary::End,
+            Self::Point { value } => ExtractBoundary::Point(measurement_point(value)?),
+        })
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum PathEndpoint {
@@ -879,6 +902,26 @@ fn segment_result(segment: StructuralSegment) -> Result<Value, String> {
     )
 }
 
+fn extract_result(
+    source: WirePath,
+    left: WireExtractBoundary,
+    right: WireExtractBoundary,
+) -> Result<Value, String> {
+    let source = traversal_path(source)?;
+    let result = extract_identity_free_interval(&source, &left.native()?, &right.native()?)
+        .map_err(|e| {
+            format!(
+                "Extract interval failed: {}{}",
+                e.code,
+                e.boundary
+                    .map(|boundary| format!(" ({boundary})"))
+                    .unwrap_or_default()
+            )
+        })?;
+    let mut joined = joined_result(&result.geometry, true)?;
+    joined["extractionStations"] = json!({"left":{"segmentIndex":result.left.0,"t":result.left.1},"right":{"segmentIndex":result.right.0,"t":result.right.1}});
+    Ok(joined)
+}
 fn bezier_feature_result(
     source: WirePath,
     index: f64,
@@ -1123,6 +1166,11 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             distance,
             mode,
         } => tangent_offset_result(line.0, base, distance.0, mode.0),
+        Geometry::Extract {
+            source,
+            left,
+            right,
+        } => extract_result(source.0, left.0, right.0),
         Geometry::CommonTangent {
             first,
             second,
@@ -1575,6 +1623,55 @@ mod native_controls {
         let result = find_line_intersections(&circle, &cut, false).unwrap();
         assert_eq!(result.intersections.len(), 2);
         assert_eq!(solve(&circle, &cut, 2.0, false)["ok"], false);
+    }
+
+    #[test]
+    fn extract_sdk_native_reversal_preserves_exact_cubic_suffix_and_station() {
+        let call = |geometry: Value| {
+            execute(&serde_json::to_vec(&json!({"version":1,"geometry":geometry})).unwrap())
+        };
+        let curve=call(json!({"op":"bezier","start":[0,0],"startAngle":45,"startLength":32.0_f64.sqrt(),"intermediates":[],"end":[12,0],"endAngle":315,"endLength":32.0_f64.sqrt()}))["geometry"].clone();
+        let source =
+            json!({"kind":"bezierCurve","segments":curve["segments"],"length":curve["length"]});
+        let source_wire = exact_wire(&source);
+        let left = json!({"kind":"point","value":[6,3]});
+        let right = json!({"kind":"end"});
+        let found = call(json!({"op":"extract","source":source_wire,"left":left,"right":right}));
+        assert_eq!(found["ok"], true, "{found}");
+        let legacy = super::super::extract_path_interval::extract_path_interval(
+            &source,
+            &ExtractBoundary::Point(Point { x: 6.0, y: 3.0 }),
+            &ExtractBoundary::End,
+            "",
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            found["geometry"]["path"],
+            identity_free_geometry_value(&legacy.geometry).unwrap()
+        );
+        assert_eq!(
+            found["geometry"]["extractionStations"]["left"]["segmentIndex"],
+            legacy.left.0
+        );
+        close(
+            &found["geometry"]["extractionStations"]["left"]["t"],
+            &json!(legacy.left.1),
+        );
+        let reversed = call(json!({"op":"extract","source":source_wire,"left":right,"right":left}));
+        assert_eq!(reversed["ok"], true, "{reversed}");
+        assert_eq!(
+            reversed["geometry"]["path"]["length"],
+            found["geometry"]["path"]["length"]
+        );
+        assert_eq!(
+            reversed["geometry"]["path"]["segments"][0]["length"],
+            found["geometry"]["path"]["segments"][0]["length"]
+        );
+        let original = &found["geometry"]["path"]["segments"][0];
+        let reverse = &reversed["geometry"]["path"]["segments"][0];
+        assert_eq!(reverse["control1"], original["control2"]);
+        assert_eq!(reverse["control2"], original["control1"]);
     }
 
     #[test]

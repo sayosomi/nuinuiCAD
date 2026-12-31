@@ -1041,6 +1041,43 @@ pub(crate) fn extract_path_interval(
     element_id: &str,
     name: &str,
 ) -> Result<ExtractInterval, ExtractError> {
+    extract_path_interval_with_reverse(
+        source,
+        left,
+        right,
+        element_id,
+        name,
+        reverse_line_like_geometry,
+    )
+}
+
+// The SDK retains exact segment lengths and does not require document
+// identities. Legacy materialized reversal can recompute individual cubic
+// lengths in reverse order while preserving the original total.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn extract_identity_free_interval(
+    source: &Value,
+    left: &ExtractBoundary,
+    right: &ExtractBoundary,
+) -> Result<ExtractInterval, ExtractError> {
+    extract_path_interval_with_reverse(
+        source,
+        left,
+        right,
+        "",
+        "",
+        super::path_reverse_geometry::reverse_identity_free_path,
+    )
+}
+
+fn extract_path_interval_with_reverse(
+    source: &Value,
+    left: &ExtractBoundary,
+    right: &ExtractBoundary,
+    element_id: &str,
+    name: &str,
+    reverse: fn(&Value) -> Option<Value>,
+) -> Result<ExtractInterval, ExtractError> {
     let invalid = || error("invalid-source");
     let segments = validated_segments(source)?;
     let seam_gap = distance(
@@ -1140,7 +1177,7 @@ pub(crate) fn extract_path_interval(
     };
     Ok(ExtractInterval {
         geometry: if !closed && a > b {
-            reverse_line_like_geometry(&geometry).ok_or_else(invalid)?
+            reverse(&geometry).ok_or_else(invalid)?
         } else {
             geometry
         },

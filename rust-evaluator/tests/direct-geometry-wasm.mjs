@@ -420,3 +420,28 @@ test('real wasm Bezier feature points: native cubic extrema, bulge, invalid indi
   assert.equal(exact({op:'bezierBulgePoint',source:curve(1e155,1e155,2e155),segmentIndex:0}).ok,false)
   close(extreme(90),[5,7.5])
 })
+
+test('real WASM extract preserves exact cubic suffix, boundaries and directed traversal',async()=>{
+  const h=await host()
+  const exact=geometry=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const c=result({op:'bezier',start:[0,0],startAngle:45,startLength:Math.sqrt(32),intermediates:[],end:[12,0],endAngle:315,endLength:Math.sqrt(32)})
+  const curve={kind:'bezierCurve',segments:c.segments,length:c.length}
+  const line={kind:'line',start:{x:-8,y:0},end:{x:0,y:0},length:8,startAngleDeg:0,endAngleDeg:0}
+  const source=result({op:'join',paths:[line,curve],closed:false}).path
+  const left={kind:'point',value:[6,3]},right={kind:'end'}
+  const suffix=result({op:'extract',source,left,right})
+  assert.equal(suffix.path.segments.length,1);assert.equal(suffix.path.segments[0].kind,'bezier')
+  close(xy(suffix.path.segments[0].control1),[8,3]);close(xy(suffix.path.segments[0].control2),[10,2])
+  close(xy(suffix.path.start),[6,3]);close(xy(suffix.path.end),[12,0])
+  close(suffix.extractionStations.left.t,.5);assert.equal(suffix.extractionStations.left.segmentIndex,1)
+  const reversed=result({op:'extract',source,left:right,right:left});close(reversed.path.length,suffix.path.length)
+  close(xy(reversed.path.segments[0].control1),[10,2])
+  const circle=result({op:'arc',center:[0,0],radius:5,startAngle:0,endAngle:360,direction:'counterclockwise'}).path
+  const part=result({op:'extract',source:circle,left:{kind:'start'},right:{kind:'point',value:[0,5]}})
+  close(part.path.length,2.5*Math.PI)
+  for(const bad of [{source,left,right:left},{source,left:{kind:'point',value:[6,9]},right},{source,left:{kind:'start',value:[0,0]},right},{source:circle,left:{kind:'start'},right:{kind:'end'}}]){
+    assert.equal(exact({op:'extract',...bad}).ok,false,JSON.stringify(bad))
+  }
+  close(result({op:'extract',source,left,right}).path.length,suffix.path.length)
+})

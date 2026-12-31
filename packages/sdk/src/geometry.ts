@@ -25,6 +25,11 @@ export type JoinedPath = Path & Readonly<{kind:'joinedPath';closed:boolean}>
 export type JoinOptions = Readonly<{closed?:boolean}>
 export type JoinInput = Readonly<{paths:readonly Path[]}> & JoinOptions
 export type PathEndpoint = 'start' | 'end'
+export type ExtractBoundary = Point | PathEndpoint
+export type ExtractStation = Readonly<{segmentIndex:number;t:number}>
+export type ExtractionStations = Readonly<{left:ExtractStation;right:ExtractStation}>
+export type ExtractedPath = JoinedPath & Readonly<{extractionStations:ExtractionStations}>
+export type ExtractInput<L extends ExtractBoundary=ExtractBoundary,R extends ExtractBoundary=ExtractBoundary> = Readonly<{source:Path;left:L;right:R}>
 export type OnLineOptions = Readonly<{from?:PathEndpoint} & ({distance:number;ratio?:never}|{ratio:number;distance?:never})>
 export type OnLineInput = Readonly<{path:Path}> & OnLineOptions
 export type IntersectionOptions = Readonly<{index?:number;extensions?:boolean}>
@@ -455,7 +460,9 @@ type JoinedPrimitive = Readonly<{kind:'line';start:Point;end:Point;length:number
   | {kind:'arc';start:Point;end:Point;center:Point;radius:number;startAngleDeg:number;sweepAngleDeg:number;length:number}>
 type JoinedEvidence = Readonly<{segments:readonly JoinedPrimitive[];reverseSum:boolean}>
 const joinedEvidence=new WeakMap<JoinedPath,JoinedEvidence>()
-function joinedPathResult(value:unknown):JoinedPath{
+function joinedPathResult(value:unknown):JoinedPath
+function joinedPathResult(value:unknown,stations:ExtractionStations):ExtractedPath
+function joinedPathResult(value:unknown,stations?:ExtractionStations):JoinedPath{
   const result=objectRecord(value,['path'])
   const raw=objectRecord(result.path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
   if(raw.kind!=='joinedPath'||typeof raw.closed!=='boolean'||!Array.isArray(raw.segments)||!raw.segments.length)throw Error('Invalid WASM joined path')
@@ -478,7 +485,7 @@ function joinedPathResult(value:unknown):JoinedPath{
   }))
   const sum=segments.reduce((total,s)=>total+s.length,0),reverseSum=sum!==length
   if(length<0||reverseSum&&segments.reduceRight((total,s)=>total+s.length,0)!==length)throw Error('Invalid WASM joined total length')
-  const joined:JoinedPath=Object.freeze({kind:'joinedPath',closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)})
+  const joined:JoinedPath=Object.freeze({kind:'joinedPath',closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg),...(stations?{extractionStations:stations}:{})})
   paths.add(joined);joinedEvidence.set(joined,{segments,reverseSum})
   return markPartValue(joined)
 }
@@ -528,6 +535,29 @@ function canonicalPath(path:Path):object{
         ...(primitive.kind==='arc'?{center:inspectionPoint(primitive.center)}:primitive.kind==='bezier'?{control1:inspectionPoint(primitive.control1),control2:inspectionPoint(primitive.control2)}:{})}))}
   }
   throw new TypeError('Expected a constructed Path')
+}
+function nativeExtractBoundary(value:unknown,inputs:ConsumedInput[]|undefined,role:string):object{
+  if(value==='start'||value==='end'){
+    if(inputs&&sourceInspectionActive())inputs.push({role,value})
+    return {kind:value}
+  }
+  return {kind:'point',value:tuple(value,inputs,role)}
+}
+function extractStation(value:unknown):ExtractStation{
+  const raw=objectRecord(value,['segmentIndex','t']),segmentIndex=finite(raw.segmentIndex,'segmentIndex'),t=finite(raw.t,'station')
+  if(!Number.isSafeInteger(segmentIndex)||segmentIndex<0||t<0||t>1)throw Error('Invalid WASM extraction station')
+  return Object.freeze({segmentIndex,t})
+}
+/** Non-destructively retain the directed interval between two unique source stations. */
+export function extract<L extends ExtractBoundary,R extends ExtractBoundary>(source:Path,left:L,right:R):ExtractedPath
+export function extract<L extends ExtractBoundary,R extends ExtractBoundary>(input:ExtractInput<L,R>):ExtractedPath
+export function extract(input:unknown,...rest:unknown[]):ExtractedPath{
+  const o=namedOrPositional(input,rest,['source','left','right'])
+  const inputs=captureInputs()
+  const source=nativePathInput(o.source,inputs,'source'),left=nativeExtractBoundary(o.left,inputs,'left'),right=nativeExtractBoundary(o.right,inputs,'right')
+  const result=objectRecord(construct('extract',{source,left,right}),['path','extractionStations'])
+  const stations=objectRecord(result.extractionStations,['left','right'])
+  return retainInputs(joinedPathResult({path:result.path},Object.freeze({left:extractStation(stations.left),right:extractStation(stations.right)})),inputs)
 }
 /** Place a point a signed distance in mm along a measured path. */
 export function onLine(path:Path,distance:number,from?:PathEndpoint):Point
@@ -827,11 +857,11 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   }
   const value=applySourceFunction(fn,undefined,args)
   if(fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection)recordSourceGeometry(site,value as Point)
-  else if(fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
+  else if(fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
   }
-  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
