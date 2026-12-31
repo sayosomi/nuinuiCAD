@@ -7,8 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--command-boundary','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--command-boundary|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -387,6 +387,14 @@ try{
   const window=await app.firstWindow({timeout:15000});
   const control=await window.context().newCDPSession(window);
   await control.send('Emulation.setFocusEmulationEnabled',{enabled:true});
+  if(testScenario==='commandBoundary'){
+    for(const step of ['TS Open chord ready','TS Reveal chord ready']){
+      const deadline=Date.now()+15000
+      while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"'+step+'"')))await new Promise(r=>setTimeout(r,50))
+      if(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"'+step+'"'))throw Error('Missing actual source chord readiness: '+step)
+      await window.keyboard.press(process.platform==='darwin'?'Control+Shift+C':'Control+Shift+Alt+C')
+    }
+  }
   if(testScenario==='returnGeometry'){
     const picker=window.locator('.quick-input-widget:visible')
     const waitStep=async(name)=>{
