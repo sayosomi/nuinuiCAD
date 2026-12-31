@@ -7,7 +7,7 @@ import { authorized, validOffsetWarnings } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validOffsetInvocationCensus } from './source-inspection.ts'
 import type { SourceSites } from './source-sites.ts'
-import type { SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
@@ -137,7 +137,7 @@ export class PatternSession {
         const safe={...result};delete safe.bindingInspections;result=safe
       }
       if(result.status==='success'&&sites){
-        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview,result.pairPaths)||preview&&(!matchingConstructionLedgers(sites,result.endpointInvocations,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)||(result.offsetInvocations!==undefined&&!validOffsetInvocationCensus(result.offsetInvocations))||!matchingOffsetLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.offsetInvocations)||(result.betweenInvocations!==undefined&&!validOffsetInvocationCensus(result.betweenInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.betweenInvocations,'between')||(result.polarLineInvocations!==undefined&&!validOffsetInvocationCensus(result.polarLineInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.polarLineInvocations,'polarLine'))){
+        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview,result.pairPaths,result.canvasGeometry)||preview&&(!matchingConstructionLedgers(sites,result.endpointInvocations,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)||(result.offsetInvocations!==undefined&&!validOffsetInvocationCensus(result.offsetInvocations))||!matchingOffsetLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.offsetInvocations)||(result.betweenInvocations!==undefined&&!validOffsetInvocationCensus(result.betweenInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.betweenInvocations,'between')||(result.polarLineInvocations!==undefined&&!validOffsetInvocationCensus(result.polarLineInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.polarLineInvocations,'polarLine'))){
           // The geometry result is still useful, but it carries no edit authority.
           const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
           this.latest={identity,result:ordinary}
@@ -276,10 +276,18 @@ function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullab
   }
   return true
 }
-function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,preview:boolean,serializedPairs?:readonly string[]):boolean {
+function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,preview:boolean,serializedPairs?:readonly string[],geometry?:readonly CanvasGeometry[]):boolean {
   if(serializedPairs===undefined&&sites.calls.some(call=>call.operation==='edge'||call.operation==='split'))return false
   const pairPaths=serializedPairs??[]
   if(!Array.isArray(pairPaths)||pairPaths.length>10000)return false
+  // validCanvasGeometry already proved unique paths against the JSON value.
+  // Consume each displayed pair occurrence exactly once, including aliases.
+  const displayed=new Map<string,string>()
+  if(preview)for(const row of geometry??[]){
+    if(!('pairOccurrence' in row))continue
+    if(typeof row.pairOccurrence!=='string')return false
+    displayed.set(JSON.stringify(row.path),row.pairOccurrence)
+  }
   let pairIndex=0
   if(!Array.isArray(outputs)||outputs.length>10000)return false
   const calls=new Map(sites.calls.map(c=>[c.id,c]))
@@ -307,6 +315,10 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
     if(!validSourceProjection(call.operation,output.projection)||(isPairProjection(output.projection)?!Number.isSafeInteger(output.splitId)||output.splitId!<0:output.splitId!==undefined))return false
     if(output.splitId!==undefined&&pairPaths[pairIndex++]!==JSON.stringify([output.path,output.splitId,output.site,output.instance,output.ordinal,output.projection]))return false
     const path=JSON.stringify(output.path)
+    if(preview&&output.splitId!==undefined){
+      if(displayed.get(path)!==JSON.stringify([output.splitId,output.site,output.instance,output.ordinal,output.projection,output.pathKind]))return false
+      displayed.delete(path)
+    }
     if(seen.has(path))return false
     seen.add(path)
     let selected=value
@@ -323,7 +335,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
       if(!isResultProjection(output.projection)&&(!Number.isFinite((selected as Record<string,unknown>).x)||!Number.isFinite((selected as Record<string,unknown>).y)))return false
     }else if(output.pathKind!==undefined)return false
   }
-  return pairIndex===pairPaths.length
+  return displayed.size===0&&pairIndex===pairPaths.length
 }
 
 function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{

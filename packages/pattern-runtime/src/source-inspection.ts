@@ -385,7 +385,8 @@ type DisplayOutput=SourceOccurrence&{path:readonly string[]}
 
 function inspectionOutput(outputs:readonly DisplayOutput[],target:SourceInvocation,selected?:SelectedOccurrence){
   if(selected?.path&&sameOccurrence(selected,target)&&
-    (selected.projection===target.projection||(target.projection==='first'||target.projection==='second')&&resultProjection(selected.projection)===target.projection)){
+    (selected.projection===target.projection||
+      selected.projection!=='center'&&resultProjection(selected.projection)===target.projection)){
     const matches=outputs.filter(item=>sameOccurrence(item,selected)&&item.projection===selected.projection&&item.splitId===selected.splitId
       &&item.pathKind===selected.pathKind&&item.path.length===selected.path!.length&&item.path.every((key,i)=>key===selected.path![i]))
     return matches.length===1?matches[0]:undefined

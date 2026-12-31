@@ -1162,7 +1162,7 @@ const Drawing=definePart(()=>{
   const again=extendTrim(pair.first,{endpoint:'end',target})
   const halves=split(again,point(3,0))
   const separation=distance(pair.first.end,pair.second.start)
-  return {source,twin,guide,target,moved,alias:pair.first,pair,other,mixed,cut,again,halves,separation,a:Piece({}),b:Piece({})}
+  return {source,twin,guide,target,early:moved,moved,alias:pair.first,pair,other,mixed,cut,again,halves,copy:halves.near,deep:[{"odd.key":halves.far}],separation,a:Piece({}),b:Piece({})}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `
@@ -1208,6 +1208,18 @@ export const view=canvas({draw:()=>Drawing({})})
       assert.equal(inspected.status,'ok')
       if(inspected.status==='ok')assert.deepEqual(inspected.path,path.split('.'))
     }
+    for(const parent of ['moved','copy','halves.near','halves.far','deep.0.odd.key','pair.second']){
+      for(const endpoint of ['start','end']){
+        const selected=output(parent+'.'+endpoint)
+        const call=sites.calls.find(c=>c.id===selected.site)!.call
+        const query={file:'entry.ts',offset:call.start,...call}
+        const inspected=inspectSourceEvaluation(sites,rows,query,outputs,selected)
+        assert.equal(inspected.status,'ok')
+        if(inspected.status==='ok')assert.deepEqual(inspected.path,selected.path)
+        const missing=inspectSourceEvaluation(sites,rows,query,outputs,{...selected,path:['missing',endpoint]})
+        if(missing.status==='ok')assert.equal(missing.path,undefined)
+      }
+    }
     for(const argument of pair.arguments){
       const inspection=inspectSourceEvaluation(sites,rows,{file:'entry.ts',offset:argument.value.start,...argument.value},outputs,output('pair.second'))
       assert.equal(inspection.status,'ok',argument.role)
@@ -1223,11 +1235,30 @@ export const view=canvas({draw:()=>Drawing({})})
       assert.equal(replay.status,'success')
       if(replay.status==='success')assert.equal(replay.sourceOutputs,undefined)
     }
+    const aliasPath=output('alias.end').path
+    const aliasRow=result.canvasGeometry!.find(row=>row.path.join('.')==='alias.end')!
+    assert.ok('pairOccurrence' in aliasRow)
+    assert.deepEqual(aliasRow.path,aliasPath)
+    assert.notEqual(aliasRow.path,aliasPath)
+    await refuse({canvasGeometry:result.canvasGeometry!.filter(row=>row!==aliasRow)})
+    // Rewrite both supplied ledgers together. Keep the real Worker geometry
+    // and canonical JSON untouched, even for coincident endpoint swaps.
+    const coordinated=(sourceOutputs:typeof outputs)=>refuse({sourceOutputs,
+      pairPaths:sourceOutputs.filter(o=>o.splitId!==undefined).map(o=>
+        JSON.stringify([o.path,o.splitId,o.site,o.instance,o.ordinal,o.projection]))})
+    for(const path of ['alias.end','copy.start','deep.0.odd.key.end','a.pairs.1.second.start']){
+      const selected=output(path)
+      assert.ok(selected)
+      await coordinated(outputs.filter(o=>o!==selected))
+      await coordinated([...outputs,selected])
+    }
     for(const [a,b] of [['pair.first.end','pair.intersection'],['alias.end','pair.intersection'],
       ['halves.near.end','halves.far.start'],['a.pairs.0.first','b.pairs.0.first']] as const){
       const left=output(a),right=output(b)
       assert.ok(left&&right)
-      await refuse({sourceOutputs:outputs.map(o=>o===left?{...o,path:right.path}:o===right?{...o,path:left.path}:o)})
+      const swapped=outputs.map(o=>o===left?{...o,path:right.path}:o===right?{...o,path:left.path}:o)
+      await refuse({sourceOutputs:swapped})
+      await coordinated(swapped)
     }
     await refuse({sourceOutputs:outputs.filter(o=>o!==output('alias.end'))})
     await refuse({sourceOutputs:[...outputs,output('alias.end')]})

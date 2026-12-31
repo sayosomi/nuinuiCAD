@@ -36,7 +36,7 @@ const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, sourceBindingLeaves } from '@nuinuicad/sdk/development';
+import { initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasPairOccurrence, sourceBindingLeaves } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
@@ -65,6 +65,11 @@ self.addEventListener('message', async (event) => {
       const collect = canvasPreview || dragTarget ? (object,path) => {
         const item = canvasGeometry(object,path);
         if(!item)return;
+        const occurrence = canvasPreview ? canvasPairOccurrence(object,stringify) : undefined;
+        if(occurrence!==undefined){
+          item.path = [...path];
+          item.pairOccurrence = occurrence;
+        }
         geometryChars += stringify(item).length;
         if(geometry.length>=10000||geometryChars>maxResultChars)throw new Error('Canvas geometry exceeds result limit');
         geometry.push(item);
