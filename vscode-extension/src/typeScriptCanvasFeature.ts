@@ -821,7 +821,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
                 void vscode.window.showInformationMessage('This value is calculated or shared. Edit its definition instead.')
               }catch{/* Missing or changed source; never edit it. */}
             })()
-          }else void vscode.window.showInformationMessage('Select a direct offset dx or dy numeric literal.')
+          }else void vscode.window.showInformationMessage('Select a direct x, y, dx or dy numeric literal.')
           return
         }
         const request:StepRequest={id:++sequence,generation,editor,version:editor.document.version,
@@ -878,7 +878,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(step)stepObservation(step.id,'prepare failed: '+message(error))
           if(!dragCurrent(request)){finishDrag(request);return}
           const call=request.sites.calls.find(site=>site.id===request.selected.site)
-          const unsupported=call?.arguments.find(arg=>['dx','dy'].includes(arg.role)&&arg.kind!=='literal')
+          const unsupported=call?.arguments.find(arg=>['x','y','dx','dy'].includes(arg.role)&&arg.kind!=='literal')
           const definition=unsupported?.definition??(unsupported&&call?{file:call.file,range:unsupported.value}:undefined)
           finishDrag(request,'This point cannot be directly dragged: '+message(error))
           if(definition&&vscode.workspace.isTrusted){

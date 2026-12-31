@@ -34,6 +34,14 @@ export const webviewPresentationTextFor = (
   parameters?: WebviewPresentationParameters
 ): string => interpolate(presentation?.strings[key] ?? fallback, parameters);
 
+export const webviewCanvasAxisLockPresentationFor = (
+  presentation: VscodeWebviewPresentation | null | undefined
+) => ({
+  holdShift: webviewPresentationTextFor(presentation, "canvas.axisLock.holdShift", "Hold Shift for "),
+  horizontal: webviewPresentationTextFor(presentation, "canvas.axisLock.horizontal", "Horizontal"),
+  vertical: webviewPresentationTextFor(presentation, "canvas.axisLock.vertical", "Vertical")
+});
+
 /** Lightweight shared chrome presentation. No language evaluator or geometry catalog. */
 export const webviewCanvasChromePresentationFor = (
   presentation: VscodeWebviewPresentation | null | undefined
