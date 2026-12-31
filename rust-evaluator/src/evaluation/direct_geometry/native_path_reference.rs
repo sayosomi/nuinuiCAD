@@ -1,8 +1,147 @@
 //! Instance-local immutable paths. Transport tokens address existing native
 //! results; they are not assertions about the ancestry of caller geometry.
+use super::{PathEndpoint, Point};
 use serde::Serialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
+
+// Fixed-size records only. Share the store nonce and monotonically unique
+// generation space, but never charge an ordinary receipt to offset quotas.
+const MAX_CERTIFICATES: usize = 4096;
+#[derive(Default)]
+struct Certificates {
+    slots: Vec<Option<Certificate>>,
+    free: Vec<usize>,
+}
+struct Certificate {
+    generation: u64,
+    digest: [u8; 32],
+    origin: OrdinaryOrigin,
+}
+#[derive(PartialEq)]
+pub(super) enum OrdinaryOrigin {
+    Join {
+        inputs: [u8; 32],
+    },
+    Endpoint {
+        source_generation: u64,
+        start: bool,
+        target: [u64; 2],
+    },
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct OrdinaryToken {
+    instance: String,
+    ordinary_slot: String,
+    generation: String,
+}
+// Hash the entire decoded Value, including signed zeros. Both the native
+// projection and the strict wire decoder produce sorted object keys and
+// binary64 numbers. Do not validate by remeasuring or normalizing angles.
+fn digest(path: &Value) -> Result<[u8; 32], String> {
+    let bytes = serde_json::to_vec(path).map_err(|e| e.to_string())?;
+    Ok(Sha256::digest(bytes).into())
+}
+pub(super) fn ordinary_join_origin(inputs: &Value) -> Result<OrdinaryOrigin, String> {
+    Ok(OrdinaryOrigin::Join {
+        inputs: digest(inputs)?,
+    })
+}
+pub(super) fn ordinary_stats(instance: &str) -> Result<Value, String> {
+    STORE.with(|cell| {
+        let store = cell.borrow();
+        store.require(instance)?;
+        Ok(json!({"entries":store.ordinary.slots.len()-store.ordinary.free.len()}))
+    })
+}
+pub(super) fn certify(result: &mut Value, origin: OrdinaryOrigin) -> Result<(), String> {
+    STORE.with(|cell| {
+        let mut store = cell.borrow_mut();
+        let store = &mut *store;
+        let nonce = store.nonce.as_deref().ok_or_else(invalid)?;
+        store.require(nonce)?;
+        let pool = &mut store.ordinary;
+        if pool.slots.len() - pool.free.len() >= MAX_CERTIFICATES {
+            return Ok(());
+        }
+        let generation = store.next_generation.checked_add(1).ok_or_else(invalid)?;
+        let entry = Certificate {
+            generation,
+            digest: digest(&result["path"])?,
+            origin,
+        };
+        let slot = if let Some(slot) = pool.free.pop() {
+            pool.slots[slot] = Some(entry);
+            slot
+        } else {
+            pool.slots.push(Some(entry));
+            pool.slots.len() - 1
+        };
+        store.next_generation = generation;
+        result["certificate"] = json!({
+            "instance":nonce,
+            "ordinarySlot":slot.to_string(),
+            "generation":generation.to_string()
+        });
+        Ok(())
+    })
+}
+impl OrdinaryToken {
+    fn locate<'a>(&self, store: &'a Store) -> Result<(usize, &'a Certificate), String> {
+        store.require(&self.instance)?;
+        let slot: usize = decimal(&self.ordinary_slot)?;
+        let entry = store
+            .ordinary
+            .slots
+            .get(slot)
+            .and_then(Option::as_ref)
+            .ok_or_else(invalid)?;
+        if entry.generation != decimal::<u64>(&self.generation)? {
+            return Err(invalid());
+        }
+        Ok((slot, entry))
+    }
+    pub(super) fn endpoint(
+        &self,
+        endpoint: &PathEndpoint,
+        target: Point,
+    ) -> Result<OrdinaryOrigin, String> {
+        STORE.with(|cell| {
+            Ok(OrdinaryOrigin::Endpoint {
+                source_generation: self.locate(&cell.borrow())?.1.generation,
+                start: matches!(endpoint, PathEndpoint::Start),
+                target: [target.x.to_bits(), target.y.to_bits()],
+            })
+        })
+    }
+    pub(super) fn verify(
+        &self,
+        path: &Value,
+        origin: Option<OrdinaryOrigin>,
+    ) -> Result<(), String> {
+        STORE.with(|cell| {
+            let store = cell.borrow();
+            let (_, entry) = self.locate(&store)?;
+            if origin.is_some_and(|expected| expected != entry.origin)
+                || entry.digest != digest(path)?
+            {
+                return Err(invalid());
+            }
+            Ok(())
+        })
+    }
+    pub(super) fn release(&self) -> Result<Value, String> {
+        STORE.with(|cell| {
+            let mut store = cell.borrow_mut();
+            let slot = self.locate(&store)?.0;
+            store.ordinary.slots[slot] = None;
+            store.ordinary.free.push(slot);
+            Ok(json!({}))
+        })
+    }
+}
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -12,6 +151,7 @@ const MAX_PRIMITIVES: usize = 32768;
 struct Store {
     nonce: Option<String>,
     disposed: bool,
+    ordinary: Certificates,
     next_generation: u64,
     slots: Vec<Option<Entry>>,
     free: Vec<usize>,
@@ -308,6 +448,7 @@ impl Store {
         self.free = Vec::new();
         self.bytes = 0;
         self.primitives = 0;
+        self.ordinary = Certificates::default();
         self.disposed = true;
         Ok(json!({}))
     }
@@ -603,5 +744,26 @@ mod tests {
         store.next_generation = u64::MAX;
         assert!(store.insert(&geometry).is_err());
         assert_eq!(store.stats(A).unwrap()["entries"], 0);
+    }
+
+    #[test]
+    fn ordinary_generation_and_full_decoded_receipt_are_required() {
+        use super::super::{construct, Geometry};
+        let call = |request: Value| construct(serde_json::from_value::<Geometry>(request).unwrap());
+        initialize(A.into()).unwrap();
+        let join = json!({"op":"join","certificate":"ordinary","closed":false,"paths":[
+            {"kind":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"length":10,"startAngleDeg":0,"endAngleDeg":0}
+        ]});
+        let a = call(join.clone()).unwrap();
+        let b = call(join).unwrap();
+        let moved = call(json!({"op":"ordinaryExtendTrim","certificate":a["certificate"],"path":a["path"],"endpoint":"start","target":[2,0]})).unwrap();
+        assert_eq!(moved["path"]["length"], 8.);
+        let mut verify = json!({"op":"ordinaryVerifyEndpoint","certificate":moved["certificate"],"path":moved["path"],"source":a["certificate"],"endpoint":"start","target":[2,0]});
+        call(verify.clone()).unwrap();
+        verify["source"] = b["certificate"].clone();
+        assert!(call(verify.clone()).is_err());
+        verify["source"] = a["certificate"].clone();
+        verify["path"]["segments"][0]["length"] = json!(8.000000000000002);
+        assert!(call(verify).is_err());
     }
 }

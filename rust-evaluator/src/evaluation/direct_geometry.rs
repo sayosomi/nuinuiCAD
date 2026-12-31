@@ -45,6 +45,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 mod native_path_reference;
+use native_path_reference::OrdinaryToken;
 
 // Derived struct deserialization also accepts positional sequences. At this
 // JSON boundary named records must be objects, preserving the normal serde
@@ -140,6 +141,31 @@ enum Geometry {
         path: Object<WirePath>,
         measurement: Object<WireNativeMeasurement>,
         source: Box<Object<WirePath>>,
+        endpoint: PathEndpoint,
+        target: [WireNumber; 2],
+    },
+    OrdinaryRelease {
+        certificate: Object<OrdinaryToken>,
+    },
+    OrdinaryVerifyJoin {
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+        paths: Vec<Object<WirePath>>,
+        closed: bool,
+    },
+    OrdinaryStats {
+        instance: String,
+    },
+    OrdinaryExtendTrim {
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+        endpoint: PathEndpoint,
+        target: [WireNumber; 2],
+    },
+    OrdinaryVerifyEndpoint {
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+        source: Object<OrdinaryToken>,
         endpoint: PathEndpoint,
         target: [WireNumber; 2],
     },
@@ -269,6 +295,7 @@ enum Geometry {
         retention: Option<NativeRetention>,
     },
     Join {
+        certificate: Option<JoinCertificate>,
         paths: Vec<Object<WirePath>>,
         closed: bool,
         retention: Option<NativeRetention>,
@@ -485,6 +512,11 @@ impl WireExtractBoundary {
 enum PathEndpoint {
     Start,
     End,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum JoinCertificate {
+    Ordinary,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1003,10 +1035,32 @@ fn offset_line_result(
     Ok(json!({"path":canonical, "warnings":result.warnings}))
 }
 fn join_result(
+    certificate: Option<JoinCertificate>,
     paths: Vec<Object<WirePath>>,
     closed: bool,
     retention: Option<NativeRetention>,
 ) -> Result<Value, String> {
+    // A raw joined operand could equally be a stripped offset result.
+    if certificate.is_some()
+        && (retention.is_some()
+            || paths.iter().any(|p| {
+                matches!(
+                    p.0,
+                    WirePath::JoinedPath { .. }
+                        | WirePath::NativeRef { .. }
+                        | WirePath::OffsetLine { .. }
+                )
+            }))
+    {
+        return Err("Ordinary certification requires original non-joined operands".into());
+    }
+    let origin = if certificate.is_some() {
+        Some(native_path_reference::ordinary_join_origin(
+            &json!({"paths":paths,"closed":closed}),
+        )?)
+    } else {
+        None
+    };
     let mut sources = Vec::with_capacity(paths.len());
     let mut offset_origins = Vec::with_capacity(paths.len());
     for Object(path) in paths {
@@ -1031,7 +1085,11 @@ fn join_result(
         let reference = native_path_reference::retain_offset_joined(&canonical)?;
         return Ok(json!({"path":canonical,"offsetDerived":true,"reference":reference}));
     }
-    joined_result(&joined, true)
+    let mut result = joined_result(&joined, true)?;
+    if let Some(origin) = origin {
+        native_path_reference::certify(&mut result, origin)?;
+    }
+    Ok(result)
 }
 // Trusted SDK carriers are strict at the raw boundary too: reject absent,
 // disconnected or non-finite geometry before applying native mutations.
@@ -1391,6 +1449,21 @@ fn endpoint_proof(
         json!({"source":source,"endpoint":endpoint,"target":[target.x,target.y]}),
     )
 }
+fn moved_receipt(source: &Value, endpoint: &str, target: Point) -> Result<Value, String> {
+    let moved = super::endpoint_move::move_retained_endpoint(source, endpoint, target)?;
+    // Preserve unwrapped primitive angles and the stored sum, including after split.
+    let path = identity_free_geometry_value(&moved).ok_or("Invalid moved path")?;
+    if native_number(&path, "length")? <= 0. {
+        return Err("Zero-length moved path".into());
+    }
+    Ok(path)
+}
+fn ordinary_receipt(path: WirePath) -> Result<Value, String> {
+    if !matches!(path, WirePath::JoinedPath { .. }) {
+        return Err("Expected ordinary joined receipt".into());
+    }
+    serde_json::to_value(path).map_err(|e| e.to_string())
+}
 fn retained_endpoint_result(
     source: WirePath,
     endpoint: &str,
@@ -1416,12 +1489,7 @@ fn retained_endpoint_result(
     if source["kind"] != kind {
         return Err("Invalid retained endpoint source".into());
     }
-    let moved = super::endpoint_move::move_retained_endpoint(&source, endpoint, target)?;
-    // Preserve unwrapped primitive angles and the stored sum, including after split.
-    let path = identity_free_geometry_value(&moved).ok_or("Invalid moved path")?;
-    if native_number(&path, "length")? <= 0. {
-        return Err("Zero-length moved path".into());
-    }
+    let path = moved_receipt(&source, endpoint, target)?;
     let measurement = native_path_reference::NativePathMeasurement {
         contributions: path["segments"]
             .as_array()
@@ -1756,6 +1824,56 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
 
 fn construct(geometry: Geometry) -> Result<Value, String> {
     match geometry {
+        Geometry::OrdinaryRelease { certificate } => certificate.0.release(),
+        Geometry::OrdinaryStats { instance } => native_path_reference::ordinary_stats(&instance),
+        Geometry::OrdinaryVerifyJoin {
+            certificate,
+            path,
+            paths,
+            closed,
+        } => {
+            let origin = native_path_reference::ordinary_join_origin(
+                &json!({"paths":paths,"closed":closed}),
+            )?;
+            certificate
+                .0
+                .verify(&ordinary_receipt(path.0)?, Some(origin))?;
+            Ok(json!({}))
+        }
+        Geometry::OrdinaryExtendTrim {
+            certificate,
+            path,
+            endpoint,
+            target,
+        } => {
+            let path = ordinary_receipt(path.0)?;
+            certificate.0.verify(&path, None)?;
+            let target = measurement_point(target)?;
+            let origin = certificate.0.endpoint(&endpoint, target)?;
+            let end = match endpoint {
+                PathEndpoint::Start => "start",
+                PathEndpoint::End => "end",
+            };
+            let mut result = json!({"path":moved_receipt(&path, end, target)?});
+            native_path_reference::certify(&mut result, origin)?;
+            if result["certificate"].is_null() {
+                return Err("Ordinary endpoint certificate capacity exceeded".into());
+            }
+            Ok(result)
+        }
+        Geometry::OrdinaryVerifyEndpoint {
+            certificate,
+            path,
+            source,
+            endpoint,
+            target,
+        } => {
+            let origin = source.0.endpoint(&endpoint, measurement_point(target)?)?;
+            certificate
+                .0
+                .verify(&ordinary_receipt(path.0)?, Some(origin))?;
+            Ok(json!({}))
+        }
         Geometry::NativePathInit { instance } => native_path_reference::initialize(instance),
         Geometry::NativePathStats { instance } => native_path_reference::stats(&instance),
         Geometry::NativePathDispose { instance } => native_path_reference::dispose(&instance),
@@ -2074,10 +2192,11 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             Ok(result)
         }
         Geometry::Join {
+            certificate,
             paths,
             closed,
             retention,
-        } => join_result(paths, closed, retention),
+        } => join_result(certificate, paths, closed, retention),
         Geometry::Reverse {
             path: Object(path),
             direction,

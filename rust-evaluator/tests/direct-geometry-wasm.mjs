@@ -1191,3 +1191,97 @@ test('retained endpoints preserve native sums, primitive order and immutable sou
   close(clipped.path.segments[0].startAngleDeg,405)
   result({op:'nativePathDispose',instance})
 })
+
+test('ordinary join certificates bind immutable native endpoint receipts and independent quotas',async()=>{
+  const h=await host(), other=await host()
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const instance='a'.repeat(32)
+  result({op:'nativePathInit',instance})
+  const line={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  const raw={op:'join',paths:[line],closed:false}
+  const join={...raw,certificate:'ordinary'}
+  const a=result(join), b=result(join)
+  assert.deepEqual(result(raw),{path:a.path})
+  assert.equal(exact({...raw,retention:'required'}).ok,false)
+  assert.equal(exact({...join,retention:'required'}).ok,false)
+  assert.notDeepEqual(a.certificate,b.certificate)
+  const check={op:'ordinaryVerifyJoin',...a,paths:raw.paths,closed:raw.closed}
+  result(check)
+  assert.equal(exact({...check,closed:true}).ok,false)
+  assert.equal(exact({...check,paths:[{...line,startAngleDeg:90}]}).ok,false)
+  assert.equal(other.call({op:'nativePathInit',instance:'b'.repeat(32)}).ok,true)
+  assert.equal(other.call(join).ok,true)
+  assert.equal(other.call(check).ok,false)
+  const move={op:'ordinaryExtendTrim',...a,endpoint:'start',target:[2,0]}
+  const first=result(move), second=result({...move,...first,endpoint:'end',target:[8,0]})
+  assert.deepEqual([a,first,second].map(({path:p})=>[p.start.x,p.end.x,p.length]),[[0,10,10],[2,10,8],[2,8,6]])
+  const verify={...move,...first,op:'ordinaryVerifyEndpoint',source:a.certificate}
+  result(verify)
+  for(const patch of [{source:b.certificate},{endpoint:'end'},{target:[2.0000000000000004,0]},{path:a.path}]){
+    assert.equal(exact({...verify,...patch}).ok,false)
+  }
+  assert.equal(exact({...check,...first}).ok,false)
+  for(const mutate of [p=>p.length+=2e-15,p=>p.segments[0].length+=2e-15,p=>p.start.x=-0,p=>p.closed=true]){
+    const path=structuredClone(a.path)
+    mutate(path)
+    assert.equal(exact({...move,path}).ok,false)
+  }
+  const offset={op:'offsetLine',sources:[line],distance:2,side:'right',closed:false,suppressTrimWarnings:false,retention:'required'}
+  const off=result(offset)
+  const stripped=result({...raw,paths:[off.reference],retention:'required'}).path
+  const equal=result({...raw,paths:[{...line,start:{x:0,y:-2},end:{x:10,y:-2}}]})
+  assert.deepEqual(equal.path,stripped)
+  assert.equal(exact({...join,paths:[off.reference]}).ok,false)
+  assert.equal(exact({...move,path:stripped,certificate:off.reference}).ok,false)
+  assert.equal(exact({...move,certificate:{...a.certificate,generation:b.certificate.generation}}).ok,false)
+  const split=result({op:'split',source:stripped,at:[4,-2]})
+  const extract=result({op:'extract',source:stripped,left:{kind:'start'},right:{kind:'end'}})
+  for(const path of [a.path,stripped,split.near.path,split.far.path,extract.path,result({op:'reverse',path:stripped}).path]){
+    assert.equal(exact({...join,paths:[path]}).ok,false)
+    assert.equal(exact({op:'extendTrim',source:path,endpoint:'start',target:[2,0]}).ok,false)
+  }
+  assert.equal(exact({...move,path:stripped}).ok,false)
+  const release={op:'ordinaryRelease',certificate:a.certificate}
+  result(release)
+  const fresh=result(join)
+  assert.equal(fresh.certificate.ordinarySlot,a.certificate.ordinarySlot)
+  assert.notEqual(fresh.certificate.generation,a.certificate.generation)
+  for(const stale of [release,check,verify,move])assert.equal(exact(stale).ok,false)
+  result({...move,...first})
+  const stats=()=>result({op:'nativePathStats',instance})
+  const before=stats()
+  const ordinaryStats=()=>result({op:'ordinaryStats',instance})
+  assert.equal(ordinaryStats().entries,5)
+  // b, first, second, fresh and the last successful move remain live.
+  for(let i=5;i<4096;i++)assert.ok(result(join).certificate)
+  const unproven=result(join)
+  assert.deepEqual(unproven,result(raw))
+  assert.equal(exact({op:'ordinaryExtendTrim',...unproven,endpoint:'start',target:[2,0]}).ok,false)
+  assert.match(exact({...move,...b}).error,/capacity/)
+  assert.equal(ordinaryStats().entries,4096)
+  assert.deepEqual(stats(),before)
+  assert.ok(result(offset).reference)
+  result({op:'ordinaryRelease',certificate:fresh.certificate})
+  assert.ok(result(join).certificate)
+  result({op:'nativePathDispose',instance})
+  for(const retired of [{...check,...b},join,{op:'nativePathInit',instance}])assert.equal(exact(retired).ok,false)
+})
+
+test('ordinary mixed join binds primitive order, controls and exact arc sweep',async()=>{
+  const h=await host()
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  result({op:'nativePathInit',instance:'c'.repeat(32)})
+  const curve=result({op:'bezier',start:[-10,0],startAngle:0,startLength:2,intermediates:[],end:[0,0],endAngle:0,endLength:2})
+  const arc=result({op:'arc',center:[0,10],radius:10,startAngle:0,endAngle:270,direction:'clockwise'}).path
+  const paths=[{kind:'bezierCurve',segments:curve.segments,length:curve.length},arc]
+  const joined=result({op:'join',paths,closed:false,certificate:'ordinary'})
+  const check={op:'ordinaryVerifyJoin',...joined,paths,closed:false}
+  result(check)
+  for(const mutate of [s=>s.reverse(),s=>s[0].control1.x+=1e-15,s=>s[0].control2.y+=1e-15,s=>s[1].sweepAngleDeg+=1e-12]){
+    const path=structuredClone(joined.path)
+    mutate(path.segments)
+    assert.equal(exact({...check,path}).ok,false)
+  }
+})
