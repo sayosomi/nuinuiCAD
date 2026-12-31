@@ -1414,3 +1414,113 @@ test('ordinary certificate can originate at real primitive extraction, not a raw
   const raw=result({op:'join',paths:[line],closed:false}).path;
   assert.equal(exact({op:'ordinaryDerive',operation:{...operation,source:{path:raw}}}).ok,false);
 });
+
+function bezierTransport(h){
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  return {exact,result}
+}
+
+test('certified Bezier handles survive reverse, split, body trims and signed extensions',async()=>{
+  const h=await host()
+  const {exact,result}=bezierTransport(h)
+  const instance='f'.repeat(32)
+  result({op:'nativePathInit',instance})
+  const input={start:[0,0],startAngle:0,startLength:3,intermediates:[],end:[10,0],endAngle:0,endLength:3}
+  const root={kind:'construct',...input}
+  const request=operation=>({op:'bezierProcess',operation})
+  const verify=(operation,out)=>({op:'bezierVerify',operation,...out})
+  const processCurve=operation=>{
+    const out=result(request(operation))
+    if(operation.kind==='split'){
+      for(const side of ['near','far']) result({...verify(operation,out[side]),side})
+    }else result(verify(operation,out))
+    return out
+  }
+  const edit=(source,endpoint,target)=>({kind:'extendTrim',source,endpoint,target})
+  const reject=g=>assert.equal(exact(g).ok,false,JSON.stringify(g))
+  const raw=result({op:'bezier',...input})
+  assert.equal(raw.certificate,undefined)
+  const original=processCurve(root)
+  assert.deepEqual(original.path,{kind:'bezierCurve',segments:raw.segments,length:raw.length})
+  const reversed=processCurve({kind:'reverse',source:original})
+  assert.equal(reversed.path.segments[0].control1.x,7)
+  const op=edit(reversed,'start',[12,0])
+  const moved=processCurve(op)
+  assert.equal(moved.path.segments[0].control1.x,15)
+  assert.equal(moved.path.length,12.9375)
+  for(const change of [{target:[13,0]},{endpoint:'end'},{source:original},{source:processCurve({kind:'reverse',source:original})}]){
+    reject(verify({...op,...change},moved))
+  }
+  reject(verify(op,{...moved,path:{...moved.path,length:13}}))
+  const altered=structuredClone(moved)
+  altered.path.segments[0].control1.x=15.000000000000002
+  reject(verify(op,altered))
+  reject(request(edit(altered,'end',[-2,0])))
+  reject({op:'extendTrim',source:original.path,endpoint:'start',target:[-2,0]})
+  const split={kind:'split',source:original,at:[5,0]}
+  const {near,far}=processCurve(split)
+  reject({...verify(split,near),side:'far'})
+  reject({...verify({...split,at:[6,0]},near),side:'near'})
+  close(processCurve(edit(near,'start',[-2,0])).path.segments[0].control1.x,-0.5)
+  close(processCurve(edit(far,'end',[12,0])).path.segments[0].control2.x,10.5)
+  const trimmed=processCurve(edit(original,'end',[5,0]))
+  close(trimmed.path.segments[0].control1.x,1.5)
+  const again=processCurve(edit(trimmed,'start',[2,0]))
+  close(again.path.length,3)
+  close(processCurve(edit(again,'end',[12,0])).path.length,10)
+  result(verify(root,original))
+  result(verify(edit(original,'end',[5,0]),trimmed))
+  const zero={...root,startLength:0}
+  const a=processCurve(zero)
+  const b=processCurve({...zero,startAngle:90})
+  assert.deepEqual(a.path,b.path)
+  reject(verify(zero,b))
+  reject(request(edit(a,'start',[0,2])))
+  const up=processCurve(edit(b,'start',[0,2]))
+  close(xy(up.path.segments[0].control1),[0,2])
+  const vertical=processCurve({...split,source:b}).near
+  close(xy(processCurve(edit(vertical,'start',[0,2])).path.segments[0].control1),[0,2])
+  const same=processCurve(edit(a,'end',[12,0]))
+  reject(verify(edit(b,'end',[12,0]),same))
+  const negativeEnd=processCurve({...root,endLength:-3})
+  close(processCurve(edit(negativeEnd,'end',[15,0])).path.segments[0].control2.x,18)
+  const negative=processCurve({...root,startLength:-3})
+  close(processCurve(edit(negative,'start',[-5,0])).path.segments[0].control1.x,-8)
+  for(const source of [{path:a.path},{...a,startHandleAngleDeg:0},{...a,path:original.path},
+    {...a,certificate:{...a.certificate,instance:'a'.repeat(32)}},{...a,path:{...a.path,length:11}}]){
+    reject(request(edit(source,'start',[-2,0])))
+  }
+  reject(request({...root,startLength:undefined}))
+  reject(request(edit(original,'start',[10,0])))
+  reject(request(edit(original,'start',[-2,0.002])))
+  result({op:'ordinaryRelease',certificate:a.certificate})
+  const fresh=processCurve(zero)
+  assert.equal(fresh.certificate.ordinarySlot,a.certificate.ordinarySlot)
+  reject(request(edit(a,'end',[12,0])))
+  reject(verify(edit(a,'end',[12,0]),same))
+  result(verify(zero,fresh))
+})
+
+test('Bezier split reserves both slots and a full pool refuses unproven edits',async()=>{
+  const h=await host()
+  const instance='b'.repeat(32)
+  const {exact,result}=bezierTransport(h)
+  result({op:'nativePathInit',instance})
+  const input={start:[0,0],startAngle:0,startLength:3,intermediates:[],end:[10,0],endAngle:0,endLength:3}
+  const raw={op:'bezier',...input}
+  const request=operation=>({op:'bezierProcess',operation})
+  const root=request({kind:'construct',...input})
+  const source=result(root)
+  const edit=request({kind:'extendTrim',source,endpoint:'start',target:[-2,0]})
+  for(let i=1;i<4095;i++) result(root)
+  assert.equal(exact(request({kind:'split',source,at:[5,0]})).error.includes("capacity"),true)
+  assert.equal(result({op:'ordinaryStats',instance}).entries,4095)
+  const last=result(edit)
+  assert.equal(last.certificate.generation,'4096')
+  assert.equal(exact(edit).error.includes("capacity"),true)
+  assert.equal(exact(root).error.includes("capacity"),true)
+  assert.equal(result(raw).certificate,undefined)
+  result({op:'ordinaryRelease',certificate:last.certificate})
+  assert.equal(result(edit).path.length,12)
+})

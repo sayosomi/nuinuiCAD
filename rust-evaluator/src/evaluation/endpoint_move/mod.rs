@@ -4,6 +4,8 @@ use super::types::Point as ComputedPoint;
 
 mod arc;
 mod bezier;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) use bezier::move_bezier_shape;
 mod line;
 mod offset;
 #[cfg(any(test, target_arch = "wasm32"))]

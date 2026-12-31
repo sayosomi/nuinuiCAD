@@ -21,6 +21,10 @@ struct Certificate {
 }
 #[derive(PartialEq)]
 pub(super) enum OrdinaryOrigin {
+    Bezier {
+        operation: [u8; 32],
+        handles: super::bezier_operation::Handles,
+    },
     Join {
         inputs: [u8; 32],
     },
@@ -128,6 +132,25 @@ impl OrdinaryToken {
             return Err(invalid());
         }
         Ok((slot, entry))
+    }
+    pub(super) fn bezier(
+        &self,
+        path: &Value,
+        expected: Option<[u8; 32]>,
+    ) -> Result<super::bezier_operation::Handles, String> {
+        STORE.with(|cell| {
+            let store = cell.borrow();
+            let (_, entry) = self.locate(&store)?;
+            match entry.origin {
+                OrdinaryOrigin::Bezier { operation, handles }
+                    if expected.map_or(true, |op| op == operation)
+                        && entry.digest == digest(path)? =>
+                {
+                    Ok(handles)
+                }
+                _ => Err(invalid()),
+            }
+        })
     }
     pub(super) fn endpoint(
         &self,

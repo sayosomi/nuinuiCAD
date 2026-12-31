@@ -44,6 +44,9 @@ use serde_json::{json, Value};
 use std::fmt;
 use std::marker::PhantomData;
 
+mod bezier_operation;
+#[cfg(test)]
+mod bezier_tests;
 mod native_path_reference;
 mod ordinary_descendant;
 use native_path_reference::OrdinaryToken;
@@ -123,6 +126,15 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Geometry {
+    BezierProcess {
+        operation: Object<bezier_operation::Operation>,
+    },
+    BezierVerify {
+        operation: Object<bezier_operation::Operation>,
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+        side: Option<ordinary_descendant::Side>,
+    },
     NativePathInit {
         instance: String,
     },
@@ -519,7 +531,7 @@ impl WireExtractBoundary {
         })
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum PathEndpoint {
     Start,
@@ -584,7 +596,7 @@ impl ArcDirection {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Knot {
     point: [WireNumber; 2],
@@ -1845,6 +1857,13 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
 
 fn construct(geometry: Geometry) -> Result<Value, String> {
     match geometry {
+        Geometry::BezierProcess { operation } => operation.0.process(),
+        Geometry::BezierVerify {
+            operation,
+            certificate,
+            path,
+            side,
+        } => operation.0.verify(certificate.0, path.0, side),
         Geometry::OrdinaryDerive { operation } => operation.0.derive(),
         Geometry::OrdinaryVerifyDerived {
             operation,

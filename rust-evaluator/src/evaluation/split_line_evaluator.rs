@@ -555,7 +555,7 @@ fn bezier_length(segment: &Value) -> f64 {
     approximate_segment_length(segment, 32).unwrap_or(0.0)
 }
 
-fn refresh_split_bezier_measurements(curve: &mut Value) -> Option<()> {
+pub(super) fn refresh_split_bezier_measurements(curve: &mut Value) -> Option<()> {
     let segments = curve.get("segments")?.as_array()?;
     let first = segments.first()?;
     let last = segments.last()?;

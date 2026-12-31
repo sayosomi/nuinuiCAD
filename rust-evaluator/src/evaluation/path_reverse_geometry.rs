@@ -91,6 +91,12 @@ fn reverse_bezier_shape(
     Some(next)
 }
 
+// Authored angles swap verbatim, independently of reversed control directions.
+pub(super) fn reverse_bezier_handles(next: &mut Value) -> Option<()> {
+    swap_fields(next, "startHandleAngleDeg", "endHandleAngleDeg")?;
+    swap_fields(next, "startHandleLength", "endHandleLength")
+}
+
 fn reverse_bezier(curve: &Value) -> Option<Value> {
     let mut next = reverse_bezier_shape(curve, reverse_bezier_segment)?;
     let intermediate_slot_ids = curve
@@ -101,8 +107,7 @@ fn reverse_bezier(curve: &Value) -> Option<Value> {
         .cloned()
         .collect::<Vec<_>>();
     swap_fields(&mut next, "startPointId", "endPointId")?;
-    swap_fields(&mut next, "startHandleAngleDeg", "endHandleAngleDeg")?;
-    swap_fields(&mut next, "startHandleLength", "endHandleLength")?;
+    reverse_bezier_handles(&mut next)?;
     next["intermediateSlotIds"] = json!(intermediate_slot_ids);
     Some(next)
 }
