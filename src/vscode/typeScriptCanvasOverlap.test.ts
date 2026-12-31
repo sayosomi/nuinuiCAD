@@ -630,3 +630,33 @@ it('chooses a forwarded range once and expands across equal-coordinate siblings'
   key('Escape')
   expect(document.querySelector('[data-belonging-range-frame]')).toBeNull()
 })
+
+it('does not edit a nearby point after an explicit overlapping non-point body choice',async()=>{
+  const curvePath=['curve'],pointPath=['mark'],linePath=['line']
+  const bodies=[
+    {kind:'bezier',path:curvePath,segments:[{start:{x:-20,y:10},control1:{x:0,y:0},control2:{x:10,y:20},end:{x:20,y:10}}]},
+    {kind:'point',path:pointPath,point:{x:0,y:0}},
+    {kind:'segment',path:linePath,start:{x:-20,y:0},end:{x:20,y:0}}
+  ]
+  const actualOutputs=bodies.map((item,i)=>({path:item.path,site:'site'+i,projection:'result',frames:[],ordinal:0,instance:'root'}))
+  const actualSites={identity:{sourceFingerprint:'test'},calls:actualOutputs.map((o,i)=>({id:o.site,operation:['bezier','point','segment'][i]}))}
+  generation++
+  host({type:'invalidate'})
+  run.mockResolvedValueOnce({status:'success',canvasGeometry:bodies,sourceOutputs:actualOutputs,sourceUses:[],sourceInspections:[]})
+  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:actualSites},authority:{},wasm:[]}}))})
+  host({type:'accept'});command('resetCanvasView')
+  command('toggleCanvasDraggableTargets')
+  const request=[...messages].reverse().find(m=>m.type==='bezierRosterRequest')
+  expect(request?.type).toBe('bezierRosterRequest')
+  if(request?.type!=='bezierRosterRequest')throw Error('No active roster')
+  host({type:'bezierRoster',request:request.request,handles:[{path:curvePath,handle:'startLength'}]})
+  pointer('pointerdown');pointer('pointerup')
+  const row=screen.getAllByRole('option').find(x=>x.textContent?.includes('line'))
+  expect(row).toBeDefined()
+  fireEvent.click(row!)
+  expect(selections().at(-1)?.path).toEqual(linePath)
+  const before=messages.filter(m=>m.type==='numericDragStart').length
+  pointer('pointerdown');pointer('pointermove',420,310,{buttons:1});pointer('pointerup',420,310)
+  expect(messages.filter(m=>m.type==='numericDragStart')).toHaveLength(before)
+  command('toggleCanvasDraggableTargets')
+})

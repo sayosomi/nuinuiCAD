@@ -3,3 +3,7 @@ body{display:flex;flex-direction:column}header{display:flex;align-items:center;g
 button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;padding:.35em .65em}button:focus-visible{outline:1px solid var(--vscode-focusBorder)}
 [role=alert]{white-space:pre-wrap;color:var(--vscode-errorForeground);padding:0 .8em;max-height:30%;overflow:auto}[role=alert]:empty{display:none}
 canvas{display:block;flex:1;min-height:0;width:100%;touch-action:none;outline:none}
+/* The shared SVG is presentation-only in the TS webview. Unlike the legacy
+ * viewport listener, TS owns pointer capture on the actual canvas. Do not
+ * let a visible dashed Bezier control stroke intercept a handle gesture. */
+.drawing-overlay .overlay-bezier-handle *{pointer-events:none}

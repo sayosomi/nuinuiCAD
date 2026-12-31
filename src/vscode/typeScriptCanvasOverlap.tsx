@@ -5,12 +5,13 @@ import type { OrderedSelectionUpdateMode } from '../model/documentSelection'
 import { CanvasOverlapCandidateMenu } from '../components/CanvasOverlapCandidateMenu'
 import { candidateWheelDeltaFor } from '../components/canvasCandidateWheel'
 import { CANVAS_ORDINARY_OVERLAP_ROW_PREFIX, canvasOverlapOptionDomId, canvasOverlapRowId, canvasOverlapRowIdentity, canvasOverlapRowsAreUnambiguous } from '../components/canvasOverlapIdentity'
+import type { BezierHandleOverlay } from '../components/DrawingCanvasTypes'
 import type { CanvasGeometryHitCandidate } from '../components/DrawingCanvasHitTest'
 import type { CanvasPresentation } from '../components/canvasPresentation'
 import type { ViewportSize } from '../geometry/viewport'
 
 type Opening = {
-  hits: readonly CanvasGeometryHitCandidate[]
+  hits: readonly (CanvasGeometryHitCandidate & {bezierHandle?:BezierHandleOverlay})[]
   outputs: readonly SourceOutput[]
   anchor: {x:number;y:number}
   size: ViewportSize
@@ -21,7 +22,7 @@ type Opening = {
 
 // The accepted display and its output ledger are immutable for this session.
 // Only build the hit-to-output join on an ambiguous release.
-function overlapRows({hits,outputs,anchor}:Opening){
+function overlapRows({hits,outputs,anchor,presentation}:Opening){
   const candidates=hits.map(hit=>({...hit,representativeScreen:anchor}))
   if(!canvasOverlapRowsAreUnambiguous(candidates))return []
   const ids=new Set(hits.map(hit=>hit.elementId))
@@ -32,15 +33,18 @@ function overlapRows({hits,outputs,anchor}:Opening){
   }
   return candidates.flatMap(candidate=>{
     const identity=canvasOverlapRowIdentity(candidate),id=canvasOverlapRowId(identity)
-    const output=actual.get(id)
+    const output=actual.get(candidate.elementId)
     if(!output)return []
     const owner=output.path.slice(0,-1)
-    return [{id,identity,name:candidate.name,detail:candidate.kind,groupPath:owner.length?owner.join('.'):'::',output}]
+    const handle=candidate.bezierHandle
+    const knot=handle?.intermediatePointId===undefined?undefined:Number(handle.intermediatePointId)+1
+    const detail=handle?presentation.text('canvas.draggableHandle.'+handle.role,handle.role)+(knot===undefined?'':' '+knot):candidate.kind
+    return [{id,identity,name:candidate.name,detail,handleId:handle?.id,groupPath:owner.length?owner.join('.'):'::',output}]
   })
 }
 
 export function createTypeScriptCanvasOverlap(canvas:HTMLCanvasElement,viewport:HTMLElement,
-  repaint:()=>void,commit:(output:SourceOutput,mode:OrderedSelectionUpdateMode)=>void){
+  repaint:()=>void,commit:(output:SourceOutput,mode:OrderedSelectionUpdateMode,handleId?:string)=>void){
   // Portal preserves the shared direct-child viewport styling and placement.
   const root=createRoot(document.createDocumentFragment())
   type Session=Opening & {rows:ReturnType<typeof overlapRows>;index:number;remainder:number;token:number}
@@ -65,7 +69,8 @@ export function createTypeScriptCanvasOverlap(canvas:HTMLCanvasElement,viewport:
     const row=session.rows[index]
     if(!row||!valid(session))return
     retire()
-    commit(row.output,session.mode)
+    if(row.handleId)commit(row.output,session.mode,row.handleId)
+    else commit(row.output,session.mode)
   }
   function render(session:Session){
     const {presentation,rows,index,anchor,size}=session
@@ -116,7 +121,7 @@ export function createTypeScriptCanvasOverlap(canvas:HTMLCanvasElement,viewport:
   viewport.addEventListener('wheel',wheel,{capture:true,passive:false})
   return {
     get preview(){return active?.rows[active.index]?.id},
-    get previewChoice(){return active?{output:active.rows[active.index]!.output,mode:active.mode}:undefined},
+    get previewChoice(){return active?{output:active.rows[active.index]!.output,mode:active.mode,...(active.rows[active.index]!.handleId?{handleId:active.rows[active.index]!.handleId}:{})}:undefined},
     open(opening:Opening){
       if(opening.hits.length<2||!opening.current())return false
       const rows=overlapRows(opening)

@@ -1,9 +1,9 @@
-import type { CanvasGeometry, NumericDragValues, PolarDragValues, PartTrace } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, NumericDragValues, PolarDragValues, BezierDragValues, PartTrace } from '@nuinuicad/sdk/development'
 import type { PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 import type { PatternSession } from '../../packages/pattern-runtime/src/session'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
 
-type DragValues=NumericDragValues|PolarDragValues
+type DragValues=NumericDragValues|PolarDragValues|BezierDragValues
 type DragFrame<V extends DragValues> = Readonly<{values:V;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]}>
 type DragSession = Pick<PatternSession,'run'|'stop'>
 type Callbacks<V extends DragValues> = {
@@ -83,13 +83,21 @@ class DragController<V extends DragValues> {
 
 export class TypeScriptNumericDrag extends DragController<NumericDragValues>{
   constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],callbacks:Callbacks<NumericDragValues>){
-    if(!pattern.dragTarget||pattern.polarDragTarget)throw Error('Numeric drag requires a certified Cartesian artifact')
+    if(!pattern.dragTarget||pattern.polarDragTarget||pattern.bezierDragTarget)throw Error('Numeric drag requires a certified Cartesian artifact')
     super(session,pattern,wasm,geometry,callbacks,pattern.dragTarget.original,sameCartesian,v=>Number.isFinite(v.dx)&&Number.isFinite(v.dy))
   }
 }
 export class TypeScriptPolarDrag extends DragController<PolarDragValues>{
   constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],callbacks:Callbacks<PolarDragValues>){
-    if(!pattern.polarDragTarget||pattern.dragTarget)throw Error('Numeric drag requires a certified polar artifact')
+    if(!pattern.polarDragTarget||pattern.dragTarget||pattern.bezierDragTarget)throw Error('Numeric drag requires a certified polar artifact')
     super(session,pattern,wasm,geometry,callbacks,pattern.polarDragTarget.original,samePolar,v=>Number.isFinite(v.angle)&&Number.isFinite(v.distance))
+  }
+}
+
+export class TypeScriptBezierDrag extends DragController<BezierDragValues>{
+  constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],callbacks:Callbacks<BezierDragValues>){
+    if(!pattern.bezierDragTarget||pattern.dragTarget||pattern.polarDragTarget)throw Error('Numeric drag requires a certified Bezier artifact')
+    super(session,pattern,wasm,geometry,callbacks,pattern.bezierDragTarget.original,
+      (a,b)=>Object.is(a.angle,b.angle)&&Object.is(a.length,b.length),v=>Number.isFinite(v.angle)&&Number.isFinite(v.length))
   }
 }
