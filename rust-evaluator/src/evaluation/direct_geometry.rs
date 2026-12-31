@@ -4,9 +4,9 @@ use super::bezier_math::{distance, Point};
 use super::bezier_path::approximate_segment_length;
 use super::extract_path_interval::{path_distance, tangent_angle};
 use super::geometry_value_kernels::{
-    coordinate_geometry_kernel, direct_arc_geometry_kernel, offset_point_geometry_kernel,
-    polar_point_geometry_kernel, segment_geometry_kernel, through_arc_geometry_kernel,
-    StructuralArcLine, StructuralPoint,
+    common_tangent_geometry_kernel, coordinate_geometry_kernel, direct_arc_geometry_kernel,
+    offset_point_geometry_kernel, polar_point_geometry_kernel, segment_geometry_kernel,
+    through_arc_geometry_kernel, StructuralArcLine, StructuralPoint, StructuralSegment,
 };
 use super::geometry_value_runtime::identity_free_geometry_value;
 use super::geometry_value_runtime::{
@@ -134,6 +134,12 @@ enum Geometry {
         line2: Object<WirePath>,
         index: WireNumber,
         extensions: bool,
+    },
+    CommonTangent {
+        first: Object<WirePath>,
+        second: Object<WirePath>,
+        kind: TangentKind,
+        side: TangentSide,
     },
     Distance {
         point1: [WireNumber; 2],
@@ -292,6 +298,18 @@ enum WirePath {
 enum PathEndpoint {
     Start,
     End,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TangentKind {
+    External,
+    Internal,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TangentSide {
+    Left,
+    Right,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -808,6 +826,58 @@ fn intersection_result(
     Ok(json!({"point":pair(point([candidate.x,candidate.y])?)?}))
 }
 
+fn segment_result(segment: StructuralSegment) -> Result<Value, String> {
+    finite(&[segment.length])?;
+    for angle in [
+        segment.start_angle_deg,
+        segment.end_angle_deg,
+        segment.start_tangent_angle_deg,
+        segment.end_tangent_angle_deg,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        finite(&[angle])?;
+    }
+    Ok(
+        json!({"start":pair(segment.start)?,"end":pair(segment.end)?,"length":segment.length,
+                "startAngle":segment.start_angle_deg,"endAngle":segment.end_angle_deg,
+                "startTangentAngle":segment.start_tangent_angle_deg,"endTangentAngle":segment.end_tangent_angle_deg}),
+    )
+}
+
+fn common_tangent_result(
+    first: WirePath,
+    second: WirePath,
+    kind: TangentKind,
+    side: TangentSide,
+) -> Result<Value, String> {
+    let first = traversal_path(first)?;
+    let second = traversal_path(second)?;
+    if first["kind"] != "arcLine" || second["kind"] != "arcLine" {
+        return Err("Common tangent requires two arc paths".into());
+    }
+    let kind = match kind {
+        TangentKind::External => "external",
+        TangentKind::Internal => "internal",
+    };
+    let side = match side {
+        TangentSide::Left => "left",
+        TangentSide::Right => "right",
+    };
+    segment_result(
+        common_tangent_geometry_kernel(
+            native_point(&first, "center")?,
+            native_number(&first, "radius")?,
+            native_point(&second, "center")?,
+            native_number(&second, "radius")?,
+            kind,
+            side,
+        )
+        .map_err(|errors| errors.join("\n"))?,
+    )
+}
+
 fn measurement_point(input: [WireNumber; 2]) -> Result<Point, String> {
     let p = wire_point(input)?;
     Ok(Point { x: p.x, y: p.y })
@@ -926,23 +996,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
         }
         Geometry::Segment { start, end } => {
             let segment = segment_geometry_kernel(wire_point(start)?, wire_point(end)?);
-            finite(&[segment.length])?;
-            for angle in [
-                segment.start_angle_deg,
-                segment.end_angle_deg,
-                segment.start_tangent_angle_deg,
-                segment.end_tangent_angle_deg,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                finite(&[angle])?;
-            }
-            Ok(
-                json!({"start":pair(segment.start)?,"end":pair(segment.end)?,"length":segment.length,
-                "startAngle":segment.start_angle_deg,"endAngle":segment.end_angle_deg,
-                "startTangentAngle":segment.start_tangent_angle_deg,"endTangentAngle":segment.end_tangent_angle_deg}),
-            )
+            segment_result(segment)
         }
         Geometry::Polyline { points, closed } => {
             let points = points
@@ -965,6 +1019,12 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             index,
             extensions,
         } => intersection_result(line1.0, line2.0, index.0, extensions),
+        Geometry::CommonTangent {
+            first,
+            second,
+            kind,
+            side,
+        } => common_tangent_result(first.0, second.0, kind, side),
         Geometry::Distance { point1, point2 } => scalar_result(distance(
             measurement_point(point1)?,
             measurement_point(point2)?,
@@ -1411,6 +1471,41 @@ mod native_controls {
         let result = find_line_intersections(&circle, &cut, false).unwrap();
         assert_eq!(result.intersections.len(), 2);
         assert_eq!(solve(&circle, &cut, 2.0, false)["ok"], false);
+    }
+
+    #[test]
+    fn common_tangent_adapter_matches_drawable_native_circle_geometry() {
+        for kind in ["external", "internal"] {
+            for side in ["left", "right"] {
+                let input: EvaluationInput=serde_json::from_value(json!({"elements":[
+                    {"id":"a","name":"a","activity":"visible","type":"arcLine","centerPoint":{"mode":"coordinate","x":0,"y":0},"radius":20,"startAngleDeg":20,"endAngleDeg":40},
+                    {"id":"b","name":"b","activity":"visible","type":"arcLine","centerPoint":{"mode":"coordinate","x":60,"y":0},"radius":10,"startAngleDeg":20,"endAngleDeg":40},
+                    {"id":"t","name":"t","activity":"visible","type":"commonTangentLine","firstLineId":"a","secondLineId":"b","kind":kind,"side":side}
+                ]})).unwrap();
+                let native = evaluate_document_input(input);
+                assert!(native.errors.is_empty(), "{:?}", native.errors);
+                let get = |id: &str| {
+                    native
+                        .computed_geometry
+                        .iter()
+                        .find(|g| g["elementId"] == id)
+                        .unwrap()
+                };
+                let first = exact_wire(&identity_free_geometry_value(get("a")).unwrap());
+                let second = exact_wire(&identity_free_geometry_value(get("b")).unwrap());
+                let reply=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"commonTangent","first":first,"second":second,"kind":kind,"side":side}})).unwrap());
+                assert_eq!(reply["ok"], true, "{reply}");
+                let actual = &reply["geometry"];
+                let expected = get("t");
+                for endpoint in ["start", "end"] {
+                    close(
+                        &actual[endpoint],
+                        &json!([expected[endpoint]["x"], expected[endpoint]["y"]]),
+                    );
+                }
+                close(&actual["length"], &expected["length"]);
+            }
+        }
     }
 
     #[test]

@@ -868,6 +868,41 @@ export const view=canvas({draw:()=>Drawing({})})
     const newPoint=crossAfter.canvasGeometry!.find(g=>g.path.join('.')==='crossing'),newDependent=crossAfter.canvasGeometry!.find(g=>g.path.join('.')==='dependent')
     assert.ok(newPoint?.kind==='point');assert.deepEqual(newPoint.point,{x:8,y:0})
     assert.ok(newDependent?.kind==='segment');assert.deepEqual(newDependent.start,{x:8,y:0})
+    const tangentText=`import {canvas,definePart,point,arc,commonTangent} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const first=arc(point(0,0),5),second=arc(point(20,0),5),alternative=arc(point(30,0),5)
+  const tangent=commonTangent(first,second,{kind:'external',side:'left'})
+  return {first,second,alternative,tangent}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const tangentSnapshot={...preview,revision:'common-tangent-preview',files:[{path:'entry.ts',text:tangentText}]}
+    const tangentPattern=await preparePattern(tangentSnapshot,entry,auth(tangentSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(tangentSnapshot))
+    const tangentRun=await run(tangentPattern,{})
+    assert.equal(tangentRun.status,'success',JSON.stringify(tangentRun))
+    if(tangentRun.status!=='success')throw Error('common tangent Worker failed')
+    const tangentSites=tangentPattern.sourceSites!,tangentOutputs=tangentRun.sourceOutputs!,tangentUses=tangentRun.sourceUses!,tangentInspections=tangentRun.sourceInspections!
+    const tangentSite=tangentSites.calls.find(c=>c.operation==='commonTangent')!,tangentOutput=tangentOutputs.find(o=>o.path.join('.')==='tangent')!
+    assert.equal(validInspectionSites(tangentSites,tangentInspections),true)
+    for(const [role,value] of [['kind','external'],['side','left']] as const){
+      const span=tangentSite.arguments.find(a=>a.role===role)!.value
+      assert.deepEqual(inspectSourceEvaluation(tangentSites,tangentInspections,{file:'entry.ts',offset:span.start,start:span.start,end:span.end},tangentOutputs,tangentOutput),{status:'ok',rows:[{role,value,copy:value,unit:'none'}],path:['tangent']})
+    }
+    const wrongChoice=tangentInspections.map(r=>r.target.site===tangentSite.id&&r.role==='kind'?{...r,value:{kind:'choice',value:'left'}}:r)
+    assert.equal(validInspectionSites(tangentSites,wrongChoice as typeof tangentInspections),false)
+    const tangentReplacement=tangentOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(tangentSites,tangentSnapshot,entry,auth(tangentSnapshot),tangentSite.id,'second',tangentReplacement,tangentUses).some(c=>c.expression==='alternative'))
+    const tangentEdit=planSourceEdit(tangentSites,tangentSnapshot,entry,auth(tangentSnapshot),tangentSite.id,'second','alternative')!
+    const changedTangent={...tangentSnapshot,revision:'common-tangent-pick',files:[{path:'entry.ts',text:tangentText.slice(0,tangentEdit.range.start)+tangentEdit.newText+tangentText.slice(tangentEdit.range.end)}]}
+    const changedTangentPattern=await preparePattern(changedTangent,entry,auth(changedTangent),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changedTangent))
+    const tangentAfter=await run(changedTangentPattern,{})
+    assert.equal(tangentAfter.status,'success',JSON.stringify(tangentAfter))
+    if(tangentAfter.status!=='success')throw Error('common tangent pick failed')
+    assert.equal(verifyReferenceProposal(tangentSites,changedTangentPattern.sourceSites!,tangentEdit,tangentSite,'second',tangentReplacement,tangentUses,tangentAfter.sourceOutputs!,tangentAfter.sourceUses!),true)
+    const newTangent=tangentAfter.canvasGeometry!.find(g=>g.path.join('.')==='tangent')
+    assert.ok(newTangent?.kind==='segment');assert.deepEqual(newTangent.end,{x:30,y:5})
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

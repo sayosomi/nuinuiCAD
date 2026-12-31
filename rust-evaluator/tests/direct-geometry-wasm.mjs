@@ -359,3 +359,20 @@ test('real wasm: selected native intersection, ordered circular roots, extension
   ])assert.equal(exact({op:'intersection',...bad}).ok,false,JSON.stringify(bad))
   close(solve(a,b),[5,0])
 })
+
+test('real wasm: common tangent uses existing circle geometry and rejects invalid inputs',async()=>{
+  const h=await host()
+  const exact=geometry=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const arc=(center,radius)=>result({op:'arc',center,radius,startAngle:180,endAngle:270,direction:'clockwise'}).path
+  const first=arc([0,0],5),second=arc([20,0],5)
+  const solve=(kind,side)=>result({op:'commonTangent',first,second,kind,side})
+  for(const [side,sign] of [['left',1],['right',-1]]){
+    const outer=solve('external',side);close(outer.start,[0,5*sign]);close(outer.end,[20,5*sign]);close(outer.length,20)
+    const inner=solve('internal',side);close(inner.start,[2.5,sign*2.5*Math.sqrt(3)]);close(inner.end,[17.5,-sign*2.5*Math.sqrt(3)]);close(inner.length,Math.sqrt(300))
+  }
+  for(const bad of [{second:first},{second:arc([0,0],4)},{second:arc([10,0],5),kind:'internal'},{second:arc([2,0],5),kind:'internal'},{first:{...first,radius:9}},{kind:'anything'},{side:'up'},{side:undefined}]){
+    assert.equal(exact({op:'commonTangent',first,second,kind:'external',side:'left',...bad}).ok,false,JSON.stringify(bad))
+  }
+  close(solve('external','left').start,[0,5])
+})

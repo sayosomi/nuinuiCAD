@@ -22,6 +22,7 @@ commands.
 | Direction (degrees) | `angle(a, b)` | `angle({ point1: a, point2: b })` |
 | Path distance (mm) | `pathDistance(path, a, b)` | `pathDistance({ path, point1: a, point2: b })` |
 | Forward tangent (degrees) | `tangentAngle(path, a)` | `tangentAngle({ path, point: a })` |
+| Common tangent | `commonTangent(first, second, 'external', 'left')` | `commonTangent({ first, second, kind: 'external', side: 'left' })` |
 | Intersection | `intersection(line1, line2, { index: 0, extensions: false })` | `intersection({ line1, line2, index: 0, extensions: false })` |
 | Reverse path | `reverse(path)` | `reverse({ path })` |
 
@@ -94,3 +95,5 @@ are run with Node's test runner rather than the browser-facing Vitest suite.
 ## Explicit Canvas preview
 
 `canvas({ draw: () => Hand({ notch: point(24, 8), width: 12 }) })` declares a lazy preview of a constructed part. Export the declaration by name and open the source's Canvas in the trusted VS Code extension. It is an opaque declaration, not a command that executes another preview or outputs a file. See the [runtime verification](../pattern-runtime/README.md#selected-vs-code-canvas-preview-3542).
+
+Common tangent requires two actual arc paths, including reversed and through arcs. It uses the underlying circles rather than their selected sweeps. Choose both `kind` (`external` or `internal`) and `side` (`left` or `right`); impossible or degenerate tangents are errors.

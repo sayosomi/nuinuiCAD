@@ -11,7 +11,7 @@ export function validInspectionValue(value:unknown):value is InspectionValue{
   if(!record(value))return false
   if(value.kind==='number')return only(value,['kind','value'])&&finite(value.value)
   if(value.kind==='boolean')return only(value,['kind','value'])&&typeof value.value==='boolean'
-  if(value.kind==='choice')return only(value,['kind','value'])&&(value.value==='clockwise'||value.value==='counterclockwise'||value.value==='start'||value.value==='end')
+  if(value.kind==='choice')return only(value,['kind','value'])&&(value.value==='clockwise'||value.value==='counterclockwise'||value.value==='start'||value.value==='end'||value.value==='external'||value.value==='internal'||value.value==='left'||value.value==='right')
   if(value.kind==='point')return only(value,['kind','point'])&&point(value.point)
   if(value.kind!=='path'||!point(value.start)||!point(value.end)||!finite(value.length)||value.length<0
     ||value.startAngleDeg!==undefined&&!finite(value.startAngleDeg)||value.endAngleDeg!==undefined&&!finite(value.endAngleDeg))return false
@@ -45,6 +45,13 @@ export function validSourceInspections(values:unknown):values is readonly Source
   })
 }
 
+function choiceDomain(operation:string,role:string):readonly string[]|undefined{
+  if(operation==='arc'&&role==='direction')return ['clockwise','counterclockwise']
+  if(operation==='onLine'&&role==='from')return ['start','end']
+  if(operation==='commonTangent'&&role==='kind')return ['external','internal']
+  if(operation==='commonTangent'&&role==='side')return ['left','right']
+  return undefined
+}
 export function validInspectionSites(sites:SourceSites,values:readonly SourceInspection[]):boolean{
   if(!validSourceInspections(values))return false
   const calls=new Map(sites.calls.map(call=>[call.id,call]))
@@ -80,11 +87,14 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     }
     if((item.value.kind==='boolean')!==(call.operation==='intersection'&&item.role==='extensions'))return false
     if(call.operation==='intersection'&&item.role==='index'&&(item.value.kind!=='number'||!Number.isSafeInteger(item.value.value)||item.value.value<0))return false
-    if(item.value.kind==='choice'&&!((call.operation==='arc'&&item.role==='direction'&&(item.value.value==='clockwise'||item.value.value==='counterclockwise'))||(call.operation==='onLine'&&item.role==='from'&&(item.value.value==='start'||item.value.value==='end'))))return false
+    const choices=choiceDomain(call.operation,item.role)
+    if(item.value.kind==='choice'&&(!choices||!choices.includes(item.value.value)))return false
+    if(choices&&item.value.kind!=='choice')return false
+    if(call.operation==='commonTangent'&&(item.role==='first'||item.role==='second')&&(item.value.kind!=='path'||item.value.pathKind!=='arc'))return false
     const argument=call.arguments.find(argument=>argument.role===item.role)
     // Opaque options may yield real normalized receipt roles, but have no
     // exact authored source slot. Only matching typed slots can be queried.
-    if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')||((call.operation==='arc'&&item.role==='direction'||call.operation==='onLine'&&item.role==='from')&&item.value.kind!=='choice')))return false
+    if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')))return false
   }
   return [...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)
 }
@@ -269,7 +279,7 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   const best=pool.filter(call=>call.call.end-call.call.start===smallest)
   if(best.length!==1)return {status:'outside'}
   const call=best[0]!
-  const eligible=call.arguments.filter(argument=>argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||call.operation==='arc'&&argument.role==='direction'||call.operation==='onLine'&&argument.role==='from'||call.operation==='intersection'&&(argument.role==='extensions'||argument.role==='index'))
+  const eligible=call.arguments.filter(argument=>argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||choiceDomain(call.operation,argument.role)!==undefined||call.operation==='intersection'&&(argument.role==='extensions'||argument.role==='index'))
   const roleMatches=exactCall.length||bound.length?[]:eligible.filter(argument=>authored(argument.value)||!!argument.key&&authored(argument.key))
   if(roleMatches.length>1||start!==end&&!exactCall.length&&!bound.length&&!roleMatches.length)return {status:'outside'}
   const role=roleMatches[0]?.role??'result'

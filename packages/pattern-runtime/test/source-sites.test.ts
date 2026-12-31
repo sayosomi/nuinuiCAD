@@ -539,3 +539,16 @@ const p=intersection(a,b,0,true),q=intersection({line1:a,line2:b,index:0,extensi
     assert.match(c.arguments.find(a=>a.role==='extensions')?.type??'',/^(?:boolean(?: \| undefined)?|true|false)$/)
   }
 })
+
+test('common tangent has two typed path slots for every argument form',()=>{
+  const calls=inspect(`import {point,arc,commonTangent} from '@nuinuicad/sdk'
+const a=arc(point(0,0),5),b=arc(point(20,0),5)
+const x=commonTangent(a,b,'external','left'),y=commonTangent({first:a,second:b,kind:'internal',side:'right'}),z=commonTangent(a,b,{kind:'external',side:'left'})
+`).calls.filter(c=>c.operation==='commonTangent')
+  assert.equal(calls.length,3)
+  for(const c of calls){
+    assert.deepEqual(c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['first','path'],['second','path']])
+    assert.ok(c.arguments.some(a=>a.role==='kind'))
+    assert.ok(c.arguments.some(a=>a.role==='side'))
+  }
+})

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 52)
+  assert.equal(expected.length, 57)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -588,4 +588,23 @@ test('actual SDK native intersection order, finite and extended paths, error rec
   let reads=0
   xy(intersection({get line1(){reads++;return axis},get line2(){reads++;return vertical},get index(){reads++;return 0},get extensions(){reads++;return false}}),{x:5,y:0})
   assert.equal(reads,4)
+})
+
+test('native common tangent uses underlying circles and required choices',()=>{
+  const a=arc(point(0,0),5,{startAngle:180,endAngle:270}), b=arc(point(20,0),5)
+  const left=commonTangent(a,b,'external','left')
+  xy(left.start,{x:0,y:5});xy(left.end,{x:20,y:5});near(left.length,20)
+  const right=commonTangent({first:a,second:b,kind:'external',side:'right'})
+  xy(right.start,{x:0,y:-5});xy(right.end,{x:20,y:-5})
+  const internal=commonTangent(a,b,{kind:'internal',side:'left'})
+  xy(internal.start,{x:2.5,y:2.5*Math.sqrt(3)});xy(internal.end,{x:17.5,y:-2.5*Math.sqrt(3)})
+  near(internal.length,Math.sqrt(300))
+  const reversed=commonTangent(reverse(a),reverse(b),'external','left')
+  xy(reversed.start,left.start);xy(reversed.end,left.end)
+  const unequal=commonTangent(a,arc(point(20,0),3),'external','left')
+  near((unequal.end.x-unequal.start.x)*unequal.start.x+(unequal.end.y-unequal.start.y)*unequal.start.y,0)
+  for(const args of [[a,a,'external','left'],[a,arc(point(0,0),3),'external','left'],[a,arc(point(10,0),5),'internal','left'],[a,arc(point(2,0),5),'internal','left'],[a,segment(point(0,0),point(1,1)),'external','left'],[{...a},b,'external','left'],[a,b,'unknown','left'],[a,b,'external','up'],[a,b,{kind:'external'}]]){
+    assert.throws(()=>Reflect.apply(commonTangent,undefined,args))
+  }
+  xy(commonTangent(a,b,'external','left').start,left.start)
 })
