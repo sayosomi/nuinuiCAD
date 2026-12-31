@@ -21,6 +21,8 @@ struct Certificate {
 }
 #[derive(PartialEq)]
 pub(super) enum OrdinaryOrigin {
+    Primitive([u8; 32]),
+    Edge([u8; 32]),
     Bezier {
         operation: [u8; 32],
         handles: super::bezier_operation::Handles,
@@ -43,7 +45,7 @@ pub(super) enum OrdinaryOrigin {
 pub(super) struct OrdinaryToken {
     instance: String,
     ordinary_slot: String,
-    generation: String,
+    pub(super) generation: String,
 }
 // Hash the entire decoded Value, including signed zeros. Both the native
 // projection and the strict wire decoder produce sorted object keys and
@@ -73,27 +75,51 @@ pub(super) fn certify_batch<const N: usize>(
     results: [(&mut Value, OrdinaryOrigin); N],
     required: bool,
 ) -> Result<(), String> {
+    publish(results.into(), required, &[]).map(|_| ())
+}
+
+pub(super) fn publish(
+    results: Vec<(&mut Value, OrdinaryOrigin)>,
+    required: bool,
+    retained: &[(&Value, &NativePathMeasurement, bool)],
+) -> Result<Vec<Value>, String> {
     STORE.with(|cell| {
         let mut store = cell.borrow_mut();
         let store = &mut *store;
         let nonce = store.nonce.as_deref().ok_or_else(invalid)?;
         store.require(nonce)?;
-        let pool = &mut store.ordinary;
-        if pool.slots.len() - pool.free.len() + N > MAX_CERTIFICATES {
+        let pool = &store.ordinary;
+        if pool.slots.len() - pool.free.len() + results.len() > MAX_CERTIFICATES {
             return if required {
                 Err("Ordinary descendant certificate capacity exceeded".into())
             } else {
-                Ok(())
+                Ok(Vec::new())
             };
         }
         store
             .next_generation
-            .checked_add(N as u64)
+            .checked_add((results.len() + retained.len()) as u64)
             .ok_or_else(invalid)?;
-        let mut digests = [[0; 32]; N];
+        let mut digests = vec![[0; 32]; results.len()];
         for ((result, _), slot) in results.iter().zip(&mut digests) {
             *slot = digest(&result["path"])?;
         }
+        // Reserve both quotas and the entire generation range before publishing.
+        // insert_packet preflights retained bytes, primitives and slots. Once it
+        // succeeds the ordinary tail has no fallible work left.
+        let references = if retained.is_empty() {
+            Vec::new()
+        } else {
+            let packet: Vec<_> = retained
+                .iter()
+                .map(|&(path, m, _)| (path, Some(m)))
+                .collect();
+            store
+                .insert_packet(&packet, |i| retained[i].2)?
+                .ok_or("Native path retention capacity exceeded")?
+        };
+        let nonce = &store.nonce;
+        let pool = &mut store.ordinary;
         for ((result, origin), digest) in results.into_iter().zip(digests) {
             store.next_generation += 1;
             let generation = store.next_generation;
@@ -115,7 +141,7 @@ pub(super) fn certify_batch<const N: usize>(
                 "generation":generation.to_string()
             });
         }
-        Ok(())
+        Ok(references)
     })
 }
 impl OrdinaryToken {
@@ -526,14 +552,6 @@ pub(super) fn read_record(
     generation: &str,
 ) -> Result<(Value, Option<NativePathMeasurement>), String> {
     STORE.with(|s| s.borrow().read_record(instance, slot, generation))
-}
-pub(super) fn retain_edge(
-    items: [(&Value, &NativePathMeasurement, bool); 2],
-) -> Result<Vec<Value>, String> {
-    let packet = items.map(|(path, m, _)| (path, Some(m)));
-    STORE
-        .with(|s| s.borrow_mut().insert_packet(&packet, |i| items[i].2))?
-        .ok_or_else(|| "Native path retention capacity exceeded".into())
 }
 pub(super) fn retain_derived<const N: usize>(
     items: [(&Value, &NativePathMeasurement); N],

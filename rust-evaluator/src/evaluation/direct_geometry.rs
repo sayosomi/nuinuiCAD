@@ -136,6 +136,14 @@ enum Geometry {
         path: Object<WirePath>,
         side: Option<ordinary_descendant::Side>,
     },
+    CertifiedPrimitive {
+        construction: Object<retained_edge::Construction>,
+    },
+    VerifyCertifiedPrimitive {
+        construction: Object<retained_edge::Construction>,
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+    },
     RetainedEdge {
         operation: Box<Object<retained_edge::Operation>>,
     },
@@ -589,7 +597,7 @@ enum WirePlacement {
     Ratio { value: WireNumber },
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum ArcDirection {
     Counterclockwise,
@@ -1482,6 +1490,26 @@ fn endpoint_proof(
         json!({"source":source,"endpoint":endpoint,"target":[target.x,target.y]}),
     )
 }
+fn simple_endpoint_result(
+    source: &Value,
+    endpoint: &str,
+    target: StructuralPoint,
+) -> Result<Value, String> {
+    use super::endpoint_move::SimpleEndpointShape;
+    match super::endpoint_move::move_simple_endpoint(source, endpoint, target)? {
+        SimpleEndpointShape::Line(line) => segment_result(line),
+        SimpleEndpointShape::Arc(arc) => arc_result(
+            arc,
+            if arc.sweep_angle_deg < 0.0 {
+                "clockwise"
+            } else {
+                "counterclockwise"
+            },
+            false,
+        ),
+    }
+}
+
 fn moved_receipt(source: &Value, endpoint: &str, target: Point) -> Result<Value, String> {
     let moved = super::endpoint_move::move_retained_endpoint(source, endpoint, target)?;
     // Preserve unwrapped primitive angles and the stored sum, including after split.
@@ -1948,6 +1976,17 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 .verify(&ordinary_receipt(path.0)?, Some(origin))?;
             Ok(json!({}))
         }
+        Geometry::CertifiedPrimitive { construction } => construction.0.issue(),
+        Geometry::VerifyCertifiedPrimitive {
+            construction,
+            certificate,
+            path,
+        } => {
+            certificate
+                .0
+                .verify(&json!(path), Some(construction.0.origin()?))?;
+            Ok(json!({}))
+        }
         Geometry::RetainedEdge { operation } => operation.0.execute(),
         Geometry::VerifyRetainedEdge {
             operation,
@@ -2149,7 +2188,6 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             endpoint,
             target,
         } => {
-            use super::endpoint_move::{move_simple_endpoint, SimpleEndpointShape};
             let endpoint = match endpoint {
                 PathEndpoint::Start => "start",
                 PathEndpoint::End => "end",
@@ -2164,18 +2202,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 return retained_endpoint_result(source.0, endpoint, measurement_point(target)?);
             }
             let source = resolved_path(source.0)?;
-            match move_simple_endpoint(&source, endpoint, wire_point(target)?)? {
-                SimpleEndpointShape::Line(line) => segment_result(line),
-                SimpleEndpointShape::Arc(arc) => arc_result(
-                    arc,
-                    if arc.sweep_angle_deg < 0.0 {
-                        "clockwise"
-                    } else {
-                        "counterclockwise"
-                    },
-                    false,
-                ),
-            }
+            simple_endpoint_result(&source, endpoint, wire_point(target)?)
         }
         Geometry::CommonTangent {
             first,

@@ -1600,3 +1600,97 @@ test('retained edge binds ordered sources and publishes both mixed results or ne
   assert.equal(exact(verify).ok,false)
   result({op:'nativePathDispose',instance})
 })
+
+test('edge accepts certified primitives, joins and signed curves across both native pools',async()=>{
+  const h=await host()
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const run=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const reject=g=>assert.equal(exact(g).ok,false,JSON.stringify(g))
+  const instance='3692'.repeat(8)
+  run({op:'nativePathInit',instance})
+  const stats=()=>['ordinaryStats','nativePathStats'].map(op=>run({op,instance}).entries)
+  const primitive=construction=>{
+    const issued=run({op:'certifiedPrimitive',construction})
+    run({op:'verifyCertifiedPrimitive',construction,...issued})
+    return issued
+  }
+  const line=(start,end)=>primitive({op:'segment',start,end})
+  const guide=x=>line([x,-4],[x,12])
+  const root=line([0,0],[10,0]), vertical=guide(6), other=guide(6)
+  const arc=primitive({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'})
+  const join=run({op:'join',paths:[root.path],closed:false,certificate:'ordinary'})
+  const joined={path:join.path,certificate:join.certificate}
+  const curve=run({op:'bezierProcess',operation:{kind:'construct',start:[0,0],startAngle:0,startLength:-3,
+    intermediates:[],end:[10,0],endAngle:0,endLength:3}})
+  const offset=()=>run({op:'offsetLine',sources:[root.path],distance:2,side:'right',closed:false,
+    suppressTrimWarnings:false,retention:'required'}).reference
+  const off=offset()
+  const request=(a,b,endpoints=['end','start'],intersectionIndex=0)=>({op:'retainedEdge',
+    operation:{sources:[a,b],endpoints,intersectionIndex}})
+  const pair=req=>{
+    const {target,outputs}=run(req)
+    const verify={op:'verifyRetainedEdge',operation:req.operation,target,
+      outputs:outputs.map(o=>o.reference?{reference:o.reference,path:o.path,measurement:o.measurement}:o)}
+    run(verify)
+    return verify
+  }
+  reject({op:'verifyCertifiedPrimitive',construction:{op:'polarLine',start:[0,0],angle:0,length:10},...root})
+  primitive({op:'polarLine',start:[0,0],angle:0,length:10})
+  primitive({op:'through',point1:[10,0],point2:[0,10],point3:[-10,0],startAngle:0,endAngle:90})
+  const ordinary=pair(request(root,vertical))
+  assert.deepEqual(ordinary.target,[6,0])
+  assert.deepEqual(ordinary.outputs.map(o=>o.path.length),[6,12])
+  assert.deepEqual(pair(request(ordinary.outputs[0],guide(2),['start','start'])).outputs[0].path.length,4)
+  assert.deepEqual(pair(request(arc,vertical)).target,[6,8])
+  const j=pair(request(joined,vertical)).outputs[0]
+  assert.equal(run({op:'ordinaryExtendTrim',...j,endpoint:'start',target:[2,0]}).path.length,4)
+  const c=pair(request(curve,guide(12),['end','start'])).outputs[0]
+  assert.equal(c.path.segments[0].control1.x,-3)
+  assert.equal(run({op:'bezierProcess',operation:{kind:'extendTrim',source:c,endpoint:'start',target:[-6,0]}}).path.segments[0].control1.x,-9)
+  const retainedGuide=run({op:'offsetLine',sources:[guide(10).path],distance:2,side:'right',closed:false,
+    suppressTrimWarnings:false,retention:'required'}).reference
+  const retainedJoin=run({op:'join',paths:[retainedGuide],closed:false,retention:'required'}).reference
+  assert.deepEqual(pair(request(curve,retainedJoin)).outputs[0].path,c.path)
+  assert.deepEqual(pair(request(joined,retainedGuide)).target,[12,0])
+  const mixed=request(vertical,off,['start','end'])
+  const first=pair(mixed), again=pair(mixed)
+  assert.deepEqual(first.target,[6,-2])
+  assert.deepEqual(first.outputs.map(o=>o.path.length),[14,6])
+  const midpoint=path=>run({op:'onLine',path,from:'start',placement:{kind:'ratio',value:.5}}).point
+  assert.deepEqual(midpoint(first.outputs[1].reference),[3,-2])
+  assert.deepEqual(midpoint(first.outputs[0].path),[6,5])
+  assert.deepEqual(midpoint(off),[5,-2])
+  assert.deepEqual(pair(request(off,vertical)).target,first.target)
+  const parallel=guide(1),collapse=line([6,0],[6,5]),collapseMixed=line([6,-2],[6,5])
+  const before=stats()
+  for(const bad of [request(root,root),request(vertical,parallel),request(root,collapse,['end','end']),
+    request(off,collapseMixed,['end','end']),request(root.path,vertical),request({...curve,path:root.path},vertical),request({...joined,path:curve.path},vertical),
+    request({...vertical,path:{...vertical.path,length:17}},off),request(vertical,off,undefined,1),
+    {op:'certifiedPrimitive',construction:{op:'reverse',path:root.path}}])reject(bad)
+  for(const change of [{target:[5,-2]},{operation:request(other,off,['start','end']).operation},
+    {operation:request(off,vertical).operation},{outputs:[first.outputs[0],again.outputs[1]]},
+    {outputs:[{...first.outputs[0],path:{...first.outputs[0].path,length:13}},first.outputs[1]]}])reject({...first,...change})
+  assert.deepEqual(stats(),before)
+  run({op:'ordinaryRelease',certificate:vertical.certificate})
+  reject(first)
+  reject(mixed)
+  const retry=request(other,off,['start','end'])
+  let last
+  for(let i=stats()[0];i<4096;i++)last=guide(3)
+  const full=stats()
+  assert.match(exact(retry).error,/capacity/)
+  assert.deepEqual(stats(),full)
+  run({op:'ordinaryRelease',certificate:last.certificate})
+  assert.match(exact(request(root,other)).error,/capacity/)
+  const success=pair(retry)
+  assert.equal(BigInt(success.outputs[1].reference.generation),BigInt(last.certificate.generation)+1n)
+  run({op:'ordinaryRelease',certificate:success.outputs[0].certificate})
+  let spare
+  for(let i=stats()[1];i<4096;i++)spare=offset()
+  const retainedFull=stats()
+  assert.match(exact(retry).error,/capacity/)
+  assert.deepEqual(stats(),retainedFull)
+  run({op:'nativePathRelease',reference:spare})
+  assert.equal(BigInt(pair(retry).outputs[1].reference.generation),BigInt(spare.generation)+1n)
+  run({op:'nativePathDispose',instance})
+})

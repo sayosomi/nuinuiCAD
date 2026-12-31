@@ -75,7 +75,7 @@ pub(super) enum Operation {
     },
 }
 
-fn output(shape: Value, operation: [u8; 32]) -> Result<(Value, OrdinaryOrigin), String> {
+pub(super) fn output(shape: Value, operation: [u8; 32]) -> Result<(Value, OrdinaryOrigin), String> {
     let handles = Handles::read(&shape)?;
     let path = identity_free_geometry_value(&shape).ok_or("Invalid Bezier projection")?;
     let wire = serde_json::from_value::<WirePath>(path.clone()).map_err(|e| e.to_string())?;
