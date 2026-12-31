@@ -1,6 +1,6 @@
 import type { InspectionValue } from './part-reuse.ts'
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordOffsetInvocation, recordSplitGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOffsetSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordSplitGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -83,6 +83,9 @@ export type PolarInput = Readonly<{
   /** Signed displacement in mm along the angle. */
   distance: number
 }>
+/** Choose either a signed distance in mm from start towards end or a ratio along that vector. */
+export type BetweenOptions = Readonly<{distance:number;ratio?:never}|{ratio:number;distance?:never}>
+export type BetweenInput = Readonly<{start:Point;end:Point}> & BetweenOptions
 export type SegmentInput = Readonly<{
   /** Starting endpoint. */
   start: Point
@@ -247,6 +250,20 @@ export function polar(input: unknown, ...rest: unknown[]): Point {
   const o = namedOrPositional(input, rest, ['from', 'angle', 'distance'])
   const inputs=captureInputs()
   return retainInputs(pointResult(construct('polar', { from: tuple(o.from,inputs,'from'), angle: measuredNumber(o.angle,'angle',inputs), distance: measuredNumber(o.distance,'distance',inputs) })),inputs)
+}
+/** Construct a point by signed distance or ratio from start towards end. */
+export function between<O extends object & BetweenOptions>(start:Point,end:Point,options:CheckedAngularOptions<O,BetweenOptions>):Point
+export function between(input:BetweenInput):Point
+export function between(input:unknown,...rest:unknown[]):Point {
+  const named=rest.length===0
+  if(!named&&rest.length!==2)throw new TypeError('Expected two Points and between options or one named object')
+  const o=named?objectRecord(input,['start','end'],['distance','ratio']):objectRecord(rest[1],[],['distance','ratio'])
+  const distance=Object.hasOwn(o,'distance'),ratio=Object.hasOwn(o,'ratio')
+  if(distance===ratio)throw new TypeError('Specify exactly one of distance or ratio')
+  const inputs=captureInputs(),kind=distance?'distance':'ratio'
+  const start=tuple(named?o.start:input,inputs,'start'),end=tuple(named?o.end:rest[0],inputs,'end')
+  const value=measuredNumber(o[kind],kind,inputs)
+  return retainInputs(pointResult(construct('between',{start,end,placement:{kind,value}})),inputs)
 }
 const pathFields = ['start', 'end', 'length', 'startAngle', 'endAngle', 'startTangentAngle', 'endTangentAngle'] as const
 /** Construct a straight segment from start to end, measured in mm.
@@ -932,20 +949,21 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     }
     return value
   }
-  if(fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection)recordSourceGeometry(site,value as Point)
+  if(fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection)recordSourceGeometry(site,value as Point)
   else if(fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
-    if(fn===offsetLine)recordOffsetInvocation(path)
+    if(fn===offsetLine)recordGeometryInvocation(path,'offset')
   }
-  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
+  if(fn===between)recordGeometryInvocation(value as Point,'between')
+  if((fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
       if(references.length)recordSourceUses(value,fn===reverse?references.map(r=>({...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}})):references)
       if(sourceInspectionActive()){
         const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
-        if(fn===offsetLine)recordOffsetSourceInspections(value,rows,references)
+        if(fn===offsetLine||fn===between)recordOperandSourceInspections(value,rows,references,fn===offsetLine?'offsetSources':'betweenSources')
         else recordSourceInspections(value,rows)
       }
       consumedInputs.delete(value)

@@ -522,3 +522,15 @@ test('real WASM whole-path offset directed side, exact native warning and strict
   assert.equal(exact(construct([line],3,'outside')).ok,false)
   close(result(construct([line],0)).path.length,50)
 })
+
+test('real WASM between ratio extrapolation, signed distance and exact degeneracy',async()=>{
+  const h=await host(),result=(start,end,kind,value)=>h.call({op:'between',start,end,placement:{kind,value}})
+  for(const [kind,value,expected] of [['ratio',.5,[5,7]],['ratio',-1,[-4,-5]],['distance',15,[11,15]],['distance',-5,[-1,-1]]]){
+    const r=result([2,3],[8,11],kind,value);assert.equal(r.ok,true,JSON.stringify(r));close(r.geometry.point,expected)
+  }
+  close(result([2,3],[2,3],'ratio',2).geometry.point,[2,3])
+  assert.equal(result([2,3],[2,3],'distance',0).ok,false)
+  assert.equal(result([0,0],[1e-9,0],'distance',1).ok,false)
+  assert.equal(h.call({op:'between',start:[0,0],end:[1,0],placement:{kind:'ratio',value:.5,distance:1}}).ok,false)
+  assert.equal(result([0,0],[1,0],'ratio',.5).ok,true)
+})

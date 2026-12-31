@@ -14,7 +14,7 @@ export type ExecutionIdentity = Readonly<{
 }>
 export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean }>
 export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string; reusable?: true; sourceSites?: SourceSites; canvasPreview?: true; dragTarget?:CertifiedDragTarget }>
-export type WorkerReply = Readonly<{ status: 'success'; value: unknown; trace?: readonly PartTrace[]; reuseFallback?: boolean; sourceOutputs?: readonly SourceOutput[]; sourceUses?: readonly SourceUse[]; sourceInspections?: readonly SourceInspection[]; bindingInspections?: readonly BindingInspection[]; offsetWarnings?: readonly string[]; offsetInvocations?: readonly SourceOccurrence[]; canvasGeometry?: readonly CanvasGeometry[] } | { status: 'error'; diagnostic: string }>
+export type WorkerReply = Readonly<{ status: 'success'; value: unknown; trace?: readonly PartTrace[]; reuseFallback?: boolean; sourceOutputs?: readonly SourceOutput[]; sourceUses?: readonly SourceUse[]; sourceInspections?: readonly SourceInspection[]; bindingInspections?: readonly BindingInspection[]; offsetWarnings?: readonly string[]; offsetInvocations?: readonly SourceOccurrence[]; betweenInvocations?: readonly SourceOccurrence[]; canvasGeometry?: readonly CanvasGeometry[] } | { status: 'error'; diagnostic: string }>
 export type ExecutionResult = Readonly<WorkerReply | { status: 'cancelled' }>
 export interface ExecutionTransport {
   run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent?: boolean,transientCanvas?:boolean): Promise<WorkerReply>

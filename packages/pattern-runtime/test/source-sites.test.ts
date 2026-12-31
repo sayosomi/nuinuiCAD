@@ -605,3 +605,14 @@ const dynamic=offsetLine(paths,1),spread=offsetLine([...paths],1)
   }
   for(const call of calls.slice(3))assert.equal(call.arguments.some(a=>a.referenceKind),false)
 })
+
+test('between preserves the Point inputs and exclusive placement slots',()=>{
+  const calls=inspect(`import {point,between} from '@nuinuicad/sdk'
+const a=point(0,0),b=point(8,6)
+const x=between(a,b,{ratio:.5}),y=between({start:a,end:b,distance:7})
+`).calls.filter(c=>c.operation==='between')
+  assert.equal(calls.length,2)
+  for(const c of calls)assert.deepEqual(c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['start','point'],['end','point']])
+  assert.equal(calls[0]!.arguments.find(a=>a.role==='ratio')?.type,'number')
+  assert.equal(calls[1]!.arguments.find(a=>a.role==='distance')?.type,'number')
+})

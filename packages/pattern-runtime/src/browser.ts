@@ -202,6 +202,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                 if(this.persistent)throw new Error('Invalid transient offset invocation census')
                 if(validOffsetInvocationCensus(message.offsetInvocations))reply={...reply,offsetInvocations:message.offsetInvocations}
               }
+              if('betweenInvocations' in message&&message.betweenInvocations!==undefined){
+                if(this.persistent)throw new Error('Invalid transient between invocation census')
+                if(validOffsetInvocationCensus(message.betweenInvocations))reply={...reply,betweenInvocations:message.betweenInvocations}
+              }
               if('offsetWarnings' in message&&message.offsetWarnings!==undefined){
                 if(this.persistent||!validOffsetWarnings(message.offsetWarnings))throw new Error('Invalid offset warnings')
                 reply={...reply,offsetWarnings:message.offsetWarnings}

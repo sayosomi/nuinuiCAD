@@ -790,6 +790,39 @@ const testBezierFeature=async()=>{
   write({step:'native Bezier feature Point actual Path repick, hit, Copy/F12/Reveal',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testBetween=async()=>{
+  const doc=await open('between.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  const mid=view=>view.geometry.find(g=>g.path.join('.')==='mid').point
+  assert.deepEqual(mid(first),{x:10,y:0})
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const slot=original.indexOf('between(a,b')+'between(a,'.length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot+1))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'between input Canvas focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'between Point slot ready')
+  const click=(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  await click(ready,30,10)
+  const updated=original.replace('between(a,b,','between(a,alternative,')
+  await until(()=>doc.getText()===updated,'between exact input Pick')
+  const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic);assert.deepEqual(mid(next),{x:15,y:5})
+  const useEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=updated.indexOf('return {')+8
+  useEditor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'between current Canvas')
+  const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='mid')?.point?.x===15&&o.geometry?.find(g=>g.path.join('.')==='mid')?.point?.y===5?o:undefined},'current between geometry')
+  await click(displayed,15,5)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='mid'?o:undefined},'between actual point hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='mid')},'between actual reference Copy')
+  await until(canvasActive,'between F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='between(a,alternative,{ratio:.5})','between F12 actual call')
+  await cmd('nuinuiCAD.revealInCanvas')
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='mid')?o:undefined},'between exact Reveal')
+  assert.equal(doc.getText(),updated)
+  write({step:'native between point input Pick, exact Copy/F12/Reveal',copied,revealed,passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testTangentOffset=async()=>{
   const doc=await open('tangent-offset.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -1072,6 +1105,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='intersection'){await testIntersection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='between'){await testBetween();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='onLine'){await testOnLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='join'){await testJoin();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='reverse'){await testReverse();write({pass:true});return}

@@ -1,4 +1,4 @@
-import { offsetLine, type OffsetPath, bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
+import { offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -290,3 +290,19 @@ offsetLine({sources:[nativeOffset],distance:'3'})
 offsetLine([nativeOffset],3,{suppressTrimWarnings:1})
 // @ts-expect-error unknown named option cannot hide in positional options
 offsetLine([nativeOffset],3,{side:'right',extra:2})
+
+export function betweenTypes(a:Point,b:Point){
+  const result:Point=between(a,b,{ratio:.5})
+  between({start:a,end:b,distance:10})
+  // @ts-expect-error placement selection must be explicit
+  between(a,b,.5)
+  // @ts-expect-error ratio and distance are mutually exclusive
+  between(a,b,{ratio:.5,distance:3})
+  // @ts-expect-error one placement is required
+  between({start:a,end:b})
+  // @ts-expect-error unbranded point not accepted
+  between({start:{x:1,y:1},end:b,ratio:.5})
+  // @ts-expect-error unrelated option rejected
+  between(a,b,{ratio:.5,extra:3})
+  return result
+}

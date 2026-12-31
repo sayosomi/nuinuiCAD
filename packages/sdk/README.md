@@ -11,6 +11,7 @@ commands.
 | Point | `point(x, y)` | `point({ x, y })` |
 | Offset | `offset(from, dx, dy)` | `offset({ from, dx, dy })` |
 | Polar | `polar(from, angle, distance)` | `polar({ from, angle, distance })` |
+| Point between endpoints | `between(start, end, { ratio: 0.5 })` | `between({ start, end, distance: 12 })` |
 | Segment | `segment(start, end)` | `segment({ start, end })` |
 | Bezier | `bezier(start, end, { startAngle, startLength, endAngle, endLength })` | `bezier({ start, end, startAngle, startLength, endAngle, endLength })` |
 | Arc | `arc(center, radius, { startAngle, endAngle, direction })` | `arc({ center, radius, startAngle, endAngle, direction })` |
@@ -62,6 +63,7 @@ returns to its start; the native geometry tolerance avoids a redundant
 closing edge for coincident endpoints. Reverse changes the traversal direction
 without rebuilding the path, preserving its native length and concrete type.
 Join preserves the authored path order, reversing members when needed to connect their actual endpoints. It never inserts closing edges; a requested closed join must already connect within the native tolerance. Join returns a distinct, measurable composite Path, including exact line, Bezier and arc primitives.
+`between` places a point along the directed start-to-end vector using exactly one ratio or signed distance (mm). Negative values and ratios outside [0, 1] extrapolate. A ratio may use coincident endpoints; distance requires a nonzero native direction.
 `onLine` places a point by signed distance (mm) or ratio of path length from the chosen endpoint (default start). Outside the interval it uses the existing native endpoint extension; unusable paths fail rather than fabricating a point.
 Reverse exchanges the endpoints of open paths and reverses the edge order of closed
 paths. Arc direction is reversed, including zero-sweep arcs. Bézier directions
@@ -122,5 +124,7 @@ and frozen native trimming warnings. Suppressing warnings does not change
 geometry. Disconnected trimmed portions remain disconnected. Normal Canvas
 evaluations show actual native warnings even for nonreturned offsets.
 Native station, measurement and intersection readers use the real path.
-Source operations on offset results and separate offset reverse/split/join/
-extract and endpoint trim support are deferred to their integration stages.
+Offset results support reference Pick/Copy, Reveal/F12 and calculation inspection.
+`reverse` preserves the offset kind, stored native length, exact primitive controls
+and gaps without refitting or issuing a new trim warning. Offset split/join/extract
+and endpoint trim support remain deferred.
