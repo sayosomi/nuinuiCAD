@@ -1554,14 +1554,23 @@ try{
     const row=text.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
     await row.getByText('= result',{exact:true}).waitFor({state:'visible',timeout:15000})
     await row.click()
-    await window.getByText('No unique reference argument with a current Canvas or verified draft slot.',{exact:true}).first().waitFor({state:'visible',timeout:15000})
     for(const [label,role] of [['60.00000000000001°','result'],['50 mm','length'],['50 mm','spread']]){
+      const marker=JSON.stringify({step:'spreadAngle quickpick ready',role})
+      const readyDeadline=Date.now()+15000
+      while(Date.now()<readyDeadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes(marker)))await new Promise(resolve=>setTimeout(resolve,40))
+      assert.ok(existsSync(log)&&readFileSync(log,'utf8').includes(marker),'spreadAngle actual Source selection ready: '+role)
       const value=picker.getByText(label,{exact:true})
-      await value.waitFor({state:'visible',timeout:15000})
-      const item=value.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
-      await item.getByText('= '+role,{exact:true}).waitFor({state:'visible',timeout:15000})
-      await item.click()
+      try{
+        await value.waitFor({state:'visible',timeout:15000})
+        const item=value.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+        await item.getByText('= '+role,{exact:true}).waitFor({state:'visible',timeout:15000})
+        await item.click()
+      }catch(error){
+        console.error(JSON.stringify({step:'spreadAngle picker diagnostic',role,visiblePicker:await picker.count(),text:await picker.allTextContents(),notifications:await window.locator('.notifications-toasts').allTextContents()}))
+        throw error
+      }
     }
+    await window.getByText('No unique reference argument with a current Canvas or verified draft slot.',{exact:true}).first().waitFor({state:'visible',timeout:15000})
   }
   if(testScenario==='join'){
     const waitJoined=async(name)=>{

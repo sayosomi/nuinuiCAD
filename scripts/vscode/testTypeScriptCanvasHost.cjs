@@ -1987,17 +1987,20 @@ const testScalarMeasure=async()=>{
     editor.selection=new vscode.Selection(doc.positionAt(from),doc.positionAt(from+text.length))
     await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===text,'spreadAngle selection '+text)
   }
-  await selectAngle('chordLength')
-  await cmd('nuinuiCAD.pickReferenceFromCanvas')
   let copies=1
   for(const [text,expected] of [[angle,'60.00000000000001'],['radius','50'],['chordLength','50']]){
     await selectAngle(text)
+    write({step:'spreadAngle quickpick ready',role:text===angle?'result':text==='radius'?'length':'spread'})
     await cmd('nuinuiCAD.showEvaluationResult')
     copies++
     const result=await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='inspectionCopied');return h.length===copies&&h.at(-1)},'spreadAngle copy '+text)
     assert.equal(result.copy,expected)
     assert.equal(doc.getText(),original)
   }
+  // Assert numeric Pick refusal after the three native picker interactions.
+  // Do not interleave a native toast and another focus-sensitive quick input.
+  await selectAngle('chordLength')
+  await cmd('nuinuiCAD.pickReferenceFromCanvas')
   const slot=start+'pathDistance('.length+1
   editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'scalar operand Pick Canvas focus')
