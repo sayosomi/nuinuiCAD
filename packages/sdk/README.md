@@ -22,6 +22,7 @@ commands.
 | Direction (degrees) | `angle(a, b)` | `angle({ point1: a, point2: b })` |
 | Path distance (mm) | `pathDistance(path, a, b)` | `pathDistance({ path, point1: a, point2: b })` |
 | Forward tangent (degrees) | `tangentAngle(path, a)` | `tangentAngle({ path, point: a })` |
+| Extract interval | `extract(source, 'start', cut)` | `extract({ source, left: cut, right: 'end' })` |
 | Bézier extreme | `bezierExtremePoint(source, 90, 0)` | `bezierExtremePoint({ source, direction: 90, segmentIndex: 0 })` |
 | Bézier bulge | `bezierBulgePoint(source, 0)` | `bezierBulgePoint({ source, segmentIndex: 0 })` |
 | Tangent offset point | `tangentOffset(line, base, 3, 90)` | `tangentOffset({ line, base, distance: 3, curveSide: 'convex' })` |
@@ -104,3 +105,5 @@ Common tangent requires two actual arc paths, including reversed and through arc
 Tangent offset accepts signed distance and relative tangent angle (default 0) or a mutually exclusive cubic curvature side (convex/concave). Curvature mode uses the existing native projection and is valid only for eligible cubic paths, including all-cubic joined paths.
 
 Bezier feature points require an actual computed cubic Bezier path, not an arbitrary joined path. Segment indices are zero-based and default to 0; extrema use Y-up degrees, and bulge uses unsigned chord deviation. Native candidate selection and tie order are preserved. Unrepresentable native candidate arithmetic is rejected rather than treated as an absent stationary point.
+
+Non-destructive extract returns a new open joined path and its native source `extractionStations` (segmentIndex and parameter t). Boundaries are genuine Point values or the literals `start` and `end`. On an open path, swapping bounds reverses the retained interval; on a closed path the interval follows the source forward across its seam when necessary. Ambiguous/off-source boundaries and zero intervals fail. Two independent extracts can partition a path without mutating its source.

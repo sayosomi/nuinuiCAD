@@ -7,8 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature]')
-const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract]')
+const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -82,6 +82,18 @@ const Drawing=definePart(()=>{
   const station=onLine(path,{distance:12+2.5*Math.PI})
   const extended=onLine(line,-4)
   return {path,station,extended}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`);
+writeFileSync(join(workspace,'extract.ts'),`import {canvas,definePart,point,segment,bezier,join,intersection,extract} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const lead=segment(point(-8,0),point(0,0))
+  const curve=bezier(point(0,0),point(12,0),{startAngle:45,startLength:Math.sqrt(32),endAngle:315,endLength:Math.sqrt(32)})
+  const source=join([lead,curve])
+  const cut=intersection(source,segment(point(6,1),point(6,5)))
+  const alternative=intersection(source,segment(point(8,1),point(8,5)))
+  const suffix=extract(source,cut,'end')
+  return {cut,alternative,suffix}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);

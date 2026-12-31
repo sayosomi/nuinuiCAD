@@ -47,7 +47,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
 
 function choiceDomain(operation:string,role:string):readonly string[]|undefined{
   if(operation==='arc'&&role==='direction')return ['clockwise','counterclockwise']
-  if(operation==='onLine'&&role==='from')return ['start','end']
+  if(operation==='onLine'&&role==='from'||operation==='extract'&&(role==='left'||role==='right'))return ['start','end']
   if(operation==='tangentOffset'&&role==='curveSide')return ['convex','concave']
   if(operation==='commonTangent'&&role==='kind')return ['external','internal']
   if(operation==='commonTangent'&&role==='side')return ['left','right']
@@ -60,6 +60,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
   const reverseKinds=new Map<string,{input?:string;result?:string}>()
   const tangentOffsets=new Map<string,{roles:Set<string>;lineKind?:string}>()
   const featurePoints=new Map<string,{roles:Set<string>;extreme:boolean}>()
+  const extracts=new Map<string,Set<string>>()
   for(const item of values){
     const target=item.target,call=target&&calls.get(target.site)
     if(!call||call.operation==='part'||!validInvocationProjection(call.operation,target.projection)||typeof target.instance!=='string'||!Number.isSafeInteger(target.ordinal)||target.ordinal<0
@@ -82,6 +83,15 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
       else kinds.input=item.value.pathKind
       reverseKinds.set(occurrence,kinds)
     }else if(target.pathKind!==undefined)return false
+    if(call.operation==='extract'){
+      if(item.role==='source'){
+        if(item.value.kind!=='path')return false
+      }else if(item.role==='left'||item.role==='right'){
+        if(item.value.kind!=='point'&&item.value.kind!=='choice')return false
+      }else if(item.role!=='result'||item.value.kind!=='path'||item.value.pathKind!=='joinedPath')return false
+      const key=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
+      const roles=extracts.get(key)??new Set<string>();roles.add(item.role);extracts.set(key,roles)
+    }
     if(call.operation==='bezierExtremePoint'||call.operation==='bezierBulgePoint'){
       const extreme=call.operation==='bezierExtremePoint'
       if(item.role==='source'){
@@ -114,14 +124,14 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     if(call.operation==='intersection'&&item.role==='index'&&(item.value.kind!=='number'||!Number.isSafeInteger(item.value.value)||item.value.value<0))return false
     const choices=choiceDomain(call.operation,item.role)
     if(item.value.kind==='choice'&&(!choices||!choices.includes(item.value.value)))return false
-    if(choices&&item.value.kind!=='choice')return false
+    if(choices&&item.value.kind!=='choice'&&!(call.operation==='extract'&&item.value.kind==='point'))return false
     if(call.operation==='commonTangent'&&(item.role==='first'||item.role==='second')&&(item.value.kind!=='path'||item.value.pathKind!=='arc'))return false
     const argument=call.arguments.find(argument=>argument.role===item.role)
     // Opaque options may yield real normalized receipt roles, but have no
     // exact authored source slot. Only matching typed slots can be queried.
     if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')))return false
   }
-  return [...featurePoints.values()].every(({roles,extreme})=>roles.size===(extreme?4:3)&&['source','segmentIndex','result'].every(role=>roles.has(role))&&(!extreme||roles.has('direction')))&&[...tangentOffsets.values()].every(({roles,lineKind})=>roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)
+  return [...extracts.values()].every(roles=>roles.size===4&&['source','left','right','result'].every(role=>roles.has(role)))&&[...featurePoints.values()].every(({roles,extreme})=>roles.size===(extreme?4:3)&&['source','segmentIndex','result'].every(role=>roles.has(role))&&(!extreme||roles.has('direction')))&&[...tangentOffsets.values()].every(({roles,lineKind})=>roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)
 }
 
 const unavailableValue=(value:unknown):value is {kind:'unavailable'}=>record(value)&&only(value,['kind'])&&value.kind==='unavailable'

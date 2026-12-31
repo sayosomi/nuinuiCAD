@@ -580,3 +580,12 @@ const e=bezierBulgePoint(c),f=bezierBulgePoint({source:c,segmentIndex:0}),g=bezi
   }
   assert.equal(calls[0]?.arguments.find(a=>a.role==='segmentIndex')?.type,'number')
 })
+
+test('extract preserves typed Point boundaries separately from symbolic endpoints',()=>{
+  const calls=inspect(`import {point,segment,extract} from '@nuinuicad/sdk'
+const a=point(0,0),b=point(10,0),cut=point(5,0),line=segment(a,b)
+const x=extract(line,'start',cut),y=extract({source:line,left:cut,right:'end'}),z=extract(line,a,b)
+`).calls.filter(c=>c.operation==='extract')
+  assert.equal(calls.length,3)
+  assert.deepEqual(calls.map(c=>c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind])),[[['source','path'],['right','point']],[['source','path'],['left','point']],[['source','path'],['left','point'],['right','point']]])
+})

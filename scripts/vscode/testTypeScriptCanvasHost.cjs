@@ -580,6 +580,42 @@ const testJoin=async()=>{
   write({step:'real joined mixed and closed paths, arc/Bezier hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testExtract=async()=>{
+  const doc=await open('extract.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  const check=(rendered,x,y)=>{
+    const g=rendered.geometry.find(g=>g.path.join('.')==='suffix')
+    assert.equal(g.kind,'joinedPath');assert.equal(g.segments.length,1);assert.equal(g.segments[0].kind,'bezier')
+    assert.ok(Math.abs(g.start.x-x)<1e-9&&Math.abs(g.start.y-y)<1e-9,JSON.stringify(g.start))
+  }
+  check(first,6,3)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const slot=original.indexOf('extract(source,cut')+'extract(source,cu'.length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'extract boundary Canvas')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'extract input ready')
+  const click=async(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  await click(ready,8,8/3)
+  await until(()=>doc.getText().includes("extract(source,alternative,'end')"),'selected actual boundary written')
+  const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
+  check(next,8,8/3)
+  const text=doc.getText(),source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const pos=text.indexOf('return {')+8;source.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'extract Canvas focus')
+  const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='suffix')?.start?.x>7?o:undefined},'current extract Canvas')
+  await click(displayed,10,5/3)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='suffix'?o:undefined},'actual retained cubic path hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult')},'extract copy')
+  assert.equal(copied.expression,'suffix')
+  await until(canvasActive,'extract F12');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==="extract(source,alternative,'end')",'extract F12 source')
+  await cmd('nuinuiCAD.revealInCanvas')
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='suffix')?o:undefined},'extract Reveal')
+  write({step:'actual extract Point boundary repick, exact retained cubic hit/Copy/F12/Reveal',copied,revealed})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testBezierFeature=async()=>{
   const doc=await open('bezier-feature.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -887,6 +923,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='extract'){await testExtract();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierFeature'){await testBezierFeature();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='tangentOffset'){await testTangentOffset();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commonTangent'){await testCommonTangent();write({pass:true});return}
