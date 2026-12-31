@@ -1898,6 +1898,63 @@ mod native_controls {
     }
 
     #[test]
+    fn between_calibration_origin_tracks_ratio_without_changing_size() {
+        let mut previous: Option<Vec<Value>> = None;
+        for ratio in [0.55, 0.60] {
+            let corners = [(-60, -60), (60, -60), (60, 60), (-60, 60)];
+            let mut elements = vec![
+                json!({"id":"center","name":"center","type":"divisionPoint","activity":"visible","startPoint":anchor(&json!([0,0])),"endPoint":anchor(&json!([20,100])),"placement":{"kind":"ratio","value":ratio}}),
+            ];
+            for (i, (dx, dy)) in corners.iter().enumerate() {
+                elements.push(json!({"id":format!("corner{i}"),"name":format!("corner{i}"),"type":"offsetPoint","activity":"visible","fromPoint":{"mode":"reference","pointId":"center"},"dx":dx,"dy":dy}));
+            }
+            elements.push(json!({"id":"unchanged","name":"unchanged","type":"freePoint","activity":"visible","x":7,"y":9}));
+            let result = evaluate_document_input(
+                serde_json::from_value(json!({"elements":elements})).unwrap(),
+            );
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            let lookup = |id: &str| {
+                result
+                    .computed_geometry
+                    .iter()
+                    .find(|v| v["elementId"] == id)
+                    .unwrap()
+            };
+            let center=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"between","start":[0,0],"end":[20,100],"placement":{"kind":"ratio","value":ratio}}})).unwrap());
+            assert_eq!(center["ok"], true);
+            let mut actual = Vec::new();
+            for (i, (dx, dy)) in corners.iter().enumerate() {
+                let offset=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"offset","from":center["geometry"]["point"],"dx":dx,"dy":dy}})).unwrap());
+                assert_eq!(offset["ok"], true);
+                let p = offset["geometry"]["point"].clone();
+                close(&p, &xy(lookup(&format!("corner{i}"))));
+                actual.push(p);
+            }
+            close(&xy(lookup("unchanged")), &json!([7, 9]));
+            close(
+                &json!(actual[1][0].as_f64().unwrap() - actual[0][0].as_f64().unwrap()),
+                &json!(120),
+            );
+            close(
+                &json!(actual[3][1].as_f64().unwrap() - actual[0][1].as_f64().unwrap()),
+                &json!(120),
+            );
+            if let Some(ref old) = previous {
+                for (a, b) in actual.iter().zip(old) {
+                    close(
+                        &json!([
+                            a[0].as_f64().unwrap() - b[0].as_f64().unwrap(),
+                            a[1].as_f64().unwrap() - b[1].as_f64().unwrap()
+                        ]),
+                        &json!([1, 5]),
+                    );
+                }
+            }
+            previous = Some(actual);
+        }
+    }
+
+    #[test]
     fn offset_line_adapter_matches_drawable_native_geometry_and_warnings() {
         for (elements, ids, distance, side, closed) in [
             (

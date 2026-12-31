@@ -1300,7 +1300,11 @@ export const view=canvas({draw:()=>Drawing({})})
 const Drawing=definePart(()=>{
   const a=point(0,0), b=point(10,0), alternative=point(20,10)
   const mid=between(a,b,{ratio:.5}), directed=between({start:a,end:b,distance:-4})
-  return {a,b,alternative,mid,directed}
+  const center=between(point(0,0),point(20,100),{ratio:.55})
+  const printOrigin=offset(center,-60,-60)
+  const square=polyline([printOrigin,offset(center,60,-60),offset(center,60,60),offset(center,-60,60)],true)
+  const unchanged=point(7,9)
+  return {a,b,alternative,mid,directed,printOrigin,square,unchanged}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `
@@ -1335,6 +1339,26 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(verifyReferenceProposal(betweenSites,nextBetween.sourceSites!,betweenEdit,betweenCall,'end',betweenReplacement,betweenUses,nextBetweenResult.sourceOutputs!,nextBetweenResult.sourceUses!),true)
     const betweenChanged=nextBetweenResult.canvasGeometry!.find(g=>g.path.join('.')==='mid')!
     assert.equal(betweenChanged.kind,'point');assert.deepEqual(betweenChanged.point,{x:10,y:5})
+    const anchorSnapshot:PatternSnapshot={...betweenSnapshot,revision:'between-print-anchor',files:[{path:'entry.ts',text:betweenText.replace('ratio:.55','ratio:.60')}]}
+    const anchorPattern=await preparePattern(anchorSnapshot,entry,auth(anchorSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(anchorSnapshot))
+    const anchorResult=await run(anchorPattern,{})
+    assert.equal(anchorResult.status,'success')
+    if(anchorResult.status!=='success')throw Error('Between anchor proposal failed')
+    for(const r of [betweenResult,anchorResult])assert.ok(!r.canvasGeometry!.some(g=>g.path[0]==='center'))
+    const oldSquare=betweenResult.canvasGeometry!.find(g=>g.path.join('.')==='square')!,newSquare=anchorResult.canvasGeometry!.find(g=>g.path.join('.')==='square')!
+    assert.equal(oldSquare.kind,'polyline');assert.equal(newSquare.kind,'polyline')
+    assert.deepEqual(oldSquare.segments.map(s=>s.length),[120,120,120,120])
+    assert.deepEqual(newSquare.segments.map(s=>s.length),[120,120,120,120])
+    for(const [i,s] of oldSquare.segments.entries()){
+      const n=newSquare.segments[i]!
+      for(const role of ['start','end'] as const)assert.ok(Math.abs(n[role].x-s[role].x-1)<1e-9&&Math.abs(n[role].y-s[role].y-5)<1e-9)
+    }
+    const oldOrigin=betweenResult.canvasGeometry!.find(g=>g.path.join('.')==='printOrigin')!,newOrigin=anchorResult.canvasGeometry!.find(g=>g.path.join('.')==='printOrigin')!
+    assert.equal(oldOrigin.kind,'point');assert.equal(newOrigin.kind,'point')
+    assert.ok(Math.abs(newOrigin.point.x-oldOrigin.point.x-1)<1e-9&&Math.abs(newOrigin.point.y-oldOrigin.point.y-5)<1e-9)
+    assert.deepEqual(anchorResult.canvasGeometry!.find(g=>g.path.join('.')==='unchanged'),betweenResult.canvasGeometry!.find(g=>g.path.join('.')==='unchanged'))
+
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))
