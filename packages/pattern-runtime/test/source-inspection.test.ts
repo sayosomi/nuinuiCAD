@@ -25,6 +25,7 @@ test('query uses authored role and selected occurrence; a partial selection is n
   assert.equal(inspectSourceEvaluation(sites,receipts,{...cursor,offset:28,start:27,end:28},outputs,outputs[0]).status,'outside')
   assert.equal(inspectSourceEvaluation(sites,receipts,{...cursor,offset:45,start:45,end:45},outputs).status,'not-executed')
   assert.equal(inspectSourceEvaluation(sites,undefined,cursor,outputs).status,'unavailable')
+  assert.equal(inspectSourceEvaluation(sites,[measured],cursor,outputs,outputs[1]).status,'not-executed','selected loop ordinal cannot borrow a singleton receipt')
 })
 test('malformed, duplicate and oversized inspection ledgers are rejected without numeric coercion',()=>{
   assert.equal(validSourceInspections(receipts),true)
@@ -37,5 +38,8 @@ test('malformed, duplicate and oversized inspection ledgers are rejected without
   assert.equal(validInspectionSites(sites,[{...measured,target:{...target,site:'missing'}}]),false)
   assert.equal(validInspectionSites(sites,[{...measured,value:{kind:'point',point:{x:1,y:2}}}]),false)
   assert.equal(validSourceInspections(new Array(10001).fill(measured)),false)
+  assert.equal(validSourceInspections(new Array(1)),false)
+  assert.equal(validInspectionSites(sites,new Array(1)),false)
+  assert.equal(validSourceInspections([{...measured,target:{...target,frames:new Array(1)}}]),false)
   assert.equal(validSourceInspections(new Array(200).fill({...measured,role:'x'.repeat(16384)})),false)
 })

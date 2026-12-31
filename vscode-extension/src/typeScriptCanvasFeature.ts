@@ -373,13 +373,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         if(freshLedger&&ledgerCurrent(freshLedger)){showDraft(freshLedger.predecessor);return}
         const id=generation;timer=setTimeout(()=>{void run(id)},50)
       }
-      const current=()=>{
+      const current=(reschedule=true)=>{
         if(disposed||retired||!panel.visible||!published?.sites||published.generation!==generation||!vscode.workspace.isTrusted)return false
         try{
           const identity=compiler.inspectPatternIdentity(snapshot(String(generation)),entry)
-          if(identity.sourceFingerprint!==published.sourceFingerprint){schedule();return false}
+          if(identity.sourceFingerprint!==published.sourceFingerprint){if(reschedule)schedule();return false}
           return true
-        }catch{schedule();return false}
+        }catch{if(reschedule)schedule();return false}
       }
       const requestCurrent=(request:NavigationRequest)=>{
         if(pendingNavigation!==request||!current())return false
@@ -391,13 +391,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           &&editor.document.offsetAt(editor.selection.end)===request.selectionEnd
       }
       const inspectionCurrent=(request:InspectionRequest)=>pendingInspection===request&&request.generation===generation
-        &&published?.sourceFingerprint===request.fingerprint&&lastAccepted?.generation===generation&&current()
+        &&published?.sourceFingerprint===request.fingerprint&&lastAccepted?.generation===generation&&current(false)
         &&vscode.window.activeTextEditor===request.editor&&request.editor.document.version===request.version&&!request.editor.document.isClosed
         &&request.editor.selections.length===1&&request.editor.document.offsetAt(request.editor.selection.anchor)===request.anchor
         &&request.editor.document.offsetAt(request.editor.selection.active)===request.active
       const requestInspection=(editor:vscode.TextEditor)=>{
         pendingInspection=undefined
-        if(cancelCompetingStep()||expectedDragCommit||pendingDrag||pendingPick||pendingCopy||!current()||lastAccepted?.generation!==generation
+        if(pendingStep||stepContinuation||expectedDragCommit||pendingDrag||pendingPick||pendingCopy||!current(false)||lastAccepted?.generation!==generation
           ||editor!==vscode.window.activeTextEditor||editor.selections.length!==1){
           void vscode.window.showInformationMessage('Open one current Canvas preview before inspecting a value.');return
         }

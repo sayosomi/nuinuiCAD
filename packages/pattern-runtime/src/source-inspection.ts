@@ -19,13 +19,13 @@ const ordinal=(value:unknown):value is number=>typeof value==='number'&&Number.i
 function validTarget(value:unknown):value is SourceOccurrence{
   return record(value)&&only(value,['site','instance','ordinal','projection','frames'])&&boundedText(value.site)&&boundedText(value.instance)
     &&ordinal(value.ordinal)&&value.projection==='result'&&Array.isArray(value.frames)&&value.frames.length<=128
-    &&value.frames.every(frame=>record(frame)&&only(frame,['site','instance','definition','ordinal'])&&boundedText(frame.site)&&boundedText(frame.instance)
+    &&Array.from(value.frames).every(frame=>record(frame)&&only(frame,['site','instance','definition','ordinal'])&&boundedText(frame.site)&&boundedText(frame.instance)
       &&ordinal(frame.definition)&&ordinal(frame.ordinal))
 }
 export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0
-  return values.every((item:unknown)=>{
+  return Array.from(values).every((item:unknown)=>{
     if(!record(item)||!only(item,['target','role','value'])||!boundedText(item.role)||!validTarget(item.target)||!validInspectionValue(item.value))return false
     const target=item.target
     chars+=target.site.length+target.instance.length+item.role.length+128+target.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
@@ -112,15 +112,37 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   if(!receipts||!validInspectionSites(sites,receipts))return {status:'unavailable'}
   let matches=receipts.filter(receipt=>receipt.target.site===call.id&&receipt.role===role)
   if(!matches.length)return {status:'not-executed'}
-  if(matches.length>1&&selected){
+  if(selected){
     const same=matches.filter(receipt=>sameOccurrence(receipt.target,selected))
     if(same.length===1)matches=same
-    else{
-      // A different geometry can identify the actual enclosing part, but
-      // it cannot guess an iteration inside a repeated same-call site.
-      const within=matches.filter(receipt=>receipt.target.instance===selected.instance
-        &&JSON.stringify(receipt.target.frames)===JSON.stringify(selected.frames))
-      if(within.length===1)matches=within
+    else if(selected.site===call.id){
+      // The selected generation of this actual call cannot borrow an
+      // argument from a different loop ordinal or part invocation.
+      return {status:'not-executed'}
+    }else{
+      // A different geometry can identify an enclosing part frame, but
+      // cannot select an iteration of a repeated same-call site.
+      const sameFrame=(a:SourceOccurrence['frames'],b:SourceOccurrence['frames'])=>
+        a.length<=b.length&&JSON.stringify(a)===JSON.stringify(b.slice(0,a.length))
+      const within=matches.filter(receipt=>sameFrame(receipt.target.frames,selected.frames))
+      if(within.length){
+        const depth=Math.max(...within.map(receipt=>receipt.target.frames.length))
+        matches=within.filter(receipt=>receipt.target.frames.length===depth)
+      }else if(matches.some(receipt=>{
+        const owner=receipt.target.frames.at(-1)
+        if(!owner)return false
+        const definition=sites.calls.find(call=>call.id===owner.site)?.definition
+        return selected.frames.some(frame=>{
+          if(frame.definition===owner.definition)return true
+          const candidate=sites.calls.find(call=>call.id===frame.site)?.definition
+          return !!candidate&&!!definition&&candidate.file===definition.file
+            &&candidate.range.start===definition.range.start&&candidate.range.end===definition.range.end
+        })
+      })){
+        // The source's part definition is shared with the selected part,
+        // but no actual call ran in the selected invocation.
+        return {status:'not-executed'}
+      }
     }
   }
   if(matches.length!==1)return {status:'ambiguous'}

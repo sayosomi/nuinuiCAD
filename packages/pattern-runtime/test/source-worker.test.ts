@@ -192,13 +192,13 @@ export const getReads=()=>reads
 const signed=(x:number)=>{reads++;return x-55}
 export const Piece=definePart(({angle}:{angle:number})=>{
   const a=point(0,0), b=point(12,0), c=point(6,3)
-  const hidden=angle>100?point(99,99):undefined
+  const hidden=angle>45?point(99,99):undefined
   const distance=5
   const p=polar({from:a,angle,distance})
   const positional=polar(a,angle,distance)
   const named=polar({distance,angle,from:a})
   const path=bezier(a,b,{startAngle:signed(angle),startLength:2,endAngle:70,endLength:3,intermediates:[{point:c,angle:20,incoming:1,outgoing:4}]})
-  return {p,positional,named,path}
+  return {p,positional,named,path, ...(hidden?{hidden}:{})}
 })
 `}]}
     const inspectPattern=await preparePattern(inspectionSnapshot,entry,auth(inspectionSnapshot),{canvasPreview:true})
@@ -228,7 +228,8 @@ export const Piece=definePart(({angle}:{angle:number})=>{
     const knot=bezierSite.arguments.find(a=>a.role==='intermediates[0].angle')!
     assert.deepEqual(query(knot.value,firstPath),{status:'ok',rows:[{role:'intermediates[0].angle',value:'20',unit:'deg',copy:'20'}],path:['first','path']})
     const hidden=sites.calls.find(c=>c.file==='inspection-piece.ts'&&inspectionSnapshot.files[1]!.text.slice(c.call.start,c.call.end)==='point(99,99)')!
-    assert.equal(query(hidden.call).status,'not-executed')
+    assert.equal(query(hidden.call,firstPath).status,'not-executed')
+    assert.equal(query(hidden.call,secondPath).status,'ok')
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
     // Restore earlier actual Canvas for the existing pick/navigation assertions.
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))

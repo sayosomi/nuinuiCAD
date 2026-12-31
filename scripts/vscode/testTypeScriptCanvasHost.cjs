@@ -268,6 +268,11 @@ const testNumericStep=async()=>{
   const lateHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length,lateGeneration=view.generation
   await stepKey(1)
   await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(lateHistory);return h.some(o=>o.type==='numericDragVerified'&&o.outputs&&o.generation===lateGeneration)},'first burst proof held')
+  // A read-only inspection request during a held Step is refused, without
+  // cancelling the write or triggering a replacement Canvas evaluation.
+  await cmd('nuinuiCAD.showEvaluationResult')
+  assert.equal(doc.getText(),source.replace('dx: -18','dx: -6'))
+  assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(lateHistory).some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'inspection did not cancel the pending Step')
   await stepKey(1);await stepKey(1);await stepKey(-1);await stepKey(1)
   await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
   await until(()=>doc.getText()===source.replace('dx: -18','dx: -3'),'keys received while proof held retained across exact own commit')
