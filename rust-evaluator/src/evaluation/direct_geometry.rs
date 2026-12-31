@@ -34,7 +34,7 @@ use super::offset_types::{
 };
 use super::path_reverse_geometry::{reverse_bezier_segment_shape, reverse_identity_free_path};
 use super::scalars::{atan2_degrees_360, degrees_to_radians, normalize_degrees_360};
-use super::split_line_evaluator::split_identity_free_geometry;
+use super::split_line_evaluator::{offset_segment_length, split_identity_free_geometry};
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -193,6 +193,7 @@ enum Geometry {
     Split {
         source: Object<WirePath>,
         at: [WireNumber; 2],
+        retention: Option<NativeRetention>,
     },
     Extract {
         source: Object<WirePath>,
@@ -1057,6 +1058,18 @@ fn validate_path(path: &Value) -> Result<(), String> {
 // consumers. Authored angles may be huge, or carry historical reversal
 // arithmetic; adding the sweep can otherwise disappear in rounding.
 // The stored geometry, native endpoint coordinates and sweep stay intact.
+fn resolved_path_record(
+    path: WirePath,
+) -> Result<(Value, Option<native_path_reference::NativePathMeasurement>), String> {
+    match path {
+        WirePath::NativeRef {
+            instance,
+            slot,
+            generation,
+        } => native_path_reference::read_record(&instance, &slot, &generation),
+        raw => resolved_path(raw).map(|geometry| (geometry, None)),
+    }
+}
 fn resolved_path(path: WirePath) -> Result<Value, String> {
     match path {
         WirePath::NativeRef {
@@ -1233,10 +1246,67 @@ fn split_path_result(shape: &Value) -> Result<Value, String> {
         _ => Err("Unsupported split result kind".into()),
     }
 }
-fn split_result(source: WirePath, at: [WireNumber; 2]) -> Result<Value, String> {
+fn actual_offset_split_path(
+    shape: &Value,
+) -> Result<(Value, native_path_reference::NativePathMeasurement), String> {
+    let path = canonical_segmented_path(shape)?;
+    if path["kind"] != "offsetLine"
+        || path["closed"] != false
+        || native_number(&path, "length")? <= 0.0
+    {
+        return Err("Invalid native offset split result".into());
+    }
+    let segments = path["segments"]
+        .as_array()
+        .ok_or_else(|| "Missing split offset primitives".to_owned())?;
+    if segments.is_empty() {
+        return Err("Empty native offset split result".into());
+    }
+    if !equal_points(
+        native_point(&path, "start")?,
+        native_point(&segments[0], "start")?,
+    ) || !equal_points(
+        native_point(&path, "end")?,
+        native_point(segments.last().unwrap(), "end")?,
+    ) {
+        return Err("Invalid native offset split endpoints".into());
+    }
+    let contributions = segments
+        .iter()
+        .map(offset_segment_length)
+        .collect::<Vec<_>>();
+    Ok((
+        path,
+        native_path_reference::NativePathMeasurement {
+            contributions,
+            reverse_sum: false,
+        },
+    ))
+}
+fn split_result(
+    source: WirePath,
+    at: [WireNumber; 2],
+    retention: Option<NativeRetention>,
+) -> Result<Value, String> {
     let source = traversal_path(source)?;
+    let derived = source["kind"] == "offsetLine";
+    if derived && !matches!(retention, Some(NativeRetention::Required)) {
+        return Err("Split failed: invalid-source".into());
+    }
+    if !derived && retention.is_some() {
+        return Err("Native split retention requires an offset path".into());
+    }
     let (near, far) = split_identity_free_geometry(&source, measurement_point(at)?)
         .map_err(|e| format!("Split failed: {e}"))?;
+    if derived {
+        let (near, nm) = actual_offset_split_path(&near)?;
+        let (far, fm) = actual_offset_split_path(&far)?;
+        let references =
+            native_path_reference::retain_derived(&[(&near, Some(&nm)), (&far, Some(&fm))])?;
+        return Ok(
+            json!({"near":{"path":near,"warnings":[],"measurement":nm,"reference":references[0]},"far":{"path":far,"warnings":[],"measurement":fm,"reference":references[1]}}),
+        );
+    }
     Ok(json!({"near":split_path_result(&near)?,"far":split_path_result(&far)?}))
 }
 
@@ -1362,7 +1432,7 @@ fn scalar_result(value: f64) -> Result<Value, String> {
 }
 
 fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Value, String> {
-    let canonical = resolved_path(path)?;
+    let (canonical, measurement) = resolved_path_record(path)?;
     let kind = canonical
         .get("kind")
         .and_then(Value::as_str)
@@ -1376,8 +1446,17 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
         "joinedPath" => joined_result(&next, false),
         "offsetLine" => {
             let canonical = canonical_segmented_path(&next)?;
-            validate_offset(&canonical)?;
-            Ok(json!({"path":canonical,"warnings":[]}))
+            if let Some(measurement) = measurement {
+                let reversed = measurement.reversed();
+                let references =
+                    native_path_reference::retain_derived(&[(&canonical, Some(&reversed))])?;
+                Ok(
+                    json!({"path":canonical,"warnings":[],"measurement":reversed,"reference":references[0]}),
+                )
+            } else {
+                validate_offset(&canonical)?;
+                Ok(json!({"path":canonical,"warnings":[]}))
+            }
         }
         "line" => {
             let start = computed_reference_value(&next, "startAngleDeg");
@@ -1550,7 +1629,11 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             distance,
             mode,
         } => tangent_offset_result(line.0, base, distance.0, mode.0),
-        Geometry::Split { source, at } => split_result(source.0, at),
+        Geometry::Split {
+            source,
+            at,
+            retention,
+        } => split_result(source.0, at, retention),
         Geometry::Extract {
             source,
             left,

@@ -698,3 +698,99 @@ test('retained native mixed offset preserves sampled junction and primitive meas
   assert.equal(exact({...station,path:reference}).ok,false)
   result({op:'nativePathDispose',instance})
 })
+
+test('native retained offset split preserves actual public measurement separately from stored primitives',async()=>{
+  const h=await host(),exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const instance='27182818284590452353602874713526'
+  result({op:'nativePathInit',instance})
+  const curve=result({op:'bezier',start:[0,0],startAngle:0,startLength:65,intermediates:[],end:[100,0],endAngle:45,endLength:65})
+  const root=result({op:'offsetLine',sources:[{kind:'bezierCurve',segments:curve.segments,length:curve.length}],distance:3,side:'right',closed:false,suppressTrimWarnings:false,retention:'required'})
+  const [s]=root.path.segments
+  const cut=['x','y'].map(axis=>(s.start[axis]+3*s.control1[axis]+3*s.control2[axis]+s.end[axis])/8)
+  const request={op:'split',source:root.reference,at:cut,retention:'required'}
+  assert.equal(exact({...request,retention:undefined}).ok,false)
+  const pair=result(request),{near,far}=pair
+  for(const output of [near,far]){
+    assert.equal(output.path.kind,'offsetLine');assert.equal(output.path.closed,false)
+    assert.equal(output.measurement.reverseSum,false)
+    assert.equal(output.measurement.contributions.reduce((a,b)=>a+b,0),output.path.length)
+    assert.equal(output.reference.kind,'nativeRef')
+  }
+  assert.notDeepEqual(near.reference,far.reference)
+  close(near.path.length,36.22995542087885)
+  close(far.path.length,76.99503420414575)
+  close(far.path.segments.reduce((n,p)=>n+p.length,0),76.99246455062493)
+  assert.deepEqual(far.path.segments.slice(1),root.path.segments.slice(1),'retained source cubic lengths and controls must not be remeasured')
+  assert.deepEqual(near.path.end,far.path.start)
+  assert.deepEqual(near.path.start,root.path.start);assert.deepEqual(far.path.end,root.path.end)
+  assert.equal(exact({op:'onLine',path:far.path,from:'start',placement:{kind:'ratio',value:.5}}).ok,false,'derived measurement shape is not an ordinary strict raw offset')
+  assert.equal(exact({op:'onLine',path:{...far.path,measurement:far.measurement},from:'start',placement:{kind:'ratio',value:.5}}).ok,false)
+  const stations=[0,.25,.5,.75,1].map(value=>result({op:'onLine',path:far.reference,from:'start',placement:{kind:'ratio',value}}).point)
+  close(stations[0],xy(far.path.start));close(stations.at(-1),xy(far.path.end))
+  close(result({op:'pathDistance',path:far.reference,point1:xy(far.path.start),point2:xy(far.path.end)}).value,far.path.length)
+  const reversed=result({op:'reverse',path:far.reference})
+  assert.equal(reversed.path.length,far.path.length)
+  assert.deepEqual(reversed.path.start,far.path.end);assert.deepEqual(reversed.path.end,far.path.start)
+  assert.deepEqual(reversed.measurement.contributions,[...far.measurement.contributions].reverse())
+  assert.equal(reversed.measurement.reverseSum,true)
+  const restored=result({op:'reverse',path:reversed.reference})
+  assert.deepEqual(restored.path,far.path);assert.deepEqual(restored.measurement,far.measurement)
+  for(const at of [xy(root.path.start),xy(root.path.end),[1000,1000]])assert.equal(exact({...request,at}).ok,false)
+  // A further native construction can consume either actual retained half.
+  const again=result({op:'split',source:far.reference,at:stations[2],retention:'required'})
+  assert.equal(again.far.path.kind,'offsetLine');assert.equal(again.near.path.kind,'offsetLine')
+})
+
+test('native retained offset split preserves closed/gapped/mixed source geometry and pair allocation is atomic',async()=>{
+  const h=await host(),exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const instance='16180339887498948482045868343656'
+  result({op:'nativePathInit',instance})
+  const offset=(sources,distance,side='right',closed=false)=>result({op:'offsetLine',sources,distance,side,closed,suppressTrimWarnings:false,retention:'required'})
+  const splitAt=(source,at)=>result({op:'split',source,at,retention:'required'})
+  const midpoint=s=>['x','y'].map(axis=>s.kind==='bezier'?(s.start[axis]+3*s.control1[axis]+3*s.control2[axis]+s.end[axis])/8:(s.start[axis]+s.end[axis])/2)
+  const rect=result({op:'polyline',points:[[0,0],[50,0],[50,30],[0,30]],closed:true}).path
+  const closed=offset([rect],3,'right',true)
+  assert.equal(closed.path.closed,true)
+  const opened=splitAt(closed.reference,midpoint(closed.path.segments[0]))
+  assert.equal(opened.near.path.closed,false);assert.equal(opened.far.path.closed,false)
+  assert.deepEqual(opened.near.path.start,closed.path.start)
+  assert.deepEqual(opened.far.path.end,closed.path.end)
+  assert.deepEqual(opened.near.path.end,opened.far.path.start)
+  const curve=result({op:'bezier',start:[0,0],startAngle:0,startLength:65,intermediates:[],end:[100,0],endAngle:45,endLength:65})
+  const trimmed=offset([{kind:'bezierCurve',segments:curve.segments,length:curve.length}],30,'left')
+  const gapAt=trimmed.path.segments.findIndex((s,i,a)=>i>0&&Math.hypot(s.start.x-a[i-1].end.x,s.start.y-a[i-1].end.y)>7)
+  assert.ok(gapAt>=1)
+  const trimmedPair=splitAt(trimmed.reference,midpoint(trimmed.path.segments[0]))
+  assert.deepEqual(trimmedPair.far.path.segments.slice(1),trimmed.path.segments.slice(1))
+  assert.ok(trimmedPair.far.path.segments.slice(1).some((s,i)=>Math.hypot(s.start.x-trimmedPair.far.path.segments[i].end.x,s.start.y-trimmedPair.far.path.segments[i].end.y)>7))
+  const arc=result({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).path
+  const cubic=result({op:'bezier',start:xy(arc.end),startAngle:30,startLength:20,intermediates:[],end:[50,60],endAngle:60,endLength:20})
+  const mixed=offset([arc,{kind:'bezierCurve',segments:cubic.segments,length:cubic.length}],3)
+  const mixedPair=splitAt(mixed.reference,midpoint(mixed.path.segments[1]))
+  assert.deepEqual(mixedPair.near.path.segments[0],mixed.path.segments[0])
+  close(Math.hypot(mixedPair.near.path.segments[0].end.x,mixedPair.near.path.segments[0].end.y),13-0.004784357092608715)
+  const mixedReverse=result({op:'reverse',path:mixedPair.near.reference})
+  assert.deepEqual(result({op:'reverse',path:mixedReverse.reference}).path,mixedPair.near.path)
+  result({op:'nativePathDispose',instance})
+  const a=await host(),wire=g=>a.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const ok=g=>{const r=wire(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  ok({op:'nativePathInit',instance})
+  const line={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  const make={op:'offsetLine',sources:[line],distance:2,side:'right',closed:false,suppressTrimWarnings:false,retention:'required'}
+  const owner=ok(make)
+  let released
+  for(let i=1;i<4095;i++)released=ok(make).reference
+  const before=ok({op:'nativePathStats',instance})
+  assert.equal(before.entries,4095)
+  const split={op:'split',source:owner.reference,at:[4,-2],retention:'required'}
+  assert.match(wire(split).error,/capacity/)
+  assert.deepEqual(ok({op:'nativePathStats',instance}),before,'failed pair cannot publish one value or change resource accounting')
+  close(ok({op:'onLine',path:owner.reference,from:'start',placement:{kind:'ratio',value:.5}}).point,[5,-2])
+  ok({op:'nativePathRelease',reference:released})
+  const pair=ok(split)
+  assert.equal(ok({op:'nativePathStats',instance}).entries,4096)
+  close(ok({op:'onLine',path:pair.near.reference,from:'start',placement:{kind:'ratio',value:.5}}).point,[2,-2])
+  close(ok({op:'onLine',path:pair.far.reference,from:'start',placement:{kind:'ratio',value:.5}}).point,[7,-2])
+})
