@@ -63,7 +63,7 @@ const testSelectInstance=async()=>{
     const selected=await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.length>=3&&o.path[1]==='leaf'?o:undefined},'actual nested output selected')
     const owner=selected.path.slice(0,2)
     assert.equal(owner[1],'leaf')
-    if(action==='key')assert.ok(['first','second'].includes(owner[0]),'one actual coincident occurrence')
+    if(action==='key')assert.deepEqual(selected.path,['second','leaf','mark'],'explicit coincident occurrence')
     else assert.equal(owner[0],'far')
     await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).selectInstance===true,'actual owning instance enabled')
     write({step:'TS instance '+action+' ready'})
@@ -1454,6 +1454,7 @@ const testBezierFeature=async()=>{
   await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'feature Canvas focus')
   const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='extreme')?.point?.x>20?o:undefined},'current feature Canvas')
   await click(displayed,25,6)
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'confirmOverlap',x:0,y:0})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='extreme'?o:undefined},'actual feature Point hit')
   await cmd('nuinuiCAD.copyCanvasReference')
   const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult')},'feature copy')
@@ -1622,6 +1623,7 @@ const testIntersection=async()=>{
   await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'intersection Canvas focus')
   const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='crossing')?.point?.x===8?o:undefined},'current intersection Canvas')
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:displayed.size.width/2+displayed.viewport.panX+8*displayed.viewport.zoom,y:displayed.size.height/2+displayed.viewport.panY})
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'confirmOverlap',x:0,y:0})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='crossing'?o:undefined},'actual native intersection hit')
   await cmd('nuinuiCAD.copyCanvasReference')
   const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult')},'intersection Point reference copy')
@@ -1953,6 +1955,7 @@ const testOnLine=async()=>{
   const toScreen=(p)=>({x:first.size.width/2+first.viewport.panX+p.x*first.viewport.zoom,y:first.size.height/2+first.viewport.panY-p.y*first.viewport.zoom})
   await until(canvasActive,'onLine Canvas activation')
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(station.point)})
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'confirmOverlap',x:0,y:0})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='station'?o:undefined},'actual station point hit')
   await cmd('nuinuiCAD.copyCanvasReference')
   const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='referenceCopyResult')},'actual station reference copy')
@@ -2006,6 +2009,7 @@ exports.run=async()=>{try{
   assert.equal(first.geometry.find(g=>g.path.join('.')==='curve').segments.length,2);assert.deepEqual(handTip(first),{x:6,y:10});assert.ok(first.viewport.zoom>0);
   const {viewport,size}=first;const tip=handTip(first);const screen={x:size.width/2+viewport.panX+tip.x*viewport.zoom,y:size.height/2+viewport.panY-tip.y*viewport.zoom};
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...screen});
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'confirmOverlap',x:0,y:0})
   const selected=await until(async()=>{const o=await observation();return o?.type==='selection'?o:undefined},'actual Canvas hit');assert.deepEqual(selected.path,['tip']);
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'pan',...screen});
   const panned=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'actual Canvas pan');assert.equal(panned.viewport.panX,viewport.panX+20);assert.equal(panned.viewport.panY,viewport.panY+10);

@@ -510,6 +510,22 @@ try{
     await waitCommandStep('TS instance controls ready')
     for(const [action,name] of [['key','second.leaf.mark'],['palette','far.leaf.mark'],['menu','far.leaf.mark']]){
       await pick(name)
+      const popup=frame.locator('.canvas-viewport > .canvas-overlap-candidate-menu--ordinary')
+      await popup.waitFor({state:'visible'})
+      const option=popup.locator('button > strong').filter({hasText:new RegExp('^'+name.replaceAll('.','\\.')+'$')})
+      if(action==='key'){
+        const rows=await popup.locator('button > strong').allTextContents()
+        assert.ok(rows.includes('first.leaf.mark')&&rows.includes('second.leaf.mark'))
+        assert.ok(await popup.evaluate(el=>getComputedStyle(el).position==='absolute'&&getComputedStyle(el).zIndex==='9'))
+        await window.keyboard.press('ArrowUp')
+        await popup.locator('[aria-selected=true]').getByText(rows.at(-1),{exact:true}).waitFor()
+        await window.keyboard.press('ArrowDown')
+        await popup.locator('[aria-selected=true]').getByText(rows[0],{exact:true}).waitFor()
+        await window.keyboard.press('Escape')
+        await popup.waitFor({state:'detached'})
+        await pick(name)
+      }
+      await option.click()
       writeFileSync(join(workspace,'instance-picked-'+action),'ok')
       await waitCommandStep('TS instance '+action+' ready')
       if(action==='key')await window.keyboard.press('Control+Shift+i')
@@ -576,20 +592,39 @@ try{
     await waitCommandStep('legacy clear selection ready')
     const legacy=frame.locator('[data-canvas-viewport]')
     const oldSelected=frame.locator('.overlay-selected-point-glow')
+    const ordinaryPopup=frame.locator('.canvas-viewport > .canvas-overlap-candidate-menu--ordinary')
+    const popupAppearance=()=>ordinaryPopup.evaluate(el=>{const c=getComputedStyle(el);return {position:c.position,zIndex:c.zIndex,background:c.backgroundColor,foreground:c.color,border:c.borderTopColor,minWidth:c.minWidth,maxWidth:c.maxWidth}})
+    let oldAppearance
     for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear]){
-      await clickNamed(legacy,'tip');await oldSelected.first().waitFor({state:'visible'})
+      await clickNamed(legacy,'tip');await ordinaryPopup.waitFor({state:'visible'})
+      oldAppearance=await popupAppearance()
+      const oldRows=await ordinaryPopup.locator('button > strong').allTextContents()
+      assert.ok(oldRows.includes('tip')&&oldRows.includes('edgeLine'))
+      await window.keyboard.press('ArrowDown');await ordinaryPopup.locator('[aria-selected=true]').getByText(oldRows[1],{exact:true}).waitFor()
+      await window.keyboard.press('ArrowUp');await ordinaryPopup.locator('[aria-selected=true]').getByText(oldRows[0],{exact:true}).waitFor()
+      await ordinaryPopup.locator('button > strong').filter({hasText:/^tip$/}).click()
+      await ordinaryPopup.waitFor({state:'detached'});await oldSelected.first().waitFor({state:'visible'})
       await clear();await oldSelected.first().waitFor({state:'detached'})
     }
     writeFileSync(join(workspace,'legacy-clear-done'),'ok')
     await waitCommandStep('TS clear selection ready')
+    const chooseTip=async()=>{
+      await clickNamed(canvas,'tip');await ordinaryPopup.waitFor({state:'visible'})
+      const style=await popupAppearance()
+      assert.deepEqual(style,oldAppearance,'shared ordinary popup appearance in legacy and TypeScript')
+      const rows=await ordinaryPopup.locator('button > strong').allTextContents()
+      assert.ok(rows.includes('tip')&&rows.includes('edgeLine'))
+      await ordinaryPopup.locator('button > strong').filter({hasText:/^tip$/}).click()
+      await ordinaryPopup.waitFor({state:'detached'})
+    }
     const canvas=frame.locator('canvas'),tsSelected=frame.locator('.overlay-element-identity-primary-selected')
     for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear,()=>nativeClear(canvas)]){
-      await clickNamed(canvas,'tip');await tsSelected.first().waitFor({state:'visible'})
+      await chooseTip();await tsSelected.first().waitFor({state:'visible'})
       await clear();await tsSelected.first().waitFor({state:'detached'})
     }
     for(const mode of ['middle','space','capture-loss']){
       await frame.locator('[data-command-id="fitDrawing"]').click()
-      await clickNamed(canvas,'tip');await tsSelected.first().waitFor({state:'visible'})
+      await chooseTip();await tsSelected.first().waitFor({state:'visible'})
       const box=await canvas.boundingBox(),x=box.x+box.width*.7,y=box.y+box.height*.83
       await window.mouse.move(x,y)
       if(mode==='space')await window.keyboard.down('Space')
@@ -618,7 +653,7 @@ try{
     await frame.locator('[data-command-id="fitDrawing"]').click()
     const draggable=frame.locator('[data-command-id="toggleCanvasDraggableTargets"]')
     await draggable.click()
-    await clickNamed(canvas,'tip');await tsSelected.first().waitFor({state:'visible'})
+    await chooseTip();await tsSelected.first().waitFor({state:'visible'})
     await window.keyboard.press('Escape')
     await frame.locator('[data-command-id="toggleCanvasDraggableTargets"][aria-pressed="false"]').waitFor()
     await tsSelected.first().waitFor({state:'visible'})
