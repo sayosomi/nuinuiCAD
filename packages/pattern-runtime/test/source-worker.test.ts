@@ -8,7 +8,7 @@ import { chromium } from 'playwright'
 import test from 'node:test'
 import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
-import { matchingScalarLedgers, completeScalarRosters } from '../src/scalar-invocation.ts'
+import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection } from '@nuinuicad/sdk/development'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import { createCanvasNavigation } from '../src/canvas-navigation.ts'
@@ -788,6 +788,46 @@ export const view=canvas({draw:()=>Drawing({})})
     for(const arg of namedAngle.arguments){
       assert.equal(inspectReferencePick(measSites,measureSnapshot,entry,auth(measureSnapshot),'entry.ts',arg.value),undefined)
       assert.deepEqual(inspectAngle(arg.value),{status:'ok',rows:[{role:arg.role,value:'50',copy:'50',unit:'mm'}]})
+    }
+    const census=measured.spreadAngleInvocations!
+    assert.equal(census.length,6)
+    const isSecondAngle=(item:Pick<SourceInspection,'target'>)=>item.target.site===namedAngle.id&&item.target.instance===selectedSector.instance
+    const keep=(item:Pick<SourceInspection,'target'>)=>item.target.site!==namedAngle.id||isSecondAngle(item)
+    const actual=census.find(isSecondAngle)!
+    assert.deepEqual([actual.length,actual.spread,actual.result],[50,50,60.00000000000001])
+    const inspectNamed=(reply:typeof measured,selected?:typeof selectedSector)=>inspectSourceEvaluation(measSites,reply.sourceInspections,
+      {file:'entry.ts',offset:namedAngle.call.start,...namedAngle.call},reply.sourceOutputs!,selected,reply.bindingInspections)
+    assert.equal(inspectNamed(measured).status,'ambiguous')
+    const {spreadAngleInvocations:_,...absent}=measured
+    const uses=measured.sourceUses!,rows=measured.sourceInspections!
+    const rejectAngle=async(reply:typeof measured)=>{
+      const safe=await replayScalar(reply)
+      assert.deepEqual(safe.canvasGeometry,measured.canvasGeometry)
+      assert.deepEqual(safe.sourceOutputs,measOutputs)
+      assert.ok(safe.sourceUses?.some(u=>u.target.projection==='scalar'&&u.input))
+      assert.ok(safe.sourceInspections?.some(r=>r.target.projection==='scalar'&&r.value.kind==='point'))
+      assert.ok(!safe.sourceUses?.some(u=>u.target.site===namedAngle.id))
+      assert.equal(inspectNamed(safe,selectedSector).status,'not-executed')
+      assert.equal(inspectNamed(safe).status,'not-executed')
+    }
+    await rejectAngle({...measured,
+      sourceUses:uses.map(u=>isSecondAngle(u)?{...u,numeric:{...u.numeric!,result:90}}:u),
+      sourceInspections:rows.map(r=>isSecondAngle(r)&&r.role==='result'?{...r,value:{kind:'number',value:90}}:r)})
+    await rejectAngle({...measured,sourceUses:uses.filter(keep),sourceInspections:rows.filter(keep)})
+    await rejectAngle({...measured,
+      sourceUses:uses.map(u=>isSecondAngle(u)?{...u,numeric:{...u.numeric!,operand:40}}:u),
+      sourceInspections:rows.map(r=>isSecondAngle(r)&&r.role!=='result'?{...r,value:{kind:'number',value:40}}:r)})
+    await rejectAngle({...measured,sourceUses:[...uses,...uses.filter(isSecondAngle)],
+      sourceInspections:[...rows,...rows.filter(isSecondAngle)]})
+    await rejectAngle({...measured,sourceUses:uses.filter(u=>!isSecondAngle(u)||u.role!=='length'),
+      sourceInspections:rows.filter(r=>!isSecondAngle(r)||r.role!=='length')})
+    await rejectAngle(absent)
+    for(const replacement of [census.slice(1),[...census,actual],...[
+      {...actual,length:NaN},{...actual,spread:101},{...actual,result:90},
+      {...actual,target:{...actual.target,site:'unknown'}},{...actual,target:{...actual.target,ordinal:1}},
+      {...actual,target:{...actual.target,frames:[]}},
+    ].map(changed=>census.map(c=>c===actual?changed:c))]){
+      await rejectAngle({...measured,spreadAngleInvocations:replacement})
     }
     const firstAngle=angleUses[0]!
     for(const replacement of [{...firstAngle,input:selectedSector},{...firstAngle,numeric:{operand:49,result:60}},{...firstAngle,target:{...firstAngle.target,frames:selectedSector.frames}}]){
@@ -2474,6 +2514,13 @@ test('spreadAngle captures only successful outer operands once, including signed
     assert.equal(angle,-0)
     const data=serializeSourceResult({angle},JSON.stringify)
     assert.deepEqual(data.outputs,[])
+    assert.deepEqual(data.spreadAngleInvocations,[{target:{site:'site',instance:'entry',ordinal:0,frames:[],projection:'scalar'},length:50,spread:-0,result:-0}])
+    assert.notEqual(data.spreadAngleInvocations![0]!.target,data.uses[0]!.target)
+    assert.ok(matchingSpreadAngles(data.spreadAngleInvocations!,data.uses,data.inspections!))
+    const plusZeroUses=data.uses.map(u=>({...u,numeric:{operand:u.role==='spread'?0:50,result:0}}))
+    const plusZeroRows=data.inspections!.map(r=>({...r,value:{kind:'number' as const,value:r.role==='length'?50:0}}))
+    assert.ok(matchingScalarLedgers(plusZeroUses,plusZeroRows))
+    assert.equal(matchingSpreadAngles(data.spreadAngleInvocations!,plusZeroUses,plusZeroRows),false)
     assert.deepEqual(data.uses.map(u=>[u.target.ordinal,u.role,u.numeric]),[[0,'length',{operand:50,result:-0}],[0,'spread',{operand:-0,result:-0}]])
     assert.ok(matchingScalarLedgers(data.uses,data.inspections))
     assert.equal(matchingScalarLedgers(data.uses,data.inspections!.map(r=>r.role==='spread'?{...r,value:{kind:'number',value:0}}:r)),false)
@@ -2485,5 +2532,9 @@ test('spreadAngle captures only successful outer operands once, including signed
     assert.equal(captureOnly.inspections,undefined)
     assert.deepEqual(captureOnly.uses.slice(-2).map(u=>[u.target.ordinal,u.role,u.numeric]),[[3334,'length',{operand:50,result:180}],[3334,'spread',{operand:100,result:180}]])
     assert.equal(matchingScalarLedgers(captureOnly.uses,captureOnly.inspections),false)
+    assert.equal(captureOnly.spreadAngleInvocations?.length,3335)
+    for(let i=0;i<100;i++)traceSourceCall('x'.repeat(16000),spreadAngle,[50,25] as never[])
+    assert.equal(serializeSourceResult({},JSON.stringify).spreadAngleInvocations,undefined)
+    assert.equal(data.spreadAngleInvocations?.length,1)
   }finally{endSourceEvaluation()}
 })

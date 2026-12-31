@@ -1,6 +1,6 @@
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -1245,7 +1245,7 @@ function nativePathInput(value:unknown,inputs?:ConsumedInput[],role='path'):obje
   return nativePathCarrier(consumePath(value,inputs,role))
 }
 type MeasurementOperation='spreadAngle'|'distance'|'angle'|'lineDistance'|'lineAngle'|'pathDistance'|'tangentAngle'
-type MeasurementTrace={operation:MeasurementOperation;inputs?:readonly ConsumedInput[]}
+type MeasurementTrace={operation:MeasurementOperation;angle?:Readonly<{length:number;spread:number;result:number}>;inputs?:readonly ConsumedInput[]}
 let measurementTrace:MeasurementTrace|undefined
 function measure(operation:MeasurementOperation,input:unknown,rest:readonly unknown[],roles:readonly string[]):number{
   const capture=measurementTrace?.operation===operation?measurementTrace:undefined
@@ -1382,7 +1382,10 @@ export function spreadAngle(input:unknown,...rest:unknown[]):number{
   const capture=measurementTrace?.operation==='spreadAngle'?measurementTrace:undefined
   const length=finite(o.length,'length'),spread=finite(o.spread,'spread')
   const result=scalarResult(construct('spreadAngle',{length,spread}))
-  if(capture)capture.inputs=[{role:'length',value:length},{role:'spread',value:spread}]
+  if(capture){
+    capture.angle={length,spread,result}
+    capture.inputs=[{role:'length',value:length},{role:'spread',value:spread}]
+  }
   return result
 }
 /** Distance in mm along the path between two uniquely located points (shorter route on a closed path). */
@@ -1563,7 +1566,7 @@ export function runCanvas(view: unknown): Part<object> {
 export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, args:never[]): unknown {
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
   const operation=fn===spreadAngle?'spreadAngle':fn===distance?'distance':fn===angle?'angle':fn===lineDistance?'lineDistance':fn===lineAngle?'lineAngle':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined
-  if(operation&&(sourceCaptureActive()||sourceInspectionActive())){
+  if(operation&&(sourceCaptureActive()||sourceInspectionActive()||operation==='spreadAngle'&&spreadAngleCaptureActive())){
     const previous=measurementTrace,trace:MeasurementTrace={operation}
     measurementTrace=trace
     try{
@@ -1575,7 +1578,7 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
           return {role:input.role,numeric:{operand:input.value,result:value}}
         })
         :trace.inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
-      recordScalarInvocation(site,references,sourceInspectionActive()?[...trace.inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value)}]:[])
+      recordScalarInvocation(site,references,sourceInspectionActive()?[...trace.inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value)}]:[],trace.angle)
       return value
     }finally{measurementTrace=previous}
   }

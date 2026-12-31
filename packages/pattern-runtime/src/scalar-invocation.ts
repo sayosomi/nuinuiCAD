@@ -1,5 +1,5 @@
 import { matchesPairObject } from './split-invocation.ts'
-import type { SourceInvocation, SourceUse, SourceInspection, InspectionValue } from '@nuinuicad/sdk/development'
+import type { SourceInvocation, SpreadAngleInvocation, SourceUse, SourceInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
 import { scalarMeasurementOperands, scalarInspectionChoices, scalarOperandAcceptsProducer, resultProjection, endpointProjection, isResultProjection, isPairProjection } from './source-operation.ts'
 
@@ -108,4 +108,19 @@ export function matchingScalarLedgers(uses:readonly SourceUse[]|undefined,inspec
     const expected=projectedSummary(producer?.value,use.input.projection)
     return expected!==undefined&&sameSummary(expected,value)
   })
+}
+
+// Compare in execution order, including unbound calls. Equal numeric values
+// never identify a site, frame or ordinal.
+export function matchingSpreadAngles(census:readonly SpreadAngleInvocation[],uses:readonly SourceUse[],rows:readonly SourceInspection[]):boolean{
+  if(uses.length!==2*census.length||rows.length!==3*census.length)return false
+  let u=0,i=0
+  for(const {target,length,spread,result} of census){
+    for(const [role,operand] of [['length',length],['spread',spread]] as const){
+      if(!sameSummary({target,role,numeric:{operand,result}},uses[u++])
+        ||!sameSummary({target,role,value:{kind:'number',value:operand}},rows[i++]))return false
+    }
+    if(!sameSummary({target,role:'result',value:{kind:'number',value:result}},rows[i++]))return false
+  }
+  return true
 }

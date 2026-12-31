@@ -1,11 +1,11 @@
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
 import { matchingCornerBindings, completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
-import { completeScalarRosters, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
+import { completeScalarRosters, matchingSpreadAngles, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
 import { isEndpointOperation, validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isPairProjection } from './source-operation.ts'
 import { authorized, validOffsetWarnings } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
-import { validInspectionSites, validBindingInspectionSites, validOffsetInvocationCensus } from './source-inspection.ts'
+import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
 import type { SourceSites } from './source-sites.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
@@ -127,8 +127,23 @@ export class PatternSession {
         const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const
         this.latest={identity,result:failure};return failure
       }
-      if(transientCanvas&&result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.bindingInspections!==undefined||result.offsetInvocations!==undefined||result.betweenInvocations!==undefined||result.polarLineInvocations!==undefined||result.endpointInvocations!==undefined||result.reuseFallback||!result.trace)){
+      if(transientCanvas&&result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.bindingInspections!==undefined||result.offsetInvocations!==undefined||result.betweenInvocations!==undefined||result.polarLineInvocations!==undefined||result.endpointInvocations!==undefined||result.spreadAngleInvocations!==undefined||result.reuseFallback||!result.trace)){
         const failure={status:'error',diagnostic:'Invalid transient Canvas result'} as const;this.latest={identity,result:failure};return failure
+      }
+      if(result.status==='success'&&preview&&sites&&(result.spreadAngleInvocations!==undefined||sites.calls.some(c=>c.operation==='spreadAngle'))){
+        // Reconcile before general roster validation so a faulty angle
+        // receipt cannot revoke unrelated measurement or geometry authority.
+        const calls=new Map(sites.calls.map(call=>[call.id,call]))
+        const angle=(item:Pick<SourceUse,'target'>)=>calls.get(item?.target?.site)?.operation==='spreadAngle'
+        const census=result.spreadAngleInvocations
+        if(!validSpreadAngleCensus(census)||!census.every(item=>angle(item)&&item.target.frames.every(frame=>calls.get(frame.site)?.operation==='part'))
+          ||!matchingSpreadAngles(census,result.sourceUses?.filter(angle)??[],result.sourceInspections?.filter(angle)??[])){
+          const safe={...result}
+          delete safe.spreadAngleInvocations
+          if(safe.sourceUses)safe.sourceUses=safe.sourceUses.filter(item=>!angle(item))
+          if(safe.sourceInspections)safe.sourceInspections=safe.sourceInspections.filter(item=>!angle(item))
+          result=safe
+        }
       }
       if(result.status==='success'&&result.sourceInspections!==undefined&&(!preview||!sites||!validInspectionSites(sites,result.sourceInspections))){
         const safe={...result};delete safe.sourceInspections;result=safe
