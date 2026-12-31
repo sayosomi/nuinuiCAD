@@ -6,6 +6,19 @@ required arguments and options are available for Beziers, arcs and polylines. Al
 validation and synchronous native operation; they are not distinct geometry
 commands.
 
+## Explicit groups
+
+Inside a Part, use `const outline = group([edge, curve])` and
+`return { edge, curve, outline }` to expose `piece.outline` as an opaque
+`Group`. Only explicit geometry returns draw. A Group can include constructed
+points, paths and other Groups, including helpers you never return. Nested
+membership keeps the first occurrence of each actual object in input order.
+Empty Groups are valid. Whole Parts and ordinary records are unsupported
+members. Canvas still requires a Part. Group inputs and outputs currently
+use fresh evaluation because the Part cache cannot prove opaque membership.
+
+## Geometry constructors
+
 | Construction | Positional / mixed | Named |
 | --- | --- | --- |
 | Point | `point(x, y)` | `point({ x, y })` |

@@ -1703,7 +1703,55 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
 
 const tracedPart = Symbol()
 const partFunctions = new WeakSet<object>()
-const partResults = new WeakSet<object>()
+const partResults = new WeakMap<object, object>()
+let activeInvocation: object | undefined
+
+declare const groupKind: unique symbol
+export type Group = Readonly<{ [groupKind]: true }>
+type GroupMember = Point | Path | Group
+// A distinct frozen prototype makes both keyFor and freezeData decline reuse:
+// the enumerable shape alone carries no evidence of membership or identity.
+const groupPrototype = Object.freeze(Object.create(null))
+const groups = new WeakMap<Group, { members: readonly GroupMember[]; invocation: object | undefined }>()
+
+/** Collect actual SDK values without adding any drawing occurrences. */
+export function group(members: readonly GroupMember[]): Group {
+  if (!Array.isArray(members)) throw new TypeError('Expected a Group member array')
+  const snapshot: GroupMember[] = []
+  for (let i = 0; i < members.length; i++) {
+    const slot = Object.getOwnPropertyDescriptor(members, i)
+    const member = slot && 'value' in slot ? slot.value : undefined
+    if (!points.has(member) && !paths.has(member) && !groups.has(member))
+      throw new TypeError('Expected a constructed Point, Path or Group at member ' + i)
+    snapshot.push(member)
+  }
+  const handle: Group = Object.freeze(Object.create(groupPrototype))
+  groups.set(handle, { members: Object.freeze(snapshot), invocation: activeInvocation })
+  return handle
+}
+
+// Execution-local identity only. Forwarding a Group preserves its original owner.
+export function constructionInvocation(value: Group | Part<object>): object | undefined {
+  return partResults.get(value) ?? groups.get(value as Group)?.invocation
+}
+
+// Keep direct edges until expansion. Visit each shared subgraph only once,
+// in first-occurrence order, without recursion through deep authored nesting.
+export function expandGroup(handle: Group): readonly (Point | Path)[] {
+  if (!groups.has(handle)) throw new TypeError('Expected a constructed Group')
+  const pending: GroupMember[] = [handle]
+  const seen = new Set<GroupMember>()
+  const targets: (Point | Path)[] = []
+  while (pending.length) {
+    const member = pending.pop()!
+    if (seen.has(member)) continue
+    seen.add(member)
+    const nested = groups.get(member as Group)
+    if (!nested) targets.push(member as Point | Path)
+    else for (let i = nested.members.length - 1; i >= 0; i--) pending.push(nested.members[i]!)
+  }
+  return Object.freeze(targets)
+}
 const applySourceFunction=Reflect.apply
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O> {
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
@@ -1712,11 +1760,17 @@ export function definePart<I extends object, O extends object>(draw: (input: I) 
     requireGeometryWasm()
     if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new TypeError('Expected named part input')
     return evaluateReusablePart(definition, site, input, () => {
-      const result = draw(input)
-      if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
-      const value = Object.freeze({ ...result, [partKind]: true as const })
-      partResults.add(value)
-      return value
+      const parent = activeInvocation
+      activeInvocation = Object.freeze({})
+      try {
+        const result = draw(input)
+        if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
+        const value = Object.freeze({ ...result, [partKind]: true as const })
+        partResults.set(value, activeInvocation)
+        return value
+      } finally {
+        activeInvocation = parent
+      }
     },token===tracedPart)
   }
   partFunctions.add(part)

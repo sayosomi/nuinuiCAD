@@ -2882,3 +2882,48 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.ok(result.sourceOutputs?.some(o=>o.path.join('.')==='base'))
   assert.ok(!result.sourceOutputs?.some(o=>o.path[0]==='moved'||o.path[0]==='reflected'))
 }))
+
+test('explicit Group metadata does not add Canvas drawing bodies',async()=>{
+  const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
+  if(!executable)throw new Error('Chromium required')
+  const host=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+  const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
+  const addr=server.address();assert.ok(addr&&typeof addr!=='string')
+  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
+  try{
+    browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
+    const page=await browser.newPage()
+    await page.goto('http://127.0.0.1:'+addr.port)
+    await page.addScriptTag({content:host})
+    const text=`
+import {canvas,definePart,point,segment,arc,group} from '@nuinuicad/sdk'
+const Piece=definePart(({base}:{base:ReturnType<typeof point>})=>{
+  const edge=segment(base,point(8,1)),curve=arc(base,3),helper=point(99,99)
+  const outline=group([edge,curve,edge,helper])
+  return {edge,curve,outline}
+})
+const Root=definePart(()=>{
+  const left=Piece({base:point(0,0)}),right=Piece({base:point(1,1)})
+  const outlines=group([left.outline,right.outline])
+  return {left,right,outlines}
+})
+export const view=canvas({draw:()=>Root({})})
+`
+    const snapshot:PatternSnapshot={projectId:'explicit-group',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    assert.ok(tree&&result.canvasGeometry)
+    assert.deepEqual(tree.bodies.map(b=>b.path),[['left','edge'],['left','curve'],['right','edge'],['right','curve']])
+    assert.deepEqual(result.canvasGeometry.filter(g=>g.kind!=='point').map(g=>g.path),[['left','edge'],['left','curve'],['right','edge'],['right','curve']])
+    assert.ok(!result.canvasGeometry.some(g=>g.path.includes('outline')||g.path.includes('outlines')||g.path.includes('helper')))
+    const value=result.value as {left:{outline:object};right:{outline:object};outlines:object}
+    assert.deepEqual(value.left.outline,{})
+    assert.deepEqual(value.right.outline,{})
+    assert.deepEqual(value.outlines,{})
+  }finally{
+    await browser?.close()
+    await new Promise<void>(r=>server.close(()=>r()))
+  }
+})
