@@ -741,3 +741,40 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.deepEqual(insert('mirrorMove(line, @, )')?.holes.map(a=>a.role),['axisPoint1','axisPoint2'])
   assert.equal(insert('move({source:line,from:a,to: @})')?.selected.role,'to')
 })
+
+test('transform inspection selects authored keys and values and requires the complete current roster',async()=>{
+  const {completeTransformRosters}=await import('../src/transform-invocation.ts')
+  const {inspectSourceEvaluation,validInspectionSites}=await import('../src/source-inspection.ts')
+  const text=`import {point,transform} from '@nuinuicad/sdk'
+const pivot=point(0,0),angle=15
+const moved=transform(pivot,{from:pivot,angle,scale:1+1,mirrorX:true})
+const fixed=transform({source:pivot,from:pivot})`
+  const sites=inspect(text),[call,fixed]=sites.calls.filter(c=>c.operation==='transform')
+  assert.ok(call&&fixed)
+  const target={site:call.id,instance:'entry',ordinal:0,frames:[],projection:'result',resultKind:'point'} as const
+  const geometry={kind:'point',point:{x:0,y:0}} as const
+  const base=['source','from','result'].map(role=>({target,role,value:geometry}))
+  const settings=[
+    {target,role:'angle',value:{kind:'number',value:15}},
+    {target,role:'scale',value:{kind:'number',value:2}},
+    {target,role:'mirrorX',value:{kind:'boolean',value:true}},
+  ] as const
+  const rows=[...base,...settings]
+  for(const {role,value} of settings){
+    const arg:import('../src/source-sites.ts').ArgumentSite=call.arguments.find(a=>a.role===role)!
+    for(const span of [arg.key!,arg.value]){
+      const copy=String(value.value)
+      assert.deepEqual(inspectSourceEvaluation(sites,rows,{file:call.file,offset:span.start,...span},[]),
+        {status:'ok',rows:[{role,value:copy,copy,unit:role==='angle'?'deg':'none'}]})
+    }
+    assert.equal(validInspectionSites(sites,rows.filter(row=>row.role!==role)),false)
+  }
+  assert.equal(validInspectionSites(sites,rows.map(row=>({...row,target:{...target,site:fixed.id}}))),false)
+  assert.equal(validInspectionSites(sites,base.map(row=>({...row,target:{...target,site:fixed.id}}))),true)
+  const missingKind={site:call.id,instance:'entry',ordinal:0,frames:[],projection:'result'} as const
+  assert.equal(validInspectionSites(sites,rows.map(row=>({...row,target:missingKind}))),false)
+  const uses=[0,1].flatMap(ordinal=>['source','from'].map(role=>({target:{...target,ordinal},role,invocationCount:2})))
+  assert.ok(completeTransformRosters(sites,uses,false))
+  assert.equal(completeTransformRosters(sites,uses.slice(0,2),false),false)
+  assert.equal(completeTransformRosters(sites,uses.map(use=>({...use,invocationCount:1})),false),false)
+})

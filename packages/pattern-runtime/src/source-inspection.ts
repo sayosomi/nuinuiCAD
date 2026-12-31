@@ -363,7 +363,7 @@ function rowsFor(role:string,value:InspectionValue,binding=false):readonly Inspe
     const copy=coordinate(point);return {role,value:copy,unit:'mm',copy}
   }
   if(value.kind==='choice'||value.kind==='boolean'){const text=String(value.value);return [{role,value:text,copy:text,unit:'none'}]}
-  if(value.kind==='number')return [numeric(role,value.value,binding||role==='ratio'||role==='index'||role==='intersectionIndex'||role==='segmentIndex'?'none':(role==='direction'||/(?:^|\.)angle$|(?:start|end)Angle$/u.test(role))?'deg':'mm')]
+  if(value.kind==='number')return [numeric(role,value.value,binding||role==='scale'||role==='ratio'||role==='index'||role==='intersectionIndex'||role==='segmentIndex'?'none':(role==='direction'||/(?:^|\.)angle$|(?:start|end)Angle$/u.test(role))?'deg':'mm')]
   if(value.kind==='point')return [pointRow(role,value.point),numeric(role+'.x',value.point.x),numeric(role+'.y',value.point.y)]
   return [numeric('length',value.length),pointRow('start',value.start),pointRow('end',value.end),
     ...(value.startAngleDeg===undefined?[]:[numeric('startAngle',value.startAngleDeg,'deg')]),
@@ -429,9 +429,9 @@ type DisplayOutput=SourceOccurrence&{path:readonly string[]}
 function inspectionOutput(outputs:readonly DisplayOutput[],target:SourceInvocation,selected?:SelectedOccurrence){
   if(selected?.path&&sameOccurrence(selected,target)&&
     (selected.projection===target.projection||
-      selected.projection!=='center'&&resultProjection(selected.projection)===target.projection)){
+      (selected.projection!=='center'||target.pathKind==='arc')&&resultProjection(selected.projection)===target.projection)){
     const matches=outputs.filter(item=>sameOccurrence(item,selected)&&item.projection===selected.projection&&item.splitId===selected.splitId
-      &&item.pathKind===selected.pathKind&&item.path.length===selected.path!.length&&item.path.every((key,i)=>key===selected.path![i]))
+      &&item.pathKind===selected.pathKind&&item.resultKind===selected.resultKind&&item.path.length===selected.path!.length&&item.path.every((key,i)=>key===selected.path![i]))
     return matches.length===1?matches[0]:undefined
   }
   return outputs.find(item=>sameOccurrence(item,target)&&item.projection===target.projection)
@@ -447,7 +447,12 @@ function inspectBinding(sites:SourceSites,binding:NonNullable<SourceSites['bindi
     // (e.g. a parent binds a child's returned geometry). If that identity
     // proves a unique binding execution, do not replace it with a scope
     // guess. Shared geometry aliases still require actual frame proof.
-    const same=matches.filter(receipt=>receipt.geometry&&sameOccurrence(receipt.geometry,selected)&&receipt.geometry.projection===selected.projection)
+    const operation=sites.calls.find(call=>call.id===selected.site)?.operation??''
+    const transform=isTransform(operation)
+    if(transform&&matches.some(({geometry})=>geometry?.site===selected.site)
+      &&(!sourceReferenceKind(operation,selected)||selected.path&&!inspectionOutput(outputs,selected,selected)))return {status:'unavailable'}
+    const same=matches.filter(({geometry})=>geometry&&sameOccurrence(geometry,selected)
+      &&(geometry.projection===selected.projection||transform&&geometry.projection==='result'&&geometry.pathKind===selected.pathKind))
     if(same.length===1)matches=same
     else{
       matches=qualifyFrames(sites,same.length?same:matches,selected,receipt=>receipt.frames)
@@ -501,7 +506,10 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   const best=pool.filter(call=>call.call.end-call.call.start===smallest)
   if(best.length!==1)return {status:'outside'}
   const call=best[0]!
-  const eligible=call.arguments.filter(argument=>argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||choiceDomain(call.operation,argument.role)!==undefined||call.operation==='intersection'&&(argument.role==='extensions'||argument.role==='index')||call.operation==='offsetLine'&&(argument.role==='closed'||argument.role==='suppressTrimWarnings'))
+  // A mixed generic source has no single static Pick category. Its
+  // inspection kind comes from the selected execution's positive receipt.
+  const eligible=call.arguments.filter(argument=>isTransform(call.operation)&&(argument.role==='source'||argument.role==='mirrorX')
+    ||argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||choiceDomain(call.operation,argument.role)!==undefined||call.operation==='intersection'&&(argument.role==='extensions'||argument.role==='index')||call.operation==='offsetLine'&&(argument.role==='closed'||argument.role==='suppressTrimWarnings'))
   const roleMatches=exactCall.length||bound.length?[]:eligible.filter(argument=>authored(argument.value)||!!argument.key&&authored(argument.key))
   if(roleMatches.length>1||start!==end&&!exactCall.length&&!bound.length&&!roleMatches.length)return {status:'outside'}
   const role=roleMatches[0]?.role??'result'
@@ -530,6 +538,9 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   }
   if(matches.length!==1)return {status:'ambiguous'}
   const match=matches[0]!,output=inspectionOutput(outputs,match.target,selected)
+  if(selected?.site===call.id&&isTransform(call.operation)&&(!sourceReferenceKind(call.operation,selected)
+    ||selected.pathKind!==match.target.pathKind||selected.resultKind!==match.target.resultKind
+    ||selected.path&&!output))return {status:'unavailable'}
   const rows=rowsFor(role,match.value)
   return {status:'ok',rows:role==='result'&&match.target.projection==='scalar'&&match.value.kind==='number'?rows.map(row=>({...row,unit:call.operation==='angle'||call.operation==='tangentAngle'||call.operation==='lineAngle'||call.operation==='spreadAngle'?'deg':'mm'})):rows,...(output?{path:output.path}:{})}
 }

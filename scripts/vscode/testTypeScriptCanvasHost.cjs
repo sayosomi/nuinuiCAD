@@ -1580,6 +1580,34 @@ const testPolarLine=async()=>{
   write({step:'native polar line input Pick, exact Copy/F12/Reveal',copied,revealed,passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testTransformInspection=async()=>{
+  const doc=await open('transform-inspection.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  assert.deepEqual(first.geometry.find(g=>g.path.join('.')==='moved').point,{x:16,y:18})
+  const inspect=async(prefix,expression,stage,expected)=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const start=original.indexOf(prefix+expression)+prefix.length
+    assert.ok(start>=prefix.length)
+    editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+expression.length))
+    await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===expression,'actual transform inspection source selection')
+    const before=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='inspectionCopied').length
+    write({step:'transform '+stage+' quickpick ready'})
+    await cmd('nuinuiCAD.showEvaluationResult')
+    const copied=await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='inspectionCopied');return h.length===before+1?h.at(-1):undefined},'actual transform inspection Copy '+stage)
+    assert.equal(copied.copy,expected)
+    assert.equal(doc.getText(),original)
+  }
+  await inspect('angle:','90','angle','90')
+  await inspect('scale:','2','scale','2')
+  await inspect('mirrorX:','false','mirrorX','false')
+  await inspect('const moved=','transform({source:p,from:a,to:b,angle:90,scale:2,mirrorX:false})','point result','(16, 18)')
+  await inspect('const ','alias','alias','(16, 18)')
+  await inspect('const movedLine=','transform(line,{from:a,to:b,scale:2})','path result','20')
+  await inspect('const mirrored=','mirrorMove(p,a,axisX)','mirror result','(4, -2)')
+  write({step:'native transform actual calculation inspection and copy: degrees scale boolean Point Path alias mirror result',passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testTransform=async()=>{
   const doc=await open('transform.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -2170,6 +2198,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='between'){await testBetween();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='onLine'){await testOnLine();write({pass:true});return}

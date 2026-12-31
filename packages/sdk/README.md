@@ -33,6 +33,8 @@ commands.
 | Tangent offset point | `tangentOffset(line, base, 3, 90)` | `tangentOffset({ line, base, distance: 3, curveSide: 'convex' })` |
 | Common tangent | `commonTangent(first, second, 'external', 'left')` | `commonTangent({ first, second, kind: 'external', side: 'left' })` |
 | Intersection | `intersection(line1, line2, { index: 0, extensions: false })` | `intersection({ line1, line2, index: 0, extensions: false })` |
+| Transform one point or path | `transform(source, { from, to, angle, scale, mirrorX })` | `transform({ source, from, to, angle, scale, mirrorX })` |
+| Reflect across a line | `mirrorMove(source, axisPoint1, axisPoint2)` | `mirrorMove({ source, axisPoint1, axisPoint2 })` |
 | Reverse path | `reverse(path)` | `reverse({ path })` |
 
 Intersection returns a point selected by native traversal order (first path,
@@ -141,7 +143,23 @@ primitive lengths after reversal. An explicit `reverse` preserves that length
 and returns a joined path without source stations. Offset endpoint trimming
 remains unsupported.
 
-### Joined and offset transformations
+### Single-target transformations
+
+Each call returns a fresh point or path of the same concrete kind and leaves
+the source unchanged. For example, `transform(seam, { from: pivot, angle: 90 })`
+rotates a seam about the pivot. With `to`, the anchor moves from `from` to `to`
+first. About that destination (default `from`), the operation optionally flips
+the X displacement (`mirrorX`), applies a positive scale, then rotates in
+degrees. Defaults are `false`, `1` and `0`. Use `mirrorMove` for reflection
+across the line through two distinct axis points.
+
+With a current Canvas, use Show Evaluation Result on the call or its bound
+name for the result, or on an explicit argument for its evaluated value.
+Select the intended Canvas occurrence when a call runs more than once.
+Scale is unitless. Omitted settings and fields inside an opaque options
+expression have no individual source slots.
+
+#### Joined and offset paths
 
 Both forms of `transform` and `mirrorMove` accept ordinary `JoinedPath` values.
 The fresh join preserves traversal and closure, with lengths measured again
