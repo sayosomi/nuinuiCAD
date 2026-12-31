@@ -39,7 +39,7 @@ export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:num
 export type PreviewGridCommand = 'toggleCanvasGrid'|'toggleCanvasGridSnap'|'configureCanvasGrid'
 export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames'|'toggleCanvasGeometryNames'|'toggleCanvasDirectionArrows'
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
-export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'|'clearCanvasSelection'
+export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'|'clearCanvasSelection'|'selectInstance'
 export type PreviewHostMessage =
   | {type:'canvasCommand';generation:number;commandId:PreviewCanvasCommand}
   | {type:'canvasGrid';generation:number;grid:CanvasGridSettings}
@@ -52,7 +52,8 @@ export type PreviewHostMessage =
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
 export type PreviewViewMessage = {type:'inspectionResult';generation:number;request:number;sourceFingerprint:string;query:InspectionQuery} | {type:'inspectionCopied';generation:number;request:number;copy:string} | {type:'returnGeometryStatus';generation:number;state:string} | {type:'numericStepStatus';generation:number;request:number;state:string} | {type:'numericStepUnavailable';generation:number;request:number} | {type:'numericDragInputProcessed';generation:number;action:'dragStart'|'dragMove'|'dragEnd'} | {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';generation:number;request:number;selected:SourceOutput;stepRequest?:number}
-  | {type:'selectionAvailability';generation:number;available:boolean}
+  | {type:'selectionAvailability';generation:number;available:boolean;instanceAvailable:boolean}
+  | {type:'instanceSelection';generation:number;paths:readonly (readonly string[])[]}
   | {type:'draggableRosterRequest';generation:number;request:number;outputs:readonly SourceOutput[]}
   | {type:'draggableRosterCancel';generation:number;request:number}
   | {type:'draggableRosterObserved';generation:number;request:number;paths:readonly (readonly string[])[]}
@@ -346,7 +347,7 @@ function toggleDisplay(command:PreviewDisplayCommand){
 }
 let blankContextEligible=false
 let clearContextLane:'selection-blank'|'selection-element'|undefined
-let lastSelectionAvailability:{generation:number;available:boolean}|undefined
+let lastSelectionAvailability:{generation:number;available:boolean;instanceAvailable:boolean}|undefined
 function paint(){
   publishCurrentContext()
   const d=data(),s=size(),dpr=window.devicePixelRatio||1
@@ -411,6 +412,7 @@ window.addEventListener('message',async event=>{
       if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows')toggleDisplay(command)
       else if(command==='toggleCanvasDraggableTargets')toggleDraggableTargets()
       else if(command==='clearCanvasSelection')clearSelection()
+      else if(command==='selectInstance')selectInstance()
       else runViewportCommand(command)
     }
     return
@@ -735,6 +737,23 @@ function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition){
 }
 const hasContextSelection=()=>selected!==null||!!selectedNavigation?.paths.length
 const canClearSelection=()=>hasContextSelection()&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!provisionalDisplay&&!commitDisplay
+const currentOwningInstance=()=>{
+  if(!canClearSelection()||!selected)return undefined
+  // Revealing a single ordinary geometry is still a primary selection.
+  // A Reveal of the Part itself (even one emitted member) is already an
+  // instance selection and must not climb to a different owner.
+  if(selectedNavigation&&navigationData?.sites.calls.some(call=>call.id===selectedNavigation!.target.site&&call.operation==='part'))return undefined
+  return currentNavigation()?.owningInstance(JSON.parse(selected))
+}
+function selectInstance(){
+  const instance=currentOwningInstance()
+  if(!instance)return false
+  pendingReveal=undefined;clearContextLane=undefined;selectedNavigation=instance
+  selected=instance.paths.length===1?JSON.stringify(instance.paths[0]):null
+  status.textContent=instance.paths.length===1?instance.paths[0]!.join('.'):instance.paths.length+' selected'
+  paint();send({type:'instanceSelection',generation,paths:instance.paths})
+  return true
+}
 function clearSelection(){
   if(!canClearSelection())return false
   clearPendingPointer();pendingReveal=undefined;selectedNavigation=undefined;selected=null
@@ -744,21 +763,21 @@ function clearSelection(){
   return true
 }
 function publishCurrentContext(){
-  const available=canClearSelection()
-  if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.available!==available){
-    lastSelectionAvailability={generation,available};send({type:'selectionAvailability',generation,available})
+  const available=canClearSelection(),instanceAvailable=!!currentOwningInstance()
+  if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.available!==available||lastSelectionAvailability.instanceAvailable!==instanceAvailable){
+    lastSelectionAvailability={generation,available,instanceAvailable};send({type:'selectionAvailability',generation,available,instanceAvailable})
   }
   if(!available)clearContextLane=undefined
   if(activePick||activeDrag||activeCopy||drag||hasContextSelection()||commitDisplay||provisionalDisplay)blankContextEligible=false
   if(clearContextLane){
-    canvas.dataset.vscodeContext=JSON.stringify({webviewSection:clearContextLane})
+    canvas.dataset.vscodeContext=JSON.stringify({webviewSection:clearContextLane,'nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable})
   }else if(blankContextEligible){
     canvas.dataset.vscodeContext=vscodeCanvasContextDataFor('blank',false,undefined,false,false,{
       showCanvasPoints:display.showCanvasPoints,showCanvasPointNames:display.showCanvasPointNames,
       showCanvasGeometryNames:display.showCanvasGeometryNames,showCanvasDirectionArrows:display.showCanvasDirectionArrows,showCanvasDraggableTargets:showDraggableTargets,
       canvasGridEnabled:grid.enabled,canvasGridSnapEnabled:grid.snapEnabled
     })
-  }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:selected&&!activePick&&!activeDrag?'element':'canvas'})
+  }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:selected&&!activePick&&!activeDrag?'element':'canvas','nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable})
 }
 function publishBlankContext(event:MouseEvent){
   // Existing blank viewport menus stay separate from the selected-context

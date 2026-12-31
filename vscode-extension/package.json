@@ -139,7 +139,7 @@
         "command": "nuinuiCAD.selectInstance",
         "key": "ctrl+shift+alt+i",
         "mac": "ctrl+shift+i",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectInstance && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectInstance || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectInstance && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.selectParentGroup",
@@ -396,7 +396,7 @@
         },
         {
           "command": "nuinuiCAD.selectInstance",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.resetCanvasView",
@@ -582,7 +582,7 @@
         },
         {
           "command": "nuinuiCAD.selectInstance",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanSelectInstance",
+          "when": "(webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanSelectInstance) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'element' || webviewSection == 'selection-blank') && nuinuiCAD.tsCanvasCanSelectInstance)",
           "group": "1_modification@3"
         },
         {
@@ -1011,7 +1011,7 @@
         "title": "%command.selectInstance.title%",
         "shortTitle": "%command.selectInstance.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectInstance"
+        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectInstance) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectInstance)"
       },
       {
         "command": "nuinuiCAD.zoomInCanvas",

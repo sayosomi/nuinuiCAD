@@ -87,6 +87,28 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     return matches.length===1?{paths:matches[0]!.paths,target:{site:matches[0]!.origin.site,kind:'call'}}:undefined
   }
 
+  // The Canvas root Part is the displayed drawing, not an enclosing
+  // instance. Select only a concrete nested execution frame, using the
+  // full actual parent chain so repeated or coincident Parts stay distinct.
+  const ownerCache=new Map<string,CanvasNavigationSelection|undefined>()
+  const owningInstance=(path:readonly string[]):CanvasNavigationSelection|undefined=>{
+    const key=pathKey(path)
+    if(ownerCache.has(key))return ownerCache.get(key)
+    const output=byPath.get(key)
+    const frames=output?.frames
+    const owner=frames&&frames.length>1?frames.at(-1):undefined
+    let result:CanvasNavigationSelection|undefined
+    if(frames&&owner&&calls.get(owner.site)?.operation==='part'){
+      const members=visibleOutputs.filter(candidate=>candidate.frames.length>=frames.length&&frames.every((frame,i)=>{
+        const actual=candidate.frames[i]
+        return actual?.site===frame.site&&actual.instance===frame.instance&&actual.ordinal===frame.ordinal&&actual.definition===frame.definition
+      })).map(candidate=>candidate.path)
+      if(members.length)result={paths:members,target:{site:owner.site,kind:'call'}}
+    }
+    ownerCache.set(key,result)
+    return result
+  }
+
   const fromSource = (file: string, offset: number, previous?: CanvasNavigationSelection, selectedRange?: {start:number;end:number}): CanvasNavigationSelection | undefined => {
     if (!Number.isSafeInteger(offset) || offset < 0) return undefined
     // An exact range selected by a current Canvas-to-Source jump can round
@@ -153,5 +175,5 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     const matching=[...groups.values()].filter(group=>group.paths.some(path=>previousPaths.has(pathKey(path))))
     return matching.length===1?matching[0]:undefined
   }
-  return {fromSource,fromCanvas}
+  return {fromSource,fromCanvas,owningInstance}
 }
