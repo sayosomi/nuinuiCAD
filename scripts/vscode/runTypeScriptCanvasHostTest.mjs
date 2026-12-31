@@ -735,7 +735,12 @@ try{
       })
       assert.equal(appearance[3],'none')
       assert.equal(await frame.locator('.overlay-element-identity-primary-selected').count(),0)
-      await window.mouse.move(1,1) // Leave the entire webview, including its ribbon.
+      // Cross-webview moves in Electron do not consistently deliver a
+      // pointerleave to the nested legacy iframe. Move to a verified blank
+      // position inside its actual viewport instead; DOM cancellation is
+      // separately covered by the hover lifecycle tests.
+      const bounds=await viewport.boundingBox()
+      await viewport.hover({position:{x:bounds.width*.5,y:bounds.height*.9}})
       await popup.waitFor({state:'detached'})
       await hovered.first().waitFor({state:'detached'})
       return appearance
