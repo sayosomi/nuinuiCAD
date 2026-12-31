@@ -5,9 +5,11 @@ use super::geometry_value_kernels::{
     polar_point_geometry_kernel, segment_geometry_kernel, through_arc_geometry_kernel,
     StructuralArcLine, StructuralPoint,
 };
-use super::geometry_value_runtime::identity_free_arc_value;
 #[cfg(test)]
 use super::geometry_value_runtime::identity_free_geometry_value;
+use super::geometry_value_runtime::{
+    identity_free_arc_value, identity_free_polyline_value, polyline_json,
+};
 use super::numeric_expression::arc_public_angles;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -62,6 +64,10 @@ enum Geometry {
     Segment {
         start: [f64; 2],
         end: [f64; 2],
+    },
+    Polyline {
+        points: Vec<[f64; 2]>,
+        closed: bool,
     },
     #[serde(rename_all = "camelCase")]
     Arc {
@@ -238,6 +244,16 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 "startAngle":segment.start_angle_deg,"endAngle":segment.end_angle_deg,
                 "startTangentAngle":segment.start_tangent_angle_deg,"endTangentAngle":segment.end_tangent_angle_deg}),
             )
+        }
+        Geometry::Polyline { points, closed } => {
+            let points = points
+                .into_iter()
+                .map(point)
+                .collect::<Result<Vec<_>, _>>()?;
+            let value = polyline_json(&points, closed)
+                .and_then(|value| identity_free_polyline_value(&value))
+                .ok_or_else(|| "Polyline requires valid finite geometry and at least two open or three closed points".to_owned())?;
+            Ok(json!({"path":value}))
         }
         Geometry::Arc {
             center,
@@ -546,6 +562,49 @@ mod native_controls {
             }
         }
     }
+    #[test]
+    fn polyline_adapter_matches_native_public_edges_and_lengths() {
+        for (coordinates, closed, expected_length, count) in [
+            (vec![[0., 0.], [3., 0.], [3., 4.]], false, 7., 2),
+            (vec![[0., 0.], [3., 0.], [3., 4.]], true, 12., 3),
+            (vec![[0., 0.], [0., 0.], [3., 0.]], false, 3., 2),
+            (vec![[0., 0.], [0., 0.], [0., 0.]], true, 0., 2),
+            (vec![[0., 0.], [3., 0.], [0., 0.]], true, 6., 2),
+        ] {
+            let input = json!({"version":1,"geometry":{"op":"polyline","points":coordinates,"closed":closed}});
+            let result = execute(&serde_json::to_vec(&input).unwrap());
+            assert_eq!(result["ok"], true, "{result}");
+            let native = polyline_json(
+                &coordinates
+                    .into_iter()
+                    .map(|p| point(p).unwrap())
+                    .collect::<Vec<_>>(),
+                closed,
+            )
+            .unwrap();
+            let value = &result["geometry"]["path"];
+            assert_eq!(value, &native);
+            assert_eq!(value["length"], expected_length);
+            assert_eq!(value["segments"].as_array().unwrap().len(), count);
+            if expected_length == 0. {
+                assert!(value["startTangentAngleDeg"].is_null());
+                assert!(value["endTangentAngleDeg"].is_null());
+            }
+        }
+        for invalid in [
+            json!({"points":[[0,0]],"closed":false}),
+            json!({"points":[[0,0],[3,4]],"closed":true}),
+            json!({"points":[[-1e308,0],[1e308,0]],"closed":false}),
+            json!({"points":[[0,0],null],"closed":false}),
+        ] {
+            let mut input = invalid;
+            input["op"] = json!("polyline");
+            let result =
+                execute(&serde_json::to_vec(&json!({"version":1,"geometry":input})).unwrap());
+            assert_eq!(result["ok"], false, "{result}");
+        }
+    }
+
     #[test]
     fn arc_adapter_matches_existing_native_geometry_and_public_directions() {
         for (start, end, radius, direction, sweep, length, start_public, end_public) in [

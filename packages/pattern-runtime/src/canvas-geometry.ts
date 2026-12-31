@@ -38,6 +38,21 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         ||!finite(row.startTangentAngleDeg)||!finite(row.endTangentAngleDeg)||!finite(row.length)||row.length<0||selected.length!==row.length
         ||!finite(row.presentationStartAngleDeg)||row.presentationStartAngleDeg<0||row.presentationStartAngleDeg>360
         ||selected.startRadiusAngleDeg!==undefined&&selected.startRadiusAngleDeg!==row.presentationStartAngleDeg)return false
+    }else if(row.kind==='polyline'){
+      const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)
+      if(selected.kind!=='polyline'||typeof row.closed!=='boolean'||selected.closed!==row.closed||!point(row.start)||!point(row.end)||!samePoint(selected.start,row.start)||!samePoint(selected.end,row.end)
+        ||!finite(row.length)||row.length<0||selected.length!==row.length||!Array.isArray(row.segments)||!row.segments.length
+        ||(row.startTangentAngleDeg!==null&&!finite(row.startTangentAngleDeg))||(row.endTangentAngleDeg!==null&&!finite(row.endTangentAngleDeg))
+        ||(selected.startAngleDeg??null)!==row.startTangentAngleDeg||(selected.endAngleDeg??null)!==row.endTangentAngleDeg)return false
+      totalSegments+=row.segments.length
+      if(totalSegments>10000)return false
+      let previous:CanvasPosition=row.start,totalLength=0
+      for(const segment of row.segments){
+        if(!isRecord(segment)||!point(segment.start)||!point(segment.end)||!samePoint(segment.start,previous)||!finite(segment.length)||segment.length<0)return false
+        previous=segment.end;totalLength+=segment.length
+      }
+      if(totalLength!==row.length)return false
+      if(row.closed?(!samePoint(row.start,row.end)||Math.hypot(previous.x-row.start.x,previous.y-row.start.y)>1e-9):!samePoint(previous,row.end))return false
     }else if(row.kind==='bezier'){
       if(selected.kind!=='bezier'||!Array.isArray(row.segments)||row.segments.length===0)return false
       totalSegments+=row.segments.length

@@ -1,6 +1,6 @@
 // Source operation name is not necessarily the produced geometry kind.
-export function sourcePathKind(operation:string):'segment'|'bezier'|'arc'|undefined{
-  if(operation==='segment'||operation==='bezier')return operation
+export function sourcePathKind(operation:string):'segment'|'bezier'|'arc'|'polyline'|undefined{
+  if(operation==='segment'||operation==='bezier'||operation==='polyline')return operation
   return operation==='arc'||operation==='through'?'arc':undefined
 }
 

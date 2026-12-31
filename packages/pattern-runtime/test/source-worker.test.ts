@@ -401,6 +401,67 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(directCenter.projection,'result','direct center retains the actual input point receipt')
     assert.notEqual(directCenter.site,generatedCenter.site,'coincident circle centers are not the same actual point')
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    const polySnapshot:PatternSnapshot={...preview,revision:'polyline-preview',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,polyline} from '@nuinuicad/sdk'
+const common=point(0,8)
+const Piece=definePart(({x}:{x:number})=>{
+  const a=point(x,0),b=point(x+3,0),c=point(x+3,4)
+  const named=polyline({points:[a,b,c]})
+  const positional=polyline([a,b,c],true)
+  const mixed=polyline([a,b,c],{closed:true})
+  const list=[a,b,c]
+  const dynamic=polyline(list)
+  return {a,b,c,named,positional,mixed,dynamic}
+})
+const Drawing=definePart(()=>({common,first:Piece({x:0}),second:Piece({x:30})}))
+export const view=canvas({draw:()=>Drawing({})})
+`}]}
+    const polyPattern=await preparePattern(polySnapshot,entry,auth(polySnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(polySnapshot))
+    const polyResult=await run(polyPattern,{})
+    assert.equal(polyResult.status,'success',JSON.stringify(polyResult))
+    if(polyResult.status!=='success')throw Error('Polyline Worker failed')
+    const polySites=polyPattern.sourceSites!,polyOutputs=polyResult.sourceOutputs!,polyReceipts=polyResult.sourceInspections!
+    assert.equal(validInspectionSites(polySites,polyReceipts),true)
+    const polyFirst=polyOutputs.find(o=>o.path.join('.')==='first.named')!,polySecond=polyOutputs.find(o=>o.path.join('.')==='second.named')!
+    assert.ok(polyFirst&&polySecond)
+    const namedCall=polySites.calls.find(c=>c.id===polyFirst.site)!
+    const pointRole=namedCall.arguments.find(a=>a.role==='points[1]')!
+    assert.equal(pointRole.referenceKind,'point')
+    assert.ok(polyResult.sourceUses?.some(u=>u.target.site===namedCall.id&&u.role==='points[1]'&&u.input?.site===polyOutputs.find(o=>o.path.join('.')==='first.b')?.site))
+    const polyQuery=(span:{start:number;end:number},selected:typeof polyFirst)=>inspectSourceEvaluation(polySites,polyReceipts,{file:'entry.ts',offset:span.start,start:span.start,end:span.end},polyOutputs,selected,polyResult.bindingInspections)
+    const pointResult=polyQuery(pointRole.value,polySecond)
+    assert.equal(pointResult.status,'ok')
+    const namedResult=polyQuery(namedCall.call,polyFirst)
+    assert.equal(namedResult.status,'ok')
+    if(namedResult.status==='ok')assert.ok(namedResult.rows.some(r=>r.role==='length'&&r.value==='7'))
+    for(const name of ['positional','mixed']){
+      const output=polyOutputs.find(o=>o.path.join('.')==='first.'+name)!
+      const call=polySites.calls.find(c=>c.id===output.site)!
+      assert.deepEqual(call.arguments.filter(a=>a.referenceKind).map(a=>a.role),['points[0]','points[1]','points[2]'])
+    }
+    const dynamic=polyOutputs.find(o=>o.path.join('.')==='first.dynamic')!
+    assert.equal(polySites.calls.find(c=>c.id===dynamic.site)?.arguments.some(a=>a.referenceKind),false)
+    const polyShapes=polyResult.canvasGeometry!.filter(g=>g.kind==='polyline')
+    assert.equal(polyShapes.length,8)
+    assert.equal(polyShapes.find(g=>g.path.join('.')==='first.mixed')?.length,12)
+    assert.equal(polyShapes.find(g=>g.path.join('.')==='second.named')?.start.x,30)
+    assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    const chosenC=polyOutputs.find(o=>o.path.join('.')==='first.c')!
+    assert.equal(referencePickExpressions(polySites,polySnapshot,entry,auth(polySnapshot),namedCall.id,pointRole.role,chosenC,polyResult.sourceUses!).some(c=>c.expression==='c'),false,'a distinct per-instance point must not be used for every execution')
+    const chosenCommon=polyOutputs.find(o=>o.path.join('.')==='common')!
+    assert.ok(referencePickExpressions(polySites,polySnapshot,entry,auth(polySnapshot),namedCall.id,pointRole.role,chosenCommon,polyResult.sourceUses!).some(c=>c.expression==='common'))
+    const polyEdit=planSourceEdit(polySites,polySnapshot,entry,auth(polySnapshot),namedCall.id,pointRole.role,'common')!
+    assert.ok(polyEdit)
+    const polyText=polySnapshot.files[0]!.text
+    const polyProposed:PatternSnapshot={...polySnapshot,revision:'polyline-pick',files:[{path:'entry.ts',text:polyText.slice(0,polyEdit.range.start)+polyEdit.newText+polyText.slice(polyEdit.range.end)}]}
+    const nextPoly=await preparePattern(polyProposed,entry,auth(polyProposed),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(polyProposed))
+    const nextPolyResult=await run(nextPoly,{})
+    assert.equal(nextPolyResult.status,'success')
+    if(nextPolyResult.status!=='success')throw Error('Polyline pick proposal failed')
+    assert.equal(verifyReferenceProposal(polySites,nextPoly.sourceSites!,polyEdit,namedCall,pointRole.role,chosenCommon,polyResult.sourceUses!,nextPolyResult.sourceOutputs!,nextPolyResult.sourceUses!),true)
+    assert.equal(nextPolyResult.canvasGeometry?.filter(g=>g.kind==='polyline').find(g=>g.path.join('.')==='first.named')?.length,13)
     // Restore earlier actual Canvas for the existing pick/navigation assertions.
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))
     assert.equal((await run(candidate,{})).status,'success')
