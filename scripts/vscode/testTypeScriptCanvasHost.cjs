@@ -53,6 +53,39 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 // forced focus in place of the command's own navigation.
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
+const testClearSelection=async()=>{
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),name)
+  const legacy=await open('display.nui'),oldText=legacy.getText(),oldVersion=legacy.version
+  await cmd('nuinuiCAD.openCanvas');write({step:'legacy clear selection ready'})
+  await barrier('legacy-clear-done')
+  assert.equal(legacy.getText(),oldText);assert.equal(legacy.version,oldVersion)
+  await cmd('workbench.action.closeAllEditors')
+  const doc=await open('display.ts'),text=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'TS clear Canvas active')
+  write({step:'TS clear selection ready'});await barrier('ts-clear-done')
+  const selected=await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null?o:undefined},'TS actual selection clear')
+  assert.equal(selected.path,null);assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+  await cmd('workbench.action.closeAllEditors')
+  const navDoc=await open('navigation.ts'),navText=navDoc.getText(),navVersion=navDoc.version
+  await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'group Canvas active')
+  const editor=await vscode.window.showTextDocument(navDoc,{viewColumn:vscode.ViewColumn.One})
+  const caret=navDoc.positionAt(navText.indexOf('Piece({x:10})')+3);editor.selection=new vscode.Selection(caret,caret)
+  await cmd('nuinuiCAD.revealInCanvas')
+  const group=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.length>1?o:undefined},'actual group selection')
+  assert.ok(group.paths.every(p=>p[0]==='first'));await until(canvasActive,'group Canvas active')
+  write({step:'TS selected group clear ready'});await barrier('ts-group-clear-done')
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null?o:undefined},'actual selected group clear')
+  const repeated=await vscode.window.showTextDocument(navDoc,{viewColumn:vscode.ViewColumn.One})
+  repeated.selection=new vscode.Selection(caret,caret)
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.length>1?o:undefined},'actual group reselected')
+  await until(canvasActive,'group element Canvas active')
+  write({step:'TS selected group element clear ready'});await barrier('ts-group-element-clear-done')
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null?o:undefined},'actual group element context clear')
+  assert.equal(navDoc.getText(),navText);assert.equal(navDoc.version,navVersion)
+  write({step:'legacy/TS native key and palette; TS blank/group element menu, Escape precedence and clear PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testBlankMenu=async()=>{
   const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),name)
   const menuBarrier=async(lane,count=17)=>{for(let i=1;i<=count;i++)await barrier(lane+'-menu-'+i)}
@@ -1809,6 +1842,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='clearSelection'){await testClearSelection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='blankMenu'){await testBlankMenu();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='keyboardPick'){await testKeyboardPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='spacePan'){await testSpacePan();write({pass:true});return}

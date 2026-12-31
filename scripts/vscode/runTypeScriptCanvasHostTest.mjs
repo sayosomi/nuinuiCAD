@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -20,13 +20,13 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
-if(testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'){
+if(testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...(testScenario==='blankMenu'?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='blankMenu'||testScenario==='clearSelection')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':false,
@@ -440,7 +440,7 @@ const Slow=definePart((_:object)=>{while(true){} return {marker:point(1,2)}})
 export const slow=canvas({draw:()=>Slow({})})
 `);
 console.log('Synthetic automated host evidence:',scratch);
-const args=['--new-window',...((testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+const args=['--new-window',...((testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
 // Use the actual Electron test window's focus emulation instead of
@@ -474,6 +474,68 @@ try{
       await new Promise(r=>setTimeout(r,40))
     }
     throw Error('Native command matrix stage did not arrive: '+name)
+  }
+  if(testScenario==='clearSelection'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const menu=window.locator('.monaco-menu:visible')
+    const palette=window.locator('.quick-input-widget:visible')
+    const clickNamed=async(viewport,name)=>{
+      const label=frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
+      const p=await label.evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+      await viewport.click({position:p})
+    }
+    const nativeClear=async(viewport,name)=>{
+      const box=await viewport.boundingBox()
+      const position=name?await frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name.replaceAll('.','\\.')+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8})):{x:box.width*.5,y:box.height*.87}
+      await viewport.focus()
+      await viewport.click({button:'right',position})
+      assert.equal(await viewport.evaluate(el=>JSON.parse(el.dataset.vscodeContext).webviewSection),name?'selection-element':'selection-blank')
+      await menu.first().waitFor({state:'visible',timeout:5000})
+      const item=menu.getByText(/^(nuinuiCAD: )?Clear Selection$/).first()
+      await item.waitFor({state:'visible',timeout:5000})
+      await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click()
+      await menu.first().waitFor({state:'hidden'})
+    }
+    const paletteClear=async()=>{
+      await window.keyboard.press('F1')
+      await palette.locator('input').fill('>nuinuiCAD: Clear Selection')
+      await palette.getByText('nuinuiCAD: Clear Selection',{exact:true}).first().waitFor()
+      await window.keyboard.press('Enter')
+    }
+    await waitCommandStep('legacy clear selection ready')
+    const legacy=frame.locator('[data-canvas-viewport]')
+    const oldSelected=frame.locator('.overlay-selected-point-glow')
+    for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear]){
+      await clickNamed(legacy,'tip');await oldSelected.first().waitFor({state:'visible'})
+      await clear();await oldSelected.first().waitFor({state:'detached'})
+    }
+    writeFileSync(join(workspace,'legacy-clear-done'),'ok')
+    await waitCommandStep('TS clear selection ready')
+    const canvas=frame.locator('canvas'),tsSelected=frame.locator('.overlay-element-identity-primary-selected')
+    for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear,()=>nativeClear(canvas)]){
+      await clickNamed(canvas,'tip');await tsSelected.first().waitFor({state:'visible'})
+      await clear();await tsSelected.first().waitFor({state:'detached'})
+    }
+    const draggable=frame.locator('[data-command-id="toggleCanvasDraggableTargets"]')
+    await draggable.click()
+    await clickNamed(canvas,'tip');await tsSelected.first().waitFor({state:'visible'})
+    await window.keyboard.press('Escape')
+    await frame.locator('[data-command-id="toggleCanvasDraggableTargets"][aria-pressed="false"]').waitFor()
+    await tsSelected.first().waitFor({state:'visible'})
+    await window.keyboard.press('Escape');await tsSelected.first().waitFor({state:'detached'})
+    writeFileSync(join(workspace,'ts-clear-done'),'ok')
+    await waitCommandStep('TS selected group clear ready')
+    await nativeClear(canvas)
+    writeFileSync(join(workspace,'ts-group-clear-done'),'ok')
+    await waitCommandStep('TS selected group element clear ready')
+    await nativeClear(canvas,'first.mark')
+    const box=await canvas.boundingBox()
+    await canvas.click({button:'right',position:{x:box.width*.5,y:box.height*.87}})
+    assert.equal(await canvas.evaluate(el=>JSON.parse(el.dataset.vscodeContext).webviewSection),'blank')
+    await menu.getByText('Viewport',{exact:true}).first().waitFor({state:'visible'})
+    assert.equal(await menu.getByText(/^(nuinuiCAD: )?Clear Selection$/).count(),0)
+    await window.keyboard.press('Escape')
+    writeFileSync(join(workspace,'ts-group-element-clear-done'),'ok')
   }
   if(testScenario==='blankMenu'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

@@ -16,7 +16,7 @@ import { DEFAULT_CANVAS_GRID_SETTINGS, type CanvasGridSettings } from '../../src
 import type { VscodeCanvasRibbonPositions } from '../../src/vscode/vscodeCanvasRibbonConfig'
 import type { VscodeWebviewPresentation } from '../../src/vscode/webviewPresentation'
 import { canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../../src/state/canvasDisplayDefaults'
-import type { PreviewViewportCommand, PreviewDisplayCommand, PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
+import type { PreviewCanvasCommand, PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
 
 type Compiler = typeof import('../../packages/pattern-runtime/src/compiler')
 const message=(error:unknown)=>String(error instanceof Error?error.message:error).slice(0,4096)
@@ -94,7 +94,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const viewType='nuinuiCAD.tsCanvas'
   type PreviewSession={
     live:()=>boolean
-    viewport:(commandId:PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets')=>void
+    command:(commandId:PreviewCanvasCommand)=>void
+    canClearSelection:()=>boolean
     grid:(settings:CanvasGridSettings)=>void
     ribbon:()=>void
     dispose:()=>void;active:()=>boolean;canReveal:(doc:vscode.TextDocument)=>boolean;reveal:(editor:vscode.TextEditor)=>void;inspect:(editor:vscode.TextEditor)=>void;definition:()=>void;pick:(editor:vscode.TextEditor)=>void;copy:()=>void;step:(editor:vscode.TextEditor,direction:1|-1)=>void}
@@ -113,11 +114,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   let editorListener:vscode.Disposable|undefined
   const matching=(doc:vscode.TextDocument)=>[...sessions.values()].filter(session=>session.canReveal(doc))
   let revealContextAvailable=false
+  let clearSelectionContextAvailable:boolean|undefined
   const refreshContext=()=>{
     const editor=vscode.window.activeTextEditor
     const available=!!editor&&vscode.workspace.isTrusted&&isTypeScriptCanvasSource(editor.document)&&matching(editor.document).length===1
     revealContextAvailable=available
     void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasRevealAvailable',available)
+    const canClear=activeCanvas()?.canClearSelection()??false
+    if(clearSelectionContextAvailable!==canClear){clearSelectionContextAvailable=canClear;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',canClear)}
   }
   const reveal=(editor:vscode.TextEditor)=>{
     const candidates=matching(editor.document)
@@ -324,7 +328,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const renderedHistory:PreviewViewMessage[]=[]
   const pickHistory:PreviewViewMessage[]=[]
   let discovered:readonly string[]=[]
-  const dispose=()=>{opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
+  const dispose=()=>{opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',false);editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
   const open=async(document:vscode.TextDocument):Promise<void>=>{
     noteCommand('open:feature')
     const token=++opening
@@ -364,6 +368,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       let disposed=false,ready=false,retired=false,timer:ReturnType<typeof setTimeout>|undefined
       let admitted:{generation:number;sourceFingerprint:string;sites?:SourceSites;snapshot:PatternSnapshot}|undefined
       let published:typeof admitted
+      let selectionAvailable=false
       let lastAccepted:typeof admitted
       let sequence=0
       type NavigationRequest={id:number;kind:'reveal'|'definition';editor?:vscode.TextEditor;version?:number;offset?:number;selectionStart?:number;selectionEnd?:number}
@@ -413,7 +418,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       let expectedDragCommit:{request:number;document:vscode.TextDocument;version:number;edits:readonly ArgumentEdit[];fingerprint:string}|undefined
 
       const post=(m:PreviewHostMessage)=>{if(!disposed&&ready)void panel.webview.postMessage(m)}
-      const invalidate=(retainNumericDrag?:number)=>{clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;cachedDraft=undefined;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag})});clearTimeout(timer);timer=undefined}
+      const invalidate=(retainNumericDrag?:number)=>{clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;cachedDraft=undefined;admitted=undefined;published=undefined;selectionAvailable=false;refreshContext();pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag})});clearTimeout(timer);timer=undefined}
       // One compiler-issued proof for the current revision and selected slot.
       // This is display-only custody; ordinary navigation still needs published.
       const inspectDraft=(editor:vscode.TextEditor,fresh:PatternSnapshot,identity:ReturnType<Compiler['inspectPatternIdentity']>,file:string,start:number,end:number):DraftProof=>{
@@ -1167,7 +1172,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       sessions.set(key,{
         live:()=>ready&&!retired&&panel.visible&&vscode.workspace.isTrusted,
-        viewport:commandId=>post({type:'canvasCommand',generation,commandId}),
+        command:commandId=>post({type:'canvasCommand',generation,commandId}),
+        canClearSelection:()=>selectionAvailable&&!!published&&published.generation===generation,
         grid,ribbon,dispose:sessionDispose,active:()=>!disposed&&panel.active,canReveal:doc=>!disposed&&panel.visible&&doc.uri.scheme==='file'&&reader.tracked.has(canonicalPath(doc.uri)),reveal:requestReveal,inspect:requestInspection,definition:requestDefinition,pick:requestPick,copy:requestCopy,step:requestStep})
       editorListener??=vscode.window.onDidChangeActiveTextEditor(refreshContext)
       refreshContext()
@@ -1210,6 +1216,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             if(continuation?.changed&&continuation.fingerprint===raw.sourceFingerprint&&sameContinuationSelection(continuation,continuation.step.editor)
               &&continuation.step.tail!==0)requestStep(continuation.step.editor,continuation.step.tail)
           }
+        }else if(!disposed&&raw?.type==='selectionAvailability'){
+          if(raw.generation===generation&&typeof raw.available==='boolean'&&selectionAvailable!==raw.available){selectionAvailable=raw.available;refreshContext()}
         }else if(!disposed&&raw?.type==='draggableRosterRequest'){
           const accept=()=>{
             if(disposed||retired||raw.generation!==generation||!Number.isSafeInteger(raw.request)||!Array.isArray(raw.outputs)||raw.outputs.length>10000||
