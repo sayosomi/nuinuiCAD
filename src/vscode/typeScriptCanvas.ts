@@ -4,6 +4,7 @@ import { createCanvasHover } from './typeScriptCanvasHover'
 import { canvasSelection, clickSelection, rectangleBodyPaths, rectangleSelection } from './typeScriptCanvasSelection'
 import { canvasRectangleMemberIds, RECTANGLE_DRAG_THRESHOLD_PX, rectangleUpdateMode, screenSelectionRectangleBetween } from '../components/canvasRectangleSelection'
 import { CanvasSelectionRectangle } from '../components/CanvasSelectionRectangle'
+import { PointDragAxisLockFeedback } from '../components/PointDragAxisLockFeedback'
 import { BrowserWorkerTransport } from '../../packages/pattern-runtime/src/browser'
 import { PatternSession } from '../../packages/pattern-runtime/src/session'
 import { createCanvasNavigation, nestedInstanceFrame, type CanvasNavigationSelection, type CanvasSourceTarget } from '../../packages/pattern-runtime/src/canvas-navigation'
@@ -38,7 +39,7 @@ import { createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { VSCodeCanvasRibbonOverlay } from './VSCodeCanvasRibbonOverlay'
 import { normalizeVscodeCanvasRibbonPositions, type VscodeCanvasRibbonPositions, type VscodeCanvasRibbonCommandId } from './vscodeCanvasRibbonConfig'
-import { webviewCanvasChromePresentationFor, type VscodeWebviewPresentation } from './webviewPresentation'
+import { webviewCanvasChromePresentationFor, webviewCanvasAxisLockPresentationFor, type VscodeWebviewPresentation } from './webviewPresentation'
 import '../styles.css'
 import './typeScriptCanvas.css'
 
@@ -170,13 +171,13 @@ let keyboardRosterSequence=0
 let proofSession:PatternSession|undefined
 let activeCopy:{request:number;selection:string;claimed:boolean}|undefined
 type ActiveDrag={request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
-  selected:SourceOutput;delta:CanvasPosition;released:boolean;step?:{request:number;role:'dx'|'dy'};runner?:TypeScriptNumericDrag;original?:NumericDragValues;
+  selected:SourceOutput;delta:CanvasPosition;released:boolean;step?:{request:number;role:'dx'|'dy'};runner?:TypeScriptNumericDrag;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];
   final?:{values:NumericDragValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession}
 let activeDrag:ActiveDrag|undefined,dragSequence=0
 function resetNumericDrag(restore:boolean,notify=false,diagnostic?:string){
   const drag=activeDrag
   if(!drag)return
-  activeDrag=undefined;drag.runner?.cancel();drag.proof?.stop()
+  activeDrag=undefined;drag.runner?.cancel();drag.proof?.stop();dragFeedbackRoot.render(null)
   if(restore){geometry=drag.originalGeometry;navigationData=drag.normal;navigation=undefined;selection=canvasSelection([drag.selected.path]);status.textContent=drag.selected.path.join('.');paint()}
   if(notify)send({type:'numericDragCancelled',generation,request:drag.request,...(diagnostic?{diagnostic}:{})})
 }
@@ -190,8 +191,9 @@ function beginNumericDrag(candidate:SourceOutput,stepRequest?:number){
 function updateNumericDrag(drag:ActiveDrag,delta:CanvasPosition){
   if(activeDrag!==drag)return
   drag.delta=delta
-  if(drag.runner&&drag.original){
-    drag.runner.update({dx:delta.x===0?drag.original.dx:drag.original.dx+delta.x,dy:delta.y===0?drag.original.dy:drag.original.dy+delta.y})
+  if(drag.runner&&drag.original&&drag.writable){
+    const value=(role:keyof NumericDragValues,delta:number)=>!drag.writable!.includes(role)||delta===0?drag.original![role]:drag.original![role]+delta
+    drag.runner.update({dx:value('dx',delta.x),dy:value('dy',delta.y)})
   }
 }
 function releaseNumericDrag(drag:ActiveDrag){if(activeDrag===drag){drag.released=true;drag.runner?.release()}}
@@ -551,7 +553,7 @@ window.addEventListener('message',async event=>{
     const drag=activeDrag
     if(message.generation!==generation||!drag||message.request!==drag.request||drag.runner||!message.pattern?.dragTarget||!message.authority||!Array.isArray(message.wasm))return
     const prepared=message.pattern,target=prepared.dragTarget!,dragAuthority=message.authority
-    drag.original=target.original
+    drag.original=target.original;drag.writable=target.writable
     const retained=new PatternSession(()=>dragAuthority,()=>new BrowserWorkerTransport(document,nonce),5000)
     drag.runner=new TypeScriptNumericDrag(retained,prepared,Uint8Array.from(message.wasm),drag.originalGeometry,{
       frame:frame=>{if(activeDrag!==drag)return;geometry=frame.geometry;status.textContent='Dragging…';paint();send({type:'numericDragFrame',generation,request:drag.request,...frame})},
@@ -720,8 +722,8 @@ function numericDragCandidate(screenPoint:CanvasPosition):PointCandidate|undefin
 function createNumericDragCandidates(d:ReturnType<typeof data>,s:ViewportSize,normal:NonNullable<typeof navigationData>,batch=false){
   const rank=new Map(d.ids.map((id,index)=>[id,index]))
   const outputs=new Map(normal.outputs.map(output=>[JSON.stringify(output.path),output]))
-  const offsets=new Set(normal.sites.calls.filter(call=>call.operation==='offset').map(call=>call.id))
-  const editable=normal.outputs.filter(output=>output.projection==='result'&&offsets.has(output.site))
+  const cartesian=new Set(normal.sites.calls.filter(call=>call.operation==='offset'||call.operation==='point').map(call=>call.id))
+  const editable=normal.outputs.filter(output=>output.projection==='result'&&cartesian.has(output.site))
   const editableBySite=new Map<string,SourceOutput[]>(),usesBySite=new Map<string,SourceUse[]>()
   if(batch){
     for(const output of editable){const lane=editableBySite.get(output.site)??[];lane.push(output);editableBySite.set(output.site,lane)}
@@ -752,7 +754,7 @@ function createNumericDragCandidates(d:ReturnType<typeof data>,s:ViewportSize,no
   const resolveOne=(id:string)=>{
     const output=outputs.get(id),point=worldPoints.get(id)
     if(!output||!point)return undefined
-    if(output.projection==='result')return offsets.has(output.site)?output:undefined
+    if(output.projection==='result')return cartesian.has(output.site)?output:undefined
     const input=(batch?usesBySite.get(output.site)??[]:normal.uses).filter(use=>use.role===output.projection
       &&sameReferenceOccurrence(use.target,{...output,projection:'result'}))
     if(input.length!==1||!input[0]!.input)return undefined
@@ -787,24 +789,32 @@ rectangleLayer.setAttribute('class','drawing-overlay')
 Object.assign(rectangleLayer.style,{position:'absolute',inset:'0',width:'100%',height:'100%',pointerEvents:'none'})
 viewportElement.append(rectangleLayer)
 const rectangleRoot=createRoot(rectangleLayer)
+const dragFeedbackLayer=document.createElement('div')
+viewportElement.append(dragFeedbackLayer)
+const dragFeedbackRoot=createRoot(dragFeedbackLayer)
 const rectangleAt=(start:CanvasPosition,end:CanvasPosition)=>({
   rectangle:screenSelectionRectangleBetween(start,end),
   mode:end.x>=start.x?'window' as const:'crossing' as const
 })
 type RectangleGesture={update:ReturnType<typeof rectangleUpdateMode>;current:()=>boolean}
-let drag:{rectangle?:RectangleGesture;dismissedOverlap:boolean;clickMode?:ReturnType<typeof rectangleUpdateMode>;id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;zoom:number;mode:'ordinary'|'space-primary'|'middle'}|undefined
+let drag:{rectangle?:RectangleGesture;dismissedOverlap:boolean;clickMode?:ReturnType<typeof rectangleUpdateMode>;id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;zoom:number;shiftKey:boolean;mode:'ordinary'|'space-primary'|'middle'}|undefined
 function movePoint(pointer:NonNullable<typeof drag>,position:CanvasPosition){
   if(!activeDrag||!pointer.candidate||activeDrag.selected!==pointer.candidate.output)return
   const {dx,dy}=pointDragDeltaForScreenDisplacement({
-    originWorldPoint:pointer.candidate.origin,zoom:pointer.zoom,shiftKey:false,
+    originWorldPoint:pointer.candidate.origin,zoom:pointer.zoom,shiftKey:pointer.shiftKey,
     screenDx:position.x-pointer.start.x,screenDy:position.y-pointer.start.y,
     snapEnabled:grid.snapEnabled,spacingMm:grid.spacingMm
   })
   updateNumericDrag(activeDrag,{x:dx,y:dy})
+  dragFeedbackRoot.render(createElement(PointDragAxisLockFeedback,{
+    feedback:{origin:pointer.start,current:position,shiftKey:pointer.shiftKey},viewportSize:size(),
+    canvasTheme:resolveVSCodeCanvasTheme(getComputedStyle(document.body)),presentation:webviewCanvasAxisLockPresentationFor(ribbonPresentation)
+  }))
 }
 function clearPendingPointer(publish=true){
   const pointer=drag
   if(pointer?.rectangle)rectangleRoot.render(null)
+  dragFeedbackRoot.render(null)
   drag=undefined
   viewportElement.classList.remove('is-panning')
   if(pointer&&canvas.hasPointerCapture(pointer.id))canvas.releasePointerCapture(pointer.id)
@@ -982,7 +992,9 @@ canvas.addEventListener('pointerdown',event=>{
   const mode=event.button===1?'middle':spaceInput.held?'space-primary':'ordinary'
   if(mode!=='ordinary'){spaceInput.cancelTap();cancelQueuedKeyboardPick();event.preventDefault()}
   const p=screen(event),clickMode=mode==='ordinary'&&!event.altKey?rectangleUpdateMode(event):undefined
-  const candidate=clickMode==='replace'?numericDragCandidate(p):undefined
+  // Shift still adds a click/rectangle; only moving a hit point starts
+  // the established point gesture and uses Shift as its axis modifier.
+  const candidate=clickMode==='replace'||clickMode==='add'?numericDragCandidate(p):undefined
   let rectangle:RectangleGesture|undefined
   if(mode==='ordinary'&&!candidate&&!event.altKey&&!activePick&&!activeCopy&&!commitDisplay&&!provisionalDisplay&&geometry.length&&!hitTestAt(data(),p).first()){
     const frame={generation,geometry,viewport,display,selection},bounds=size()
@@ -990,7 +1002,7 @@ canvas.addEventListener('pointerdown',event=>{
       viewport===frame.viewport&&display===frame.display&&selection===frame.selection&&bounds.width===canvas.clientWidth&&
       bounds.height===canvas.clientHeight&&!activePick&&!activeCopy&&!activeDrag&&!commitDisplay&&!provisionalDisplay}
   }
-  drag={rectangle,dismissedOverlap,clickMode,id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,mode,...(candidate?{candidate}:{})}
+  drag={rectangle,dismissedOverlap,clickMode,id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,shiftKey:event.shiftKey,mode,...(candidate?{candidate}:{})}
   publishCurrentContext()
   if(mode!=='ordinary')viewportElement.classList.add('is-panning')
   if(event.isTrusted)canvas.setPointerCapture(event.pointerId)
@@ -1003,6 +1015,7 @@ canvas.addEventListener('pointermove',event=>{
   }
   if(drag?.id!==event.pointerId)return
   const p=screen(event),delta={x:p.x-drag.start.x,y:p.y-drag.start.y}
+  drag.shiftKey=event.shiftKey
   if(drag.rectangle){
     if(!drag.rectangle.current()){clearPendingPointer();return}
     drag.moved ||= Math.hypot(delta.x,delta.y)>=RECTANGLE_DRAG_THRESHOLD_PX
@@ -1049,7 +1062,8 @@ canvas.addEventListener('pointerup',event=>{
     if(distance>3){clearPendingPointer();return}
   }
   if(mode!=='ordinary'){clearPendingPointer();reportInteraction();return}
-  if(moved&&activeDrag){movePoint(drag,screen(event));releaseNumericDrag(activeDrag)}
+  if(moved&&activeDrag){drag.shiftKey=event.shiftKey;movePoint(drag,screen(event));releaseNumericDrag(activeDrag)}
+  dragFeedbackRoot.render(null)
   drag=undefined
   if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick){publishCurrentContext();return}
   const anchor=screen(event),d=data(),hit=hitTestAt(d,anchor)
@@ -1094,7 +1108,13 @@ const clearSpacePan=()=>{
   spaceInput.clear()
   if(drag?.mode==='space-primary'){clearPendingPointer();reportInteraction()}
 }
+const updatePointShift=(event:KeyboardEvent)=>{
+  if(event.key!=='Shift'||!drag?.candidate||!drag.moved||!activeDrag)return
+  if(drag.shiftKey!==event.shiftKey){drag.shiftKey=event.shiftKey;movePoint(drag,drag.last)}
+}
+window.addEventListener('keydown',updatePointShift,{capture:true})
 window.addEventListener('keyup',event=>{
+  updatePointShift(event)
   if(!isCanvasSpaceKey(event))return
   spaceInput.release()
   if(drag?.mode==='space-primary'){clearPendingPointer();reportInteraction()}
@@ -1141,5 +1161,5 @@ canvas.addEventListener('keydown',event=>{
     if(clearSelection()){event.preventDefault();event.stopPropagation()}
   }
 })
-window.addEventListener('pagehide',()=>{hover.clear(true);hoverRoot.unmount();clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();overlap.dispose();ribbonRoot.unmount();rectangleRoot.unmount();displayRoot.unmount()})
+window.addEventListener('pagehide',()=>{hover.clear(true);hoverRoot.unmount();clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();overlap.dispose();ribbonRoot.unmount();rectangleRoot.unmount();dragFeedbackRoot.unmount();displayRoot.unmount()})
 paint();send({type:'ready'})

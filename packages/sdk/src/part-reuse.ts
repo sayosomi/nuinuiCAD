@@ -38,7 +38,7 @@ type SourceRecording = { emptyTransforms:Map<string,number[]>; partCount:number;
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
-export type NumericDragTarget = Readonly<{site:string;path:readonly string[];outputPath:readonly string[];original:Readonly<{dx:number;dy:number}>}>
+export type NumericDragTarget = Readonly<{site:string;path:readonly string[];outputPath:readonly string[];writable:readonly (keyof NumericDragValues)[];original:NumericDragValues}>
 export type NumericDragValues = Readonly<{dx:number;dy:number}>
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
 type Receipt = { instance: string; version: number; ordinal: number }
@@ -269,7 +269,7 @@ export function runReusableEvaluation<T>(draw:()=>T): {value:T;trace:readonly Pa
 // can be fabricated by this geometry-only session.
 export function readNumericDragLiteral(site:string,role:keyof NumericDragValues,original:number):number{
   const pending=transaction,drag=pending?.drag
-  if(!pending||!drag||site!==drag.target.site||!['dx','dy'].includes(role)||drag.hits.has(role)
+  if(!pending||!drag||site!==drag.target.site||!drag.target.writable.includes(role)||drag.hits.has(role)
     ||!Object.is(original,drag.target.original[role])||pending.stack.length!==drag.target.path.length
     ||!pending.stack.every((frame,i)=>frame.dragFrame?.site===drag.target.path[i]&&frame.dragFrame?.ordinal===0)){
     throw new Error('Numeric drag target could not be proved')
@@ -279,13 +279,17 @@ export function readNumericDragLiteral(site:string,role:keyof NumericDragValues,
 }
 export function recordNumericDragPoint(site:string,point:object):void{
   const drag=transaction?.drag
-  if(!drag||drag.result||site!==drag.target.site||drag.hits.size!==2)throw Error('Numeric drag result could not be proved')
+  if(!drag||drag.result||site!==drag.target.site||drag.hits.size!==drag.target.writable.length)throw Error('Numeric drag result could not be proved')
   drag.result=point
 }
 export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unknown,draw:()=>T):{value:T;trace:readonly PartTrace[];fallback:false;targetObject:object}{
   const value=input&&typeof input==='object'&&!Array.isArray(input)?input as Record<string,unknown>:undefined
   if(!value||Object.keys(value).length!==2||typeof value.dx!=='number'||!Number.isFinite(value.dx)
     ||typeof value.dy!=='number'||!Number.isFinite(value.dy)||!target.path.length||target.path.length>128
+    ||!target.writable.length||target.writable.length>2||new Set(target.writable).size!==target.writable.length
+    ||target.writable.some(role=>role!=='dx'&&role!=='dy')
+    ||(!target.writable.includes('dx')&&(target.original.dx!==0||value.dx!==0))
+    ||(!target.writable.includes('dy')&&(target.original.dy!==0||value.dy!==0))
     ||!Number.isFinite(target.original.dx)||!Number.isFinite(target.original.dy))throw new Error('Invalid numeric drag input')
   // A newly created transient session must prove the untouched source
   // before admitting motion. JSON transports zero without its sign;
@@ -300,7 +304,7 @@ export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unkno
   try{
     const result=draw()
     freezeData(result)
-    if(drag.hits.size!==2||!drag.result)throw Error('Numeric drag target was not uniquely consumed')
+    if(drag.hits.size!==drag.target.writable.length||!drag.result)throw Error('Numeric drag target was not uniquely consumed')
     return {value:result,trace:finishPartEvaluation(true),fallback:false,targetObject:drag.result}
   }catch(error){
     // Unlike ordinary reuse, a transient drag must NEVER fall back to

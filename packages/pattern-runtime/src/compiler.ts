@@ -245,7 +245,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
   const sites = deps.size!==0?undefined:options.canvasPreview?analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
   const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
-  const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',original:{dx:'
+  const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',writable:'+JSON.stringify(dragTarget.writable)+',original:{dx:'
     +numberLiteral(dragTarget.original.dx)+',dy:'+numberLiteral(dragTarget.original.dy)+'}})':'undefined'
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',

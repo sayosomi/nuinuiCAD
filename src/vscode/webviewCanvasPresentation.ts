@@ -4,6 +4,7 @@ import type { NumericMeasurementKey } from "@nuinuicad/nui-language";
 import {
   webviewPresentationTextFor,
   webviewCanvasChromePresentationFor,
+  webviewCanvasAxisLockPresentationFor,
   type VscodeWebviewPresentation
 } from "./webviewPresentation";
 
@@ -28,9 +29,5 @@ export const webviewCanvasPresentationFor = (
     key,
     webviewPresentationTextFor(presentation, `geometry.property.${key}`, propertyLabels[key])
   ])) as Partial<Record<NumericMeasurementKey, string>>,
-  axisLock: {
-    holdShift: webviewPresentationTextFor(presentation, "canvas.axisLock.holdShift", "Hold Shift for "),
-    horizontal: webviewPresentationTextFor(presentation, "canvas.axisLock.horizontal", "Horizontal"),
-    vertical: webviewPresentationTextFor(presentation, "canvas.axisLock.vertical", "Vertical")
-  }
+  axisLock: webviewCanvasAxisLockPresentationFor(presentation)
 });

@@ -7,14 +7,14 @@ import type { SourceOutput } from '@nuinuicad/sdk/development'
 import type { NumericDragTarget, NumericDragValues } from '@nuinuicad/sdk/development'
 import { correspondsEdits, siteAfterEdits } from './reference-pick.ts'
 
-export type DragLiteral = Readonly<{role:'dx'|'dy';range:Span;text:string;value:number}>
-type StaticDragTarget = Readonly<Omit<NumericDragTarget,'outputPath'> & {file:string;call:Span;dx:DragLiteral;dy:DragLiteral}>
+export type DragLiteral = Readonly<{role:keyof NumericDragValues;sourceRole:'x'|'y'|'dx'|'dy';range:Span;text:string;value:number}>
+type StaticDragTarget = Readonly<Omit<NumericDragTarget,'outputPath'> & {file:string;call:Span;operation:'point'|'offset';dx?:DragLiteral;dy?:DragLiteral}>
 export type CertifiedDragTarget = Readonly<StaticDragTarget & Pick<NumericDragTarget,'outputPath'>>
 
 // Use the TypeScript literal syntax, including an explicit sign, and reject
 // formulas, comments, non-finite numbers and assumed argument positions.
 function numericLiteral(text:string,arg:ArgumentSite):DragLiteral|undefined{
-  if(arg.kind!=='literal'||arg.type!=='number'||arg.shorthand||!['dx','dy'].includes(arg.role)
+  if(arg.kind!=='literal'||arg.type!=='number'||arg.shorthand||!['x','y','dx','dy'].includes(arg.role)
     ||arg.value.start<0||arg.value.end<=arg.value.start||arg.value.end>text.length)return undefined
   const raw=text.slice(arg.value.start,arg.value.end)
   const file=ts.createSourceFile('literal.ts','('+raw+')',ts.ScriptTarget.Latest,true)
@@ -27,18 +27,18 @@ function numericLiteral(text:string,arg:ArgumentSite):DragLiteral|undefined{
   if(!ts.isNumericLiteral(node))return undefined
   const value=sign*Number(node.text)
   if(!Number.isFinite(value))return undefined
-  return {role:arg.role as DragLiteral['role'],range:arg.value,text:raw,value}
+  return {role:arg.role==='x'||arg.role==='dx'?'dx':'dy',sourceRole:arg.role as DragLiteral['sourceRole'],range:arg.value,text:raw,value}
 }
 
-// Resolve the exact compiler-owned offset argument under the caret or
+// Resolve the exact compiler-owned Cartesian argument under the caret or
 // full selection; references and expressions are available for guidance
 // only, never for writable numeric literal authority.
 export function selectedNumericDragArgument(table:SourceSites,file:string,text:string,selection:Span){
   if(!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)
     ||selection.start<0||selection.end<selection.start||selection.end>text.length)return undefined
   const hash=createHash('sha256').update(text).digest('hex')
-  const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&call.operation==='offset').flatMap(call=>
-    call.arguments.filter(argument=>['dx','dy'].includes(argument.role)&&argument.type==='number'
+  const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&(call.operation==='offset'||call.operation==='point')).flatMap(call=>
+    call.arguments.filter(argument=>(call.operation==='point'?['x','y']:['dx','dy']).includes(argument.role)&&argument.type==='number'
       &&argument.value.start<argument.value.end&&argument.value.start>=0&&argument.value.end<=text.length)
       .map(argument=>({call,argument})))
   const inside=candidates.filter(({argument:{value:range}})=>selection.start===selection.end
@@ -60,11 +60,19 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
   if(table.identity.sourceFingerprint!==sourceFingerprint(sources))return []
   return table.calls.flatMap(call=>{
     const path=proof.uniqueGeometryPaths.get(call.id),text=sources.get(call.file)
-    if(call.operation!=='offset'||!path?.length||!text||call.fileHash!==createHash('sha256').update(text).digest('hex'))return []
-    const dxArg=call.arguments.find(a=>a.role==='dx'),dyArg=call.arguments.find(a=>a.role==='dy')
-    const dx=dxArg&&numericLiteral(text,dxArg),dy=dyArg&&numericLiteral(text,dyArg)
-    if(!dx||!dy||dx.range.start<dy.range.end&&dy.range.start<dx.range.end)return []
-    return [{site:call.id,path,original:{dx:dx.value,dy:dy.value},file:call.file,call:call.call,dx,dy}]
+    const operation=call.operation
+    if((operation!=='offset'&&operation!=='point')||!path?.length||!text||call.fileHash!==createHash('sha256').update(text).digest('hex'))return []
+    const dxArg=call.arguments.find(a=>a.role===(operation==='point'?'x':'dx'))
+    const dyArg=call.arguments.find(a=>a.role===(operation==='point'?'y':'dy'))
+    if(!dxArg||!dyArg||dxArg.type!=='number'||dyArg.type!=='number'
+      ||dxArg.value.start<dyArg.value.end&&dyArg.value.start<dxArg.value.end)return []
+    const dx=numericLiteral(text,dxArg),dy=numericLiteral(text,dyArg)
+    if(!dx&&!dy)return []
+    // Fixed slots carry zero only in the motion protocol. The authored
+    // expression still supplies the actual coordinate on every traversal.
+    const writable=(['dx','dy'] as const).filter(role=>role==='dx'?dx:dy)
+    return [{site:call.id,path,operation,writable,original:{dx:dx?.value??0,dy:dy?.value??0},
+      file:call.file,call:call.call,...(dx?{dx}:{}),...(dy?{dy}:{})}]
   })
 }
 export function selectedDragTarget(targets:readonly StaticDragTarget[],output:SourceOutput):CertifiedDragTarget|undefined{
@@ -89,7 +97,8 @@ export function instrumentDragTarget(sources:ReadonlyMap<string,string>,proof:Re
   let capture='__nuiCaptureDragPoint'
   while(names.has(capture))capture+='_'
   const additions:{at:number;text:string}[]=[]
-  for(const literal of [target.dx,target.dy]){
+  for(const role of target.writable){
+    const literal=target[role]!
     if(text.slice(literal.range.start,literal.range.end)!==literal.text)throw Error('Drag literal is stale')
     additions.push({at:literal.range.start,text:helper+'('+JSON.stringify(target.site)+','+JSON.stringify(literal.role)+','},
       {at:literal.range.end,text:')'})
@@ -107,8 +116,10 @@ export type DragValues=NumericDragValues
 // An unchanged axis preserves the original bytes, including signed zero,
 // separators and explicit '+'; only a changed numeric literal is replaced.
 export function planNumericDragEdits(target:CertifiedDragTarget,text:string,values:DragValues):readonly ArgumentEdit[]|undefined{
+  if(!target.dx&&values.dx!==0||!target.dy&&values.dy!==0)return undefined
   const edits:ArgumentEdit[]=[]
-  for(const literal of [target.dx,target.dy]){
+  for(const role of target.writable){
+    const literal=target[role]!
     const value=values[literal.role]
     if(!Number.isFinite(value)||literal.range.start<0||literal.range.end>text.length
       ||literal.range.start>=literal.range.end||text.slice(literal.range.start,literal.range.end)!==literal.text)return undefined
@@ -130,9 +141,10 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
   selected:SourceOutput,edits:readonly ArgumentEdit[],newText:string,values:DragValues,outputs:readonly SourceOutput[]):boolean{
   if(selected.site!==target.site||selected.path.length!==target.outputPath.length||selected.path.some((part,i)=>part!==target.outputPath[i]))return false
   const mapped=siteAfterEdits(before,after,edits,target.site),call=after.calls.find(c=>c.id===mapped)
-  if(!call||call.operation!=='offset'||call.file!==target.file)return false
-  for(const role of ['dx','dy'] as const){
-    const argument=call.arguments.find(a=>a.role===role)
+  if(!call||call.operation!==target.operation||call.file!==target.file)return false
+  if(!target.dx&&values.dx!==0||!target.dy&&values.dy!==0)return false
+  for(const role of target.writable){
+    const argument=call.arguments.find(a=>a.role===target[role]!.sourceRole)
     const actual=argument&&numericLiteral(newText,argument)
     if(!actual||!Object.is(actual.value,values[role]))return false
   }
