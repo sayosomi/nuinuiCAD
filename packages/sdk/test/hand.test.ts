@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 80)
+  assert.equal(expected.length, 85)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -829,6 +829,11 @@ test('between uses native ratio or signed distance, exact branded points and exc
   assert.throws(()=>between(a,a,{distance:0}))
   assert.throws(()=>between(point(0,0),point(1e-9,0),{distance:1}))
   for(const args of [[a,b,0.5],[a,b,{}],[a,b,{ratio:.5,distance:1}],[a,b,{ratio:Infinity}],[a,b,{ratio:.5,extra:1}],[{...a},b,{ratio:.5}],[{start:a,end:b,ratio:1,extra:1}]])assert.throws(()=>Reflect.apply(between,undefined,args))
+  let reads=0
+  const hidden=Object.defineProperty({},'ratio',{get(){reads++;return .5},enumerable:false})
+  xy(between(a,b,hidden),{x:5,y:7});assert.equal(reads,1)
+  const named={get start(){reads++;return a},get end(){reads++;return b},get ratio(){reads++;return .5}}
+  xy(between(named),{x:5,y:7});assert.equal(reads,4)
   const out=between(a,b,{ratio:.5});assert.ok(Object.isFrozen(out))
   xy(segment(a,out).end,out)
 })

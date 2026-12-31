@@ -255,12 +255,13 @@ export function polar(input: unknown, ...rest: unknown[]): Point {
 export function between<O extends object & BetweenOptions>(start:Point,end:Point,options:CheckedAngularOptions<O,BetweenOptions>):Point
 export function between(input:BetweenInput):Point
 export function between(input:unknown,...rest:unknown[]):Point {
-  const o:Record<string,unknown>|undefined=rest.length===0?objectRecord(input,['start','end'],['distance','ratio']):rest.length===2?{start:input,end:rest[0],...objectRecord(rest[1],[],['distance','ratio'])}:undefined
-  if(!o)throw new TypeError('Expected two Points and between options or one named object')
+  const named=rest.length===0
+  if(!named&&rest.length!==2)throw new TypeError('Expected two Points and between options or one named object')
+  const o=named?objectRecord(input,['start','end'],['distance','ratio']):objectRecord(rest[1],[],['distance','ratio'])
   const distance=Object.hasOwn(o,'distance'),ratio=Object.hasOwn(o,'ratio')
   if(distance===ratio)throw new TypeError('Specify exactly one of distance or ratio')
   const inputs=captureInputs(),kind=distance?'distance':'ratio'
-  const start=tuple(o.start,inputs,'start'),end=tuple(o.end,inputs,'end')
+  const start=tuple(named?o.start:input,inputs,'start'),end=tuple(named?o.end:rest[0],inputs,'end')
   const value=measuredNumber(o[kind],kind,inputs)
   return retainInputs(pointResult(construct('between',{start,end,placement:{kind,value}})),inputs)
 }
