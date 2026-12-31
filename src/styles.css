@@ -2000,7 +2000,8 @@ textarea {
 }
 
 .drawing-overlay line,
-.drawing-overlay polyline {
+.drawing-overlay polyline,
+.drawing-overlay path.overlay-offset-run {
   fill: none;
   stroke: transparent;
   stroke-width: 10;

@@ -69,7 +69,7 @@ self.addEventListener('message', async (event) => {
       const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined) : {json:stringify(value)};
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
-      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent) close();
     } catch(error) {
       post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});

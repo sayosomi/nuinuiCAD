@@ -636,7 +636,12 @@ against the matching source table. Source edits are minimal, type-checked
 patch plans; ambiguous arguments, stale revisions and unmodeled dependency
 types do not acquire edit authority. Reuse of source receipts across cached
 evaluations is not established in this milestone. Geometry operations
-themselves have no host messages. It is not an arbitrary Node
+themselves have no host messages. The SDK retains native path-offset trimming
+warnings separately from geometry and source authority. Fresh Canvas execution
+collects warnings from actual calls, including nonreturned values, in a bounded
+current-result sidecar; the display does not turn these into fatal errors.
+Transient drag frames do not claim a fresh warning census; the authoritative
+normal evaluation refreshes it. It is not an arbitrary Node
 execution sandbox. CLI and MCP do not have a TypeScript execution entry.
 
 The #3542 VS Code Canvas surface uses the existing registered `openCanvas`

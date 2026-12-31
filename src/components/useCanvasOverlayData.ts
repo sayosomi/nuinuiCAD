@@ -36,7 +36,7 @@ import {
   averageScreenPoints,
   sampleArcLineScreenPoints,
   sampleBezierCurveScreenPoints,
-  sampleOffsetLineScreenPoints,
+  sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns,
   samplePolylineScreenPoints,
   screenSpaceCumulativeLengthMidpoint,
   textHitCorners
@@ -302,12 +302,10 @@ export const useCanvasOverlayData = ({
     () =>
       offsetLines
         .filter((line) => visibleElementIds.has(line.elementId))
-        .map((line) => ({
-          line,
-          points: sampleOffsetLineScreenPoints(line, (point) =>
-            worldToScreen(point, viewportSize, canvasViewport)
-          )
-        })),
+        .map((line) => {
+          const runs=sampleOffsetLineScreenRuns(line, point=>worldToScreen(point,viewportSize,canvasViewport));
+          return {line,points:runs.flat(),runs};
+        }),
     [canvasViewport, offsetLines, viewportSize, visibleElementIds]
   );
   const overlayJoinedPaths = useMemo(

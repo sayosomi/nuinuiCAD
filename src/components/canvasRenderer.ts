@@ -448,7 +448,7 @@ export const renderCanvasGeometry = ({
   const drawSegmentedPaths = (paths: readonly (ComputedOffsetLine | ComputedJoinedPath | ComputedPolyline)[]) => {
     for (const path of paths) {
       if (!visibleElementIds.has(path.elementId)) continue;
-      drawGeometryPath(path.elementId, () => traceCanvasSegments(ctx, size, viewport, path.segments), true);
+      drawGeometryPath(path.elementId, () => traceCanvasSegments(ctx, size, viewport, path.segments, path.kind==="offsetLine"), true);
     }
   };
 

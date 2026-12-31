@@ -7,12 +7,12 @@ import { inspectSourceEvaluation, type InspectionQuery } from '../../packages/pa
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceUse, SourceInspection, BindingInspection, NumericDragValues, PartTrace } from '@nuinuicad/sdk/development'
 import { renderCanvasGeometry } from '../components/canvasRenderer'
-import { hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints } from '../components/DrawingCanvasHitTest'
+import { hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
 import { worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
 import { canvasPathSegmentsDrawingBounds } from '../geometry/canvasDrawingBounds'
 import { resolveVSCodeCanvasTheme } from './vscodeCanvasTheme'
-import type { ComputedPoint, ComputedArcLine, ComputedPolyline, ComputedJoinedPath } from '../types/geometry'
+import type { ComputedPoint, ComputedArcLine, ComputedPolyline, ComputedJoinedPath, ComputedOffsetLine } from '../types/geometry'
 import type { CanvasGridSettings } from '../components/canvasGrid'
 import {TypeScriptNumericDrag} from './typeScriptNumericDrag'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
@@ -30,7 +30,7 @@ export type PreviewViewMessage = {type:'inspectionResult';generation:number;requ
   | {type:'numericDragCancelled';generation:number;request:number;diagnostic?:string}
   | {type:'numericDragFrame';generation:number;request:number;values:NumericDragValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;alternatives?:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
-  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string} |
+  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
   {type:'selection';generation:number;path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport}
 
 const api=(window as Window & {acquireVsCodeApi?:()=>{postMessage(m:PreviewViewMessage):void}}).acquireVsCodeApi?.()
@@ -97,7 +97,7 @@ let selectedNavigation:CanvasNavigationSelection|undefined
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
 let startedGeneration:number|undefined
 const data=()=>{
-  const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[],arcs:ComputedArcLine[]=[],polylines:ComputedPolyline[]=[],joinedPaths:ComputedJoinedPath[]=[]
+  const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[],arcs:ComputedArcLine[]=[],polylines:ComputedPolyline[]=[],joinedPaths:ComputedJoinedPath[]=[],offsetLines:ComputedOffsetLine[]=[]
   const ids:string[]=[],paths=new Map<string,readonly string[]>()
   for(const item of geometry){
     const elementId=JSON.stringify(item.path),name=item.path.join('.')
@@ -114,18 +114,20 @@ const data=()=>{
       polylines.push({kind:'polyline',elementId,name,start:point(item.start,'start'),end:point(item.end,'end'),length:item.length,closed:item.closed,
         startTangentAngleDeg:item.startTangentAngleDeg,endTangentAngleDeg:item.endTangentAngleDeg,
         segments:item.segments.map((s,i)=>({kind:'line',start:point(s.start,'segment'+i+'.start'),end:point(s.end,'segment'+i+'.end'),length:s.length}))})
-    }else if(item.kind==='joinedPath'){
+    }else if(item.kind==='joinedPath'||item.kind==='offsetLine'){
       const point=(p:CanvasPosition,role:string):ComputedPoint=>({kind:'point',elementId:elementId+':'+role,name:name+'.'+role,...p})
-      joinedPaths.push({kind:'joinedPath',elementId,name,pathIds:[],start:point(item.start,'start'),end:point(item.end,'end'),length:item.length,closed:item.closed,
+      const path={elementId,name,start:point(item.start,'start'),end:point(item.end,'end'),length:item.length,closed:item.closed,
         startTangentAngleDeg:item.startTangentAngleDeg,endTangentAngleDeg:item.endTangentAngleDeg,
-        segments:item.segments.map((s,i)=>{
+        segments:item.segments.map((s,i):ComputedOffsetLine['segments'][number]=>{
           const base={start:point(s.start,'segment'+i+'.start'),end:point(s.end,'segment'+i+'.end'),length:s.length}
           return s.kind==='arc'?{...base,kind:'arc',center:point(s.center,'segment'+i+'.center'),radius:s.radius,startAngleDeg:s.startAngleDeg,sweepAngleDeg:s.sweepAngleDeg}
             :s.kind==='bezier'?{...base,kind:'bezier',control1:s.control1,control2:s.control2}:{...base,kind:'line'}
-        })})
+        })}
+      if(item.kind==='offsetLine')offsetLines.push({...path,kind:'offsetLine',baseLineIds:[]})
+      else joinedPaths.push({...path,kind:'joinedPath',pathIds:[]})
     }else curves.push({elementId,name,segments:item.segments})
   }
-  return {points,lines,curves,arcs,polylines,joinedPaths,ids,paths}
+  return {points,lines,curves,arcs,polylines,joinedPaths,offsetLines,ids,paths}
 }
 const size=()=>({width:canvas.clientWidth,height:canvas.clientHeight})
 const fitDrawing=(ids?:ReadonlySet<string>)=>{
@@ -134,7 +136,7 @@ const fitDrawing=(ids?:ReadonlySet<string>)=>{
     if(item.kind==='segment')return [item.start,item.end]
     if(item.kind==='polyline')return item.segments.flatMap(s=>[s.start,s.end])
     if(item.kind==='bezier')return item.segments.flatMap(s=>[s.start,s.control1,s.control2,s.end])
-    if(item.kind==='joinedPath'){
+    if(item.kind==='joinedPath'||item.kind==='offsetLine'){
       const bounds=canvasPathSegmentsDrawingBounds(item.segments)
       return bounds?[item.start,item.end,{x:bounds.minX,y:bounds.minY},{x:bounds.maxX,y:bounds.maxY}]:[item.start,item.end]
     }
@@ -160,7 +162,7 @@ function paint(){
   // document. Use exactly the existing Canvas painter and viewport mapping.
   const rankById=new Map(d.ids.map((id,index)=>[id,index]))
   const grid:CanvasGridSettings={enabled:false,snapEnabled:false,spacingMm:10,majorEvery:5}
-  renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:[],drawingOrder:{ids:d.ids,rankById},
+  renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
     visibleElementIds:new Set(d.ids),selectedElementIdSet:new Set(selectedNavigation?.paths.map(path=>JSON.stringify(path))??(selected?[selected]:[])),selectedElementId:selected,
     canvasTheme:resolveVSCodeCanvasTheme(getComputedStyle(document.body)),canvasGridSettings:grid,showCanvasPoints:true,isPointPickActive:activePick?.kind==='point',isNumericReferencePickActive:false,isLinePickActive:activePick?.kind==='path'})
 }
@@ -343,12 +345,12 @@ window.addEventListener('message',async event=>{
     if(current.result.status==='cancelled')return
     if(current.result.status==='error'){report(current.result.diagnostic);return}
     commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections}),...(current.result.bindingInspections===undefined?{}:{bindingInspections:current.result.bindingInspections})}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
-    status.textContent=current.name;diagnostic.textContent='';paint()
+    status.textContent=current.name;diagnostic.textContent=current.result.offsetWarnings?.join('\n')??'';paint()
     if(navigationData){
       lastDisplay={generation,geometry,data:navigationData,viewport}
       send({type:'acceptedDisplay',generation,sourceFingerprint:navigationData.sites.identity.sourceFingerprint})
     }
-    send({type:'rendered',generation,viewName:current.name,paths:geometry.map(item=>[...item.path]),geometry,viewport,size:size()})
+    send({type:'rendered',generation,viewName:current.name,paths:geometry.map(item=>[...item.path]),geometry,viewport,size:size(),...(current.result.offsetWarnings?{warnings:current.result.offsetWarnings}:{})})
     return
   }
   if(message.type!=='preview'||!message.pattern||!message.authority||!Array.isArray(message.wasm)||message.generation!==generation||startedGeneration===generation)return
@@ -437,11 +439,12 @@ canvas.addEventListener('pointerup',event=>{
   const arcs=(activePick?.kind==='point'?[]:d.arcs).map(arc=>({arc,points:sampleArcLineScreenPoints(arc,toScreen)}))
   const polylines=(activePick?.kind==='point'?[]:d.polylines).map(polyline=>({polyline,points:samplePolylineScreenPoints(polyline,toScreen)}))
   const joinedPaths=(activePick?.kind==='point'?[]:d.joinedPaths).map(line=>({line,points:sampleOffsetLineScreenPoints(line,toScreen)}))
+  const offsetLines=(activePick?.kind==='point'?[]:d.offsetLines).map(line=>({line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}))
   const points=(activePick?.kind==='path'?[]:d.points).map(point=>({point,screen:toScreen(point)}))
   const rank=new Map(d.ids.map((id,index)=>[id,index]))
   const hit=(exclude:ReadonlySet<string>=new Set<string>())=>hitTestCanvasGeometry({screen:screen(event),
     lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),polylines:polylines.filter(v=>!exclude.has(v.polyline.elementId)),
-    joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
+    joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),offsetLines:offsetLines.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
   resetCopy(true);selected=hit()
   const path=selected?d.paths.get(selected)??null:null
   pendingReveal=undefined;selectedNavigation=undefined

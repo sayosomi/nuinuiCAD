@@ -1171,6 +1171,45 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(refusedRepeated.status,'success')
     if(refusedRepeated.status==='success')assert.equal(refusedRepeated.sourceOutputs,undefined)
 
+    // Whole-path offset uses a real distinct native carrier. Warnings are
+    // actual evaluation receipts, including module-time and hidden paths;
+    // suppressed warnings do not change the geometry.
+    const offsetLineText=`import {canvas,definePart,point,segment,bezier,offsetLine,onLine,pathDistance} from '@nuinuicad/sdk'
+const source=bezier(point(0,0),point(100,0),{startAngle:225,startLength:100,endAngle:270,endLength:100})
+const moduleHidden=offsetLine([source],65,{side:'left'})
+const Drawing=definePart(()=>{
+  const gap=offsetLine({sources:[source],distance:65,side:'left'})
+  const hidden=offsetLine([source],65,{side:'left'})
+  const quiet=offsetLine([source],65,{side:'left',suppressTrimWarnings:true})
+  const seam=offsetLine([segment(point(0,200),point(50,200))],3)
+  const station=onLine(seam,{ratio:.5})
+  const measure=pathDistance(seam,seam.start,seam.end)
+  return {gap,seam,station,measure}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const offsetLineSnapshot={...preview,revision:'path-offset-preview',files:[{path:'entry.ts',text:offsetLineText}]}
+    const offsetLinePattern=await preparePattern(offsetLineSnapshot,entry,auth(offsetLineSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(offsetLineSnapshot))
+    const offsetLineRun=await run(offsetLinePattern,{})
+    assert.equal(offsetLineRun.status,'success',JSON.stringify(offsetLineRun))
+    if(offsetLineRun.status!=='success')throw Error('Offset Worker failed')
+    const gap=offsetLineRun.canvasGeometry!.find(g=>g.path.join('.')==='gap')
+    assert.ok(gap?.kind==='offsetLine')
+    assert.ok(gap.segments.slice(1).some((s,i)=>Math.hypot(s.start.x-gap.segments[i]!.end.x,s.start.y-gap.segments[i]!.end.y)>100))
+    assert.equal(offsetLineRun.offsetWarnings?.length,3);assert.ok(offsetLineRun.offsetWarnings?.every(w=>w.includes('トリム')))
+    const invalidWarning=new PatternSession(()=>auth(offsetLineSnapshot),()=>({run:async()=>({...offsetLineRun,offsetWarnings:[42] as unknown as string[]}),dispose:()=>{}}),5000)
+    assert.equal((await invalidWarning.run(offsetLinePattern,new Uint8Array(wasm),{})).status,'error')
+    assert.deepEqual((offsetLineRun.value as {station:{x:number;y:number};measure:number}).station,{x:25,y:197})
+    assert.equal((offsetLineRun.value as {measure:number}).measure,50)
+    assert.equal(offsetLineRun.sourceOutputs!.some(o=>o.path[0]==='gap'),false,'geometry-only offset stage has no fabricated source receipt')
+    const cleanOffset={...offsetLineSnapshot,revision:'path-offset-clean',files:[{path:'entry.ts',text:offsetLineText.replaceAll('65','0')}]}
+    const cleanOffsetPattern=await preparePattern(cleanOffset,entry,auth(cleanOffset),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(cleanOffset))
+    const cleanOffsetRun=await run(cleanOffsetPattern,{})
+    assert.equal(cleanOffsetRun.status,'success',JSON.stringify(cleanOffsetRun))
+    if(cleanOffsetRun.status!=='success')throw Error('Clean offset Worker failed')
+    assert.equal(cleanOffsetRun.offsetWarnings,undefined,'warnings retire with old run')
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

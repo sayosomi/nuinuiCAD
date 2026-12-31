@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split, offsetLine } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 75)
+  assert.equal(expected.length, 80)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -737,4 +737,53 @@ test('native split preserves concrete kinds and independently retained near/far 
     assert.throws(()=>Reflect.apply(split,undefined,args))
   }
   xy(split(line,point(4,0)).near.end,{x:4,y:0})
+})
+
+test('native whole-path offset preserves directed sign, concrete kind, warnings and disconnected trimmed pieces',()=>{
+  const line=segment(point(0,0),point(50,0))
+  const straight=bezier(point(0,0),point(50,0),{startAngle:0,startLength:10,endAngle:0,endLength:20})
+  for(const path of [line,straight]){
+    const offset=offsetLine([path],3,{side:'right'})
+    assert.equal(offset.kind,'offsetLine');near(offset.length,50)
+    xy(offset.start,{x:0,y:-3});xy(offset.end,{x:50,y:-3});assert.deepEqual(offset.warnings,[])
+    assert.ok(Object.isFrozen(offset)&&Object.isFrozen(offset.warnings))
+    const backward=offsetLine({sources:[reverse(path)],distance:3,side:'left'})
+    xy(backward.start,offset.end);xy(backward.end,offset.start)
+    xy(offsetLine([path],-3,{side:'left'}).start,offset.start)
+    xy(onLine(offset,{ratio:.5}),{x:25,y:-3});near(pathDistance(offset,offset.start,offset.end),50)
+  }
+  const shifted=offsetLine([line],3)
+  xy(intersection(shifted,segment(point(15,-10),point(15,0))),{x:15,y:-3})
+  assert.throws(()=>intersection(shifted,segment(point(60,-10),point(60,0))))
+  xy(intersection(shifted,segment(point(60,-10),point(60,0)),{extensions:true}),{x:60,y:-3})
+  near(tangentAngle(shifted,point(25,-3)),0)
+  const quarter=arc(point(0,0),10)
+  const outer=offsetLine([quarter],3)
+  xy(outer.start,{x:13,y:0});xy(outer.end,{x:0,y:13});near(outer.length,13*Math.PI/2)
+  const back=offsetLine([reverse(quarter)],3,{side:'left'})
+  xy(back.start,outer.end);xy(back.end,outer.start);near(back.length,outer.length)
+  const corner=offsetLine([line,segment(point(50,0),point(50,30))],3)
+  xy(corner.start,{x:0,y:-3});xy(corner.end,{x:53,y:30});near(corner.length,86)
+  const rectangle=polyline([point(0,0),point(50,0),point(50,30),point(0,30)],true)
+  const allowance=offsetLine([rectangle],3,{closed:true})
+  assert.equal(allowance.closed,true);near(allowance.length,184);xy(allowance.start,{x:-3,y:-3});xy(allowance.end,allowance.start)
+  const curve=bezier(point(0,0),point(100,0),{startAngle:0,startLength:65,endAngle:45,endLength:65})
+  const original=canvasGeometry(curve,['original'])
+  const trimmed=offsetLine([curve],30,{side:'left'})
+  const geometry=canvasGeometry(trimmed,['trimmed'])
+  assert.ok(geometry?.kind==='offsetLine');assert.equal(trimmed.warnings.length,1);assert.match(trimmed.warnings[0]!,/トリム/)
+  assert.ok(geometry.segments.slice(1).some((s,i)=>Math.hypot(s.start.x-geometry.segments[i]!.end.x,s.start.y-geometry.segments[i]!.end.y)>7))
+  const suppressed=offsetLine([curve],30,{side:'left',suppressTrimWarnings:true})
+  assert.deepEqual(suppressed.warnings,[]);assert.deepEqual(canvasGeometry(suppressed,['trimmed']),geometry)
+  assert.deepEqual(canvasGeometry(curve,['original']),original)
+  assert.throws(()=>offsetLine([line,segment(point(60,0),point(70,0))],3))
+  assert.throws(()=>offsetLine([quarter],10,{side:'left'}))
+  assert.throws(()=>offsetLine([],3))
+  assert.throws(()=>offsetLine([{} as typeof line],3))
+  assert.throws(()=>offsetLine([line],3,{side:null as never}))
+  // Offset mutations are intentionally held until concrete shape and
+  // offset-specific primitive length provenance can be preserved.
+  assert.throws(()=>reverse(trimmed));assert.throws(()=>split(trimmed,trimmed.start))
+  assert.throws(()=>extract(trimmed,'start','end'));assert.throws(()=>joinPaths([trimmed]))
+  xy(offsetLine([line],0).start,line.start)
 })

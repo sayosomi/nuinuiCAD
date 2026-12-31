@@ -1,4 +1,4 @@
-import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
+import { offsetLine, type OffsetPath, bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -276,3 +276,17 @@ export function splitTypes(curve:ReturnType<typeof bezier>,cut:Point){
   const segmentOnly:ReturnType<typeof segment>=halves.far
   return {near,segmentOnly}
 }
+
+const nativeOffset:OffsetPath=offsetLine([segment(point(0,0),point(10,0))],3,{side:'left',closed:false})
+const nativeOffsetNamed:OffsetPath=offsetLine({sources:[nativeOffset],distance:2,suppressTrimWarnings:true})
+void nativeOffsetNamed
+// @ts-expect-error whole path source list is not a point
+offsetLine([point(0,0)],3)
+// @ts-expect-error directed side is explicit
+offsetLine([nativeOffset],3,{side:'outside'})
+// @ts-expect-error numeric physical offset required
+offsetLine({sources:[nativeOffset],distance:'3'})
+// @ts-expect-error boolean suppression policy
+offsetLine([nativeOffset],3,{suppressTrimWarnings:1})
+// @ts-expect-error unknown named option cannot hide in positional options
+offsetLine([nativeOffset],3,{side:'right',extra:2})

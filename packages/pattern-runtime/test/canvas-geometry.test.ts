@@ -70,3 +70,13 @@ test('joined geometry validates mixed primitives, physical continuity and revers
   assert.equal(validCanvasGeometry(reverseValue,[reverseShape]),true)
   assert.equal(validCanvasGeometry(reverseValue,[{...reverseShape,reverseSum:false}]),false)
 })
+
+test('native offset carrier admits genuine discontinuities without relaxing joined path continuity',()=>{
+  const a={x:0,y:0},b={x:20,y:0},c={x:80,y:0},d={x:100,y:0}
+  const shape:Extract<CanvasGeometry,{kind:'offsetLine'}>={kind:'offsetLine',path:['offset'],start:a,end:d,closed:false,length:40,reverseSum:false,startTangentAngleDeg:0,endTangentAngleDeg:180,segments:[{kind:'line',start:a,end:b,length:20},{kind:'line',start:c,end:d,length:20}]}
+  const value={offset:{kind:'offsetLine',start:a,end:d,closed:false,length:40,startAngleDeg:0,endAngleDeg:180,warnings:[]}}
+  assert.equal(validCanvasGeometry(value,[shape]),true)
+  assert.equal(validCanvasGeometry({offset:{...value.offset,kind:'joinedPath'}},[{...shape,kind:'joinedPath'}]),false)
+  assert.equal(validCanvasGeometry(value,[{...shape,reverseSum:true}]),false)
+  assert.equal(validCanvasGeometry(value,[{...shape,segments:[shape.segments[0]!,{...shape.segments[1]!,length:0}]}]),false)
+})

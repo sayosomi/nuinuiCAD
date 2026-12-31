@@ -136,6 +136,23 @@ export const sampleOffsetLineScreenPoints = (
   worldToScreen: (point: ScreenPoint) => ScreenPoint
 ) => line.segments.flatMap(segment => samplePathSegmentScreenPoints(segment, worldToScreen));
 
+// A native trimmed offset may contain disconnected primitives. Do not
+// invent a selectable straight chord across the gap in the sampled list.
+export const sampleOffsetLineScreenRuns = (
+  line: ComputedOffsetLine,
+  worldToScreen: (point: ScreenPoint) => ScreenPoint
+) => {
+  const runs:ScreenPoint[][]=[];
+  let previous:ScreenPoint|undefined;
+  for(const segment of line.segments){
+    const sampled=samplePathSegmentScreenPoints(segment,worldToScreen);
+    if(!previous||Math.hypot(segment.start.x-previous.x,segment.start.y-previous.y)>1e-9)runs.push([]);
+    runs.at(-1)!.push(...sampled);
+    previous=segment.end;
+  }
+  return runs;
+};
+
 export const samplePolylineScreenPoints = (
   polyline: ComputedPolyline,
   worldToScreen: (point: ScreenPoint) => ScreenPoint
@@ -269,7 +286,7 @@ type CanvasGeometryHitTestInput = {
   lines: Array<{ line: Pick<ComputedLine,"elementId"|"name">; start: ScreenPoint; end: ScreenPoint }>;
   arcs?: Array<{ arc: ComputedArcLine; points: ScreenPoint[] }>;
   curves?: Array<{ curve: Pick<ComputedBezierCurve,"elementId"|"name">; points: ScreenPoint[] }>;
-  offsetLines?: Array<{ line: ComputedOffsetLine; points: ScreenPoint[] }>;
+  offsetLines?: Array<{ line: ComputedOffsetLine; points: ScreenPoint[]; runs?: readonly ScreenPoint[][] }>;
   joinedPaths?: Array<{ line: ComputedJoinedPath; points: ScreenPoint[] }>;
   polylines?: Array<{ polyline: ComputedPolyline; points: ScreenPoint[] }>;
   images?: Array<{ image: { elementId: ElementId; name?: string }; corners: ScreenPoint[] }>;
@@ -309,8 +326,8 @@ const collectCanvasGeometryHits = <T>({
     if (part.kind !== "fillInterior") hasNonFillHit = true;
     candidates.push({ ...candidate, part, arrayIndex });
   };
-  const addSegmented = (candidate: CanvasGeometryHitCandidate, index: number, path: readonly ScreenPoint[]) => {
-    const distancePx = distanceToPolyline(screen, path);
+  const addSegmented = (candidate: CanvasGeometryHitCandidate, index: number, path: readonly ScreenPoint[],runs?:readonly ScreenPoint[][]) => {
+    const distancePx = runs?runs.reduce((minimum,run)=>Math.min(minimum,distanceToPolyline(screen,run)),Number.POSITIVE_INFINITY):distanceToPolyline(screen, path);
     if (distancePx <= LINE_HIT_DISTANCE_PX) {
       add(candidate, { kind: "stroke", distancePx }, index);
     } else if (isFilledInterior?.(candidate.elementId, screen)) {
@@ -337,7 +354,7 @@ const collectCanvasGeometryHits = <T>({
   }
   for (let index = 0; index < offsetLines.length; index += 1) {
     const item = offsetLines[index]!;
-    addSegmented({ elementId: item.line.elementId, kind: "offsetLine", name: item.line.name }, index, item.points);
+    addSegmented({ elementId: item.line.elementId, kind: "offsetLine", name: item.line.name }, index, item.points,item.runs);
   }
   for (let index = 0; index < polylines.length; index += 1) {
     const item = polylines[index]!;

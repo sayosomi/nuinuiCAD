@@ -1,6 +1,6 @@
 import type { ComputedGeometryValueOffsetLineSegment } from "../geometry/evaluationTypes";
 import type { SourceSegment } from "../geometry/offsetPathTypes";
-import { sourceStart } from "../geometry/offsetSourceSegments";
+import { sourceStart, sourceEnd } from "../geometry/offsetSourceSegments";
 import { isSelfIntersectingClosedPath } from "../geometry/lineIntersections";
 import { isFillEligibleClosedPath, type FillEligiblePathGeometry } from "../geometry/linePaths";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
@@ -62,12 +62,17 @@ export const traceCanvasSegments = (
   ctx: CanvasCurvePath,
   size: ViewportSize,
   viewport: CanvasViewport,
-  segments: readonly (SourceSegment | ComputedGeometryValueOffsetLineSegment | {start:{x:number;y:number};control1:{x:number;y:number};control2:{x:number;y:number};end:{x:number;y:number}})[]
+  segments: readonly (SourceSegment | ComputedGeometryValueOffsetLineSegment | {start:{x:number;y:number};control1:{x:number;y:number};control2:{x:number;y:number};end:{x:number;y:number}})[],
+  preserveGaps=false
 ) => {
-  for (const [index, segment] of segments.entries()) {
-    if (index === 0) {
-      const start = worldToScreen("start" in segment ? segment.start : sourceStart(segment), size, viewport);
-      ctx.moveTo(start.x, start.y);
+  let previous: {x:number;y:number}|undefined;
+  for (const [index,segment] of segments.entries()) {
+    if(index===0||preserveGaps){
+      const worldStart="start" in segment ? segment.start : sourceStart(segment);
+      if (!previous || Math.hypot(worldStart.x-previous.x,worldStart.y-previous.y)>1e-9) {
+        const start = worldToScreen(worldStart, size, viewport);
+        ctx.moveTo(start.x, start.y);
+      }
     }
     if ("control1" in segment) {
       const control1 = worldToScreen(segment.control1, size, viewport);
@@ -80,6 +85,7 @@ export const traceCanvasSegments = (
       const end = worldToScreen(segment.end, size, viewport);
       ctx.lineTo(end.x, end.y);
     }
+    if(preserveGaps)previous="end" in segment ? segment.end : sourceEnd(segment);
   }
 };
 

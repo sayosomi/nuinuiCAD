@@ -1,7 +1,7 @@
 import { completeSplitUseRosters, matchesSplitObject, directSplitBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
 import { validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
-import { authorized } from './contracts.ts'
+import { authorized, validOffsetWarnings } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import type { SourceSites } from './source-sites.ts'
@@ -117,6 +117,10 @@ export class PatternSession {
       })
       let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable,transientCanvas)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
+      if(result.status==='success'&&result.offsetWarnings!==undefined&&(!preview||!validOffsetWarnings(result.offsetWarnings))){
+        const failure={status:'error',diagnostic:'Invalid offset warning receipt'} as const
+        this.latest={identity,result:failure};return failure
+      }
       if(result.status==='success'&&(preview||transientCanvas?!validCanvasGeometry(result.value,result.canvasGeometry):result.canvasGeometry!==undefined)){
         const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const
         this.latest={identity,result:failure};return failure
@@ -133,7 +137,7 @@ export class PatternSession {
       if(result.status==='success'&&sites){
         if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview)||preview&&!matchingSplitLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)){
           // The geometry result is still useful, but it carries no edit authority.
-          const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{})} as const
+          const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
           this.latest={identity,result:ordinary}
           return ordinary
         }
@@ -145,7 +149,7 @@ export class PatternSession {
         }
         this.latest={identity,result,sourceSites:sites}
       }else if(result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
-        const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{})} as const
+        const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
         this.latest={identity,result:ordinary}
         return ordinary
       }else this.latest = { identity, result }

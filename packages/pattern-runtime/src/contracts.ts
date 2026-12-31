@@ -14,7 +14,7 @@ export type ExecutionIdentity = Readonly<{
 }>
 export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean }>
 export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string; reusable?: true; sourceSites?: SourceSites; canvasPreview?: true; dragTarget?:CertifiedDragTarget }>
-export type WorkerReply = Readonly<{ status: 'success'; value: unknown; trace?: readonly PartTrace[]; reuseFallback?: boolean; sourceOutputs?: readonly SourceOutput[]; sourceUses?: readonly SourceUse[]; sourceInspections?: readonly SourceInspection[]; bindingInspections?: readonly BindingInspection[]; canvasGeometry?: readonly CanvasGeometry[] } | { status: 'error'; diagnostic: string }>
+export type WorkerReply = Readonly<{ status: 'success'; value: unknown; trace?: readonly PartTrace[]; reuseFallback?: boolean; sourceOutputs?: readonly SourceOutput[]; sourceUses?: readonly SourceUse[]; sourceInspections?: readonly SourceInspection[]; bindingInspections?: readonly BindingInspection[]; offsetWarnings?: readonly string[]; canvasGeometry?: readonly CanvasGeometry[] } | { status: 'error'; diagnostic: string }>
 export type ExecutionResult = Readonly<WorkerReply | { status: 'cancelled' }>
 export interface ExecutionTransport {
   run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent?: boolean,transientCanvas?:boolean): Promise<WorkerReply>
@@ -36,4 +36,10 @@ export function authorized(authority: ExecutionAuthority, identity: ExecutionIde
     && authority.sourceFingerprint === identity.sourceFingerprint
     && authority.entry.file === identity.entry.file && authority.entry.exportName === identity.entry.exportName
     && sameDependencies(authority.dependencies, identity.dependencies)
+}
+
+export function validOffsetWarnings(warnings:unknown):warnings is readonly string[]{
+  if(!Array.isArray(warnings)||warnings.length>10000)return false
+  let chars=0
+  return Array.from(warnings).every(w=>typeof w==='string'&&w.length<=4096&&(chars+=w.length)<=2*1024*1024)
 }

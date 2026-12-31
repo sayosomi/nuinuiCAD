@@ -1,3 +1,4 @@
+import { validOffsetWarnings } from './contracts.ts'
 import { isSplitProjection } from './source-operation.ts'
 import type { ExecutionTransport, WorkerReply } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
@@ -196,6 +197,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               if('bindingInspections' in message&&message.bindingInspections!==undefined){
                 if(this.persistent)throw new Error('Invalid transient binding inspection receipt')
                 if(validBindingInspections(message.bindingInspections))reply={...reply,bindingInspections:message.bindingInspections}
+              }
+              if('offsetWarnings' in message&&message.offsetWarnings!==undefined){
+                if(this.persistent||!validOffsetWarnings(message.offsetWarnings))throw new Error('Invalid offset warnings')
+                reply={...reply,offsetWarnings:message.offsetWarnings}
               }
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
                 if(this.persistent&&!this.transientCanvas||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')

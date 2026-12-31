@@ -176,3 +176,14 @@ describe("#2404 evaluated Canvas fill projection", () => {
     }
   });
 });
+
+
+it("starts a new native offset subpath instead of bridging a trimmed gap",()=>{
+  const path={moveTo:vi.fn(),lineTo:vi.fn(),arc:vi.fn(),bezierCurveTo:vi.fn()};
+  traceCanvasSegments(path,{width:200,height:100},{panX:0,panY:0,zoom:1},[
+    {kind:"line",start:{x:0,y:0},end:{x:20,y:0},length:20},
+    {kind:"line",start:{x:80,y:0},end:{x:100,y:0},length:20}
+  ],true);
+  expect(path.moveTo.mock.calls).toEqual([[100,50],[180,50]]);
+  expect(path.lineTo.mock.calls).toEqual([[120,50],[200,50]]);
+});
