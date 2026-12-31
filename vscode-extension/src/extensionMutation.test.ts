@@ -10382,15 +10382,37 @@ it.each(["current","module-multiple","example-only","cold","stale-saved","stale-
     }else{
       focus("Upper");
       const before=messages().length,errors=mocks.showErrorMessage.mock.calls.length;
-      if(mode==="stale-saved")await writeFile(dependency,library.replace("(50,0)","(60,0)"));
-      else {
-        const verify=host.verifySavedPickGraph.bind(host);
-        vi.spyOn(host,"verifySavedPickGraph").mockImplementationOnce(async (...args)=>{
-          const fence=await verify(...args);focus("Dot");return fence;
-        });
-      }
-      await commandHandlerFor("nuinuiCAD.revealInCanvas")!();
-      await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(errors));
+      const verify=host.verifySavedPickGraph.bind(host);
+      let observed=false,verifiedRevision:number|undefined,changedSaved=false,refusedSaved=false;
+      let beginVerify!:()=>void,releaseVerify!:()=>void;
+      const started=new Promise<void>(resolve=>{beginVerify=resolve;});
+      const gate=new Promise<void>(resolve=>{releaseVerify=resolve;});
+      vi.spyOn(host,"verifySavedPickGraph").mockImplementationOnce(async (...args)=>{
+        observed=true;verifiedRevision=args[1].graphRevision;
+        beginVerify();await gate;
+        if(mode==="stale-saved"){
+          // Change the real saved dependency after the command captured the
+          // graph it will verify, not in a race with background publication.
+          await writeFile(dependency,library.replace("(50,0)","(60,0)"));
+          changedSaved=true;
+          const fence=await verify(...args);
+          refusedSaved=!fence?.();return fence;
+        }
+        const fence=await verify(...args);focus("Dot");return fence;
+      });
+      // The command returns its actual navigation/refusal lifecycle. Waiting
+      // for an arbitrary notification deadline masked unfinished requests.
+      let completed=false;
+      const completion=Promise.resolve(commandHandlerFor("nuinuiCAD.revealInCanvas")!()).then(()=>{completed=true;});
+      try{
+        expect(await Promise.race([started.then(()=>"verification"),completion.then(()=>"completed")])).toBe("verification");
+        expect(completed).toBe(false);
+      }finally{releaseVerify();}
+      await completion;
+      expect(observed).toBe(true);
+      expect(verifiedRevision).toBe(publication.graph.revision);
+      if(mode==="stale-saved")expect({changedSaved,refusedSaved}).toEqual({changedSaved:true,refusedSaved:true});
+      expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(errors);
       expect(messages().slice(before).filter(m=>m.type==="canvasNavigationRequest")).toEqual([]);
     }
     expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
