@@ -43,6 +43,17 @@ const host = {
       return {first,second,traffic:isolated.traffic}
     }finally{isolated.dispose()}
   },
+  // This is a trusted test harness, not a second authored execution entry.
+  // The supplied bundle imports the real SDK development initialization to
+  // observe private native lifetime without exposing handles to pattern code.
+  nativeReferenceProbe: async (bundle:string,wasm:number[],inputs:unknown[])=>{
+    const transport=new BrowserWorkerTransport(document)
+    try{
+      const values=[]
+      for(const input of inputs)values.push(await transport.run(bundle,Uint8Array.from(wasm),'probe',input,true))
+      return {values,traffic:transport.traffic}
+    }finally{transport.dispose()}
+  },
   occurrence: (path:readonly string[],evaluation?:number) => session.sourceOccurrence(path,evaluation),
   stop: () => session.stop(),
   stats: () => ({ latest: session.result, traffic: transports.map(t => t.traffic), frames: document.querySelectorAll('iframe').length }),
