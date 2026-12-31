@@ -24,7 +24,12 @@ use super::line_tangent_offset_point_evaluator::tangent_offset_point_geometry_ke
 use super::numeric_expression::{
     arc_public_angles, bezier_public_angles, computed_reference_value,
 };
-use super::offset_types::offset_line_endpoint_measurements_from_values;
+use super::offset_bezier::approximate_bezier_length as offset_bezier_length;
+use super::offset_joins::arc_join_max_inward_error;
+use super::offset_paths::build_offset_line_geometry;
+use super::offset_types::{
+    offset_line_endpoint_measurements_from_values, OffsetPoint, OffsetSegment,
+};
 use super::path_reverse_geometry::{reverse_bezier_segment_shape, reverse_identity_free_path};
 use super::scalars::{atan2_degrees_360, degrees_to_radians, normalize_degrees_360};
 use super::split_line_evaluator::split_identity_free_geometry;
@@ -191,6 +196,14 @@ enum Geometry {
         path: Object<WirePath>,
         point: [WireNumber; 2],
     },
+    #[serde(rename_all = "camelCase")]
+    OffsetLine {
+        sources: Vec<Object<WirePath>>,
+        distance: WireNumber,
+        side: TangentSide,
+        closed: bool,
+        suppress_trim_warnings: bool,
+    },
     Join {
         paths: Vec<Object<WirePath>>,
         closed: bool,
@@ -306,6 +319,16 @@ enum WirePath {
     },
     #[serde(rename_all = "camelCase")]
     JoinedPath {
+        segments: Vec<Object<WireJoinedPrimitive>>,
+        closed: bool,
+        start: Object<WirePosition>,
+        end: Object<WirePosition>,
+        length: WireNumber,
+        start_tangent_angle_deg: Option<WireNumber>,
+        end_tangent_angle_deg: Option<WireNumber>,
+    },
+    #[serde(rename_all = "camelCase")]
+    OffsetLine {
         segments: Vec<Object<WireJoinedPrimitive>>,
         closed: bool,
         start: Object<WirePosition>,
@@ -561,6 +584,84 @@ fn valid_reverse_arc(
     matches(start, end, start_radius, sweep) || matches(end, start, end_radius, -sweep)
 }
 
+// Native arc/Bezier offset joints may retain an exact sampled-chord
+// intersection as their shared endpoint. Do not project that result onto
+// the circle. Validate the small *inward* radial deviation against the
+// actual chord sampling bound and adjacent actual cubic endpoint, then
+// check angular consistency on the ideal circle only as a proof.
+fn valid_offset_arc(
+    segments: &[Value],
+    index: usize,
+    closed: bool,
+    center: StructuralPoint,
+    radius: f64,
+    angle: f64,
+    sweep: f64,
+) -> bool {
+    let path = &segments[index];
+    let Ok(start) = native_point(path, "start") else {
+        return false;
+    };
+    let Ok(end) = native_point(path, "end") else {
+        return false;
+    };
+    if valid_reverse_arc(path, center, start, end, radius, sweep) {
+        return true;
+    }
+    let tolerance = super::math::CIRCLE_EPSILON.max(radius * f64::EPSILON * 16.0);
+    let allowed = arc_join_max_inward_error(radius) + tolerance;
+    let previous = index
+        .checked_sub(1)
+        .or_else(|| closed.then_some(segments.len() - 1));
+    let next = (index + 1 < segments.len())
+        .then_some(index + 1)
+        .or_else(|| closed.then_some(0));
+    let check = |endpoint: StructuralPoint, adjacent: Option<usize>, key: &str| {
+        let dx = endpoint.x - center.x;
+        let dy = endpoint.y - center.y;
+        let distance = dx.hypot(dy);
+        let deviation = radius - distance;
+        if !distance.is_finite() || distance <= 0.0 {
+            return None;
+        }
+        if deviation.abs() > tolerance {
+            let adjacent = segments.get(adjacent?)?;
+            if deviation < 0.0
+                || deviation > allowed
+                || adjacent["kind"] != "bezier"
+                || !equal_points(endpoint, native_point(adjacent, key).ok()?)
+            {
+                return None;
+            }
+        }
+        // Normalized vector is proof-only, never returned or substituted.
+        point([
+            center.x + dx / distance * radius,
+            center.y + dy / distance * radius,
+        ])
+        .ok()
+    };
+    let Some(a) = check(start, previous, "end") else {
+        return false;
+    };
+    let Some(b) = check(end, next, "start") else {
+        return false;
+    };
+    arc_endpoint_matches(
+        center,
+        radius,
+        a,
+        b,
+        angle,
+        sweep,
+        if sweep < 0.0 {
+            "clockwise"
+        } else {
+            "counterclockwise"
+        },
+    )
+}
+
 fn native_cubic_length(path: &Value) -> Option<f64> {
     let segments = path.get("segments")?.as_array()?;
     let mut length = 0.0;
@@ -587,7 +688,20 @@ fn joined_segment_total(path: &Value, reverse: bool) -> Option<f64> {
     total.is_finite().then_some(total)
 }
 fn validate_joined(path: &Value) -> Result<(), String> {
-    let bad = || "Invalid canonical joined path geometry".to_owned();
+    validate_segmented_path(path, false)
+}
+fn validate_offset(path: &Value) -> Result<(), String> {
+    validate_segmented_path(path, true)
+}
+fn validate_segmented_path(path: &Value, offset: bool) -> Result<(), String> {
+    let bad = || {
+        if offset {
+            "Invalid canonical offset path geometry"
+        } else {
+            "Invalid canonical joined path geometry"
+        }
+        .to_owned()
+    };
     let segments = path
         .get("segments")
         .and_then(Value::as_array)
@@ -597,29 +711,44 @@ fn validate_joined(path: &Value) -> Result<(), String> {
     }
     let first = native_point(path, "start")?;
     let end = native_point(path, "end")?;
+    let closed = path
+        .get("closed")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
     let mut previous = first;
-    for segment in segments {
+    for (index, segment) in segments.iter().enumerate() {
         let a = native_point(segment, "start")?;
         let b = native_point(segment, "end")?;
         let length = native_number(segment, "length")?;
-        if !near_points(previous, a) || length < 0.0 {
+        if !offset && !near_points(previous, a) || length < 0.0 {
             return Err(bad());
         }
         let expected = match segment.get("kind").and_then(Value::as_str) {
             Some("line") => segment_geometry_kernel(a, b).length,
             Some("bezier") => {
-                native_point(segment, "control1")?;
-                native_point(segment, "control2")?;
-                let current =
-                    approximate_segment_length(segment, BEZIER_LENGTH_STEPS).ok_or_else(bad)?;
-                if current == length {
-                    current
+                let c1 = native_point(segment, "control1")?;
+                let c2 = native_point(segment, "control2")?;
+                if offset {
+                    let point = |p: StructuralPoint| OffsetPoint { x: p.x, y: p.y };
+                    offset_bezier_length(&OffsetSegment::Bezier {
+                        start: point(a),
+                        control1: point(c1),
+                        control2: point(c2),
+                        end: point(b),
+                        length: 0.0,
+                    })
                 } else {
-                    approximate_segment_length(
-                        &reverse_bezier_segment_shape(segment).ok_or_else(bad)?,
-                        BEZIER_LENGTH_STEPS,
-                    )
-                    .ok_or_else(bad)?
+                    let current =
+                        approximate_segment_length(segment, BEZIER_LENGTH_STEPS).ok_or_else(bad)?;
+                    if current == length {
+                        current
+                    } else {
+                        approximate_segment_length(
+                            &reverse_bezier_segment_shape(segment).ok_or_else(bad)?,
+                            BEZIER_LENGTH_STEPS,
+                        )
+                        .ok_or_else(bad)?
+                    }
                 }
             }
             Some("arc") => {
@@ -633,7 +762,11 @@ fn validate_joined(path: &Value) -> Result<(), String> {
                 }
                 if radius <= 0.0
                     || sweep.abs() > 360.0
-                    || !valid_reverse_arc(segment, center, a, b, radius, sweep)
+                    || if offset {
+                        !valid_offset_arc(segments, index, closed, center, radius, angle, sweep)
+                    } else {
+                        !valid_reverse_arc(segment, center, a, b, radius, sweep)
+                    }
                 {
                     return Err(bad());
                 }
@@ -648,17 +781,13 @@ fn validate_joined(path: &Value) -> Result<(), String> {
     }
     if !equal_points(first, native_point(&segments[0], "start")?)
         || !equal_points(previous, end)
-        || path
-            .get("closed")
-            .and_then(Value::as_bool)
-            .ok_or_else(bad)?
-            && !near_points(first, end)
+        || !offset && closed && !near_points(first, end)
     {
         return Err(bad());
     }
     let stored = native_number(path, "length")?;
     if joined_segment_total(path, false) != Some(stored)
-        && joined_segment_total(path, true) != Some(stored)
+        && (offset || joined_segment_total(path, true) != Some(stored))
     {
         return Err(bad());
     }
@@ -671,7 +800,7 @@ fn validate_joined(path: &Value) -> Result<(), String> {
     }
     Ok(())
 }
-fn joined_result(path: &Value, fresh: bool) -> Result<Value, String> {
+fn canonical_segmented_path(path: &Value) -> Result<Value, String> {
     // Joined SDK primitives use actual bounded radial angles, rather than
     // carrying historical authored/reversed angles into later operations.
     // The legacy materialized lane retains its original metadata.
@@ -690,10 +819,52 @@ fn joined_result(path: &Value, fresh: bool) -> Result<Value, String> {
             s["startAngleDeg"] = json!(angle);
         }
     }
+    Ok(canonical)
+}
+fn joined_result(path: &Value, fresh: bool) -> Result<Value, String> {
+    let canonical = canonical_segmented_path(path)?;
     if fresh {
         validate_joined(&canonical)?;
     }
     Ok(json!({"path":canonical}))
+}
+fn offset_line_result(
+    sources: Vec<Object<WirePath>>,
+    distance: f64,
+    side: TangentSide,
+    closed: bool,
+    suppress_trim_warnings: bool,
+) -> Result<Value, String> {
+    finite(&[distance])?;
+    let sources = sources
+        .into_iter()
+        .map(|p| traversal_path(p.0))
+        .collect::<Result<Vec<_>, _>>()?;
+    if sources.is_empty() {
+        return Err("Offset requires at least one source path".into());
+    }
+    let signed = match side {
+        TangentSide::Right => distance,
+        TangentSide::Left => -distance,
+    };
+    let result = build_offset_line_geometry(
+        "",
+        "offsetLine",
+        Vec::new(),
+        &sources,
+        signed,
+        closed,
+        suppress_trim_warnings,
+    );
+    if let Some(error) = result.error {
+        return Err(error);
+    }
+    let geometry = result
+        .geometry
+        .ok_or_else(|| "Missing offset geometry".to_owned())?;
+    let canonical = canonical_segmented_path(&geometry)?;
+    validate_offset(&canonical)?;
+    Ok(json!({"path":canonical, "warnings":result.warnings}))
 }
 fn join_result(paths: Vec<Object<WirePath>>, closed: bool) -> Result<Value, String> {
     let sources = paths
@@ -702,6 +873,9 @@ fn join_result(paths: Vec<Object<WirePath>>, closed: bool) -> Result<Value, Stri
         .collect::<Result<Vec<_>, _>>()?;
     for path in &sources {
         validate_path(path)?;
+        if path["kind"] == "offsetLine" {
+            return Err("Joining offset paths is not yet supported".into());
+        }
     }
     let joined = join_identity_free_paths(&sources, closed)?;
     joined_result(&joined, true)
@@ -715,6 +889,7 @@ fn validate_path(path: &Value) -> Result<(), String> {
     }
     match path.get("kind").and_then(Value::as_str) {
         Some("joinedPath") => validate_joined(path)?,
+        Some("offsetLine") => validate_offset(path)?,
         Some("line") => {
             let start = native_point(path, "start")?;
             let end = native_point(path, "end")?;
@@ -996,6 +1171,9 @@ fn extract_result(
     right: WireExtractBoundary,
 ) -> Result<Value, String> {
     let source = traversal_path(source)?;
+    if source["kind"] == "offsetLine" {
+        return Err("Extracting offset paths is not yet supported".into());
+    }
     let result = extract_identity_free_interval(&source, &left.native()?, &right.native()?)
         .map_err(|e| {
             format!(
@@ -1301,6 +1479,13 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 .map_err(|e| format!("evaluation-tangent-angle-{}", e.code))?;
             scalar_result(value)
         }
+        Geometry::OffsetLine {
+            sources,
+            distance,
+            side,
+            closed,
+            suppress_trim_warnings,
+        } => offset_line_result(sources, distance.0, side, closed, suppress_trim_warnings),
         Geometry::Join { paths, closed } => join_result(paths, closed),
         Geometry::Reverse {
             path: Object(path),
@@ -1598,6 +1783,173 @@ mod native_controls {
         let expected =
             super::super::path_reverse_geometry::reverse_line_like_geometry(value).unwrap();
         (actual["geometry"].clone(), expected)
+    }
+
+    #[test]
+    fn offset_line_adapter_matches_drawable_native_geometry_and_warnings() {
+        for (elements, ids, distance, side, closed) in [
+            (
+                vec![
+                    json!({"id":"a","name":"a","type":"line","activity":"visible","startPoint":{"mode":"coordinate","x":0,"y":0},"endPoint":{"mode":"coordinate","x":50,"y":0}}),
+                ],
+                vec!["a"],
+                3.0,
+                "right",
+                false,
+            ),
+            (
+                vec![
+                    json!({"id":"a","name":"a","type":"bezierCurve","activity":"visible","startPoint":{"mode":"coordinate","x":0,"y":0},"endPoint":{"mode":"coordinate","x":50,"y":0},"startHandleAngleDeg":0,"startHandleLength":10,"endHandleAngleDeg":0,"endHandleLength":20,"intermediatePoints":[]}),
+                ],
+                vec!["a"],
+                3.0,
+                "right",
+                false,
+            ),
+            (
+                vec![
+                    json!({"id":"a","name":"a","type":"bezierCurve","activity":"visible","startPoint":{"mode":"coordinate","x":0,"y":0},"endPoint":{"mode":"coordinate","x":100,"y":0},"startHandleAngleDeg":0,"startHandleLength":65,"endHandleAngleDeg":45,"endHandleLength":65,"intermediatePoints":[]}),
+                ],
+                vec!["a"],
+                30.0,
+                "left",
+                false,
+            ),
+            (
+                vec![
+                    json!({"id":"a","name":"a","type":"line","activity":"visible","startPoint":{"mode":"coordinate","x":0,"y":0},"endPoint":{"mode":"coordinate","x":50,"y":0}}),
+                    json!({"id":"b","name":"b","type":"line","activity":"visible","startPoint":{"mode":"coordinate","x":50,"y":0},"endPoint":{"mode":"coordinate","x":50,"y":30}}),
+                ],
+                vec!["a", "b"],
+                3.0,
+                "right",
+                false,
+            ),
+        ] {
+            let mut materialized = elements;
+            materialized.push(json!({"id":"offset","name":"offsetLine","type":"offsetLine","activity":"visible","baseLineIds":ids,"offset":distance,"side":side,"closed":closed}));
+            let input: EvaluationInput =
+                serde_json::from_value(json!({"elements":materialized})).unwrap();
+            let native = evaluate_document_input(input);
+            assert!(native.errors.is_empty(), "{:?}", native.errors);
+            let sources = ids
+                .iter()
+                .map(|id| {
+                    let found = native
+                        .computed_geometry
+                        .iter()
+                        .find(|g| g["elementId"] == *id)
+                        .unwrap();
+                    exact_wire(&identity_free_geometry_value(found).unwrap())
+                })
+                .collect::<Vec<_>>();
+            let run = |suppress| {
+                execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"offsetLine","sources":sources,"distance":distance,"side":side,"closed":closed,"suppressTrimWarnings":suppress}})).unwrap())
+            };
+            let actual = run(false);
+            assert_eq!(actual["ok"], true, "{actual}");
+            let expected = native
+                .computed_geometry
+                .iter()
+                .find(|g| g["elementId"] == "offset")
+                .unwrap();
+            assert_eq!(
+                actual["geometry"]["path"],
+                canonical_segmented_path(expected).unwrap()
+            );
+            assert_eq!(
+                actual["geometry"]["warnings"],
+                json!(native
+                    .warnings
+                    .iter()
+                    .map(|w| &w.message)
+                    .collect::<Vec<_>>())
+            );
+            let suppressed = run(true);
+            assert_eq!(suppressed["ok"], true, "{suppressed}");
+            assert_eq!(suppressed["geometry"]["warnings"], json!([]));
+            assert_eq!(suppressed["geometry"]["path"], actual["geometry"]["path"]);
+            if distance == 3.0 {
+                close(&xy(&actual["geometry"]["path"]["start"]), &json!([0, -3]));
+            }
+            if distance == 30.0 {
+                assert_eq!(native.warnings.len(), 1);
+                let segments = actual["geometry"]["path"]["segments"].as_array().unwrap();
+                assert!(segments.windows(2).any(|w| !near_points(
+                    native_point(&w[0], "end").unwrap(),
+                    native_point(&w[1], "start").unwrap()
+                )));
+            }
+        }
+    }
+
+    #[test]
+    fn offset_arc_bezier_native_sampled_join_is_not_a_circle_reconstruction() {
+        let input:EvaluationInput=serde_json::from_value(json!({"elements":[
+            {"id":"arc","name":"arc","type":"arcLine","activity":"visible",
+              "centerPoint":{"mode":"coordinate","x":0,"y":0},"radius":10,
+              "startAngleDeg":0,"endAngleDeg":90,"direction":"counterclockwise"},
+            {"id":"curve","name":"curve","type":"bezierCurve","activity":"visible",
+              "startPoint":{"mode":"coordinate","x":0,"y":10},"endPoint":{"mode":"coordinate","x":50,"y":60},
+              "startHandleAngleDeg":30,"startHandleLength":20,"endHandleAngleDeg":60,"endHandleLength":20,"intermediatePoints":[]},
+            {"id":"offset","name":"offsetLine","type":"offsetLine","activity":"visible","baseLineIds":["arc","curve"],"offset":3,"side":"right","closed":false}
+        ]})).unwrap();
+        let native = evaluate_document_input(input);
+        assert!(native.errors.is_empty(), "{:?}", native.errors);
+        let expected = native
+            .computed_geometry
+            .iter()
+            .find(|g| g["elementId"] == "offset")
+            .unwrap();
+        let sources = ["arc", "curve"]
+            .iter()
+            .map(|id| {
+                let g = native
+                    .computed_geometry
+                    .iter()
+                    .find(|g| g["elementId"] == *id)
+                    .unwrap();
+                exact_wire(&identity_free_geometry_value(g).unwrap())
+            })
+            .collect::<Vec<_>>();
+        let run=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"offsetLine","sources":sources,"distance":3,"side":"right","closed":false,"suppressTrimWarnings":false}})).unwrap());
+        assert_eq!(run["ok"], true, "{run}");
+        let path = run["geometry"]["path"].clone();
+        assert_eq!(path, canonical_segmented_path(expected).unwrap());
+        assert_eq!(path["segments"][0]["kind"], "arc");
+        let end = native_point(&path["segments"][0], "end").unwrap();
+        assert!(13.0 - end.x.hypot(end.y) > 1e-5);
+        assert!(validate_offset(&path).is_ok());
+        let arc = &path["segments"][0];
+        let center = native_point(arc, "center").unwrap();
+        let angle = native_number(arc, "startAngleDeg").unwrap();
+        let sweep = native_number(arc, "sweepAngleDeg").unwrap();
+        let mut wrong = path.clone();
+        wrong["segments"][1]["start"]["x"] = json!(end.x + 0.01);
+        assert!(!valid_offset_arc(
+            wrong["segments"].as_array().unwrap(),
+            0,
+            false,
+            center,
+            13.0,
+            angle,
+            sweep
+        ));
+        assert!(validate_offset(&wrong).is_err());
+        let mut wrong = path.clone();
+        let end = point([end.x * 0.9, end.y * 0.9]).unwrap();
+        wrong["segments"][0]["end"] = json!({"x":end.x,"y":end.y});
+        wrong["segments"][1]["start"] = wrong["segments"][0]["end"].clone();
+        assert!(!valid_offset_arc(
+            wrong["segments"].as_array().unwrap(),
+            0,
+            false,
+            center,
+            13.0,
+            angle,
+            sweep
+        ));
+        assert!(validate_offset(&wrong).is_err());
     }
 
     #[test]

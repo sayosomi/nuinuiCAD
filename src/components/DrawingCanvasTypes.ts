@@ -47,6 +47,7 @@ export type BezierEditingHelperOverlay = {
 export type CanvasOverlayOffsetLine = {
   line: ComputedOffsetLine;
   points: ScreenPoint[];
+  runs?: readonly ScreenPoint[][];
 };
 
 export type CanvasOverlayJoinedPath = {
@@ -110,6 +111,7 @@ export type CanvasNumericReferenceCandidate = {
   start?: ScreenPoint;
   end?: ScreenPoint;
   points?: ScreenPoint[];
+  runs?: readonly ScreenPoint[][];
 };
 
 export type MeasurementCandidateMenu = {

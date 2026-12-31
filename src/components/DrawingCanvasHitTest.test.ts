@@ -8,6 +8,7 @@ import {
   hitTestLineMeasurementCandidates,
   hitTestLineCandidates,
   screenSpaceCumulativeLengthMidpoint,
+  sampleOffsetLineScreenRuns,
   textHitBounds
 } from "./DrawingCanvasHitTest";
 import { proveStaticSegmentMoveSelectionAtPoint } from "./staticSegmentMoveCanvasOrderProof";
@@ -361,4 +362,20 @@ describe("#2951 factual Canvas hit receipts", () => {
       ["curve","stroke"],["arc","stroke"],["arc","end"],["line","end"]
     ]);
   });
+});
+
+
+it("does not hit a native offset gap as a fabricated connecting stroke",()=>{
+  const point=(x:number)=>({kind:"point" as const,elementId:String(x),name:String(x),x,y:0});
+  const line={kind:"offsetLine" as const,elementId:"offset-gap",name:"offset-gap",baseLineIds:[],start:point(0),end:point(100),closed:false,length:40,
+    startTangentAngleDeg:0,endTangentAngleDeg:180,
+    segments:[{kind:"line" as const,start:point(0),end:point(20),length:20},{kind:"line" as const,start:point(80),end:point(100),length:20}]};
+  const runs=sampleOffsetLineScreenRuns(line,p=>p);
+  expect(runs).toHaveLength(2);
+  expect(hitTestCanvasGeometry({screen:{x:50,y:0},lines:[],points:[],offsetLines:[{line,points:runs.flat(),runs}]})).toBeNull();
+  expect(hitTestCanvasGeometry({screen:{x:10,y:0},lines:[],points:[],offsetLines:[{line,points:runs.flat(),runs}]})).toBe("offset-gap");
+  expect(hitTestLineCandidates({screen:{x:50,y:0},lines:[{line,points:runs.flat(),runs}]})).toEqual([]);
+  expect(hitTestLineMeasurementCandidates({screen:{x:50,y:0},lines:[{line,points:runs.flat(),runs}]})).toEqual([]);
+  expect(hitTestLineCandidates({screen:{x:10,y:0},lines:[{line,points:runs.flat(),runs}]})).toEqual([line]);
+  expect(hitTestLineMeasurementCandidates({screen:{x:90,y:0},lines:[{line,points:runs.flat(),runs}]})).toEqual([{line,property:"length"}]);
 });

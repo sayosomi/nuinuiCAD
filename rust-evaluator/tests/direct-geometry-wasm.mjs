@@ -462,3 +462,45 @@ test('real WASM concrete split pair: native threshold, preserved line/arc/cubic 
   close(xy(cubic.far.segments[0].control1),[8,3]);close(xy(cubic.far.segments[0].control2),[10,2])
   close(result({op:'split',source,at:[4,0]}).near.end,[4,0])
 })
+
+test('real WASM whole-path offset directed side, exact native warning and strict carrier',async()=>{
+  const h=await host()
+  const exact=geometry=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const line={kind:'line',start:{x:0,y:0},end:{x:50,y:0},length:50,startAngleDeg:0,endAngleDeg:0}
+  const construct=(sources,distance,side='right',suppressTrimWarnings=false,closed=false)=>({op:'offsetLine',sources,distance,side,closed,suppressTrimWarnings})
+  const offset=result(construct([line],3))
+  assert.equal(offset.path.kind,'offsetLine');close(xy(offset.path.start),[0,-3]);close(xy(offset.path.end),[50,-3]);close(offset.path.length,50)
+  assert.deepEqual(offset.warnings,[])
+  close(result({op:'pathDistance',path:offset.path,point1:[0,-3],point2:[50,-3]}).value,50)
+  const arc=result({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).path
+  const arcOffset=result(construct([arc],3)).path
+  close(arcOffset.segments[0].radius,13);close(arcOffset.length,13*Math.PI/2)
+  assert.equal(exact(construct([arc],10,'left')).ok,false)
+  const mixedCurve=result({op:'bezier',start:xy(arc.end),startAngle:30,startLength:20,intermediates:[],end:[50,60],endAngle:60,endLength:20})
+  const mixedSource={kind:'bezierCurve',segments:mixedCurve.segments,length:mixedCurve.length}
+  for(const d of [.01,1,3,5,8,-3]){
+    const mixed=result(construct([arc,mixedSource],d)).path
+    assert.equal(mixed.kind,'offsetLine')
+    if(d===3){
+      const end=mixed.segments[0].end
+      close(Math.hypot(end.x,end.y),13-0.004784357092608715)
+      close(xy(end),xy(mixed.segments[1].start))
+      close(mixed.length,79.26070908420937)
+      const forged=structuredClone(mixed);forged.segments[0].end.x*=.9;forged.segments[0].end.y*=.9
+      assert.equal(exact({op:'onLine',path:forged,from:'start',placement:{kind:'ratio',value:.5}}).ok,false)
+    }
+  }
+  const curve=result({op:'bezier',start:[0,0],startAngle:0,startLength:65,intermediates:[],end:[100,0],endAngle:45,endLength:65})
+  const source={kind:'bezierCurve',segments:curve.segments,length:curve.length}
+  const trimmed=result(construct([source],30,'left'))
+  assert.equal(trimmed.warnings.length,1);assert.match(trimmed.warnings[0],/トリム/)
+  const suppressed=result(construct([source],30,'left',true))
+  assert.deepEqual(suppressed.warnings,[]);assert.deepEqual(suppressed.path,trimmed.path)
+  assert.ok(trimmed.path.segments.slice(1).some((s,i)=>Math.hypot(s.start.x-trimmed.path.segments[i].end.x,s.start.y-trimmed.path.segments[i].end.y)>7))
+  const malformed=structuredClone(trimmed.path);malformed.segments[0].length+=1;malformed.length+=1
+  assert.equal(exact({op:'onLine',path:malformed,from:'start',placement:{kind:'ratio',value:.5}}).ok,false)
+  assert.equal(exact(construct([],3)).ok,false)
+  assert.equal(exact(construct([line],3,'outside')).ok,false)
+  close(result(construct([line],0)).path.length,50)
+})

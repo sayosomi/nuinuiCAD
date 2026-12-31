@@ -1,6 +1,6 @@
 import type { InspectionValue } from './part-reuse.ts'
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSplitGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordSplitGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -14,7 +14,7 @@ export type Path = Readonly<{
   // segment has no direction, not a fabricated zero.
   startAngleDeg: number | undefined
   endAngleDeg: number | undefined
-  kind: 'segment' | 'bezier' | 'arc' | 'polyline' | 'joinedPath'
+  kind: 'segment' | 'bezier' | 'arc' | 'polyline' | 'joinedPath' | 'offsetLine'
 }>
 export type Segment = Path & Readonly<{ kind: 'segment' }>
 export type Bezier = Path & Readonly<{ kind: 'bezier' }>
@@ -22,6 +22,9 @@ export type Polyline = Path & Readonly<{kind:'polyline';closed:boolean}>
 export type PolylineOptions = Readonly<{closed?:boolean}>
 export type PolylineInput = Readonly<{points:readonly Point[]}> & PolylineOptions
 export type JoinedPath = Path & Readonly<{kind:'joinedPath';closed:boolean}>
+export type OffsetPath = Path & Readonly<{kind:'offsetLine';closed:boolean;warnings:readonly string[]}>
+export type OffsetLineOptions = Readonly<{side?:'right'|'left';closed?:boolean;suppressTrimWarnings?:boolean}>
+export type OffsetLineInput = Readonly<{sources:readonly Path[];distance:number}> & OffsetLineOptions
 export type JoinOptions = Readonly<{closed?:boolean}>
 export type JoinInput = Readonly<{paths:readonly Path[]}> & JoinOptions
 export type PathEndpoint = 'start' | 'end'
@@ -462,13 +465,18 @@ type JoinedPrimitive = Readonly<{kind:'line';start:Point;end:Point;length:number
   | {kind:'bezier';start:Point;end:Point;control1:Point;control2:Point;length:number}
   | {kind:'arc';start:Point;end:Point;center:Point;radius:number;startAngleDeg:number;sweepAngleDeg:number;length:number}>
 type JoinedEvidence = Readonly<{segments:readonly JoinedPrimitive[];reverseSum:boolean}>
-const joinedEvidence=new WeakMap<JoinedPath,JoinedEvidence>()
+const joinedEvidence=new WeakMap<JoinedPath|OffsetPath,JoinedEvidence>()
 function joinedPathResult(value:unknown):JoinedPath
 function joinedPathResult(value:unknown,stations:ExtractionStations):ExtractedPath
 function joinedPathResult(value:unknown,stations?:ExtractionStations):JoinedPath{
-  const result=objectRecord(value,['path'])
+  return segmentedPathResult(value,'joinedPath',stations) as JoinedPath
+}
+function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations):JoinedPath|OffsetPath{
+  const result=objectRecord(value,kind==='offsetLine'?['path','warnings']:['path'])
+  const warnings:readonly string[]|undefined=kind==='offsetLine'?
+    (()=>{if(!Array.isArray(result.warnings)||result.warnings.some(w=>typeof w!=='string'||w.length>4096))throw Error('Invalid offset warnings');return Object.freeze([...result.warnings] as string[])})():undefined
   const raw=objectRecord(result.path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
-  if(raw.kind!=='joinedPath'||typeof raw.closed!=='boolean'||!Array.isArray(raw.segments)||!raw.segments.length)throw Error('Invalid WASM joined path')
+  if(raw.kind!==kind||typeof raw.closed!=='boolean'||!Array.isArray(raw.segments)||!raw.segments.length)throw Error('Invalid WASM joined path')
   const start=objectPoint(raw.start),end=objectPoint(raw.end),length=finite(raw.length,'length')
   const segments=Object.freeze(Array.from(raw.segments,(value:unknown):JoinedPrimitive=>{
     const field=value as Record<string,unknown>
@@ -488,9 +496,31 @@ function joinedPathResult(value:unknown,stations?:ExtractionStations):JoinedPath
   }))
   const sum=segments.reduce((total,s)=>total+s.length,0),reverseSum=sum!==length
   if(length<0||reverseSum&&segments.reduceRight((total,s)=>total+s.length,0)!==length)throw Error('Invalid WASM joined total length')
-  const joined:JoinedPath=Object.freeze({kind:'joinedPath',closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg),...(stations?{extractionStations:stations}:{})})
+  const base={closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)}
+  const joined:JoinedPath|OffsetPath=Object.freeze(kind==='offsetLine'?{...base,kind,warnings:warnings!}:{...base,kind,...(stations?{extractionStations:stations}:{})})
   paths.add(joined);joinedEvidence.set(joined,{segments,reverseSum})
   return markPartValue(joined)
+}
+/** Offset ordered paths by signed millimeters in their directed side. */
+export function offsetLine(input:OffsetLineInput):OffsetPath
+export function offsetLine(sources:readonly Path[],distance:number):OffsetPath
+export function offsetLine<O extends object & OffsetLineOptions>(sources:readonly Path[],distance:number,options:CheckedAngularOptions<O,OffsetLineOptions>):OffsetPath
+export function offsetLine(input:unknown,...rest:unknown[]):OffsetPath{
+  const named=!Array.isArray(input)
+  if(named&&rest.length||!named&&(rest.length<1||rest.length>2))throw new TypeError('Expected a named offsetLine object or sources, distance and options')
+  const options=['side','closed','suppressTrimWarnings']
+  const o=named?objectRecord(input,['sources','distance'],options):rest.length===2&&rest[1]!==undefined?objectRecord(rest[1],[],options):{}
+  const sources=named?o.sources:input,distance=finite(named?o.distance:rest[0],'distance')
+  const side=o.side===undefined?'right':o.side,closed=o.closed===undefined?false:o.closed,suppressTrimWarnings=o.suppressTrimWarnings===undefined?false:o.suppressTrimWarnings
+  if(side!=='right'&&side!=='left'||typeof closed!=='boolean'||typeof suppressTrimWarnings!=='boolean')throw new TypeError('Invalid offsetLine options')
+  if(!Array.isArray(sources)||!sources.length)throw new TypeError('Expected a nonempty sources array')
+  const values=Array.from({length:sources.length},(_,i)=>{
+    if(!Object.hasOwn(sources,i))throw new TypeError('Expected a dense sources array')
+    return nativePathInput(sources[i])
+  })
+  const result=segmentedPathResult(construct('offsetLine',{sources:values,distance,side,closed,suppressTrimWarnings}),'offsetLine') as OffsetPath
+  recordOffsetWarnings(result.warnings)
+  return result
 }
 /** Join existing paths in authored order; reverse individual paths when needed. */
 export function join(input:JoinInput):JoinedPath
@@ -531,9 +561,9 @@ function canonicalPath(path:Path):object{
     return {kind:'polyline',start:inspectionPoint(p.start),end:inspectionPoint(p.end),closed:p.closed,length:p.length,...measured,
       segments:polylineEvidence.get(p)!.map(s=>({start:inspectionPoint(s.start),end:inspectionPoint(s.end),length:s.length}))}
   }
-  if(path.kind==='joinedPath'){
-    const joined=path as JoinedPath,s=joinedEvidence.get(joined)!
-    return {kind:'joinedPath',start:inspectionPoint(path.start),end:inspectionPoint(path.end),closed:joined.closed,length:path.length,...measured,
+  if(path.kind==='joinedPath'||path.kind==='offsetLine'){
+    const joined=path as JoinedPath|OffsetPath,s=joinedEvidence.get(joined)!
+    return {kind:path.kind,start:inspectionPoint(path.start),end:inspectionPoint(path.end),closed:joined.closed,length:path.length,...measured,
       segments:s.segments.map(primitive=>({...primitive,start:inspectionPoint(primitive.start),end:inspectionPoint(primitive.end),
         ...(primitive.kind==='arc'?{center:inspectionPoint(primitive.center)}:primitive.kind==='bezier'?{control1:inspectionPoint(primitive.control1),control2:inspectionPoint(primitive.control2)}:{})}))}
   }
@@ -555,6 +585,7 @@ export function split(input:unknown,...rest:unknown[]):SplitResult {
       case 'bezier':return bezierResult(value)
       case 'polyline':return polylineResult(value)
       case 'joinedPath':return joinedPathResult(value)
+      case 'offsetLine':throw Error('Splitting offset paths is not yet supported')
     }
   }
   const pair=Object.freeze({near:shape(raw.near),far:shape(raw.far)})
@@ -782,6 +813,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
     case 'arc': result=arcResult(raw,(path as Arc).center);break
     case 'polyline': result=polylineResult(raw,!polylineReverseSum.get(path as Polyline));break
     case 'joinedPath': result=joinedPathResult(raw);break
+    case 'offsetLine':throw Error('Reversing offset paths is not yet supported')
   }
   return retainInputs(result,inputs)
 }
@@ -795,6 +827,7 @@ export type CanvasGeometry = Readonly<{path:readonly string[]} & (
   {kind:'bezier';segments:readonly CanvasCubic[]} |
   {kind:'polyline';start:CanvasPosition;end:CanvasPosition;segments:readonly Readonly<{start:CanvasPosition;end:CanvasPosition;length:number}>[];closed:boolean;length:number;reverseSum:boolean;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
   {kind:'joinedPath';start:CanvasPosition;end:CanvasPosition;segments:readonly CanvasJoinedPrimitive[];closed:boolean;length:number;reverseSum:boolean;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
+  {kind:'offsetLine';start:CanvasPosition;end:CanvasPosition;segments:readonly CanvasJoinedPrimitive[];closed:boolean;length:number;reverseSum:boolean;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
   {kind:'arc';center:CanvasPosition;start:CanvasPosition;end:CanvasPosition;radius:number;startAngleDeg:number;endAngleDeg:number;sweepAngleDeg:number;startTangentAngleDeg:number;endTangentAngleDeg:number;length:number;presentationStartAngleDeg:number}
 )>
 const position = (p:Point):CanvasPosition => ({x:p.x,y:p.y})
@@ -807,14 +840,14 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
   if(item.kind==='segment')return {kind:'segment',path,start:position(item.start),end:position(item.end)}
   if(item.kind==='arc'){const a=inspectArcEvidence(item as Arc);return {kind:'arc',path,center:position(a.center),start:position(a.start),end:position(a.end),radius:a.radius,startAngleDeg:a.startAngleDeg,endAngleDeg:a.endAngleDeg,sweepAngleDeg:a.sweepAngleDeg,startTangentAngleDeg:a.startTangentAngleDeg,endTangentAngleDeg:a.endTangentAngleDeg,length:a.length,presentationStartAngleDeg:arcPresentationStart.get(item as Arc)!}}
   if(item.kind==='polyline'){const polyline=item as Polyline;return {kind:'polyline',path,start:position(item.start),end:position(item.end),closed:polyline.closed,length:item.length,reverseSum:polylineReverseSum.get(polyline)??false,startTangentAngleDeg:item.startAngleDeg??null,endTangentAngleDeg:item.endAngleDeg??null,segments:polylineEvidence.get(polyline)!.map(s=>({start:position(s.start),end:position(s.end),length:s.length}))}}
-  if(item.kind==='joinedPath'){
-    const joined=item as JoinedPath,e=joinedEvidence.get(joined)!
+  if(item.kind==='joinedPath'||item.kind==='offsetLine'){
+    const joined=item as JoinedPath|OffsetPath,e=joinedEvidence.get(joined)!
     const segments=e.segments.map((s):CanvasJoinedPrimitive=>{
       const base={start:position(s.start),end:position(s.end),length:s.length}
       return s.kind==='arc'?{...base,kind:'arc',center:position(s.center),radius:s.radius,startAngleDeg:s.startAngleDeg,sweepAngleDeg:s.sweepAngleDeg}
         :s.kind==='bezier'?{...base,kind:'bezier',control1:position(s.control1),control2:position(s.control2)}:{...base,kind:'line'}
     })
-    return {kind:'joinedPath',path,start:position(joined.start),end:position(joined.end),closed:joined.closed,length:joined.length,
+    return {kind:item.kind,path,start:position(joined.start),end:position(joined.end),closed:joined.closed,length:joined.length,
       startTangentAngleDeg:joined.startAngleDeg??null,endTangentAngleDeg:joined.endAngleDeg??null,segments,reverseSum:e.reverseSum}
   }
   return {kind:'bezier',path,segments:inspectBezierEvidence(item as Bezier).segments.map(c=>({

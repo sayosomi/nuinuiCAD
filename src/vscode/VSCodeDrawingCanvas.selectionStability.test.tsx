@@ -2490,9 +2490,18 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
 
 
   it("keeps rendered SVG geometry targetable in the production stylesheet", () => {
-    expect(stylesheet).toMatch(
-      /\.drawing-overlay line,\s*\.drawing-overlay polyline\s*\{[\s\S]*?pointer-events:\s*stroke;/
-    );
+    // Match each exact selector in its own declaration block rather than
+    // coupling the assertion to the order/length of a grouped selector list.
+    const rules = [...stylesheet.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+    for (const selector of [
+      ".drawing-overlay line",
+      ".drawing-overlay polyline",
+      ".drawing-overlay path.overlay-offset-run"
+    ]) {
+      const rule = rules.find(([, selectors]) => selectors.split(",").some((entry) => entry.trim() === selector));
+      expect(rule, selector).toBeDefined();
+      expect(rule?.[2], selector).toMatch(/(?:^|;)\s*pointer-events:\s*stroke\s*;/);
+    }
     expect(stylesheet).toMatch(
       /\.drawing-overlay \.overlay-draggable-point\s*\{[\s\S]*?pointer-events:\s*all;/
     );

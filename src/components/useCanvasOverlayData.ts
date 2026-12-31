@@ -36,7 +36,7 @@ import {
   averageScreenPoints,
   sampleArcLineScreenPoints,
   sampleBezierCurveScreenPoints,
-  sampleOffsetLineScreenPoints,
+  sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns,
   samplePolylineScreenPoints,
   screenSpaceCumulativeLengthMidpoint,
   textHitCorners
@@ -302,12 +302,10 @@ export const useCanvasOverlayData = ({
     () =>
       offsetLines
         .filter((line) => visibleElementIds.has(line.elementId))
-        .map((line) => ({
-          line,
-          points: sampleOffsetLineScreenPoints(line, (point) =>
-            worldToScreen(point, viewportSize, canvasViewport)
-          )
-        })),
+        .map((line) => {
+          const runs=sampleOffsetLineScreenRuns(line, point=>worldToScreen(point,viewportSize,canvasViewport));
+          return {line,points:runs.flat(),runs};
+        }),
     [canvasViewport, offsetLines, viewportSize, visibleElementIds]
   );
   const overlayJoinedPaths = useMemo(
@@ -485,7 +483,7 @@ export const useCanvasOverlayData = ({
       ...overlayLines.map(({ line, start, end }) => ({ line, start, end })),
       ...overlayArcs.map(({ arc, start, end, points }) => ({ line: arc, start, end, points })),
       ...overlayCurves.map(({ curve, points }) => ({ line: curve, points })),
-      ...overlayOffsetLines.map(({ line, points }) => ({ line, points })),
+      ...overlayOffsetLines.map(({ line, points,runs }) => ({ line, points,runs })),
       ...overlayPolylines.map(({ polyline, points }) => ({ line: polyline, points })),
       ...overlayJoinedPaths.map(({ line, points }) => ({ line, points }))
     ],

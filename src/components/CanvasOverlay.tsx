@@ -167,7 +167,7 @@ export const CanvasOverlay = ({
   });
   type LineShape =
     | { x1: number; y1: number; x2: number; y2: number }
-    | { points: string };
+    | { points: string } | { d: string };
   const renderLineLike = (
     elementId: ElementId,
     shape: LineShape,
@@ -178,8 +178,9 @@ export const CanvasOverlay = ({
     const isSelected = selectedElementIdSet.has(elementId);
     const showNormalLayer = isSelected && (isPickSelected || !candidateOverridesNormal(elementId));
     const candidateAttributes = pickCandidateAttributes(elementId);
-    const Line = "points" in shape ? "polyline" : "line";
+    const Line = "points" in shape ? "polyline" : "d" in shape ? "path" : "line";
     const interactionClass = [
+      "d" in shape ? "overlay-offset-run" : "",
       isSelected && !isPickSelected && !showNormalLayer ? "overlay-selected-line" : "",
       isPickSelected ? "overlay-pick-selected-line" : "",
       draftLinePickElementIds.has(elementId) ? "overlay-draft-line-pick" : ""
@@ -189,9 +190,9 @@ export const CanvasOverlay = ({
         {showNormalLayer ? (
           <Line
             {...shape}
-            className={isPickSelected
+            className={["d" in shape?"overlay-offset-run":"",isPickSelected
               ? "overlay-selected-line overlay-normal-selection-layer"
-              : "overlay-selected-line"}
+              : "overlay-selected-line"].filter(Boolean).join(" ")}
             data-normal-selection={isPickSelected ? "true" : undefined}
             style={normalLineSelectionStyle(effectiveDrawingModifierStrokes?.get(elementId)?.widthPx ?? 1, isPickSelected)}
           />
@@ -215,6 +216,15 @@ export const CanvasOverlay = ({
     elementId, { points: points.map(({ x, y }) => `${x},${y}`).join(" ") },
     centerOf(points), pointerTransparent
   );
+  const representativeRun=(runs:readonly ScreenPoint[][]|undefined,points:readonly ScreenPoint[])=>{
+    if(!runs||runs.length<=1)return points;
+    let best:readonly ScreenPoint[]=[],longest=-1;
+    for(const run of runs){
+      const length=run.slice(1).reduce((sum,p,i)=>sum+Math.hypot(p.x-run[i]!.x,p.y-run[i]!.y),0);
+      if(length>longest){best=run;longest=length;}
+    }
+    return best;
+  };
   const selectedLabels = selectedElementIdSet.size > 0
     ? overlayTexts.filter(({ text }) => selectedElementIdSet.has(text.elementId))
     : [];
@@ -281,7 +291,7 @@ export const CanvasOverlay = ({
     ...overlayLines.flatMap(({ line, start, end }) => directionArrowsFor(line.elementId, [start, end])),
     ...overlayArcs.flatMap(({ arc, points }) => directionArrowsFor(arc.elementId, points)),
     ...overlayCurves.flatMap(({ curve, points }) => directionArrowsFor(curve.elementId, points)),
-    ...overlayOffsetLines.flatMap(({ line, points }) => directionArrowsFor(line.elementId, points)),
+    ...overlayOffsetLines.flatMap(({ line, points,runs }) => directionArrowsFor(line.elementId, representativeRun(runs,points))),
     ...overlayJoinedPaths.flatMap(({ line, points }) => directionArrowsFor(line.elementId, points)),
     ...overlayPolylines.flatMap(({ polyline, points }) => directionArrowsFor(polyline.elementId, points))
   ] : [];
@@ -299,7 +309,9 @@ export const CanvasOverlay = ({
     ))}
     {overlayCurves.map(({ curve, points }) => renderLineLikePolyline(curve.elementId, points))}
     {overlayArcs.map(({ arc, points }) => renderLineLikePolyline(arc.elementId, points))}
-    {overlayOffsetLines.map(({ line, points }) => renderLineLikePolyline(line.elementId, points))}
+    {overlayOffsetLines.map(({ line, points,runs }) => runs&&runs.length>1
+      ? renderLineLike(line.elementId,{d:runs.map(run=>run.map((p,i)=>`${i===0?'M':'L'} ${p.x},${p.y}`).join(' ')).join(' ')},centerOf(representativeRun(runs,points)))
+      : renderLineLikePolyline(line.elementId,points))}
     {overlayJoinedPaths.map(({ line, points }) => renderLineLikePolyline(line.elementId, points))}
     {/* Polylines are already hit-tested against their Canvas geometry. */}
     {overlayPolylines.map(({ polyline, points }) => renderLineLikePolyline(polyline.elementId, points, true))}

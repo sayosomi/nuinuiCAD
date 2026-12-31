@@ -110,3 +110,17 @@ Bezier feature points require an actual computed cubic Bezier path, not an arbit
 Non-destructive extract returns a new open joined path and its native source `extractionStations` (segmentIndex and parameter t). Boundaries are genuine Point values or the literals `start` and `end`. On an open path, swapping bounds reverses the retained interval; on a closed path the interval follows the source forward across its seam when necessary. Ambiguous/off-source boundaries and zero intervals fail. Two independent extracts can partition a path without mutating its source.
 
 `split` returns a frozen pair `{near, far}` without mutating its source, preserving the concrete native line, arc, cubic, polyline or joined path kind. The existing native split projection and near-endpoint refusal apply. Both halves and their endpoints have distinct source identities; select an individual half to reveal its actual split call, copy a reference, pick it into a compatible argument, or inspect its result. The split itself has a single source and cut-point argument; selecting both results without a specific half is ambiguous.
+
+### Whole-path offset
+
+Use `offsetLine([outline], 3, { side: 'right' })` or
+`offsetLine({ sources: [outline], distance: 3, side: 'right' })`.
+The default side is directed right, not a global outside; signed distances
+are millimeters. `closed` and `suppressTrimWarnings` default to false.
+The result has native `offsetLine` kind, physical endpoints, measured length
+and frozen native trimming warnings. Suppressing warnings does not change
+geometry. Disconnected trimmed portions remain disconnected. Normal Canvas
+evaluations show actual native warnings even for nonreturned offsets.
+Native station, measurement and intersection readers use the real path.
+Source operations on offset results and separate offset reverse/split/join/
+extract and endpoint trim support are deferred to their integration stages.
