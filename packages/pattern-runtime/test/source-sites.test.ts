@@ -616,3 +616,15 @@ const x=between(a,b,{ratio:.5}),y=between({start:a,end:b,distance:7})
   assert.equal(calls[0]!.arguments.find(a=>a.role==='ratio')?.type,'number')
   assert.equal(calls[1]!.arguments.find(a=>a.role==='distance')?.type,'number')
 })
+
+test('polarLine preserves one Point input and explicit angle and length slots',()=>{
+  const calls=inspect(`import {point,polarLine} from '@nuinuicad/sdk'
+const a=point(0,0)
+const x=polarLine(a,30,12),y=polarLine({start:a,angle:90,length:-4})
+`).calls.filter(c=>c.operation==='polarLine')
+  assert.equal(calls.length,2)
+  for(const c of calls){
+    assert.deepEqual(c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['start','point']])
+    for(const role of ['angle','length'])assert.equal(c.arguments.find(a=>a.role===role)?.type,'number')
+  }
+})

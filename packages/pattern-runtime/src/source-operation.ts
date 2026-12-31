@@ -1,7 +1,7 @@
 // Source operation name is not necessarily the produced geometry kind.
 export function sourcePathKind(operation:string):'segment'|'bezier'|'arc'|'polyline'|'joinedPath'|'offsetLine'|undefined{
   if(operation==='segment'||operation==='bezier'||operation==='polyline'||operation==='offsetLine')return operation
-  if(operation==='commonTangent')return 'segment'
+  if(operation==='commonTangent'||operation==='polarLine')return 'segment'
   if(operation==='join'||operation==='extract')return 'joinedPath'
   return operation==='arc'||operation==='through'?'arc':undefined
 }

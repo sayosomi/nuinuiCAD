@@ -11,9 +11,9 @@ use super::extract_path_interval::{
 };
 use super::geometry_value_kernels::{
     common_tangent_geometry_kernel, coordinate_geometry_kernel, direct_arc_geometry_kernel,
-    division_point_geometry_kernel, offset_point_geometry_kernel, polar_point_geometry_kernel,
-    segment_geometry_kernel, through_arc_geometry_kernel, StructuralArcLine, StructuralPoint,
-    StructuralSegment,
+    division_point_geometry_kernel, offset_point_geometry_kernel, polar_line_geometry_kernel,
+    polar_point_geometry_kernel, segment_geometry_kernel, through_arc_geometry_kernel,
+    StructuralArcLine, StructuralPoint, StructuralSegment,
 };
 use super::geometry_value_runtime::identity_free_geometry_value;
 use super::geometry_value_runtime::{
@@ -138,6 +138,11 @@ enum Geometry {
     Segment {
         start: [WireNumber; 2],
         end: [WireNumber; 2],
+    },
+    PolarLine {
+        start: [WireNumber; 2],
+        angle: WireNumber,
+        length: WireNumber,
     },
     Polyline {
         points: Vec<[WireNumber; 2]>,
@@ -1437,6 +1442,18 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             let segment = segment_geometry_kernel(wire_point(start)?, wire_point(end)?);
             segment_result(segment)
         }
+        Geometry::PolarLine {
+            start,
+            angle,
+            length,
+        } => {
+            finite(&[angle.0, length.0])?;
+            segment_result(polar_line_geometry_kernel(
+                wire_point(start)?,
+                angle.0,
+                length.0,
+            ))
+        }
         Geometry::Polyline { points, closed } => {
             let points = points
                 .into_iter()
@@ -1824,6 +1841,39 @@ mod native_controls {
         let expected =
             super::super::path_reverse_geometry::reverse_line_like_geometry(value).unwrap();
         (actual["geometry"].clone(), expected)
+    }
+
+    #[test]
+    fn polar_line_matches_drawable_native_signed_length_and_direction() {
+        for (start, angle, length) in [
+            (json!([2, 3]), 0.0, 12.0_f64),
+            (json!([2, 3]), 90.0, -4.0),
+            (json!([-5, 9]), 450.0, 5.0),
+            (json!([2, 3]), 25.0, 0.0),
+            (json!([0, 0]), -25.0, 1e-10),
+        ] {
+            let input:EvaluationInput=serde_json::from_value(json!({"elements":[{"id":"p","name":"p","type":"angleLengthLine","activity":"visible","startPoint":anchor(&start),"angleDeg":angle,"length":length}]})).unwrap();
+            let result = evaluate_document_input(input);
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            let line = result
+                .computed_geometry
+                .iter()
+                .find(|v| v["elementId"] == "p")
+                .unwrap();
+            let raw=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"polarLine","start":exact_wire(&start),"angle":angle,"length":length}})).unwrap());
+            assert_eq!(raw["ok"], true, "{raw}");
+            let shape = &raw["geometry"];
+            close(&shape["start"], &xy(&line["start"]));
+            close(&shape["end"], &xy(&line["end"]));
+            close(&shape["length"], &line["length"]);
+            if length.abs() > 1e-9 {
+                close(&shape["startTangentAngle"], &line["startTangentAngleDeg"]);
+                close(&shape["endTangentAngle"], &line["endTangentAngleDeg"]);
+            } else {
+                assert!(shape["startTangentAngle"].is_null());
+                assert!(shape["endTangentAngle"].is_null());
+            }
+        }
     }
 
     #[test]

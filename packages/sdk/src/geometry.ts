@@ -86,6 +86,14 @@ export type PolarInput = Readonly<{
 /** Choose either a signed distance in mm from start towards end or a ratio along that vector. */
 export type BetweenOptions = Readonly<{distance:number;ratio?:never}|{ratio:number;distance?:never}>
 export type BetweenInput = Readonly<{start:Point;end:Point}> & BetweenOptions
+export type PolarLineInput = Readonly<{
+  /** Starting Point. */
+  start:Point
+  /** Direction in Y-up degrees. */
+  angle:number
+  /** Signed distance in mm along the angle. */
+  length:number
+}>
 export type SegmentInput = Readonly<{
   /** Starting endpoint. */
   start: Point
@@ -279,6 +287,15 @@ export function segment(input: unknown, ...rest: unknown[]): Segment {
   const o = namedOrPositional(input, rest, ['start', 'end'])
   const inputs=captureInputs()
   return retainInputs(pathResult('segment', objectRecord(construct('segment', { start: tuple(o.start,inputs,'start'), end: tuple(o.end,inputs,'end') }), pathFields)),inputs)
+}
+
+/** Construct a straight segment from a Point, Y-up angle and signed length. */
+export function polarLine(start:Point,angle:number,length:number):Segment
+export function polarLine(input:PolarLineInput):Segment
+export function polarLine(input:unknown,...rest:unknown[]):Segment{
+  const o=namedOrPositional(input,rest,['start','angle','length'])
+  const inputs=captureInputs()
+  return retainInputs(pathResult('segment',objectRecord(construct('polarLine',{start:tuple(o.start,inputs,'start'),angle:measuredNumber(o.angle,'angle',inputs),length:measuredNumber(o.length,'length',inputs)}),pathFields)),inputs)
 }
 
 type Cubic = Readonly<{ start: Point; control1: Point; control2: Point; end: Point }>
@@ -950,20 +967,20 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     return value
   }
   if(fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection)recordSourceGeometry(site,value as Point)
-  else if(fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
+  else if(fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
-    if(fn===offsetLine)recordGeometryInvocation(path,'offset')
+    if(fn===offsetLine||fn===polarLine)recordGeometryInvocation(path,fn===offsetLine?'offset':'polarLine')
   }
   if(fn===between)recordGeometryInvocation(value as Point,'between')
-  if((fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
       if(references.length)recordSourceUses(value,fn===reverse?references.map(r=>({...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}})):references)
       if(sourceInspectionActive()){
         const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
-        if(fn===offsetLine||fn===between)recordOperandSourceInspections(value,rows,references,fn===offsetLine?'offsetSources':'betweenSources')
+        if(fn===offsetLine||fn===between||fn===polarLine)recordOperandSourceInspections(value,rows,references,fn===offsetLine?'offsetSources':fn===between?'betweenSources':'polarLineSources')
         else recordSourceInspections(value,rows)
       }
       consumedInputs.delete(value)

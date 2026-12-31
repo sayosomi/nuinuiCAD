@@ -1,4 +1,4 @@
-import { completeBetweenUses } from './between-invocation.ts'
+import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { completeSplitUseRosters, directSplitBindingValidator } from './split-invocation.ts'
 import { sourceReferenceKind, sourceProducesScalar } from './source-operation.ts'
@@ -24,7 +24,7 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
   const argument=target.arguments.find(a=>a.role===role)
   if(!argument?.referenceKind||referenceKind(table,selected)!==argument.referenceKind)return []
   const slots=uses.filter(use=>use.target.site===target.id&&use.role===role)
-  if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false)||target.operation==='split'&&!completeSplitUseRosters(table,uses)||target.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.operation==='between'&&!completeBetweenUses(table,uses))return []
+  if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false)||target.operation==='split'&&!completeSplitUseRosters(table,uses)||target.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.operation==='between'&&!completeBetweenUses(table,uses)||target.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine'))return []
   const validSplitBinding=directSplitBindingValidator(table,uses)
   return (selected.bindings??[]).filter(binding=>validSplitBinding(selected,binding)&&binding.count===1&&slots.every(({target:use})=>
     binding.frames.length<=use.frames.length&&binding.frames.every((frame,i)=>sameFrame(frame,use.frames[i]!))))
@@ -66,6 +66,7 @@ function verifyExistingRole(before:SourceSites,after:SourceSites,edits:readonly 
   selected:SourceOutput,oldUses:readonly SourceUse[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[]):boolean{
   if(sourceProducesScalar(target.operation)&&(!completeScalarRosters(before,oldUses,false)||!completeScalarRosters(after,newUses,false)))return false
   if(target.operation==='split'&&(!completeSplitUseRosters(before,oldUses)||!completeSplitUseRosters(after,newUses)))return false
+  if(target.operation==='polarLine'&&(!completeFixedConstructionUses(before,oldUses,'polarLine')||!completeFixedConstructionUses(after,newUses,'polarLine')))return false
   const site=siteAfterEdits(before,after,edits,target.id)
   if(!site||!after.calls.find(c=>c.id===site)?.arguments.some(a=>a.role===role&&a.referenceKind))return false
   if(target.operation==='offsetLine'||target.operation==='between'){
@@ -158,7 +159,7 @@ export function verifyFreshReferenceProposal(before:SourceSites,after:SourceSite
   const targets=after.calls.filter(c=>c.file===insertion.file&&c.operation===operation&&c.call.start===call.start&&c.call.end===call.end)
   if(targets.length!==1)return false
   const target=targets[0]!
-  if(sourceProducesScalar(target.operation)&&!completeScalarRosters(after,newUses,false)||target.operation==='split'&&!completeSplitUseRosters(after,newUses)||target.operation==='offsetLine'&&!completeOffsetRosters(after,newUses,false)||target.operation==='between'&&!completeBetweenUses(after,newUses))return false
+  if(sourceProducesScalar(target.operation)&&!completeScalarRosters(after,newUses,false)||target.operation==='split'&&!completeSplitUseRosters(after,newUses)||target.operation==='offsetLine'&&!completeOffsetRosters(after,newUses,false)||target.operation==='between'&&!completeBetweenUses(after,newUses)||target.operation==='polarLine'&&!completeFixedConstructionUses(after,newUses,'polarLine'))return false
   return choices.every(({role,selected})=>{
     if(!target.arguments.some(a=>a.role===role&&a.kind==='reference'&&a.referenceKind===referenceKind(before,selected)))return false
     if(newOutputs.filter(output=>equalPath(output.path,selected.path)&&corresponds(before,after,insertion,selected,output)).length!==1)return false

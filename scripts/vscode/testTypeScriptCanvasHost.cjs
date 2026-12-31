@@ -790,6 +790,39 @@ const testBezierFeature=async()=>{
   write({step:'native Bezier feature Point actual Path repick, hit, Copy/F12/Reveal',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testPolarLine=async()=>{
+  const doc=await open('polar-line.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  const ray=view=>view.geometry.find(g=>g.path.join('.')==='ray')
+  assert.equal(ray(first).kind,'segment');assert.deepEqual(ray(first).start,{x:0,y:0});assert.ok(Math.abs(ray(first).end.x)<1e-9&&Math.abs(ray(first).end.y-8)<1e-9)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const slot=original.indexOf('polarLine(a,')+'polarLine('.length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot+1))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'polar line input Canvas focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'polar line Point slot ready')
+  const click=(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  await click(ready,20,10)
+  const updated=original.replace('polarLine(a,','polarLine(alternative,')
+  await until(()=>doc.getText()===updated,'polar line exact input Pick')
+  const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic);assert.deepEqual(ray(next).start,{x:20,y:10});assert.deepEqual(ray(next).end,{x:20,y:18})
+  const useEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=updated.indexOf('return {')+8
+  useEditor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'polar line current Canvas')
+  const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='ray')?.start?.x===20?o:undefined},'actual updated line')
+  await click(displayed,20,14)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='ray'?o:undefined},'polar line actual segment hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='ray')},'polar line actual reference Copy')
+  await until(canvasActive,'polar line F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='polarLine(alternative,90,8)','polar line F12 actual call')
+  await cmd('nuinuiCAD.revealInCanvas')
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='ray')?o:undefined},'polar line exact Reveal')
+  assert.equal(doc.getText(),updated)
+  write({step:'native polar line input Pick, exact Copy/F12/Reveal',copied,revealed,passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testBetween=async()=>{
   const doc=await open('between.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -1105,6 +1138,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='intersection'){await testIntersection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='between'){await testBetween();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='onLine'){await testOnLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='join'){await testJoin();write({pass:true});return}

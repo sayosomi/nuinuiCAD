@@ -1,4 +1,4 @@
-import { completeBetweenUses, matchingBetweenLedgers } from './between-invocation.ts'
+import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
 import { completeSplitUseRosters, matchesSplitObject, directSplitBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
@@ -127,7 +127,7 @@ export class PatternSession {
         const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const
         this.latest={identity,result:failure};return failure
       }
-      if(transientCanvas&&result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.bindingInspections!==undefined||result.offsetInvocations!==undefined||result.betweenInvocations!==undefined||result.reuseFallback||!result.trace)){
+      if(transientCanvas&&result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.bindingInspections!==undefined||result.offsetInvocations!==undefined||result.betweenInvocations!==undefined||result.polarLineInvocations!==undefined||result.reuseFallback||!result.trace)){
         const failure={status:'error',diagnostic:'Invalid transient Canvas result'} as const;this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'&&result.sourceInspections!==undefined&&(!preview||!sites||!validInspectionSites(sites,result.sourceInspections))){
@@ -137,7 +137,7 @@ export class PatternSession {
         const safe={...result};delete safe.bindingInspections;result=safe
       }
       if(result.status==='success'&&sites){
-        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview)||preview&&(!matchingSplitLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)||(result.offsetInvocations!==undefined&&!validOffsetInvocationCensus(result.offsetInvocations))||!matchingOffsetLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.offsetInvocations)||(result.betweenInvocations!==undefined&&!validOffsetInvocationCensus(result.betweenInvocations))||!matchingBetweenLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.betweenInvocations))){
+        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview)||preview&&(!matchingSplitLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)||(result.offsetInvocations!==undefined&&!validOffsetInvocationCensus(result.offsetInvocations))||!matchingOffsetLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.offsetInvocations)||(result.betweenInvocations!==undefined&&!validOffsetInvocationCensus(result.betweenInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.betweenInvocations,'between')||(result.polarLineInvocations!==undefined&&!validOffsetInvocationCensus(result.polarLineInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.polarLineInvocations,'polarLine'))){
           // The geometry result is still useful, but it carries no edit authority.
           const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
           this.latest={identity,result:ordinary}
@@ -360,5 +360,5 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     if(!producer||!sourceMatchesPathKind(producer,use.pathKinds.input))return false
     if(hasDynamicPathKind(producer)&&(use.input.pathKind!==use.pathKinds.input||reverseKinds.get(occurrenceKey({...use.input,projection:operandProjection(use.input.projection)}))?.result!==use.pathKinds.input))return false
   }
-  return completeScalarRosters(sites,uses,false)&&completeOffsetRosters(sites,uses,false)&&completeBetweenUses(sites,uses)
+  return completeScalarRosters(sites,uses,false)&&completeOffsetRosters(sites,uses,false)&&completeBetweenUses(sites,uses)&&completeFixedConstructionUses(sites,uses,'polarLine')
 }

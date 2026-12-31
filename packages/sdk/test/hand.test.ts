@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, between, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split, offsetLine } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, between, segment, polarLine, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split, offsetLine } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 85)
+  assert.equal(expected.length, 88)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -836,4 +836,16 @@ test('between uses native ratio or signed distance, exact branded points and exc
   xy(between(named),{x:5,y:7});assert.equal(reads,4)
   const out=between(a,b,{ratio:.5});assert.ok(Object.isFrozen(out))
   xy(segment(a,out).end,out)
+})
+
+test('polarLine shares the native point and Segment kernel with signed physical length',()=>{
+  const a=point(2,3)
+  for(const [angle,length] of [[0,12],[90,-4],[450,5],[-30,1],[25,0],[90,1e-10]] as const){
+    const line=polarLine(a,angle,length)
+    assert.equal(line.kind,'segment')
+    assert.deepEqual(line,polarLine({start:a,angle,length}))
+    assert.deepEqual(line,segment(a,polar(a,angle,length)))
+  }
+  for(const args of [[a,90],[a,90,Infinity],[a,'90',5],[{...a},90,5],[{start:a,angle:90,length:5,extra:1}]])assert.throws(()=>Reflect.apply(polarLine,undefined,args))
+  xy(polarLine(a,90,-4).end,{x:2,y:-1})
 })

@@ -534,3 +534,15 @@ test('real WASM between ratio extrapolation, signed distance and exact degenerac
   assert.equal(h.call({op:'between',start:[0,0],end:[1,0],placement:{kind:'ratio',value:.5,distance:1}}).ok,false)
   assert.equal(result([0,0],[1,0],'ratio',.5).ok,true)
 })
+
+test('real WASM polarLine uses native directed point and segment with strict input',async()=>{
+  const h=await host()
+  const exact=geometry=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_key,v)=>typeof v==='number'?String(v):v)+'}')
+  for(const [angle,length] of [[0,12],[90,-4],[450,5],[25,0],[-25,1e-10]]){
+    const line=exact({op:'polarLine',start:[2,3],angle,length})
+    const end=exact({op:'polar',from:[2,3],angle,distance:length})
+    const segment=exact({op:'segment',start:[2,3],end:end.geometry.point})
+    assert.equal(line.ok,true,JSON.stringify(line));assert.deepEqual(line,segment)
+  }
+  assert.equal(exact({op:'polarLine',start:[0,0],angle:90,length:3,extra:1}).ok,false)
+})

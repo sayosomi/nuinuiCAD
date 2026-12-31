@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { SourceInspection, BindingInspection, SourceUse } from '@nuinuicad/sdk/development'
 import type { SourceSites } from '../src/source-sites.ts'
-import { completeBetweenUses } from '../src/between-invocation.ts'
+import { completeBetweenUses, completeFixedConstructionUses } from '../src/fixed-construction-invocation.ts'
 import { inspectSourceEvaluation, validSourceInspections, validInspectionSites, validBindingInspections, validBindingInspectionSites } from '../src/source-inspection.ts'
 
 const call={id:'part.ts:10',file:'part.ts',fileHash:'hash',call:{start:10,end:50},operation:'polar',calleeEnd:15,argsStart:16,
@@ -243,4 +243,24 @@ test('between inspection and Point-use rosters retain the explicit mode and both
   assert.equal(completeBetweenUses(table,[...pair,pair[0]!]),false)
   assert.equal(completeBetweenUses(table,[{target,role:'start',input:pathOrigin},pair[1]!]),false)
   assert.equal(completeBetweenUses(opaqueTable,[{target,role:'start'},pair[1]!]),true)
+})
+
+test('polar line inspection and use census match its one Point and two numeric roles',()=>{
+  const pointCall={...call,id:'part.ts:1',operation:'point'},polar={...call,operation:'polarLine'}
+  const table:SourceSites={...sites,calls:[pointCall,polar]}
+  const origin={...target,site:pointCall.id}
+  const rows:SourceInspection[]=[
+    {target,role:'start',value:{kind:'point',point:{x:0,y:0}}},
+    {target,role:'angle',value:{kind:'number',value:90}},
+    {target,role:'length',value:{kind:'number',value:8}},
+    {target,role:'result',value:{kind:'path',pathKind:'segment',start:{x:0,y:0},end:{x:0,y:8},length:8},polarLineSources:[origin]}
+  ]
+  assert.equal(validInspectionSites(table,rows),true)
+  assert.equal(validInspectionSites(table,rows.filter(r=>r.role!=='length')),false)
+  assert.equal(validInspectionSites(table,rows.map(r=>r.role==='result'?{...r,polarLineSources:[origin,origin]}:r)),false)
+  const use:SourceUse={target,role:'start',input:origin}
+  assert.equal(completeFixedConstructionUses(table,[use],'polarLine'),true)
+  assert.equal(completeFixedConstructionUses(table,[use,use],'polarLine'),false)
+  assert.equal(completeFixedConstructionUses(table,[{...use,role:'end'}],'polarLine'),false)
+  assert.equal(completeFixedConstructionUses(table,[{...use,input:target}],'polarLine'),false)
 })

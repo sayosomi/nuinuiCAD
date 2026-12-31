@@ -13,6 +13,7 @@ commands.
 | Polar | `polar(from, angle, distance)` | `polar({ from, angle, distance })` |
 | Point between endpoints | `between(start, end, { ratio: 0.5 })` | `between({ start, end, distance: 12 })` |
 | Segment | `segment(start, end)` | `segment({ start, end })` |
+| Polar line | `polarLine(start, angle, length)` | `polarLine({ start, angle, length })` |
 | Bezier | `bezier(start, end, { startAngle, startLength, endAngle, endLength })` | `bezier({ start, end, startAngle, startLength, endAngle, endLength })` |
 | Arc | `arc(center, radius, { startAngle, endAngle, direction })` | `arc({ center, radius, startAngle, endAngle, direction })` |
 | Three-point circle arc | `through(point1, point2, point3, { startAngle, endAngle })` | `through({ point1, point2, point3, startAngle, endAngle })` |

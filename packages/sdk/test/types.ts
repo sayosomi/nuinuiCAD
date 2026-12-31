@@ -1,4 +1,4 @@
-import { offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
+import { offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -305,4 +305,16 @@ export function betweenTypes(a:Point,b:Point){
   // @ts-expect-error unrelated option rejected
   between(a,b,{ratio:.5,extra:3})
   return result
+}
+
+export function polarLineTypes(a:Point){
+  const line:ReturnType<typeof segment>=polarLine(a,30,12)
+  polarLine({start:a,angle:30,length:12})
+  // @ts-expect-error angle is numeric
+  polarLine(a,'30',12)
+  // @ts-expect-error start requires a genuine Point
+  polarLine({start:{x:0,y:1},angle:30,length:12})
+  // @ts-expect-error signed length is required
+  polarLine({start:a,angle:30})
+  return line
 }
