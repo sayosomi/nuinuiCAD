@@ -41,6 +41,8 @@ use serde_json::{json, Value};
 use std::fmt;
 use std::marker::PhantomData;
 
+mod native_path_reference;
+
 // Derived struct deserialization also accepts positional sequences. At this
 // JSON boundary named records must be objects, preserving the normal serde
 // field/duplicate validation rather than round-tripping through a Value.
@@ -116,6 +118,18 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Geometry {
+    NativePathInit {
+        instance: String,
+    },
+    NativePathRelease {
+        reference: Object<WirePath>,
+    },
+    NativePathStats {
+        instance: String,
+    },
+    NativePathDispose {
+        instance: String,
+    },
     Point {
         x: WireNumber,
         y: WireNumber,
@@ -226,6 +240,8 @@ enum Geometry {
         side: TangentSide,
         closed: bool,
         suppress_trim_warnings: bool,
+        #[serde(default)]
+        retain_reference: bool,
     },
     Join {
         paths: Vec<Object<WirePath>>,
@@ -313,6 +329,11 @@ enum WireJoinedPrimitive {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum WirePath {
+    NativeRef {
+        instance: String,
+        slot: String,
+        generation: String,
+    },
     #[serde(rename_all = "camelCase")]
     Line {
         start: Object<WirePosition>,
@@ -906,10 +927,9 @@ fn offset_line_result(
 fn join_result(paths: Vec<Object<WirePath>>, closed: bool) -> Result<Value, String> {
     let sources = paths
         .into_iter()
-        .map(|p| serde_json::to_value(p.0).map_err(|e| e.to_string()))
+        .map(|p| resolved_path(p.0))
         .collect::<Result<Vec<_>, _>>()?;
     for path in &sources {
-        validate_path(path)?;
         if path["kind"] == "offsetLine" {
             return Err("Joining offset paths is not yet supported".into());
         }
@@ -1032,9 +1052,22 @@ fn validate_path(path: &Value) -> Result<(), String> {
 // consumers. Authored angles may be huge, or carry historical reversal
 // arithmetic; adding the sweep can otherwise disappear in rounding.
 // The stored geometry, native endpoint coordinates and sweep stay intact.
+fn resolved_path(path: WirePath) -> Result<Value, String> {
+    match path {
+        WirePath::NativeRef {
+            instance,
+            slot,
+            generation,
+        } => native_path_reference::read(&instance, &slot, &generation),
+        raw => {
+            let canonical = serde_json::to_value(raw).map_err(|e| e.to_string())?;
+            validate_path(&canonical)?;
+            Ok(canonical)
+        }
+    }
+}
 fn traversal_path(path: WirePath) -> Result<Value, String> {
-    let mut canonical = serde_json::to_value(path).map_err(|e| e.to_string())?;
-    validate_path(&canonical)?;
+    let mut canonical = resolved_path(path)?;
     if canonical["kind"] == "arcLine" {
         let (_, _, start, end) = arc_public_angles(&canonical);
         let start = start.unwrap_or_else(|| {
@@ -1324,8 +1357,7 @@ fn scalar_result(value: f64) -> Result<Value, String> {
 }
 
 fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Value, String> {
-    let canonical = serde_json::to_value(path).map_err(|e| e.to_string())?;
-    validate_path(&canonical)?;
+    let canonical = resolved_path(path)?;
     let kind = canonical
         .get("kind")
         .and_then(Value::as_str)
@@ -1417,6 +1449,18 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
 
 fn construct(geometry: Geometry) -> Result<Value, String> {
     match geometry {
+        Geometry::NativePathInit { instance } => native_path_reference::initialize(instance),
+        Geometry::NativePathStats { instance } => native_path_reference::stats(&instance),
+        Geometry::NativePathDispose { instance } => native_path_reference::dispose(&instance),
+        Geometry::NativePathRelease {
+            reference:
+                Object(WirePath::NativeRef {
+                    instance,
+                    slot,
+                    generation,
+                }),
+        } => native_path_reference::release(&instance, &slot, &generation),
+        Geometry::NativePathRelease { .. } => Err("Expected a native path reference".into()),
         Geometry::Point { x, y } => Ok(json!({"point":pair(wire_point([x,y])?)?})),
         Geometry::Offset { from, dx, dy } => {
             let (dx, dy) = (dx.0, dy.0);
@@ -1588,7 +1632,15 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             side,
             closed,
             suppress_trim_warnings,
-        } => offset_line_result(sources, distance.0, side, closed, suppress_trim_warnings),
+            retain_reference,
+        } => {
+            let mut result =
+                offset_line_result(sources, distance.0, side, closed, suppress_trim_warnings)?;
+            if retain_reference {
+                result["reference"] = native_path_reference::insert(&result["path"])?;
+            }
+            Ok(result)
+        }
         Geometry::Join { paths, closed } => join_result(paths, closed),
         Geometry::Reverse {
             path: Object(path),

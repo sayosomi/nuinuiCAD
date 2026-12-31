@@ -578,3 +578,74 @@ test('real WASM lineAngle uses selected native inward tangents and directionless
   assert.equal(exact({op:'lineAngle',line1:first,endpoint1:'center',line2:second,endpoint2:'end'}).ok,false)
   measure(first,'start',second,'start',90)
 })
+
+test('native reference lane retains actual immutable offset across buffer reset, rejects mixed and retired tokens',async()=>{
+  const a=await host(),b=await host()
+  const nonceA='0123456789abcdef0123456789abcdef',nonceB='fedcba9876543210fedcba9876543210'
+  assert.deepEqual(WebAssembly.Module.imports(module),[])
+  const wire=(h,g)=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const source={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  const offset={op:'offsetLine',sources:[source],distance:2,side:'right',closed:false,suppressTrimWarnings:false}
+  const retain=h=>wire(h,{...offset,retainReference:true})
+  assert.equal(retain(a).ok,false)
+  assert.equal(wire(a,{op:'nativePathInit',instance:nonceA}).ok,true)
+  assert.equal(wire(b,{op:'nativePathInit',instance:nonceB}).ok,true)
+  assert.equal(wire(a,{op:'nativePathInit',instance:nonceB}).ok,false)
+  const ordinary=wire(a,offset),retained=retain(a),other=retain(b)
+  assert.equal(ordinary.ok,true,JSON.stringify(ordinary));assert.equal(retained.ok,true,JSON.stringify(retained))
+  assert.equal(other.ok,true,JSON.stringify(other))
+  const {reference,...actual}=retained.geometry
+  assert.deepEqual(actual,ordinary.geometry)
+  assert.deepEqual(Object.keys(reference).sort(),['generation','instance','kind','slot'])
+  assert.equal(reference.kind,'nativeRef')
+  const operations=[
+    {op:'onLine',from:'start',placement:{kind:'ratio',value:.4}},
+    {op:'pathDistance',point1:[2,-2],point2:[8,-2]},
+    {op:'tangentAngle',point:[2,-2]},
+    {op:'reverse'},
+  ]
+  for(const g of operations){
+    const raw=wire(a,{...g,path:ordinary.geometry.path})
+    assert.equal(raw.ok,true,JSON.stringify(raw))
+    assert.deepEqual(wire(a,{...g,path:reference}),raw)
+  }
+  const station={...operations[0],path:reference}
+  assert.equal(wire(b,station).ok,false)
+  for(const bad of [
+    {...reference,slot:'00'},
+    {...reference,slot:'4096'},
+    {...reference,generation:'0'},
+    {...reference,instance:nonceB},
+    {...reference,segments:ordinary.geometry.path.segments},
+    {...ordinary.geometry.path,reference},
+  ])assert.equal(wire(a,{...station,path:bad}).ok,false)
+  // Stage #3688 does not silently enable any existing held mutation.
+  for(const input of [
+    {op:'join',paths:[reference],closed:false},
+    {op:'split',source:reference,at:[4,-2]},
+    {op:'extract',source:reference,left:{kind:'start'},right:{kind:'end'}},
+  ])assert.equal(wire(a,input).ok,false)
+  const stats=()=>wire(a,{op:'nativePathStats',instance:nonceA}).geometry
+  const count=stats()
+  assert.equal(count.entries,1);assert.ok(count.bytes>0);assert.equal(count.primitives,1)
+  assert.equal(wire(a,{op:'nativePathRelease',reference}).ok,true)
+  assert.deepEqual(stats(),{entries:0,bytes:0,primitives:0})
+  assert.equal(wire(a,station).ok,false)
+  assert.equal(wire(a,{op:'nativePathRelease',reference}).ok,false)
+  const successor=retain(a).geometry.reference
+  assert.equal(successor.slot,reference.slot);assert.notEqual(successor.generation,reference.generation)
+  assert.equal(wire(a,station).ok,false)
+  assert.equal(wire(a,{...station,path:successor}).ok,true)
+  for(let i=0;i<256;i++){
+    const r=retain(a).geometry.reference
+    assert.equal(wire(a,{...station,path:r}).ok,true)
+    assert.equal(wire(a,{op:'nativePathRelease',reference:r}).ok,true)
+  }
+  assert.deepEqual(stats(),count)
+  assert.equal(wire(a,{op:'nativePathDispose',instance:nonceA}).ok,true)
+  assert.equal(wire(a,{...station,path:successor}).ok,false)
+  assert.equal(wire(a,{op:'nativePathInit',instance:nonceA}).ok,false)
+  assert.equal(retain(a).ok,false)
+  assert.deepEqual(wire(a,offset),ordinary)
+  assert.equal(wire(b,{...station,path:other.geometry.reference}).ok,true)
+})
