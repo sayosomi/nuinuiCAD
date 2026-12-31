@@ -28,7 +28,7 @@ struct Entry {
 }
 /// Exact native-origin public sum, independent of stored primitive lengths.
 /// The order bit preserves the original binary64 sum through reversal.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct NativePathMeasurement {
     pub contributions: Vec<f64>,
@@ -238,10 +238,14 @@ impl Store {
         slot: &str,
         generation: &str,
         receipt: &Value,
+        measurement: Option<&NativePathMeasurement>,
     ) -> Result<Value, String> {
         let slot = self.locate(instance, slot, generation)?;
         let entry = self.slots[slot].as_ref().ok_or_else(invalid)?;
-        if !entry.offset_joined || entry.geometry != *receipt {
+        if !entry.offset_joined
+            || entry.geometry != *receipt
+            || entry.measurement.as_ref() != measurement
+        {
             return Err("Native offset join receipt inconsistent with retained geometry".into());
         }
         Ok(json!({}))
@@ -317,10 +321,11 @@ pub(super) fn verify_offset_joined(
     slot: &str,
     generation: &str,
     receipt: &Value,
+    measurement: Option<&NativePathMeasurement>,
 ) -> Result<Value, String> {
     STORE.with(|s| {
         s.borrow()
-            .verify_offset_joined(instance, slot, generation, receipt)
+            .verify_offset_joined(instance, slot, generation, receipt, measurement)
     })
 }
 pub(super) fn release(instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
@@ -462,6 +467,15 @@ mod tests {
             let (path, stored) = store.read_record(id, slot, generation).unwrap();
             assert_eq!(path, joined);
             assert_eq!(stored.unwrap().contributions, measurement.contributions);
+            assert!(store
+                .verify_offset_joined(id, slot, generation, &joined, Some(&measurement))
+                .is_ok());
+            assert!(store
+                .verify_offset_joined(id, slot, generation, &joined, Some(&invalid))
+                .is_err());
+            assert!(store
+                .verify_offset_joined(id, slot, generation, &joined, None)
+                .is_err());
             store.release(id, slot, generation).unwrap();
             assert!(store.read_record(id, slot, generation).is_err());
         }

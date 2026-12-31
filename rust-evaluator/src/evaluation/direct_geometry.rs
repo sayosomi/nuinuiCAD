@@ -129,6 +129,7 @@ enum Geometry {
     NativePathVerifyOffsetJoined {
         reference: Object<WirePath>,
         path: Object<WirePath>,
+        measurement: Option<Object<WireNativeMeasurement>>,
     },
     NativePathStats {
         instance: String,
@@ -284,6 +285,25 @@ enum Geometry {
         end_angle: WireNumber,
         end_length: WireNumber,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireNativeMeasurement {
+    contributions: Vec<WireNumber>,
+    reverse_sum: bool,
+}
+impl WireNativeMeasurement {
+    fn native(self) -> native_path_reference::NativePathMeasurement {
+        native_path_reference::NativePathMeasurement {
+            contributions: self
+                .contributions
+                .into_iter()
+                .map(|value| value.0)
+                .collect(),
+            reverse_sum: self.reverse_sum,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1621,12 +1641,19 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                     generation,
                 }),
             path: Object(path @ WirePath::JoinedPath { .. }),
+            measurement,
         } => {
             // Evidence only: this does not admit raw geometry, allocate a
             // token, remeasure or perform any construction. Compare the exact
             // decoded receipt against the live native-owned record.
             let receipt = serde_json::to_value(path).map_err(|e| e.to_string())?;
-            native_path_reference::verify_offset_joined(&instance, &slot, &generation, &receipt)
+            native_path_reference::verify_offset_joined(
+                &instance,
+                &slot,
+                &generation,
+                &receipt,
+                measurement.map(|Object(value)| value.native()).as_ref(),
+            )
         }
         Geometry::NativePathVerifyOffsetJoined { .. } => {
             Err("Expected an offset-joined native path receipt".into())
