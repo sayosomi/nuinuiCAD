@@ -23,4 +23,3 @@ export const publishableResult = (row: SuccessRow, matchedInstanceName?: string)
     ...(row.documentationDetail ? { detail: displayText(row.documentationDetail) } : {})
   };
 };
-
