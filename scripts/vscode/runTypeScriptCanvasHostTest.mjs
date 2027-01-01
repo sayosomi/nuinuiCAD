@@ -1250,6 +1250,7 @@ try{
       await window.bringToFront();await canvas.focus();await waitForCanvasInput(canvas)
       const box=await canvas.boundingBox();assert.ok(box)
       await window.mouse.move(box.x+row.x,box.y+row.y)
+      timestamp(join(workspace,name.replaceAll(' ','-')+'-start'))
       await window.mouse.down()
       try{
         await window.mouse.move(box.x+row.x+24,box.y+row.y-20,{steps:8})

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotionFinal, inspectReferencePick, prepareReferencePick, verifySelectiveReferenceProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, inspectReferencePick, prepareReferencePick, verifySelectiveReferenceProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -5250,7 +5250,14 @@ export const view=canvas({draw:()=>Draw({})})`
   const baseline=await preparePattern(snapshot,entry,auth(snapshot),opts)
   const site=baseline.selective!.sourceObservationSites!.calls.find(c=>c.operation==='offset')!
   const motion=()=>preparePattern(snapshot,entry,auth(snapshot),{...opts,selectiveMotion:{site:site.id,role:'dy',path:['tip']}})
-  const moving=await motion()
+  const request={site:site.id,role:'dy' as const,path:['tip']}
+  const moving=await prepareSelectiveMotion(baseline.selective!,snapshot,entry,auth(snapshot),request)
+  assert.deepEqual(moving,await motion())
+  assert.deepEqual(await prepareSelectiveMotion(baseline.selective!,snapshot,entry,auth(snapshot),request),moving)
+  assert.deepEqual(await prepareSelectiveMotion(structuredClone(baseline.selective!),snapshot,entry,auth(snapshot),request),moving)
+  await assert.rejects(prepareSelectiveMotion(baseline.selective!,snapshot,entry,{...auth(snapshot),trusted:false},request))
+  const sourceChanged={...snapshot,revision:'source changed',files:[{path:'entry.ts',text},{path:'base.ts',text:baseText.replace('3,4','8,9')}]}
+  assert.deepEqual(await prepareSelectiveMotion(baseline.selective!,sourceChanged,entry,auth(sourceChanged),request),await preparePattern(sourceChanged,entry,auth(sourceChanged),{...opts,selectiveMotion:request}))
   const range=moving.selective!.motion!.range
   const edit={file:'entry.ts',range,oldText:'0',newText:'-17.5'}
   const edited=text.slice(0,range.start)+edit.newText+text.slice(range.end)

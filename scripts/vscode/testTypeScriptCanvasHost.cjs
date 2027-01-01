@@ -165,6 +165,8 @@ const testSelectiveMotion=async()=>{
     write({step:name,x:view.size.width/2+view.viewport.panX+origin.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-origin.y*view.viewport.zoom})
     const frame=await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.find(o=>o.type==='numericDragFrame'&&o.geometry?.some(g=>g.path.join('.')===target&&g.point.y>origin.y))},name+' actual retained frame')
     assert.equal(frame.selectiveNativeCalls,3)
+    const start=JSON.parse(fs.readFileSync(path.join(root,name.replaceAll(' ','-')+'-start'),'utf8')).sent
+    write({step:name+' first actual drawn motion after pointer down',ms:frame.observedAt-start})
     assert.equal(frame.geometry.find(g=>g.path.join('.')===target).point.x,origin.x,'partially constrained X must not move')
     assert.equal(doc.getText(),before);assert.equal(doc.version,expectedVersion)
     write({step:name+' live'})

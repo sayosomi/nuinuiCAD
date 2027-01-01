@@ -287,7 +287,21 @@ export function createSelectiveAuthor(){
 type PrepareOptions = Readonly<{ onCanvasDiscovery?:(data:CanvasSourceDiscovery)=>void; selective?:boolean; selectiveObserveSource?:boolean; selectiveMotion?:SelectiveMotionRequest; forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }>
 // The gesture owns its compiler Program only until an exact single-literal
 // final proposal. It never becomes a serialized pattern or source authority.
-const motionPrograms=new WeakMap<PreparedPattern,{program:ts.Program;identity:ExecutionIdentity;sources:ReadonlyMap<string,string>;motion:SelectiveMotionPlan}>()
+type DemandProgramReceipt={program:ts.Program;identity:ExecutionIdentity;sources:ReadonlyMap<string,string>}
+const motionPrograms=new WeakMap<PreparedPattern,DemandProgramReceipt&{motion:SelectiveMotionPlan}>()
+// One current normal compiler-owned plan can seed successive gestures if
+// every input remains identical. Weak keys do not retain historical plans.
+const readPrograms=new WeakMap<SelectivePlan,DemandProgramReceipt>()
+export async function prepareSelectiveMotion(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,request:SelectiveMotionRequest){
+  const receipt=readPrograms.get(plan),options={canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:request} as const
+  if(receipt){
+    const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+    if(authorized(authority,identity)&&authorized({...receipt.identity,trusted:true},identity)&&!snapshot.dependencies.length&&
+      sources.size===receipt.sources.size&&[...sources].every(([file,text])=>receipt.sources.get(file)===text)&&programInputsCurrent(receipt.program,receipt.sources,readSdk()))
+      return preparePatternOwned(snapshot,entry,authority,options,undefined,receipt.program)
+  }
+  return preparePatternOwned(snapshot,entry,authority,options)
+}
 export async function prepareSelectiveMotionFinal(prepared:PreparedPattern,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,edit:ArgumentEdit){
   const receipt=motionPrograms.get(prepared)
   motionPrograms.delete(prepared)
@@ -493,6 +507,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const executableSites=sites&&rootLayerSites?.length?{...sites,rootLayerSites:Object.freeze(rootLayerSites)}:sites
   const prepared:PreparedPattern=Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(executableSites?{sourceSites:executableSites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
   if(demandPlan?.motion)motionPrograms.set(prepared,{program:demandPlan.program,identity,sources,motion:structuredClone(demandPlan.motion)})
+  else if(demandPlan&&prepared.selective?.sourceObservationSites)readPrograms.set(prepared.selective,{program:demandPlan.program,identity,sources})
   return prepared
 }
 
