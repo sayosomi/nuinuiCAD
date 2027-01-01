@@ -1916,6 +1916,70 @@ const testBezierDrag=async()=>{
   write({step:'TS Bezier signed Shift handle motion, fixed angle, shared knot, exact overlap selection, cancel/blur and source Step Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testEndpointOverlap=async()=>{
+  const doc=await open('endpoint-overlap.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0)
+  assert.ok(!view.diagnostic);await until(canvasActive,'endpoint overlap Canvas active')
+  const a=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='independent.start')
+  const b=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='dependent.start')
+  assert.ok(a&&b&&a.kind==='point'&&b.kind==='point');assert.deepEqual(a.point,b.point)
+  fs.writeFileSync(path.join(root,'ts-endpoint-overlap-position.json'),JSON.stringify({x:view.size.width/2+view.viewport.panX+a.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-a.point.y*view.viewport.zoom}))
+  const select=async()=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await cmd('workbench.action.focusActiveEditorGroup')
+    const at=doc.getText().indexOf('const P=')+6
+    editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+1))
+    await until(async()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)==='P'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'endpoint overlap source selected')
+  }
+  const version=doc.version
+  await select();const prior=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  write({step:'TS overlap endpoint search'});await cmd('nuinuiCAD.convertPointToXYOffset')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(prior).some(o=>o.type==='pointConversionStatus'&&o.state==='finished'&&!o.diagnostic),'endpoint search cancel')
+  assert.equal(doc.getText(),initial);assert.equal(doc.version,version)
+  await select()
+  write({step:'TS overlap endpoint visual'});await cmd('nuinuiCAD.convertPointToXYOffset')
+  const expected=initial.replace('P=point(16,7)','P=offset(independent.start, 6,4)')
+  await until(()=>doc.getText()===expected,'independent endpoint actual emitted reference')
+  assert.equal(doc.version,version+1)
+  const fresh=await renderedAfter(view.generation)
+  assert.deepEqual(fresh.geometry,view.geometry)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+  write({step:'TS same-pixel independent endpoint in native search and Canvas pick; dependent endpoint excluded, downstream curve stable, one edit/Undo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
+const testExtractedCurveSide=async()=>{
+  const doc=await open('curve-side-extracted.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);await until(canvasActive,'extracted curve-side Canvas active')
+  const point=(g,name)=>g.find(x=>x.kind==='point'&&x.path.join('.')===name)?.point
+  const same=(p,y)=>assert.ok(p&&Math.abs(p.x-4)<1e-8&&Math.abs(p.y-y)<1e-8,JSON.stringify(p))
+  same(point(view.geometry,'forward'),4);same(point(view.geometry,'backward'),4)
+  const states=[initial]
+  for(const [name,direction] of [['forward','Forward'],['backward','Backward']]){
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await cmd('workbench.action.focusActiveEditorGroup')
+    const at=text.indexOf("'convex'",text.indexOf('const '+name+'='))
+    assert.ok(at>=0)
+    const selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+8))
+    let seen=editor.selection.isEqual(selection)
+    const listener=vscode.window.onDidChangeTextEditorSelection(event=>{if(event.textEditor===editor&&event.selections[0]?.isEqual(selection))seen=true})
+    try{editor.selection=selection;await until(async()=>seen&&editor.selection.isEqual(selection)&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step,'current extracted curve-side source token')}finally{listener.dispose()}
+    const before=doc.version
+    text=text.slice(0,at)+"'concave'"+text.slice(at+8);states.push(text)
+    await cmd('nuinuiCAD.stepSourceValue'+direction+'.keybinding')
+    await until(()=>doc.getText()===text,'actual extracted side switch')
+    assert.equal(doc.version,before+1)
+    view=await renderedAfter(view.generation)
+    same(point(view.geometry,'forward'),2)
+    same(point(view.geometry,'backward'),name==='backward'?2:4)
+  }
+  for(const expected of states.slice(0,-1).reverse())await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+  for(const expected of states.slice(1))await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+  write({step:'TS extracted joined cubic curve-side Step, forward/reversed physical side stable, distance and base unchanged, one edit and native Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testEndpointConvert=async()=>{
   const doc=await open('endpoint-convert.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -3305,6 +3369,8 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointOverlap'){await testEndpointOverlap();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideExtracted'){await testExtractedCurveSide();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceConvert'){await testSourceConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateMenu'){await testPointCreateMenu();write({pass:true});return}
