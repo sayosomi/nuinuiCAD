@@ -20,6 +20,13 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
+const displayFixture=`import {canvas,definePart,point,segment,offset} from '@nuinuicad/sdk'
+const Drawing=definePart((_:object)=>{
+  const base=point(0,0),tip=offset(base,40,0),loner=offset(base,10+5,25)
+  return {base,tip,loner,edgeLine:segment(base,tip)}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`
 if(testScenario==='qualifiedMulti'||testScenario==='indexedRelative'||testScenario==='qualifiedAbsolute'||testScenario==='expressionStep'||testScenario==='numericEpoch'||testScenario==='numericDrag'||testScenario==='sourceConvert'||testScenario==='endpointConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideExtracted'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
@@ -42,13 +49,7 @@ point tip = coordinate(x: 40, y: 0)
 point loner = coordinate(x: 15, y: 25)
 line edgeLine = segment(start: base, end: tip)
 `)
-  writeFileSync(join(workspace,'display.ts'),`import {canvas,definePart,point,segment,offset} from '@nuinuicad/sdk'
-const Drawing=definePart((_:object)=>{
-  const base=point(0,0),tip=offset(base,40,0),loner=offset(base,10+5,25)
-  return {base,tip,loner,edgeLine:segment(base,tip)}
-})
-export const drawing=canvas({draw:()=>Drawing({})})
-`)
+  writeFileSync(join(workspace,'display.ts'),displayFixture)
   writeFileSync(join(workspace,'keyboard.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
 const Drawing=definePart((_:object)=>{
   const base=point(0,0),tip=point(40,0),loner=point(15,25)
@@ -66,6 +67,15 @@ const Drawing=definePart((_:object)=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+}
+if(testScenario==='styleVisibility')writeFileSync(join(workspace,'display.ts'),displayFixture)
+// Theme selection applies to every scenario when explicitly requested, not
+// only the keyboard-dispatch fixtures above.
+if(process.env.NUI_TS_CANVAS_TEST_THEME){
+  const user=join(profile,'User'),settings=join(user,'settings.json')
+  mkdirSync(user,{recursive:true})
+  const current=existsSync(settings)?JSON.parse(readFileSync(settings,'utf8')):{}
+  writeFileSync(settings,JSON.stringify({...current,'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}))
 }
 if(testScenario==='qualifiedMulti'){
   writeFileSync(join(workspace,'qualified-multi-child.ts'),`import {definePart,point,segment} from '@nuinuicad/sdk'
