@@ -1,5 +1,6 @@
 import { checkReturnedParts } from './returned-parts.ts'
 import assert from 'node:assert/strict'
+import type { SourceOutput } from '@nuinuicad/sdk/development'
 import { createServer } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -3693,5 +3694,69 @@ export const view=canvas({draw:()=>Drawing({})})`
  const consumer=pattern.sourceSites!.calls.filter(c=>c.operation==='segment').at(-1)!
  const end=consumer.arguments.find(a=>a.role==='end')!.value
  const choices=referenceCopyCandidates(pattern.sourceSites!,snapshot,entry,auth(snapshot),'entry.ts',end,selected,result.sourceUses!)
- assert.ok(choices.choices.some(c=>c.expression==='cutting.outline.top.end'),'missing nested direct reference');
+ assert.equal(choices.choices.find(c=>c.expression==='cutting.outline.top.end')?.requiresProposal,false,'missing stable nested direct reference')
+ const generic=referenceCopyExpressions(pattern.sourceSites!,snapshot,entry,auth(snapshot),'entry.ts',consumer.call.start,selected,result.sourceUses!)
+ assert.ok(generic.some(c=>c.expression==='cutting.outline.top.end'))
+ const edit=planSourceEdit(pattern.sourceSites!,snapshot,entry,auth(snapshot),consumer.id,'end','cutting.outline.top.end')!
+ assert.ok(edit)
+ const proposed={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end)}]}
+ const next=await preparePattern(proposed,entry,auth(proposed),{canvasPreview:true})
+ await page.evaluate(a=>window.patternTest.reset(a,5000),auth(proposed))
+ const evaluated=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:next,wasm})
+ if(evaluated.status!=='success')assert.fail(JSON.stringify(evaluated))
+ assert.equal(verifyReferenceProposal(pattern.sourceSites!,next.sourceSites!,edit,consumer,'end',selected,result.sourceUses!,evaluated.sourceOutputs!,evaluated.sourceUses!),true)
+ for(const extra of [
+   'cutting.outline.top=segment(a,c)',
+   'const alias=cutting.outline;alias.top=segment(a,c)',
+   'function mutate(x:typeof cutting){x.outline.top=segment(a,c)};mutate(cutting)',
+   'const alias=cutting.outline;alias.top=segment(a,c);alias.top=segment(a,b)',
+ ]){
+   const changed={...snapshot,revision:extra,files:[{path:'entry.ts',text:text.replace('return {cutting,consumer}',extra+'\n return {cutting,consumer}')}]}
+   const changedPattern=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
+   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changed))
+   const changedResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changedPattern,wasm})
+   if(changedResult.status!=='success')assert.fail(JSON.stringify(changedResult))
+   const value=changedResult.sourceOutputs!.find(o=>o.path.join('.')==='cutting.outline.top.end')!
+   assert.ok(value)
+   const binding=changedPattern.sourceSites!.bindings?.find(b=>changed.files[0]!.text.slice(b.name.start,b.name.end)==='cutting')
+   assert.equal(binding?.recordLiteral,undefined)
+   assert.ok(!(value.bindings??[]).some(b=>b.binding===binding?.id))
+ }
+}))
+
+
+test('imported explicit Part permits exact nested public copy, not internal private names or coincident sibling',()=>withSourceWorker(async page=>{
+ const piece=`import {definePart,point,segment} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:()=>{
+ const cutting={outline:{top:segment(point(0,0),point(5,0))}}
+ const hidden=point(9,9)
+ return {drawing:{cutting,hidden},refs:{cutting}}
+}})`
+ const text=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart(()=>{
+ const front=Piece({}),other=Piece({}),a=point(0,5)
+ const consumer=segment(a,a)
+ return {front,other,consumer}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+ const snapshot:PatternSnapshot={projectId:'public-nested-reference',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+ const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+ await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+ const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+ if(result.status!=='success')assert.fail(JSON.stringify(result))
+ const front=result.sourceOutputs!.find(o=>o.path.join('.')==='front.cutting.outline.top.end')!
+ const other=result.sourceOutputs!.find(o=>o.path.join('.')==='other.cutting.outline.top.end')!
+ const hidden=result.sourceOutputs!.find(o=>o.path.join('.')==='front.hidden')!
+ assert.ok(front&&other&&hidden)
+ assert.notEqual(front.instance,other.instance)
+ const consumer=pattern.sourceSites!.calls.find(c=>c.file==='entry.ts'&&c.operation==='segment')!
+ const offset=consumer.call.start
+ const copy=(selected:SourceOutput)=>referenceCopyExpressions(pattern.sourceSites!,snapshot,entry,auth(snapshot),'entry.ts',offset,selected,result.sourceUses!).map(c=>c.expression)
+ assert.deepEqual(copy(front),['front.cutting.outline.top.end'])
+ assert.deepEqual(copy(other),['other.cutting.outline.top.end'])
+ assert.deepEqual(copy(hidden),[])
+ const actual=await page.evaluate(()=>window.patternTest.occurrence(['front','cutting','outline','top']))
+ assert.equal(actual?.site.file,'piece.ts')
+ assert.equal(actual?.site.operation,'segment')
 }))
