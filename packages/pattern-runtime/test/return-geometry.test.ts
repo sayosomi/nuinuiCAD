@@ -6,8 +6,7 @@ import type { PatternSnapshot } from '../src/compiler.ts'
 
 const setup=(text:string)=>({snapshot:{projectId:'return-helper',revision:'1',files:[{path:'part.ts',text}],dependencies:[]} satisfies PatternSnapshot,offset:text.indexOf('return {')+2})
 const apply=(text:string,edits:NonNullable<ReturnType<typeof proposeReturnGeometry>>)=>[...edits].reverse().reduce((source,edit)=>source.slice(0,edit.range.start)+edit.newText+source.slice(edit.range.end),text)
-test('actual SDK local const candidates exclude returned, aliased, numeric, unresolved and later values',()=>{
-  const text=`import {definePart,point,segment} from '@nuinuicad/sdk'
+const candidateFixture=`import {definePart,point,segment} from '@nuinuicad/sdk'
 const Demo=definePart(()=>{
   const a=point(0,0), b=point(10,10)
   const line=segment(a,b)
@@ -16,15 +15,23 @@ const Demo=definePart(()=>{
   return {a, alias: other}
   const later=point(2,4)
 })`
-  const {snapshot,offset}=setup(text)
+// Each proposal constructs an independent TypeScript Program. Keep cold
+// candidate discovery, successful editing and refusal witnesses under separate
+// normal per-case deadlines rather than one cumulative compiler workload.
+test('actual SDK local const candidates exclude returned, aliased, numeric, unresolved and later values',()=>{
+  const text=candidateFixture,{snapshot,offset}=setup(text)
   assert.equal(mayAddReturnGeometry(text,offset),true)
   assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'},{name:'line',kind:'path'}])
+})
+test('actual SDK local candidate selection appends only selected geometry in source order',()=>{
+  const text=candidateFixture,{snapshot,offset}=setup(text)
   const edits=proposeReturnGeometry(snapshot,'part.ts',offset,['line','b'])
   assert.ok(edits)
   assert.equal(apply(text,edits),text.replace('return {a, alias: other}','return {a, alias: other, b, line}'))
-  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['a']),undefined)
-  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['b','b']),undefined)
-  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['later']),undefined)
+})
+test.each([{names:['a']},{names:['b','b']},{names:['later']}])('actual SDK local candidate selection refuses $names',({names})=>{
+  const {snapshot,offset}=setup(candidateFixture)
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,names),undefined)
 })
 test('multiline and CRLF retain existing inline and trailing comments, indentation and existing comma style',()=>{
   const text=`import {definePart,point} from '@nuinuicad/sdk'
@@ -107,16 +114,18 @@ const Demo=definePart(()=>{const a=point(0,0),alias=a as Point,b=point(1,1),same
   assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
 })
 
-test('invalid origins cannot regain eligibility via arrays or SDK construction operands',()=>{
-  const text=`import {definePart,point,segment,type Point} from '@nuinuicad/sdk'
+const invalidOriginFixture=`import {definePart,point,segment,type Point} from '@nuinuicad/sdk'
 const Demo=definePart(()=>{const invalid=point('bad',0), fake=undefined as unknown as Point;
 const invalidArray=[invalid],fakeArray=[fake],badLine=segment(invalid,point(1,1));
 const early=later,later=point(1,2),badLine2=segment(early,later);
 const a=point(0,0),goodLine=segment(a,later),goodArray=[a,later],same={a}.a,other=(()=>a)();return {a}})`
-  const {snapshot,offset}=setup(text)
+test('invalid origins cannot regain eligibility via arrays or SDK construction operands',()=>{
+  const {snapshot,offset}=setup(invalidOriginFixture)
   assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'later',kind:'point'},{name:'goodLine',kind:'path'},{name:'goodArray',kind:'array'}])
-  for(const name of ['invalidArray','fakeArray','badLine','badLine2','same','other'])
-    assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,[name]),undefined)
+})
+test.each(['invalidArray','fakeArray','badLine','badLine2','same','other'])('invalid origins cannot regain eligibility via arrays or SDK construction operands: refuses %s',name=>{
+  const {snapshot,offset}=setup(invalidOriginFixture)
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,[name]),undefined)
 })
 
 test('passive imported name shadowed by ordinary function parameter is not a CAD return',()=>{
@@ -127,8 +136,7 @@ function other(definePart:(f:()=>object)=>object){return definePart(()=>{return 
   assert.equal(inspectReturnGeometry(setup(text).snapshot,'part.ts',offset),undefined)
 })
 
-test('invalid outside-candidate declarations cannot launder typed geometry through a local construction',()=>{
-  const text=`import {definePart,point,segment,type Point} from '@nuinuicad/sdk'
+const outsideCandidateFixture=`import {definePart,point,segment,type Point} from '@nuinuicad/sdk'
 const invalidGlobal=point('bad',0), validGlobal=point(0,1)
 const Broken=definePart(()=>{const invalid=point('bad',0);return {invalid}})
 const Demo=definePart(({base}:{base:Point})=>{
@@ -136,29 +144,36 @@ const Demo=definePart(({base}:{base:Point})=>{
   const line=segment(invalid,base),line2=segment(bad,base),line3=segment(invalidGlobal,base),p=Broken({})
   const good=segment(validGlobal,base);return {}
 })`
-  const {snapshot}=setup(text),offset=text.lastIndexOf('return {}')+2
+test('invalid outside-candidate declarations cannot launder typed geometry through a local construction',()=>{
+  const {snapshot}=setup(outsideCandidateFixture),offset=outsideCandidateFixture.lastIndexOf('return {}')+2
   assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'good',kind:'path'}])
-  for(const name of ['line','line2','line3','p'])assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,[name]),undefined)
+})
+test.each(['line','line2','line3','p'])('invalid outside-candidate declarations cannot launder typed geometry through a local construction: refuses %s',name=>{
+  const {snapshot}=setup(outsideCandidateFixture),offset=outsideCandidateFixture.lastIndexOf('return {}')+2
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,[name]),undefined)
 })
 
-test('return context includes same-line indentation and trailing whitespace without claiming neighboring statements or comments',()=>{
-  const text=`import {definePart,point} from '@nuinuicad/sdk'
+const contextFixture=`import {definePart,point} from '@nuinuicad/sdk'
 const Part=definePart(()=>{
   const a=point(0,0), b=point(1,1)
 
   return {a}   // comment
 })`
-  const {snapshot}=setup(text)
-  const line=text.indexOf('  return'),end=text.indexOf('// comment')
-  for(const offset of [line,line+1,line+2,text.indexOf('return {a}')+7,end]){
-    assert.equal(mayAddReturnGeometry(text,offset),true)
-    assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
-    const edits=proposeReturnGeometry(snapshot,'part.ts',offset,['b'])
-    assert.ok(edits)
-    assert.equal(apply(text,edits),text.replace('return {a}','return {a, b}'))
-  }
-  for(const offset of [line-1,line-2,end+1,text.indexOf('const a')]){
-    assert.equal(mayAddReturnGeometry(text,offset),false)
-    assert.equal(inspectReturnGeometry(snapshot,'part.ts',offset),undefined)
-  }
+const contextLine=contextFixture.indexOf('  return'),contextEnd=contextFixture.indexOf('// comment')
+const validContextOffsets=[contextLine,contextLine+1,contextLine+2,contextFixture.indexOf('return {a}')+7,contextEnd]
+const invalidContextOffsets=[contextLine-1,contextLine-2,contextEnd+1,contextFixture.indexOf('const a')]
+test('return context includes same-line indentation and trailing whitespace without claiming neighboring statements or comments',()=>{
+  for(const offset of validContextOffsets)assert.equal(mayAddReturnGeometry(contextFixture,offset),true)
+  for(const offset of invalidContextOffsets)assert.equal(mayAddReturnGeometry(contextFixture,offset),false)
+})
+test.each(validContextOffsets)('return context exact candidate and proposal at offset %i',offset=>{
+  const text=contextFixture,{snapshot}=setup(text)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
+  const edits=proposeReturnGeometry(snapshot,'part.ts',offset,['b'])
+  assert.ok(edits)
+  assert.equal(apply(text,edits),text.replace('return {a}','return {a, b}'))
+})
+test.each(invalidContextOffsets)('return context rejects exact candidate at offset %i',offset=>{
+  const {snapshot}=setup(contextFixture)
+  assert.equal(inspectReturnGeometry(snapshot,'part.ts',offset),undefined)
 })
