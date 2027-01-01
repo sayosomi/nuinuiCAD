@@ -55,7 +55,11 @@ export type CanvasLayerRow = {
   viewVisible?: boolean | null;
   hasViewOverride?: true;
   sourceTarget?: CanvasSourceLayerTarget;
+  /** View-only capability; never grants a Source authoring target. */
+  viewOnlyTarget?: true;
   definition?: CanvasLayerDefinition;
+  /** Exact read-only association sites, separate from source editing. */
+  assignmentSites?: readonly string[];
   sourceControl?: CanvasLayerVisibilityValue;
   hasPublicOverride?: true;
   sourceReadOnly?: true;
@@ -67,6 +71,30 @@ export type CanvasLayerViewOverride = { rowId: string; sourceVisible: boolean; v
 
 export const canvasLayerSourceDefault = (row: CanvasLayerRow): boolean | null | undefined =>
   row.isDefault ? row.sourceVisible : row.effectiveSourceVisible;
+
+export const canToggleCanvasLayerView = (row: CanvasLayerRow): boolean =>
+  Boolean(row.sourceTarget || row.viewOnlyTarget);
+
+// An immutable view-only mutation shared by the registered Canvas hosts.
+// The caller remains responsible for current-frame authority.
+export const changeCanvasLayerViewOverrides = (
+  current: ReadonlyMap<string, CanvasLayerViewOverride>,
+  rows: readonly CanvasLayerRow[],
+  visible?: boolean
+): ReadonlyMap<string, CanvasLayerViewOverride> => {
+  const next = new Map(current);
+  let changed = false;
+  for (const row of rows) {
+    const sourceVisible = canvasLayerSourceDefault(row);
+    if (typeof sourceVisible !== "boolean") continue;
+    if (visible === undefined || visible === sourceVisible) changed = next.delete(row.id) || changed;
+    else if (current.get(row.id)?.visible !== visible || current.get(row.id)?.sourceVisible !== sourceVisible) {
+      next.set(row.id, { rowId: row.id, sourceVisible, visible });
+      changed = true;
+    }
+  }
+  return changed ? next : current;
+};
 
 export type CanvasNamedLayerGroup = {
   name: string;

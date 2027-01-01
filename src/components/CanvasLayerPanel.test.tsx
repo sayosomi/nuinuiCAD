@@ -637,3 +637,36 @@ it("#2636 navigates named and private detail rows without changing visibility or
   expect(onNamedToggle).not.toHaveBeenCalled();
   expect(onNamedReset).not.toHaveBeenCalled();
 });
+
+it("enables explicit view-only targets, groups and reset without granting Source editing", () => {
+  const first: CanvasLayerRow = { id:"first", name:"Seam", label:"left.Seam", isDefault:false,
+    sourceVisible:true, effectiveSourceVisible:true, viewVisible:false, hasViewOverride:true,
+    sourceReadOnly:true, viewOnlyTarget:true,assignmentSites:["entry.ts:20"] };
+  const second: CanvasLayerRow = { ...first, id:"second", label:"right.Seam", viewVisible:true, hasViewOverride:undefined };
+  const privateUnknown: CanvasLayerRow = { ...second, id:"private", label:"private.Seam", viewOnlyTarget:undefined };
+  const group = { name:"Seam", rows:[first,second,privateUnknown], state:"mixed" as const, editableName:true };
+  const onToggle=vi.fn(),onNamedToggle=vi.fn(),onNamedReset=vi.fn(),onResetToModuleDefault=vi.fn(),onLayerAssignment=vi.fn();
+  const props={ layers:[first,second,privateUnknown], namedGroups:[group], hiddenLayerIds:new Set(["first"]),
+    onToggle,onNamedToggle,onNamedReset,onResetToModuleDefault,onLayerAssignment,sourceEdits:true };
+  const mounted=render(<CanvasLayerPanel {...props} viewOnly />);
+  const named=screen.getByRole<HTMLInputElement>("checkbox",{name:"Show all layers named Seam"});
+  expect(named.indeterminate).toBe(true);
+  fireEvent.click(named);expect(onNamedToggle).toHaveBeenCalledWith("Seam");
+  fireEvent.click(screen.getByRole("button",{name:"Individual layers for Seam"}));
+  const row=screen.getByRole("checkbox",{name:"Show layer left.Seam"});
+  expect(row).toBeEnabled();expect(row).not.toBeChecked();
+  expect(screen.getByRole("checkbox",{name:"Show layer private.Seam"})).toBeDisabled();
+  fireEvent.click(row);expect(onToggle).toHaveBeenCalledWith("first");
+  fireEvent.contextMenu(screen.getByText("left.Seam",{selector:".canvas-layer-name"}));
+  expect(screen.getByRole("menuitem",{name:"Go to Layer Assignment"})).toHaveFocus();
+  fireEvent.click(screen.getByRole("menuitem",{name:"Go to Layer Assignment"}));
+  expect(onLayerAssignment).toHaveBeenCalledWith(first);
+  fireEvent.contextMenu(screen.getByText("left.Seam",{selector:".canvas-layer-name"}));
+  fireEvent.click(screen.getByRole("menuitem",{name:"Restore Source visibility for left.Seam"}));
+  expect(onResetToModuleDefault).toHaveBeenCalledWith("first");
+  fireEvent.contextMenu(screen.getByText("Seam",{selector:".canvas-layer-name"}));
+  fireEvent.click(screen.getByRole("menuitem",{name:"Restore Source visibility for Seam"}));
+  expect(onNamedReset).toHaveBeenCalledWith("Seam");
+  mounted.rerender(<CanvasLayerPanel {...props} />);
+  expect(screen.getByRole("checkbox",{name:"Show layer left.Seam"})).toBeDisabled();
+});

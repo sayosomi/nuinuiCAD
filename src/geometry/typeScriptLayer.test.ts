@@ -1,7 +1,7 @@
 import {describe,expect,it} from 'vitest'
 import {projectTypeScriptLayers} from './typeScriptLayer'
-import {typeScriptLayerPresentation} from '../vscode/typeScriptLayerPresentation'
-import {canvasLayerVisibleElementIds} from '../model/canvasLayerPresentation'
+import {typeScriptLayerPresentation,typeScriptLayerSourceTargets} from '../vscode/typeScriptLayerPresentation'
+import {canvasLayerVisibleElementIds,changeCanvasLayerViewOverrides} from '../model/canvasLayerPresentation'
 import type {ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
 
 describe('shared TS concrete Layer membership',()=>{
@@ -14,7 +14,7 @@ describe('shared TS concrete Layer membership',()=>{
       bodies:[{path:['left','cutting','top'],owner:1,object:3},{path:['left','guide'],owner:1,object:4},
         {path:['right','cutting','top'],owner:2,object:5},{path:['right','guide'],owner:2,object:6}],
       layers:{
-        definitions:[{id:'left-cut',name:'cut',frames:frames('left')},{id:'right-cut',name:'cut',frames:frames('right')},{id:'outer',name:'outer',frames:frames('root')},{id:'empty',name:'empty',frames:frames('root')},{id:'module-empty',name:'module-empty',site:'entry.ts:1',frames:[]},{id:'import-empty',name:'import-empty',site:'unused.ts:1',frames:[]},{id:'child-empty',name:'child-empty',frames:frames('left')}],
+        definitions:[{id:'left-cut',name:'cut',site:'piece.ts:1',frames:frames('left')},{id:'right-cut',name:'cut',site:'piece.ts:1',frames:frames('right')},{id:'outer',name:'outer',frames:frames('root')},{id:'empty',name:'empty',frames:frames('root')},{id:'module-empty',name:'module-empty',site:'entry.ts:1',frames:[]},{id:'import-empty',name:'import-empty',site:'unused.ts:1',frames:[]},{id:'child-empty',name:'child-empty',frames:frames('left')}],
         published:[{id:'left-cut',path:['left','layers','cut']},{id:'right-cut',path:['right','layers','cut']}],
         applications:[
           {site:'cut',ownerPath:['left'],path:['left','cutting'],order:0,kind:'record',layer:'left-cut',members:[0]},
@@ -39,6 +39,27 @@ describe('shared TS concrete Layer membership',()=>{
     expect(select('name','empty')).toEqual([])
     expect(select('name','module-empty')).toEqual([])
     expect(initial.hiddenLayerIds.size).toBe(0)
+    expect(initial.layers.every(row=>row.viewOnlyTarget&&!row.sourceTarget&&row.sourceReadOnly)).toBe(true)
+    const named=initial.namedGroups!.find(group=>group.name==='cut')!
+    expect(named.editableName).toBe(true)
+    const empty=new Map()
+    const off=changeCanvasLayerViewOverrides(empty,named.rows,false)
+    expect(off.size).toBe(2)
+    expect(changeCanvasLayerViewOverrides(off,named.rows,false)).toBe(off)
+    expect(changeCanvasLayerViewOverrides(off,named.rows).size).toBe(0)
+    expect(empty.size).toBe(0)
+    const span={start:1,end:10},base={file:'piece.ts',fileHash:'test',call:span,calleeEnd:5,argsStart:6,arguments:[]}
+    const nav=typeScriptLayerPresentation(tree,undefined,'entry.ts',{calls:[
+      {...base,id:'piece.ts:1',operation:'layer',layerDeclaration:{name:'cut',part:span}},
+      {...base,id:'cut',operation:'inLayer',presentation:{part:span,owner:span,path:['cutting'],kind:'record',mode:'inline'}},
+      {...base,id:'outer',operation:'segment'} // unrelated operation cannot be a valid Layer assignment
+    ]})
+    const group=nav.namedGroups!.find(group=>group.name==='cut')!
+    expect(group.rows).toHaveLength(2)
+    expect(typeScriptLayerSourceTargets(group,'definition')).toEqual([{site:'piece.ts:1',kind:'call'}])
+    expect(typeScriptLayerSourceTargets(group,'assignment')).toEqual([{site:'cut',kind:'call'}])
+    expect(typeScriptLayerSourceTargets(nav.namedGroups!.find(group=>group.name==='outer')!,'assignment')).toEqual([])
+    expect(group.rows[0]?.definition?.documentId).toBe('piece.ts')
     expect(initial.namedGroups?.find(g=>g.name==='cut')?.state).toBe('on')
     const overrides=new Map([['left-cut',{rowId:'left-cut',sourceVisible:true,visible:false}],['outer',{rowId:'outer',sourceVisible:true,visible:false}]])
     const view=typeScriptLayerPresentation(tree,overrides)
