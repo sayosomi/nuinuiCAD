@@ -2189,6 +2189,7 @@ export const demand=createDemand({
     }
   },
   drawing:privateDrawingRecord,
+  presentation:tracePresentationCall,
   trace:traceSourceCall,
 })
 

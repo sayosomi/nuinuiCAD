@@ -1160,3 +1160,101 @@ export const view=canvas({draw:()=>Drawing({})})`))
   target.operands[0]=JSON.stringify(['source',source.instance,source.site,source.projection,source.splitId,undefined])
   assert.equal(validDemand(result.plan,{...forged,inputs},'test',result.canvasGeometry),false)
 })
+
+test('selective Style projects only drawn named occurrences, with authored order and no cold private computation',async()=>{
+  const files=hand(`
+import {style,type Style} from '@nuinuicad/sdk'
+const cuttingStyle:Style={color:'#ff0000',widthPx:0,fill:'#123456'}
+const Piece=definePart({draw:({origin}:{origin:Point})=>{
+ const tip=offset(origin,5,3)
+ const outline={edge:segment(origin,tip),guide:segment(tip,offset(tip,1,0))}
+ style(outline,cuttingStyle)
+ const marked=style(outline.edge,{color:'#0000ff'})
+ return {drawing:{outline,marked},refs:{tip}}
+}})
+const Drawing=definePart({draw:()=>{
+ const base=point(0,0)
+ const cold=Piece({origin:base}),visible=Piece({origin:offset(base,10,0)})
+ const connector=segment(base,cold.tip)
+ return {drawing:{first:style(visible,{widthPx:3}),connector,second:visible}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`)
+  const plan=await fixture('Hand.ts',true,files)
+  assert.ok(plan.selective?.presentationSites&&!plan.sourceSites)
+  const result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(result.demand?.presentation)
+  const value=JSON.parse(result.json)
+  assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value),true)
+  const ordinary=await run(await fixture('Hand.ts',false,files))
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(result.json,ordinary.json)
+  assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  assert.equal(result.calls.filter(c=>c.op==='segment').length,3)
+  assert.equal(ordinary.calls.filter(c=>c.op==='segment').length,5)
+  const packet=result.demand.presentation
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const tree=acceptReturnedParts(packet.returned,'test',plan.selective!.presentationSites!,value,result.canvasGeometry)
+  assert.ok(tree?.styles)
+  assert.deepEqual(tree.styles.map(s=>[s.path.join('.'),s.order]),[['first',0],['first.outline',0],['first.marked',1],['second.outline',0],['second.marked',1]])
+  assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,parts:packet.parts.slice(1)}},'test',result.canvasGeometry,value),false)
+  const omitted=structuredClone(packet.returned) as {style?:unknown};delete omitted.style
+  assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,returned:omitted}},'test',result.canvasGeometry,value),false)
+})
+
+test('a style in an undrawn Part never forces its target or property-only measurement',async()=>{
+  const files=hand(`
+import {style,distance} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({origin}:{origin:Point})=>{
+ const tip=offset(origin,5,3)
+ const edge=segment(origin,tip)
+ const outline={edge}
+ style(outline,{widthPx:distance(point(0,0),point(7,0))})
+ return {drawing:{outline},refs:{tip}}
+}})
+const Drawing=definePart({draw:()=>{
+ const base=point(0,0)
+ const cold=Piece({origin:base})
+ const link=segment(base,cold.tip)
+ return {drawing:{link}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`)
+  const plan=await fixture('Hand.ts',true,files),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(result.demand?.presentation)
+  const value=JSON.parse(result.json)
+  let projection:import('../src/returned-parts.ts').DrawingStyleProjection|undefined
+  assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value,p=>{projection=p}),true)
+  assert.deepEqual(projection,{bodies:[],styles:[]})
+  assert.deepEqual(result.calls.map(c=>c.op),['point','offset','segment'])
+  assert.equal(result.demand.frames.length,2)
+  assert.equal(result.demand.presentation.parts.length,1)
+})
+
+test('selective Style on an entire private drawing and forwarded local record uses its exact emitted slot',async()=>{
+  const files=hand(`
+import {style} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(5,0),edge=segment(a,b)
+ const outline={edge}
+ const forwarded=style(outline,{color:'#ff0000'})
+ return {drawing:{forwarded},refs:{a}}
+}})
+const Root=definePart({draw:()=>{
+ const child=Hand({})
+ const plain=segment(child.a,offset(child.a,5,0))
+ return {drawing:style({child,plain},{widthPx:2})}
+}})
+export const view=canvas({draw:()=>Root({})})`)
+  const plan=await fixture('Hand.ts',true,files),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(result.demand?.presentation)
+  const value=JSON.parse(result.json)
+  let styleProjection:import('../src/returned-parts.ts').DrawingStyleProjection|undefined
+  assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value,p=>{styleProjection=p}),true)
+  assert.deepEqual(styleProjection?.styles.map(s=>[s.path,s.order,s.members]),[[[],0,[0,1]],[['child','forwarded'],0,[0]]])
+  const fake=structuredClone(result.demand.presentation)
+  const raw=fake.returned as {style:{rows:{path:string[]}[]}}
+  raw.style.rows.find(row=>row.path.join('.')==='child.forwarded')!.path=['plain']
+  assert.equal(validDemand(plan.selective!,{...result.demand,presentation:fake},'test',result.canvasGeometry,value),false)
+})

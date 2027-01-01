@@ -167,6 +167,12 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         const arg=node.arguments[0]!
         return helper+'.part('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(arg,emit(arg))+')'
       }
+      if(site.operation==='style'){
+        const proof=site.presentation
+        admit(ts.isFunctionDeclaration(target)&&proof&&proof.kind!=='group'&&node.arguments.length===2,node)
+        const [value,properties]=node.arguments as readonly ts.Expression[]
+        return helper+'.style('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(value!,emit(value!))+','+memo(properties!,emit(properties!))+','+JSON.stringify({path:proof.path,kind:proof.kind,order:site.call.start,standalone:proof.mode==='statement'})+')'
+      }
       admit(ts.isFunctionDeclaration(target)&&(isTransform(site.operation)?demandTransformRoles(site):demandOperands(site.operation)),node)
       if(isTransform(site.operation)){
         const local:Record<string,string>={}
@@ -219,6 +225,10 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         const last=body.statements.at(-1)
         admit(last&&ts.isReturnStatement(last)&&last.expression,body)
         for(const stmt of body.statements.slice(0,-1)){
+          if(part&&ts.isExpressionStatement(stmt)&&ts.isCallExpression(stmt.expression)&&calls.get(stmt.expression.getStart(file))?.presentation?.mode==='statement'){
+            locals.push(expression(stmt.expression,node)+';')
+            continue
+          }
           admit(ts.isVariableStatement(stmt)&&!stmt.modifiers,stmt)
           for(const local of stmt.declarationList.declarations){
             locals.push(variable(local,false))

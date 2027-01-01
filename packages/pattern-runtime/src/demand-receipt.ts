@@ -7,6 +7,7 @@ import { validScalarUse } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame } from './source-occurrence.ts'
+import { acceptReturnedParts, drawingStyleProjection, type DrawingStyleProjection } from './returned-parts.ts'
 
 const halves=['near','near.start','near.end','far','far.start','far.end']
 const trims=['first','first.start','first.end','second','second.start','second.end']
@@ -23,7 +24,7 @@ function validOccurrence(value:SourceOccurrence){
 
 // This proves work in one admitted generation only. It grants neither
 // ordinary source authority nor permission to retain a deferred result.
-export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[]){
+export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void){
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
@@ -44,6 +45,20 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     parents.set(frame.instance,parent)
   }
   if(!frames.has(receipt.root))return false
+  let validatedPresentation:DrawingStyleProjection|undefined
+  if(plan.presentationSites){
+    const presentation=receipt.presentation
+    if(!presentation||!Array.isArray(presentation.parts)||!value)return false
+    const tree=acceptReturnedParts(presentation.returned,id,plan.presentationSites,value,geometry)
+    if(!tree||tree.parts.length!==presentation.parts.length)return false
+    if(tree.parts.some((part,index)=>{
+      const captured=presentation.parts[index],frame=part.frames.at(-1)
+      const original=frame&&frames.get(frame.instance)
+      return !captured?.frame||!frame||!original||!sameSourceFrame(frame,original)||!sameSourceFrame(frame,captured.frame)
+        ||JSON.stringify(part.path)!==JSON.stringify(captured.path)||part.derived!==undefined
+    }))return false
+    validatedPresentation=drawingStyleProjection(tree)
+  }else if(receipt.presentation!==undefined)return false
   const slots=new Set(plan.slots),cells=new Map<number,string>()
   const validConsumer=(cell:number)=>cell===0||cells.has(cell)
   const known=(instance:string)=>instance==='entry'||frames.has(instance)
@@ -234,5 +249,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       &&(item.kind==='point'||item.kind===(output.pathKind??sourcePathKind(calls.get(output.site)!.operation)))
       &&JSON.stringify(path)===JSON.stringify(item.path)
   })
-  return valid&&pending.size===0&&pairIndex===receipt.pairPaths.length
+  const complete=valid&&pending.size===0&&pairIndex===receipt.pairPaths.length
+  if(complete&&validatedPresentation)onPresentation?.(validatedPresentation)
+  return complete
 }

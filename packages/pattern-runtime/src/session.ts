@@ -1,7 +1,7 @@
 import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
-import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
+import { acceptReturnedParts, type ReturnedParts, type DrawingStyleProjection } from './returned-parts.ts'
 import { validDemand } from './demand-receipt.ts'
 import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt } from './browser.ts'
 import { completeTransformRosters } from './transform-invocation.ts'
@@ -28,7 +28,7 @@ export class PatternSession {
   private active: ExecutionTransport | undefined
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean}|undefined
   private runningIdentity: ExecutionIdentity | undefined
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; sourceSites?: SourceSites } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; sourceSites?: SourceSites } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number) {
@@ -45,6 +45,13 @@ export class PatternSession {
   returnedParts(expected:ExecutionResult) {
     this.authorityChanged()
     return this.latest?.result===expected?this.latest.membership:undefined
+  }
+
+  // Only the current checked selective drawing's presentation projection;
+  // never publish returnedParts or source sites through this lane.
+  selectivePresentation(expected:ExecutionResult){
+    this.authorityChanged()
+    return this.latest?.result===expected?this.latest.selectivePresentation:undefined
   }
 
   // The selection resolves only against the admitted current evaluation.
@@ -177,10 +184,11 @@ export class PatternSession {
         this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'&&(selective||result.demand)){
+        let presentation:DrawingStyleProjection|undefined
         if(!selective||!publication||!result.demand||!result.canvasGeometry||!consumeDemandReceipt(result,publication)
-          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry))
+          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p}))
           return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
-        this.latest={identity,result}
+        this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{})}
         return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){

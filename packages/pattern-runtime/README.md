@@ -110,10 +110,19 @@ Worker witness; they are not statically pinned to arbitrary external
 paths. The consistency receipt cannot authenticate a hypothetical fully
 rewritten payload; generic transports remain inadmissible. Opaque transform
 options and aggregate (array, record, Group or Part) transforms remain
-outside this mode. Receipts are limited to one current
+outside this mode. A certified transparent Style on a named record, body
+or Part in an explicit drawing is projected only when that Part is
+actually drawn; style-only input expressions are not forced for an
+undrawn imported Part. The authored occurrence order and actual target
+identity are checked against a private emitted-part/presentation packet,
+using the same ordinary Style resolver and no separate paint semantics.
+Only a validated drawing-style projection can be read from the current
+session; ordinary returned-Part membership and Source authority remain
+unavailable. Group targets and style-only cross-revision geometry reuse
+are still outside this bound. Receipts are limited to one current
 request. Selective execution has no cross-generation reuse,
-Source/Pick or drag authority, returned-Part membership or Style/Layer
-update contract. Ordinary Canvas and reusable sessions keep their existing
+Source/Pick or drag authority, ordinary returned-Part membership or
+Layer update contract. Ordinary Canvas and reusable sessions keep their existing
 contracts.
 
 ## Verification

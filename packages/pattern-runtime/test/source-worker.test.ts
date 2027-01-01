@@ -4087,3 +4087,47 @@ const Drawing=definePart(()=>{
   assert.equal(mutated.result.status,'error')
   if(mutated.result.status==='error')assert.match(mutated.result.diagnostic,/Style requires a certified drawing occurrence/)
 }))
+
+test('selective Style supplies checked private presentation without ordinary Source authority',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {style,distance} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({origin}:{origin:Point})=>{
+ const tip=offset(origin,5,3)
+ const edge=segment(origin,tip)
+ const cutting={edge}
+ style(cutting,{widthPx:distance(origin,tip)})
+ return {drawing:{cutting,helper:style(edge,{color:'#123456'})},refs:{tip}}
+}})
+const Root=definePart({draw:()=>{
+ const base=point(0,0)
+ const cold=Piece({origin:base}),visible=Piece({origin:offset(base,10,0)})
+ const link=segment(base,cold.tip)
+ return {drawing:{visible,link}}
+}})
+export const view=canvas({draw:()=>Root({})})`}
+  const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(result.demand?.presentation)
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(result.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['visible','cutting','edge'])),undefined)
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const checked=acceptReturnedParts(result.demand.presentation.returned,result.demand.id,selective.selective!.presentationSites!,result.value,result.canvasGeometry!)
+  assert.deepEqual(checked?.styles?.map(s=>s.path.join('.')),['visible.cutting','visible.helper'])
+  assert.equal(result.demand.work.filter(w=>selective.selective!.calls.find(c=>c.id===w.site)?.operation==='distance').length,1)
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  if(eager.result.status!=='success')assert.fail(JSON.stringify(eager.result))
+  assert.deepEqual(result.value,eager.result.value)
+  assert.deepEqual(result.canvasGeometry,eager.result.canvasGeometry)
+  assert.deepEqual(checked?.styles,eager.tree?.styles)
+  const styleProjection=await page.evaluate(()=>window.patternTest.selectivePresentation())
+  assert.ok(styleProjection)
+  assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+  const {drawingStyleProjection}=await import('../src/returned-parts.ts')
+  assert.deepEqual(styleProjection,drawingStyleProjection(eager.tree!))
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),{...selective.selective!.identity,trusted:true})
+  assert.equal(await page.evaluate(()=>window.patternTest.selectivePresentation()),undefined)
+}))
