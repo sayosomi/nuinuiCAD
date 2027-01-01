@@ -947,6 +947,12 @@ export function captureSourceProducer(){
 export function selectiveUseCount(){
   return transaction!.source!.uses.length
 }
+// Pin the consumed range before serialization, including same-kind aliases
+// and the side of a single Point extraction boundary.
+export function selectiveOperands(first:number){
+  return transaction!.source!.uses.slice(first).map(({role,input})=>
+    JSON.stringify([role,input?.instance,input?.site,input?.projection]))
+}
 export function selectiveOrigin(value:unknown,first:number){
   const source=transaction!.source!
   // A scalar has no object identity. Its first captured operand belongs
@@ -967,6 +973,6 @@ export function selectiveFrame(value:object){
 }
 export function selectiveCensus(){
   const source=transaction?.source
-  if(!source||source.disabled||source.usesOverflow)throw Error('Incomplete selective source census')
-  return {constructions:source.recorded,parts:source.partCount}
+  if(!source||source.disabled||source.usesOverflow||source.spreadAngles.overflow)throw Error('Incomplete selective source census')
+  return {constructions:source.recorded,parts:source.partCount,angles:source.spreadAngles.values.slice()}
 }
