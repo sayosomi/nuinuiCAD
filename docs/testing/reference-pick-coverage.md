@@ -232,6 +232,32 @@ multiple consumer occurrences. A real export between two moves supplies a
 different stage from the final drawing and is rejected. Missing or forged
 stage data and stale saved imports cannot silently become final geometry.
 
+## Adjacent registered Reveal and Copy Host regressions (#3789)
+
+`vscode-extension/src/extensionMutation.test.ts` retains all four #2056 S1
+scenario names and adds `local-with-saved-reads` for the combined local/saved
+fixture. Each independent Host scenario has its own original 25-second
+case deadline. In the combined fixture, `local-with-saved` covers ordered
+declaration, visibility/Layer, occurrence/public selection and cumulative
+native receipt counts; `local-with-saved-reads` freshly establishes the
+root occurrence wire receipt and covers array, scalar, carry, immutable
+value, fallback, stale/held-source and native close/retirement behavior.
+The three other S1 scenarios retain the complete original sequence. The
+case split does not retire any original semantic oracle.
+
+The #3306 nested public member case separately proves the three concrete
+occurrences' Copy Reference, definition and snapshot paths. Its registered
+test bridge tracks deliveries in both directions, waits for the current
+runtime member's accepted proof and matching webview menu generation, and
+drains the cancellation/confirmation transaction. Host eligibility alone
+is not a substitute for a consumed proof. Private sibling, stale selection
+and stale saved-dependency rejection remain distinct negative oracles.
+
+Both cases retain real Rust execution. Focused local tests are appropriate
+for causal diagnosis, but the shared registered Host suite's mixed Full
+Node execution is required evidence for #3789; the changed-file Node build
+or a green classification alone does not execute those regressions.
+
 ## Proof limits, not covered by a successful static fixture
 
 - Repeated occurrences of one reference in a single ordered list require
