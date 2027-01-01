@@ -15,7 +15,7 @@ import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
-import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
+import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
 import type { SourceSites, Span, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange } from './source-sites.ts'
 import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
 import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
@@ -405,6 +405,21 @@ export function inspectDraftArgument(snapshot:PatternSnapshot,entry:Entry,path:s
   return argument?{identity:identityFor(snapshot,entry,sources),file:path,argument}:undefined
 }
 
+// Only complete source edits. A recovered blank has different original
+// and editor spans and must keep its separate verification path.
+export async function prepareReferencePick(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  site:string,role:string,replacement:string,revision:string){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length||!authorized(authority,identity))return
+  const candidate=argumentEditCandidate(table,identity,sources,site,role,replacement)
+  if(!candidate)return
+  const proposed={...snapshot,revision,files:snapshot.files.map(({path})=>({path,text:candidate.sources.get(path)!}))}
+  const next={...identityFor(proposed,entry,candidate.sources),trusted:true}
+  const pattern=await preparePattern(proposed,entry,next,{canvasPreview:true})
+  const edit=pattern.sourceSites&&candidate.validate(pattern.sourceSites)
+  if(edit)return {edit,pattern,authority:next}
+}
+
 export function planSourceEdit(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
   site:string,role:string,replacement:string){
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
@@ -426,31 +441,31 @@ export function inspectReferencePick(table:SourceSites,snapshot:PatternSnapshot,
 }
 export function referencePickExpressions(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
   site:string,role:string,selected:SourceOutput,uses:readonly SourceUse[]){
-  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
-  if(snapshot.dependencies.length>0||!authorized(authority,identity))return []
-  const target=table.calls.find(c=>c.id===site),arg=target?.arguments.find(a=>a.role===role)
-  if(!target||!arg)return []
-  const bindings=applicableReferenceBindings(table,target,role,selected,uses)
-  return [...scopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start,bindings)]
-    .filter(c=>!table.pendingPicks?.some(p=>p.site===site)||c.sequentialInitialization)
-    .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
+  return prepareReferencePickResolver(table,snapshot,entry,authority,site,role)?.([selected],uses)[0]?.choices??[]
 }
 
-/** Accessible keyboard roster, using the same lexical authority as mouse Pick,
- * but one Program per request rather than one per rendered value. */
+// A Pick owns this resolver only until its source, selection or request
+// changes. Never cache selected geometry or reuse the roster as proof.
+export function prepareReferencePickResolver(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  site:string,role:string){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length||!authorized(authority,identity))return
+  const target=table.calls.find(c=>c.id===site),arg=target?.arguments.find(a=>a.role===role)
+  if(!target||!arg)return
+  const resolve=prepareScopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start)
+  if(!resolve)return
+  const held=table.pendingPicks?.some(p=>p.site===site)
+  return (selecteds:readonly SourceOutput[],uses:readonly SourceUse[])=>selecteds.map(selected=>{
+    const bindings=applicableReferenceBindings(table,target,role,selected,uses)
+    const choices=bindings.length?[...resolve(bindings)].filter(c=>!held||c.sequentialInitialization)
+      .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression)):[]
+    return {selected,choices}
+  }).filter(v=>v.choices.length)
+}
+
 export function referencePickExpressionRoster(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
   site:string,role:string,selecteds:readonly SourceOutput[],uses:readonly SourceUse[]){
-  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
-  if(snapshot.dependencies.length>0||!authorized(authority,identity))return []
-  const target=table.calls.find(c=>c.id===site),arg=target?.arguments.find(a=>a.role===role)
-  if(!target||!arg)return []
-  const bindings=selecteds.map(selected=>({selected,bindings:applicableReferenceBindings(table,target,role,selected,uses)})).filter(v=>v.bindings.length)
-  if(!bindings.length)return []
-  const resolve=prepareScopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start)
-  if(!resolve)return []
-  const held=table.pendingPicks?.some(p=>p.site===site)
-  return bindings.map(({selected,bindings})=>({selected,choices:[...resolve(bindings)].filter(c=>!held||c.sequentialInitialization)
-    .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))})).filter(v=>v.choices.length)
+  return prepareReferencePickResolver(table,snapshot,entry,authority,site,role)?.(selecteds,uses)??[]
 }
 
 // Kept separate from the point roster. Angle-only targets are available

@@ -3031,10 +3031,22 @@ try{
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])')
     for(const [step,name] of [['first marker shortcut','other'],['reopened point marker shortcut','c'],
       ['inserted marker queued','other'],['tab to point marker shortcut','c'],['mixed options marker shortcut','c']]){
+      if(step==='tab to point marker shortcut'){
+        await waitCommandStep('inserted path ready for native Tab')
+        await window.keyboard.press('Tab')
+      }
       await waitCommandStep(step,30000)
       if(step!=='inserted marker queued'){
         await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
         await window.keyboard.press('Alt+Enter')
+      }
+      if(step==='tab to point marker shortcut'){
+        await waitCommandStep('point marker candidates held')
+        // Keep the panel visible but interrupt focus while the first reply
+        // is pending. Candidates must appear without another key or click.
+        await canvas.evaluate(el=>{el.focus();el.blur()})
+        assert.equal(await canvas.evaluate(el=>el.ownerDocument.activeElement===el),false)
+        writeFileSync(join(workspace,'marker-focus-shift'),'ok')
       }
       const shape=frame.locator("[data-pick-id='"+JSON.stringify([name])+"']").first()
       await shape.waitFor({state:'attached',timeout:10000})
@@ -3043,7 +3055,30 @@ try{
       assert.equal(await canvas.evaluate(el=>getComputedStyle(el).cursor),'pointer')
       await canvas.click({position,timeout:4000})
       await frame.locator('.canvas-mode-status-current-reference').filter({hasText:new RegExp('^'+name+'$')}).waitFor({timeout:4000})
+      if(step==='first marker shortcut'){
+        await canvas.evaluate(()=>{
+          // Observe the actual webview protocol without changing its contents.
+          const trace=window.pickPublication=[]
+          window.addEventListener('message',e=>{
+            const event=e.data
+            if(event?.type==='verifyReferencePick'){
+              const feedback=document.querySelector('.canvas-mode-status.is-reference-pick-compact small')?.textContent
+              trace.push({verify:true,feedback,hasArtifact:'wasm' in event})
+            }else if(event?.type==='preview'||event?.type==='accept')trace.push(event.type)
+          })
+        })
+      }
       await window.keyboard.press('Enter')
+      if(step==='first marker shortcut'){
+        await waitCommandStep('partial marker published')
+        const events=await canvas.evaluate(()=>window.pickPublication)
+        assert.equal(events.length,2)
+        assert.equal(events[0].verify,true)
+        assert.equal(events[0].hasArtifact,false)
+        assert.match(events[0].feedback,/Checking reference|参照を確認中/)
+        assert.equal(events[1],'accept')
+        writeFileSync(join(workspace,'marker-publication-checked'),'ok')
+      }
     }
   }
   if(testScenario==='keyboardPick'){

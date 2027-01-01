@@ -896,6 +896,37 @@ function checkedMarkerTable(text:string){
   return analyzeCanvasSourceSites(identity,new Map([['entry.ts',text]]),sdk)
 }
 
+test('a prepared Pick checks the exact replacement, role and current authority before returning a write',async()=>{
+  const {prepareReferencePick}=await import('../src/compiler.ts')
+  const entry={file:'entry.ts',exportName:'view'}
+  const text=`import {canvas,definePart,point,segment,pick} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
+  const a=point(0,0),b=point(2,0),path=segment(a,b)
+  const edge=segment(a,/*keep*/pick.point())
+  return {a,b,path,edge}
+})
+export const view=canvas({draw:()=>Piece({})})`
+  const source=(text:string,revision='1')=>({projectId:'pick',revision,dependencies:[],files:[{path:entry.file,text}]})
+  const table=checkedMarkerTable(text)
+  const site=table.calls.find(c=>c.arguments.some(a=>a.marker))!
+  const current={...table.identity,trusted:true}
+  const prepare=(name:string,authority=current,role='end')=>
+    prepareReferencePick(table,source(text),entry,authority,site.id,role,name,'2')
+  assert.equal(await prepare('b',{...current,trusted:false}),undefined)
+  assert.equal(await prepare('b',{...current,revision:'old'}),undefined)
+  assert.equal(await prepare('b',current,'missing'),undefined)
+  assert.equal(await prepare('path'),undefined)
+  const result=await prepare('b')
+  assert.ok(result)
+  const start=text.indexOf('pick.point()')
+  assert.deepEqual(result.edit,{file:entry.file,range:{start,end:start+12},oldText:'pick.point()',newText:'b'})
+  const changed=source(text.replace('pick.point()','b'),'2')
+  const identity=inspectPatternIdentity(changed,entry)
+  assert.deepEqual(result.authority,{...identity,trusted:true})
+  assert.deepEqual(result.pattern.sourceSites?.identity,identity)
+  assert.equal(result.pattern.sourceSites?.pendingPicks,undefined)
+})
+
 test('pending Pick never exposes a missing public member to another part or alias',()=>{
   const body='const edge=segment(a,pick.point()); return {a,b,edge}'
   const parent=`const Outer=definePart(()=>{

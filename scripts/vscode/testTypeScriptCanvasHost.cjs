@@ -341,7 +341,12 @@ const testPickMarkers=async()=>{
   await until(()=>doc.getText()===partial,'only the selected marker changed')
   assert.equal(doc.version,version+1)
   const next=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='other')?o:undefined},'partial drawing')
+  const verifiedPublications=async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents
+    .filter(event=>event==='pick:verified-publication').length
+  assert.equal(await verifiedPublications(),1,'first exact edit publishes its verified Worker result')
   assert.ok(!next.geometry.some(g=>['edge','marker'].includes(g.path.join('.'))))
+  write({step:'partial marker published'})
+  await until(()=>fs.existsSync(path.join(root,'marker-publication-checked')),'one verification without another preview')
   await select('pick.point()',true)
   await cmd('nuinuiCAD.pickReferenceFromCanvas')
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'second marker ready')
@@ -367,6 +372,7 @@ const testPickMarkers=async()=>{
   const at=partial.indexOf('pick.point()')
   editor.selection=new vscode.Selection(reopened.positionAt(at),reopened.positionAt(at+12))
   await cmd('nuinuiCAD.openCanvas')
+  await until(canvasActive,'reopened Canvas activated before switching back to Source')
   await vscode.window.showTextDocument(reopened,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   // Explicit native Source activation after reopening the Canvas. Opening the
   // panel and showing the editor are asynchronous native focus operations.
@@ -377,6 +383,7 @@ const testPickMarkers=async()=>{
   await until(()=>reopened.getText()===partial.replace('pick.point()','c'),'point completed after reopen')
   const done=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='marker')?o:undefined},'dependent marker came back')
   assert.deepEqual(done.geometry.find(g=>g.path.join('.')==='marker').point,{x:20,y:-8})
+  assert.equal(await verifiedPublications(),2,'reopened marker releases the dependent geometry once')
   assert.ok(!done.geometry.some(g=>g.path[0]==='edge'))
   // The first shortcut may beat the first Worker for freshly inserted
   // markers. Force that ordering without depending on machine speed.
@@ -393,28 +400,40 @@ const testPickMarkers=async()=>{
   }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
   write({step:'inserted marker queued'})
   const one=before.replace('  return {','  const pickedLength = pathDistance(other, a, pick.point())\n  return {')
-  await until(()=>reopened.getText()===one&&vscode.window.activeTextEditor===live,'inserted path confirmed')
-  await cmd('jumpToNextSnippetPlaceholder')
+  await until(async()=>reopened.getText()===one&&vscode.window.activeTextEditor===live&&
+    !(await observation())?.panelActive,'inserted path confirmed and focus returned to Source')
+  write({step:'inserted path ready for native Tab'})
   await until(()=>reopened.getText(live.selection)==='pick.point()'&&reopened.offsetAt(live.selection.start)===one.lastIndexOf('pick.point()'),'next native marker')
-  write({step:'tab to point marker shortcut'})
   const final=one.replace('pickedLength = pathDistance(other, a, pick.point())','pickedLength = pathDistance(other, a, c)')
-  await until(()=>reopened.getText()===final,'inserted point confirmed')
-  // Source stays live while a separate segment is still waiting. A
-  // pending shortcut cannot steal focus after the caret moves away.
   const moved=final.replace('point(0, 20)','point(0, 30)')
-  await until(()=>vscode.window.activeTextEditor===live,'back in Source')
+  await until(async()=>await verifiedPublications()===3,'native snippet path published')
+  // Supersede a verified, written Pick before release. Neither the
+  // old frame nor its receipts may become the new drawing.
   await cmd('nuinuiCAD.testTsCanvasHold',true)
   try{
+    const roster=action=>cmd('nuinuiCAD.testTsCanvasKeyboardRoster',action)
+    await roster('hold')
+    try{
+      write({step:'tab to point marker shortcut'})
+      await until(async()=>await roster('count')>=1,'point candidates held during focus transition')
+      write({step:'point marker candidates held'})
+      await until(()=>fs.existsSync(path.join(root,'marker-focus-shift')),'focus left the canvas before candidates arrived')
+    }finally{await roster('release-all')}
+    await until(()=>reopened.getText()===final,'inserted point confirmed')
+    const held=await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.pick?o:undefined},'verified marker publication held')
+    await until(()=>vscode.window.activeTextEditor===live,'back in Source')
     await replace(reopened,moved)
+    // A pending shortcut cannot steal focus after the caret moves away.
     const left=reopened.positionAt(moved.indexOf('pick.point()')+1)
     live.selection=new vscode.Selection(left,left)
     await until(()=>live.selection.active.isEqual(left),'remaining marker')
     await cmd('nuinuiCAD.pickReferenceFromCanvas')
-    await until(async()=>(await observation())?.type==='candidate','changed drawing held')
+    await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.generation>held.generation&&!o.pick},'new drawing supersedes held Pick')
     live.selection=new vscode.Selection(0,0,0,0)
     await until(()=>live.selection.active.line===0,'left pending marker')
   }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
   const update=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path[0]==='c'&&g.point.y===30)?o:undefined},'changed independent point')
+  assert.equal(await verifiedPublications(),3,'stale verified edit was never admitted')
   assert.equal(update.geometry.find(g=>g.path[0]==='marker').point.x,30)
   assert.ok(!update.geometry.some(g=>g.path[0]==='edge'))
   assert.equal(reopened.getText(),moved)
@@ -4103,12 +4122,16 @@ const testPathPick=async()=>{
     if(final){view=await renderedAfter(view.generation);assert.ok(!view.diagnostic,view.diagnostic)}
     return r
   }
+  const canvasFrames=async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay')
   const draft=async()=>{
     const d=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.predecessor===view.generation?o:undefined},'exact provisional Path draft display')
     assert.deepEqual(d.geometry,view.geometry)
     assert.match(d.status,/Draft.*previous Canvas.*Option\+Enter/)
-    const h=await cmd('nuinuiCAD.testTsCanvasHistory')
-    assert.ok(!h.some(o=>o.type==='rendered'&&o.generation===d.generation),'no placeholder execution')
+    const frames=await canvasFrames()
+    assert.deepEqual(frames.slice(0,closedFrames.length),closedFrames,'closed Canvas history remains intact')
+    const live=frames.slice(closedFrames.length)
+    assert.ok(live.some(o=>o.type==='referenceDraftDisplay'&&o.generation===d.generation&&o.predecessor===view.generation),'draft belongs to the reopened Canvas')
+    assert.ok(!live.some(o=>o.type==='rendered'&&o.generation===d.generation),'no placeholder execution')
     return d
   }
   // Occupied Path slot, wrong Point and cancellation, then real native Undo/Redo.
@@ -4132,6 +4155,9 @@ const testPathPick=async()=>{
   await cmd('nuinuiCAD.openCanvas');view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='named')?.point?.x===2.5?o:undefined},'actual Path Undo reevaluation')
   assert.deepEqual(shape('named').point,{x:2.5,y:0})
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText().includes('path:other,ratio:.25'))
+  // Native Undo/Redo closes the previous panels. Generations restart in
+  // each panel, while the extension test history spans all of them.
+  const closedFrames=await canvasFrames()
   await cmd('nuinuiCAD.openCanvas');view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='named')?.point?.y===namedPoint.y?o:undefined},'actual Path Redo reevaluation')
   assert.deepEqual(shape('named').point,namedPoint)
   // Actual accessible array member and a same-named line inside another

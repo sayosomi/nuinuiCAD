@@ -98,8 +98,9 @@ export type PreviewHostMessage =
   | {type:'selectCreatedPoint';generation:number;run:number;path:readonly string[]}
   | {type:'finishPointCreation';generation:number;run:number;diagnostic?:string}
   | {type:'finishNumericDrag';generation:number;epoch:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;operation:string;provisionalGeneration?:number}
-  | {type:'verifyReferencePick'|'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number;retainPointCreation?:number} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
+  | {type:'verifyReferencePick';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority}
+  | {type:'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
+  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number;retainPointCreation?:number;retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
 export type PreviewViewMessage =
   | {type:'pointConversionFrame';generation:number;request:number;sourceFingerprint?:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt;selected?:readonly SourceOutput[]}
@@ -129,7 +130,7 @@ export type PreviewViewMessage =
   | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
   | {type:'layerNavigation';generation:number;sourceFingerprint:string;kind:'definition'|'assignment';targets:readonly CanvasSourceTarget[]}
-  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
+  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string;pick?:number} | {type:'rendered';generation:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
   {type:'ribbonGridCommand';generation:number;commandId:PreviewGridCommand} |
   {type:'ribbonPositionCommit';generation:number;ribbonId:string;x:number;y:number} |
   {type:'selection';generation:number;paths?:CanvasNavigationSelection['paths'];path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport;grid:CanvasGridSettings;size:ViewportSize;display?:CanvasDisplayDefaults}
@@ -167,6 +168,9 @@ const implementedRibbonCommands=new Set<VscodeCanvasRibbonCommandId>([
 ])
 const context=canvas.getContext('2d')
 if(!context)throw Error('Canvas context unavailable')
+// This panel has one extension-owned geometry artifact. A Pick uses
+// the same bytes as its source preview, with a fresh isolated Worker.
+let previewWasm:Uint8Array|undefined
 let authority:ExecutionAuthority|undefined
 const session=new PatternSession(()=>authority??{projectId:'',revision:'',sourceFingerprint:'',entry:{file:'',exportName:''},dependencies:[],trusted:false},()=>new BrowserWorkerTransport(document,nonce),5000)
 let selection=canvasSelection()
@@ -232,7 +236,13 @@ function paintRibbon(s:ViewportSize){
   }))
 }
 let initialEntry:string|undefined
-let pending:{result:ExecutionResult;entry:string;name:string;sites?:SourceSites}|undefined
+// Keep the private projections from the exact session that validated
+// the result. They cannot be reconstructed from public source outputs.
+function displayCandidate(owner:PatternSession,result:ExecutionResult,pattern:PreparedPattern){
+  return {result,entry:pattern.entry.file+':'+pattern.entry.exportName,name:pattern.entry.exportName,
+    sites:pattern.sourceSites,tree:owner.returnedParts(result),computed:owner.computedReveals(result)}
+}
+let pending:ReturnType<typeof displayCandidate>|undefined
 let navigation:ReturnType<typeof createCanvasNavigation>|undefined
 let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[]}|undefined
 let computedReveals:readonly ComputedReveal[]|undefined
@@ -293,7 +303,9 @@ function visiblePathKeys(){
 let fillProjection:{presentation:TypeScriptDrawingPresentation;geometry:readonly CanvasGeometry[];fills:ReadonlyMap<string,CanvasFillPresentation>}|undefined
 let ordinaryFillFrame:{current:()=>boolean;contains:(id:string,screen:CanvasPosition)=>boolean}|undefined
 let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined}|undefined
-type ActivePick={request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
+type ActivePick={request:number;
+  verified?:{authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>}
+  kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
   previousCursor?:string;
   fitted?:{before:Viewport;during:Viewport};operation?:string;candidates?:Map<string,PickChoice[]>;staged?:PickChoice;cursor?:PickChoice;hover?:string;menu?:PickMenu;pendingClick?:()=>void;
   frame?:ViewportSize & {viewport:Viewport;geometry:readonly CanvasGeometry[];projection:ReturnType<typeof hitProjection>;shapes:PickShape[]};
@@ -1208,7 +1220,10 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='verifyReferencePick'||message.type==='verifyReferenceCopy'){
     const pick=activePick,copy=activeCopy,isCopy=message.type==='verifyReferenceCopy'
-    if(message.generation!==generation||proofSession||!message.pattern||!message.authority||!Array.isArray(message.wasm))return
+    if(message.generation!==generation||proofSession||!message.pattern||!message.authority)return
+    const artifact=message.type==='verifyReferencePick'?previewWasm:
+      'wasm' in message&&Array.isArray(message.wasm)?Uint8Array.from(message.wasm):undefined
+    if(!artifact)return
     if(isCopy){
       if(!copy||copy.claimed||copy.request!==message.request||copy.selection!==selection.single||pick)return
       copy.claimed=true
@@ -1216,8 +1231,11 @@ window.addEventListener('message',async event=>{
     const proofAuthority=message.authority,currentGeneration=generation
     const proof=new PatternSession(()=>proofAuthority,()=>new BrowserWorkerTransport(document,nonce),5000)
     proofSession=proof;status.textContent='Verifying reference…'
-    const result=await proof.run(message.pattern,Uint8Array.from(message.wasm),{})
+    const result=await proof.run(message.pattern,artifact,{})
     if(proofSession!==proof||currentGeneration!==generation||(isCopy?activeCopy!==copy||copy?.selection!==selection.single:activePick!==pick)){proof.stop();return}
+    if(!isCopy&&pick&&!pick.provisional&&result.status==='success'&&message.pattern.sourceSites){
+      pick.verified={authority:proofAuthority,display:displayCandidate(proof,result,message.pattern)}
+    }
     proofSession=undefined;proof.stop()
     send({type:isCopy?'referenceCopyVerified':'referencePickVerified',generation,request:message.request!,sourceFingerprint:message.pattern.sourceFingerprint,
       ...(result.status==='success'&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses}:{}),
@@ -1287,13 +1305,30 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='invalidate'){
     stopConversionProof()
+    const reuse=message.retainPick
+    const verified=reuse&&message.generation===generation+1&&activePick?.claimed&&activePick.request===reuse.request
+      ?activePick.verified:undefined
     const request=message.retainNumericDrag
     const keepCreation=pointCreation&&message.retainPointCreation===pointCreation.run
     const retained=request!==undefined?(activeDrag?.request===request?activeDrag.final?.geometry:commitDisplayRequest===request?geometry:undefined):keepCreation?geometry:undefined
     if(pointCreation&&!keepCreation)endPointCreation()
     generation=message.generation!;startedGeneration=undefined;clear(keepCreation?pointCreationText():retained?'Applying drag…':undefined,retained,request)
     if(retained&&message.retainNumericDrag!==undefined)send({type:'numericDragCommitDisplay',generation,request:message.retainNumericDrag,geometry:retained})
-    if(message.diagnostic)report(message.diagnostic);return
+    if(message.diagnostic){report(message.diagnostic);return}
+    if(reuse){
+      // No publication here. As with a fresh preview, the host must
+      // re-read the live source graph before sending accept.
+      const sites=verified?.display.sites
+      if(verified&&sites&&sites.identity.revision===String(generation)&&sites.identity.sourceFingerprint===reuse.sourceFingerprint){
+        pending=verified.display;startedGeneration=generation;authority=verified.authority
+        send({type:'candidate',generation,sourceFingerprint:reuse.sourceFingerprint,pick:reuse.request})
+      }else{
+        // The staged result was lost (for example on cancellation). A
+        // candidate without the matching request forces a normal rebuild.
+        send({type:'candidate',generation,sourceFingerprint:reuse.sourceFingerprint})
+      }
+    }
+    return
   }
   if(message.type==='accept'){
     if(message.generation!==generation||!pending)return
@@ -1305,8 +1340,8 @@ window.addEventListener('message',async event=>{
       const paths=new Set(navigationData.outputs.map(o=>JSON.stringify(o.path)))
       if(message.restorePaths.every(path=>paths.has(JSON.stringify(path))))selection=canvasSelection(message.restorePaths)
     }
-    const tree=session.returnedParts(current.result),sites=current.sites
-    computedReveals=navigationData?session.computedReveals(current.result):undefined
+    const {tree,sites}=current
+    computedReveals=navigationData?current.computed:undefined
     try{presentation=tree&&projectTypeScriptPresentation(tree,geometry);fillProjection=undefined;layerFrame=tree?acceptTypeScriptLayerView(lastAcceptedLayerFrame,current.entry,generation,tree,sites):undefined;lastAcceptedLayerFrame=layerFrame}
     catch(error){geometry=[];presentation=undefined;fillProjection=undefined;layerFrame=undefined;navigationData=undefined;navigation=undefined;ranges=undefined;paint();report(error instanceof Error?error.message:String(error));return}
     const shown=visibleGeometry()===geometry?undefined:visiblePathKeys()
@@ -1325,10 +1360,11 @@ window.addEventListener('message',async event=>{
   if(message.type!=='preview'||!message.pattern||!message.authority||!Array.isArray(message.wasm)||message.generation!==generation||startedGeneration===generation)return
   startedGeneration=generation
   const retained=commitDisplay?geometry:undefined;clear(pointCreation?pointCreationText():retained?'Applying drag…':undefined,retained,commitDisplayRequest);authority=message.authority
-  const current=generation,entry=message.pattern.entry.file+':'+message.pattern.entry.exportName
-  const result=await session.run(message.pattern,Uint8Array.from(message.wasm),{})
+  const current=generation
+  previewWasm=Uint8Array.from(message.wasm)
+  const result=await session.run(message.pattern,previewWasm,{})
   if(current!==generation||result.status==='cancelled')return
-  pending={result,entry,name:message.pattern.entry.exportName,sites:message.pattern.sourceSites}
+  pending=displayCandidate(session,result,message.pattern)
   send({type:'candidate',generation,sourceFingerprint:message.pattern.sourceFingerprint})
 })
 const screen=(event:MouseEvent)=>{const rect=canvas.getBoundingClientRect();return{x:event.clientX-rect.left,y:event.clientY-rect.top}}
@@ -1927,11 +1963,18 @@ window.addEventListener('keyup',event=>{
 const cancelFocusedGesture=()=>{
   cancelCreationPointer();hover.clear()
   overlap.cancel()
+  const interrupted=activePick?.keyboard&&!activePick.keyboard.items&&!activePick.baseCandidates?activePick:undefined
   clearSpacePan();cancelQueuedKeyboardPick()
   if(activePick&&!activePick.baseCandidates){
     activePick.menu=undefined;activePick.hover=undefined;activePick.pendingClick=undefined
     renderReferencePick(activePick)
   }
+  // Focus can leave the canvas while the panel is still visible. Drop
+  // pending gestures and their roster, then restore only the highlights
+  // with a new request after focusout/blur have settled.
+  if(interrupted)requestAnimationFrame(()=>{
+    if(activePick===interrupted&&!interrupted.claimed&&!interrupted.keyboard)requestKeyboardPick('prime')
+  })
   if(drag){clearPendingPointer();if(activeDrag&&!activeDrag.released)resetNumericDrag(true,true)}
 }
 viewportElement.addEventListener('focusout',event=>{
