@@ -5,12 +5,12 @@ import { rootCall } from './coordinate-point.ts'
 import type { PatternSnapshot } from './compiler.ts'
 import type { BaseProjection, PointConversionEvidence } from './point-conversion.ts'
 import { conversionOrigin, originPublication, evidenceFor, exclusiveConversionOwners, selectedCall, verifyConversionRoster } from './point-conversion.ts'
-import { admissible, applyConversionEdits, conversionOperands, qualifiedReference, destinationName, expressionAt, literal, polarChange, rewritePointCall } from './conversion-source.ts'
+import { admissible, applyConversionEdits, conversionOperands, qualifiedReferences, destinationName, expressionAt, literal, polarChange, rewritePointCall } from './conversion-source.ts'
 import type { ArgumentEdit, CallSite, SourceSites, Span } from './source-sites.ts'
 import { AUTHOR, analyzeProgramSites, createProgram, programReferenceExpressions, sdkValue } from './source-sites.ts'
 import { sameReferenceOccurrence, siteAfterEdits } from './reference-pick.ts'
 import { hasSharedOwner, sharedOccurrences, sharedOwners } from './shared-conversion.ts'
-import { qualifiedEvidence, type QualifiedOwners } from './qualified-conversion.ts'
+import { qualifiedLanes, type QualifiedOwners } from './qualified-conversion.ts'
 import { sourceFingerprint } from './dependencies.ts'
 
 type Destination='offset'|'polar'
@@ -220,6 +220,9 @@ function conversionOptions(program:ts.Program,source:ts.SourceFile,before:Source
   const first=targets[0]
   if(!first||targets.some(t=>!equal(t.old.selected.frames,first.old.selected.frames)))return
   const canApproximate=new Map<Target,boolean>()
+  let exclusive:boolean|undefined
+  let references:ReturnType<typeof qualifiedReferences>
+  let lanes:ReturnType<typeof qualifiedLanes>|null
   for(const {binding,expression,members} of first.names){
     if(!targets.every(t=>t.names.filter(n=>n.binding===binding&&n.expression===expression).length===1))continue
     const row=before.bindings!.find(b=>b.id===binding)!
@@ -233,12 +236,17 @@ function conversionOptions(program:ts.Program,source:ts.SourceFile,before:Source
     let qualified:QualifiedOwners|undefined
     if(part){
       // The patched closed-owner proof permits one rewritten root target.
-      if(requested.length!==1||!members[0]||members.length>2||!exclusiveConversionOwners(program,before,first.old.selected))continue
-      qualified=qualifiedReference(source,program,before,first.site,baseDecl,members[0],projection)
+      if(requested.length!==1||!members[0]||members.length>2)continue
+      exclusive??=exclusiveConversionOwners(program,before,first.old.selected)
+      if(!exclusive)continue
+      references??=qualifiedReferences(source,program,before,first.site,baseDecl)
+      qualified=references?.(baseDecl,members[0],projection)
       if(!qualified||qualified.caller.binding!==binding||qualified.caller.site!==producer.id)continue
+      if(lanes===undefined)lanes=qualifiedLanes(qualified,accepted,first.site)??null
+      if(!lanes)continue
     }
     const base=qualified?.base??producer
-    const lane=qualified?qualifiedEvidence(qualified,accepted,first.site):accepted
+    const lane=qualified?lanes?.(qualified):accepted
     const origin=lane&&conversionOrigin(lane,base,projection)
     if(!origin)continue
     const publication=qualified?lane.outputs.find(o=>sameReferenceOccurrence(o,origin.occurrence)

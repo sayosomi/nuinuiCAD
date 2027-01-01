@@ -11,8 +11,7 @@ import { validCanvasGeometry } from './canvas-geometry.ts'
 // Close the definition order and the caller census over the two direct Parts.
 // A saved provider executes before the entry module, irrespective of file names.
 export function qualifiedOwners(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
-  reference:{receiver:ts.VariableDeclaration;childSymbol:ts.Symbol;child:ts.VariableDeclaration;member:string;projection:string}){
-  const {receiver,childSymbol,child,member,projection}=reference
+  childSymbol:ts.Symbol,child:ts.VariableDeclaration){
   const checker=program.getTypeChecker(),file=table.identity.entry.file
   const root=rootCall(source,table,checker)
   if(!root||site.file!==file)return
@@ -37,7 +36,7 @@ export function qualifiedOwners(source:ts.SourceFile,program:ts.Program,table:So
     }
   }
   const outer=parts.find(p=>p.d===parent),inner=parts.find(p=>p.d===child)
-  if(!outer||!inner||!receiver.initializer||outer.declarations.get(receiver.initializer.getStart())!==receiver)return
+  if(!outer||!inner)return
   function publication(part:NonNullable<ReturnType<typeof bodyOf>>,call:CallSite){
     const d=part.declarations.get(call.call.start)
     if(!d||!ts.isIdentifier(d.name)||d.initializer?.end!==call.call.end)return
@@ -62,8 +61,8 @@ export function qualifiedOwners(source:ts.SourceFile,program:ts.Program,table:So
     return !!ts.forEachChild(node,readsTarget)
   }
   const exclusiveTarget=!!targetSymbol&&!!returned&&!readsTarget(parent)
-  const children=[]
-  let caller
+  const children:{site:string;key:string;binding:string}[]=[]
+  const callers=new Map<ts.Expression,typeof children[number]>()
   for(const c of table.calls){
     if(c.operation!=='part'||c.id===root.site.id)continue
     const pub=publication(outer,c),init=outer.declarations.get(c.call.start)?.initializer
@@ -72,13 +71,8 @@ export function qualifiedOwners(source:ts.SourceFile,program:ts.Program,table:So
       ||c.definition.range.start!==child.name.getStart())return
     const item={site:c.id,key:pub.key,binding:pub.binding}
     children.push(item)
-    if(init===receiver.initializer)caller=item
+    callers.set(init,item)
   }
-  const members=projection==='result'?[member]:[member,projection]
-  const resolve=programReferenceExpressions(table,program,file,site.call.start)
-  if(!caller||!resolve?.([{binding:caller.binding,members}]).some(r=>r.sequentialInitialization
-    &&r.expression===[receiver.name.getText(),...members].join('.')))return
-
   // A const initializer may still run arbitrary code. Exclude nested callbacks,
   // mutation and calls outside the instrumented straight-line construction.
   const known=new Map(table.calls.map(c=>[JSON.stringify([c.file,c.call.start]),c]))
@@ -125,16 +119,30 @@ export function qualifiedOwners(source:ts.SourceFile,program:ts.Program,table:So
     }
     producers.push({call:c,inChild,key,binding:pub?.binding,inputs})
   }
-  const base=producers.find(p=>p.inChild&&p.key===member)?.call
-  if(!base||(base.operation==='point')!==(projection==='result'))return
-  return {base,projection,exclusiveTarget,caller,children,producers,target,root:root.site.id,parent:outer.definition,child:inner.definition}
+  const resolve=programReferenceExpressions(table,program,file,site.call.start)
+  if(!resolve)return
+  const common={exclusiveTarget,children,producers,target,root:root.site.id,parent:outer.definition,child:inner.definition}
+  return (receiver:ts.Declaration|undefined,member:string,projection:string)=>{
+    if(!receiver||!ts.isVariableDeclaration(receiver)||!ts.isIdentifier(receiver.name)||!receiver.initializer
+      ||receiver.end>site.call.start||receiver.getSourceFile()!==source
+      ||outer.declarations.get(receiver.initializer.getStart())!==receiver)return
+    // Only exact initializer nodes from the closed single-definition roster qualify.
+    const caller=callers.get(receiver.initializer)
+    const members=projection==='result'?[member]:[member,projection]
+    if(!caller||!resolve([{binding:caller.binding,members}]).some(r=>r.sequentialInitialization
+      &&r.expression===[receiver.name.getText(),...members].join('.')))return
+    const base=common.producers.find(p=>p.inChild&&p.key===member)?.call
+    if(!base||(base.operation==='point')!==(projection==='result'))return
+    return {...common,base,projection,caller}
+  }
 }
 
-export type QualifiedOwners=NonNullable<ReturnType<typeof qualifiedOwners>>
+type ResolveQualified=NonNullable<ReturnType<typeof qualifiedOwners>>
+export type QualifiedOwners=NonNullable<ReturnType<ResolveQualified>>
 
 // Match every publication, including the unselected siblings, before isolating
 // one invocation for the ordinary singleton origin proof.
-export function qualifiedEvidence(q:QualifiedOwners,e:PointConversionEvidence,site:CallSite){
+export function qualifiedLanes(q:QualifiedOwners,e:PointConversionEvidence,site:CallSite){
   const root=frame('entry',q.parent,q.root)
   const instance={instance:root.instance,frames:[root],ordinal:0}
   const target={...instance,site:site.id,projection:'result' as const}
@@ -212,6 +220,28 @@ export function qualifiedEvidence(q:QualifiedOwners,e:PointConversionEvidence,si
     }
   }
   if(count!==e.outputs.length||count!==e.geometry.length||rows!==e.inspections.length||uses!==e.uses.length)return
-  return {...e,outputs:e.outputs.filter(o=>o.frames[1]?.site===q.caller.site),
-    inspections:e.inspections.filter(r=>r.target.frames[1]?.site===q.caller.site)}
+  function byCaller<T>(items:readonly T[],key:(item:T)=>string|undefined){
+    const groups=new Map<string,T[]>()
+    for(const item of items){
+      const id=key(item)
+      if(id===undefined)continue
+      const group=groups.get(id)??[]
+      group.push(item)
+      groups.set(id,group)
+    }
+    return groups
+  }
+  const outputsByCaller=byCaller(e.outputs,o=>o.frames[1]?.site)
+  const inspectionsByCaller=byCaller(e.inspections,r=>r.target.frames[1]?.site)
+  return (choice:QualifiedOwners)=>{
+    // Relative targets proved a specific "from". Only absolute choices from
+    // this exact closed roster can share the census across different origins.
+    if(choice!==q&&(site.operation!=='point'||choice.children!==q.children))return
+    const caller=choice.caller.site
+    return {...e,outputs:outputsByCaller.get(caller)??[],inspections:inspectionsByCaller.get(caller)??[]}
+  }
+}
+
+export function qualifiedEvidence(q:QualifiedOwners,e:PointConversionEvidence,site:CallSite){
+  return qualifiedLanes(q,e,site)?.(q)
 }

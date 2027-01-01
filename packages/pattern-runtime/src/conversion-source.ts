@@ -165,8 +165,8 @@ function importedConstructor(program:ts.Program,symbol:ts.Symbol,operation:'poin
   return decl
 }
 
-export function qualifiedReference(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
-  receiver:ts.Declaration|undefined,member:string,projection:string){
+export function qualifiedReferences(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
+  receiver:ts.Declaration|undefined){
   const checker=program.getTypeChecker()
   if(!receiver||!ts.isVariableDeclaration(receiver)||!ts.isIdentifier(receiver.name)
     ||!receiver.initializer||!ts.isCallExpression(receiver.initializer)||!ts.isIdentifier(receiver.initializer.expression)
@@ -175,7 +175,7 @@ export function qualifiedReference(source:ts.SourceFile,program:ts.Program,table
   if(!childSymbol)return
   const child=childSymbol.flags&ts.SymbolFlags.Alias?importedConstructor(program,childSymbol,'definePart'):childSymbol.valueDeclaration
   if(!child||!ts.isVariableDeclaration(child))return
-  return qualifiedOwners(source,program,table,site,{receiver,childSymbol,child,member,projection})
+  return qualifiedOwners(source,program,table,site,childSymbol,child)
 }
 
 export function conversionOperands(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite){
@@ -208,7 +208,7 @@ export function conversionOperands(source:ts.SourceFile,program:ts.Program,table
   if(reference.member){
     if(imported||!symbol||from==='point'&&axes.some(a=>a?.bare))return
     const receiver=symbol.valueDeclaration
-    const qualified=qualifiedReference(source,program,table,site,receiver,reference.member,projection)
+    const qualified=qualifiedReferences(source,program,table,site,receiver)?.(receiver,reference.member,projection)
     if(qualified)return {...operands,qualified,baseSite:qualified.base,aliased:false,member:reference.member}
     return
   }

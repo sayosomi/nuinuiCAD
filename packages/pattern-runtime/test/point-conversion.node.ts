@@ -1343,6 +1343,27 @@ test('absolute Part chooses the second coincident local endpoint and preserves d
   }
 })
 
+test('absolute Part keeps caller proofs separate and rechecks the entire roster on each request',async()=>{
+  const snapshot=qualifiedSnapshot('point(33,40)',true)
+  const text=snapshot.files[0]!.text=snapshot.files[0]!.text
+    .replace('const T=', 'const third=Child({x:50,y:60}), T=')
+    .replace('second,first,T','third,second,first,T')
+  const {old,search}=await absolutePart(snapshot)
+  const choices=search('offset')!.candidates
+  assert.deepEqual(choices.map(c=>c.expression),['first.Anchor','first.edge.start','first.edge.end',
+    'second.Anchor','second.edge.start','second.edge.end','third.Anchor','third.edge.start','third.edge.end'])
+  const {geometry}=old.evidence
+  const forged=geometry.map(g=>g.path.join('.')==='third.edge.end'?{...g,point:{x:15,y:20}}:g)
+  assert.deepEqual(search('offset',['T'],{...old.evidence,geometry:forged})?.candidates,[])
+  for(const [index,replacement] of [[8,'offset(third.edge.end, -22,-20)'],[0,'offset(first.Anchor, 23,20)']] as const){
+    const plan=planBaseConversion(choices[index]!)
+    assert.ok(plan)
+    assert.equal(plan.snapshot.files[0]!.text,text.replace('point(33,40)',replacement))
+    const fresh=await publication(plan.snapshot)
+    assert.ok(verifyBaseConversion(plan,fresh.sites,fresh.evidence))
+  }
+})
+
 test('absolute Part uses saved named import, moved sibling and confirmed polar displacement',async()=>{
   const snapshot=qualifiedSnapshot('point(30,44)')
   snapshot.files[1]!.text=snapshot.files[1]!.text.replace('segment}', 'bezier}').replace('segment(Anchor,point(x+5,y))',
