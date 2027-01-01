@@ -399,9 +399,9 @@ ordinary scalar role/consumption ledgers and independent spreadAngle census
 must agree with the observed value; the lineAngle selector witness is captured
 from the actual materialized arguments using the SDK argument parser, and
 its selected endpoint must have an admitted tangent. A direct numeric binding
-is checked against that exact initializer's instance and return. Generic
-numeric expression/alias inspection does not create a scalar-reference
-identity. No second measurement, extra demand, or new default route is used.
+is checked against that exact initializer's instance and return. A public numeric Part member remains a usable deferred value, but is not
+a geometry binding path. Generic numeric expression/alias inspection does
+not create a scalar-reference identity. No second measurement, extra demand, or new default route is used.
 
 Actual Worker tests cover all seven measurements, repeated memo reads,
 equal-valued distinct Part instances, changed and failing generations,

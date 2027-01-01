@@ -4,7 +4,7 @@ import {proveDirectAggregateSource,type AggregateSourceLeaf} from './demand-aggr
 import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer } from './source-sites.ts'
-import {isTransform,privateDemandSourceOperation,privateDemandPathMembers,privateDemandCartesianMotionOperation} from './source-operation.ts'
+import {isTransform,privateDemandSourceOperation,privateDemandPathMembers,privateDemandCartesianMotionOperation,sourceProducesScalar} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
 import {selectedNumericDragLiteral} from './drag-target.ts'
@@ -173,7 +173,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         }
         if(!ts.isCallExpression(call))return
         const source=calls.get(call.getStart(file))
-        if(!source||source.call.end!==call.end||source.operation==='part'||!privateDemandSourceOperation(source.operation))return
+        if(!source||source.call.end!==call.end||source.operation==='part'||sourceProducesScalar(source.operation)||!privateDemandSourceOperation(source.operation))return
         const pathMembers=privateDemandPathMembers(source.operation)
         if(projection!=='result'&&!pathMembers.includes(projection))return
         publicSourcePaths.push({definition:definitionSite,members,fieldSlots,site:source.id,projection})

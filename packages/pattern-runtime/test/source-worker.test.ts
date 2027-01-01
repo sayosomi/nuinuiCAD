@@ -5677,9 +5677,12 @@ const Piece=definePart({draw:({width}:{width:number})=>{
   const startAngle=lineAngle(curve,'start',reversed,'end')
   const endAngle=lineAngle(curve,'end',reversed,'start')
   const central=spreadAngle(width,width)
-  return {drawing:{a,b,c,curve,reversed,measure:point(size,1),s:point(startAngle,2),e:point(endAngle,3),z:point(central,4)}}
+  return {drawing:{a,b,c,curve,reversed,measure:point(size,1),s:point(startAngle,2),e:point(endAngle,3),z:point(central,4)},refs:{size}}
 }})
-const Drawing=definePart({draw:()=>({drawing:{first:Piece({width:10}),second:Piece({width:10})}})})
+const Drawing=definePart({draw:()=>{
+  const first=Piece({width:10}),second=Piece({width:10})
+  return {drawing:{first,second,publicSize:point(first.size,second.size)}}
+}})
 export const view=canvas({draw:()=>Drawing({})})`
   const snapshot:PatternSnapshot={projectId:'private-scalar-occurrences',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
@@ -5687,6 +5690,7 @@ export const view=canvas({draw:()=>Drawing({})})`
   const pattern=await make(snapshot)
   const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  assert.ok(pattern.selective?.sourcePublicPaths?.every(row=>!row.members.includes('size')),'numeric public refs are not geometry binding paths')
   const result=await run(pattern)
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,observation=receipt.sourceObservation!
@@ -5694,6 +5698,9 @@ export const view=canvas({draw:()=>Drawing({})})`
   const rows=receipt.work.filter(row=>row.site===distanceSite.id)
   assert.equal(rows.length,2);assert.notEqual(rows[0]!.instance,rows[1]!.instance)
   assert.deepEqual(rows.map(row=>row.scalarResult),[10,10])
+  const publicSize=result.canvasGeometry!.find(row=>row.path.join('.')==='publicSize')
+  assert.ok(publicSize?.kind==='point'&&publicSize.point.x===10&&publicSize.point.y===10)
+  assert.ok(observation.bindings.every(row=>!row.binding.members.includes('size')))
   const angleSites=sites.calls.filter(call=>call.operation==='lineAngle')
   const angles=receipt.work.filter(row=>angleSites.some(site=>site.id===row.site))
   assert.equal(angles.length,4)
@@ -5702,12 +5709,19 @@ export const view=canvas({draw:()=>Drawing({})})`
   const bindings=observation.bindingInspections.filter(row=>row.binding===bindingSite.id)
   assert.equal(bindings.length,2);assert.notEqual(bindings[0]!.instance,bindings[1]!.instance)
   assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:{...observation,bindingInspections:observation.bindingInspections.map(row=>row===bindings[0]?{...row,instance:bindings[1]!.instance,frames:bindings[1]!.frames}:row)}},receipt.id,result.canvasGeometry!,result.value),false)
-  const changed={...snapshot,revision:'changed first',files:[{path:'entry.ts',text:text.replace('first:Piece({width:10})','first:Piece({width:20})')}]}
+  const changed={...snapshot,revision:'changed first',files:[{path:'entry.ts',text:text.replace('first=Piece({width:10})','first=Piece({width:20})')}]}
   const nextPattern=await make(changed)
   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changed))
   const next=await run(nextPattern)
   if(next.status!=='success')assert.fail(JSON.stringify(next))
   assert.deepEqual(next.demand!.work.filter(row=>row.site===distanceSite.id).map(row=>row.scalarResult),[20,10])
+  const changedSize=next.canvasGeometry!.find(row=>row.path.join('.')==='publicSize')
+  assert.ok(changedSize?.kind==='point'&&changedSize.point.x===20&&changedSize.point.y===10)
+  const ordinary=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changed))
+  const full=await run(ordinary)
+  if(full.status!=='success')assert.fail(JSON.stringify(full))
+  assert.deepEqual(next.value,full.value);assert.deepEqual(next.canvasGeometry,full.canvasGeometry)
   assert.equal(validDemand(nextPattern.selective!,receipt,receipt.id,result.canvasGeometry!,result.value),false)
   const failed={...snapshot,revision:'invalid measurement',files:[{path:'entry.ts',text:text.replace('spreadAngle(width,width)','spreadAngle(0,width)')}]}
   const failedPattern=await make(failed)
