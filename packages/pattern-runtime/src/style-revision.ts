@@ -3,7 +3,7 @@ import ts from 'typescript'
 import {authorPath,type SourceSites} from './source-sites.ts'
 import type {ExecutionIdentity} from './contracts.ts'
 
-type Properties=Readonly<Record<string,string|number>>
+type Properties=Readonly<Record<string,string|number|boolean>>
 export type StyleRevisionPlan=Readonly<{geometryKey:string;sites:readonly Readonly<{site:string;key:string;operation:string}>[];styles:readonly Readonly<{site:string;key:string;properties:Properties}>[]}>
 export type StyleRevisionCertificate=StyleRevisionPlan&Readonly<{artifactHash:string;seal:string}>
 export function sealStyleRevision(plan:StyleRevisionPlan,identity:ExecutionIdentity,bundle:string):StyleRevisionCertificate{
@@ -11,18 +11,19 @@ export function sealStyleRevision(plan:StyleRevisionPlan,identity:ExecutionIdent
   const seal=createHash('sha256').update(JSON.stringify([identity,plan.geometryKey,plan.sites,plan.styles,artifactHash])).digest('hex')
   return Object.freeze({...plan,artifactHash,seal})
 }
-const names=new Set(['widthPx','lineType','color','fill','fillOpacity','background'])
+const names=new Set(['visible','widthPx','lineType','color','fill','fillOpacity','background'])
 function unwrap(node:ts.Expression):ts.Expression{
   while(ts.isParenthesizedExpression(node))node=node.expression
   return node
 }
 function literalProperties(node:ts.Expression):Properties|undefined{
   if(!ts.isObjectLiteralExpression(node))return
-  const properties:Record<string,string|number>={}
+  const properties:Record<string,string|number|boolean>={}
   for(const prop of node.properties){
     if(!ts.isPropertyAssignment(prop)||!ts.isIdentifier(prop.name)&&!ts.isStringLiteral(prop.name)||!names.has(prop.name.text)||Object.hasOwn(properties,prop.name.text))return
     const value=unwrap(prop.initializer)
     if(ts.isStringLiteral(value))properties[prop.name.text]=value.text
+    else if(prop.name.text==='visible'&&(value.kind===ts.SyntaxKind.TrueKeyword||value.kind===ts.SyntaxKind.FalseKeyword))properties[prop.name.text]=value.kind===ts.SyntaxKind.TrueKeyword
     else {
       let number:number|undefined
       if(ts.isNumericLiteral(value))number=Number(value.text)

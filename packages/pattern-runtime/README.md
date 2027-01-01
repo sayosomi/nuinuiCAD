@@ -538,5 +538,10 @@ geometry owner. Ordinary numeric previews admit the transparent presentation
 operation only within their existing certified drawing proof. Presentation
 values do not add geometry sites to that proof. Mixed record targets that contain crossing Group handles are held rather than
 partially styled; direct Group applications remain supported. Normal current Canvas paint
-consumes the same resolved attributes; selective demand, presentation-only visibility/Reveal and zero-construction
-style-only revision equivalence are separate held boundaries.
+consumes the same resolved attributes, including presentation-only visibility.
+Hidden emitted geometry is not an ordinary hit, pick, handle or range member.
+The existing immutable Reveal overlay can show the current exact hidden
+geometry with its name, without changing visibility or the ordinary selection
+when the full target is hidden. Esc, a new Reveal and source replacement
+retire the overlay. The internal selective and literal-only reuse contracts
+above remain separate from ordinary Source authority and the actual Host path.

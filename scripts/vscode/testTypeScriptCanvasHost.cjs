@@ -3360,6 +3360,51 @@ const testCartesian=async()=>{
   write({step:'TS Cartesian Shift initial/release, fixed-axis no-edit, independent literal axes, absolute grid snap, cancel/blur and Step burst Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testStyleVisibility=async()=>{
+  const doc=await open('style-visibility.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0);assert.ok(!view.diagnostic,view.diagnostic)
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'visibility-'+name)),'actual style visibility '+name)
+  const click=(v,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:v.size.width/2+v.viewport.panX+x*v.viewport.zoom,y:v.size.height/2+v.viewport.panY-y*v.viewport.zoom})
+  write({step:'style visibility hidden paint',view:{viewport:view.viewport,size:view.size}});await barrier('hidden')
+  await click(view,0,0)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='anchor'},'visible anchor selection')
+  await click(view,25,10)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null},'hidden line is not an ordinary hit')
+  await click(view,0,0)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='anchor'},'restore visible anchor selection')
+  const reveal=async(expression,name)=>{
+    const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=original.indexOf(expression);assert.ok(at>=0)
+    source.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+expression.length))
+    await cmd('nuinuiCAD.revealInCanvas')
+    await until(async()=>{
+      const o=await observation()
+      if(o?.type!=='revealApplied'||!o.temporaryPaths?.some(p=>p.join('.')===name))return
+      assert.deepEqual(o.selectedPaths,[['anchor']]);return true
+    },'read-only hidden Reveal '+name)
+    await until(canvasActive,'hidden Reveal Canvas focus')
+  }
+  await reveal('point(20,5)','box.hidden');write({step:'style visibility hidden point Reveal'});await barrier('point')
+  await reveal('segment(point(20,10),point(30,10))','box.edge');write({step:'style visibility hidden line Reveal'});await barrier('escape')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,true)
+  await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='point(0,0)','Escape preserves original ordinary anchor F12')
+  await reveal('point(20,5)','box.hidden')
+  write({step:'style visibility revision overlay'});await barrier('revision-overlay')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  const updated=original.replace('visible:false','visible:true')
+  await replace(doc,updated)
+  const next=await renderedAfter(view.generation);assert.ok(!next.diagnostic,next.diagnostic)
+  assert.deepEqual(next.geometry.map(g=>{const copy={...g};delete copy.pairOccurrence;return copy}),view.geometry.map(g=>{const copy={...g};delete copy.pairOccurrence;return copy}))
+  view=next
+  write({step:'style visibility restored paint',view:{viewport:view.viewport,size:view.size}});await barrier('visible')
+  await click(view,25,10)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='box.edge'},'restored visible exact line selection')
+  write({step:'Style visible false/true, hidden overlay names/no selection, Escape and exact hit PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testNestedRecord=async()=>{
   const doc=await open('nested-record.ts'),original=doc.getText()
   const selectReturn=async()=>{
@@ -4104,6 +4149,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();write({pass:true});return}
   if(['nestedRecord','styleNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}

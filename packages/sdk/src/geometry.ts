@@ -2194,22 +2194,22 @@ export const demand=createDemand({
 })
 
 /** A reusable presentation value; it is not geometry or evaluation input. */
-export type Style=Readonly<{widthPx?:number;lineType?:'solid'|'dashed'|'dotted';color?:string;fill?:string;fillOpacity?:number;background?:string}>
+export type Style=Readonly<{visible?:boolean;widthPx?:number;lineType?:'solid'|'dashed'|'dotted';color?:string;fill?:string;fillOpacity?:number;background?:string}>
 /** The checked Canvas compiler supplies the authored occurrence of this
  * transparent application. Raw object identity cannot select between aliases. */
 export function style<T extends object>(target:T,properties:Style):T {
   if(transientPresentationActive()){styleValue(properties);return target}
   throw new TypeError('Style requires a certified drawing occurrence')
 }
-function styleValue(input:unknown):Readonly<Record<string,string|number>>{
+function styleValue(input:unknown):Readonly<Record<string,string|number|boolean>>{
   if(!input||typeof input!=='object'||Array.isArray(input)||Object.getPrototypeOf(input)!==Object.prototype&&Object.getPrototypeOf(input)!==null)
     throw new TypeError('Expected named Style properties')
-  const snapshot:Record<string,string|number>={}
+  const snapshot:Record<string,string|number|boolean>={}
   for(const name of Reflect.ownKeys(input)){
     const slot=Object.getOwnPropertyDescriptor(input,name)
     if(typeof name!=='string'||name==='__proto__'||name==='constructor'||name==='prototype'||!slot?.enumerable||!('value' in slot))throw new TypeError('Expected Style data properties')
     if(slot.value===undefined)continue
-    if(typeof slot.value!=='string'&&typeof slot.value!=='number'||typeof slot.value==='number'&&!Number.isFinite(slot.value))throw new TypeError('Expected Style string or number')
+    if(typeof slot.value!=='string'&&typeof slot.value!=='number'&&(name!=='visible'||typeof slot.value!=='boolean')||typeof slot.value==='number'&&!Number.isFinite(slot.value))throw new TypeError('Expected Style string, finite number or visibility boolean')
     snapshot[name]=slot.value
   }
   return Object.freeze(snapshot)

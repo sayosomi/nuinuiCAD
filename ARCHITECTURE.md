@@ -722,7 +722,10 @@ legacy .nui CSP; no privileged Node/Webview execution fallback. The packaged
 compiler, SDK source, pinned bundler, TypeScript libs and geometry WASM are
 extension-owned, not resolved from the user's project. The renderer consumes
 actual SDK identity-tagged emitted coordinates/cubic controls recorded in the
-same serialization. It shares the Canvas painter, viewport and hit-testing
+same serialization. Effective Style visibility filters normal rendering and
+interaction without changing structural body membership; exact hidden emitted
+geometry can use the shared immutable temporary Reveal overlay without gaining
+selection or edit authority. It shares the Canvas painter, viewport and hit-testing
 without synthesizing a legacy document or enabling legacy edit commands.
 Unapproved external imports are refused by this initial UI; output, writes
 and other execution entries are not enabled. The actual isolated automated

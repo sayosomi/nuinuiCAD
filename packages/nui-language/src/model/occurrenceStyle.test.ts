@@ -69,7 +69,7 @@ describe("verified occurrence style attributes",()=>{
       .toEqual({widthPx:0,fillOpacity:1,color:{kind:"fixed",hex:"#abcdef"},fill:{kind:"none"},lineType:"dotted"});
     for(const value of [
       null,[],{widthPx:-1},{widthPx:Infinity},{widthPx:"1px"},{fillOpacity:1.1},{fillOpacity:NaN},{color:"#fff"},{color:"none"},
-      {fill:"unknown"},{lineType:"thick"},{visible:true},{enabled:false},{extra:1},{[Symbol()]:1},{get color(){throw new Error("not read")}}
+      {fill:"unknown"},{lineType:"thick"},{visible:"yes"},{enabled:false},{extra:1},{[Symbol()]:1},{get color(){throw new Error("not read")}}
     ])expect(occurrenceStyleProperties(value)).toBeUndefined();
   });
 });

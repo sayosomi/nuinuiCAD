@@ -36,7 +36,7 @@ export function drawingBounds(geometry:readonly CanvasGeometry[],fit?:{showPoint
 
 // One accepted publication. Pan, zoom, hover and label preferences change
 // neither structural ownership nor which bodies are visible.
-export function createCanvasRanges(tree:ReturnedParts,geometry:readonly CanvasGeometry[],isPartSite:(site:string)=>boolean){
+export function createCanvasRanges(tree:ReturnedParts,geometry:readonly CanvasGeometry[],isPartSite:(site:string)=>boolean,styleVisible?:ReadonlySet<string>){
   const resolver=createPartRangeResolver(tree,geometry)
   let projected:{all:Set<string>;nonPoints:Set<string>;items:Map<string,CanvasGeometry>}|undefined
   function projection(){
@@ -44,6 +44,7 @@ export function createCanvasRanges(tree:ReturnedParts,geometry:readonly CanvasGe
       const items=new Map<string,CanvasGeometry>(),nonPoints=new Set<string>()
       for(const item of geometry){
         const key=JSON.stringify(item.path)
+        if(styleVisible&&!styleVisible.has(key))continue
         items.set(key,item)
         if(item.kind!=='point')nonPoints.add(key)
       }
