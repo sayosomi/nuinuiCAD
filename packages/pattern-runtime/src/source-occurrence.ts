@@ -15,3 +15,6 @@ export function sameReferenceOccurrence(a:SourceInvocation,b:SourceInvocation):b
 export function exactOccurrenceKey(origin:SourceInvocation){
   return JSON.stringify([origin.site,origin.instance,origin.ordinal,origin.projection,origin.resultKind,origin.pathKind,origin.splitId,origin.member,origin.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
 }
+
+// Invocation/member grouping deliberately ignores dynamic result and split IDs; exact object identity uses exactOccurrenceKey.
+export const invocationOccurrenceKey=(o:Pick<SourceInvocation,'site'|'instance'|'ordinal'|'frames'|'member'>&{projection:string})=>JSON.stringify([o.site,o.instance,o.ordinal,o.member,o.projection,o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
