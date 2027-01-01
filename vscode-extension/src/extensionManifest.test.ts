@@ -228,9 +228,10 @@ const canvasOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.reveal
 const outputPreviewRevealContextWhen = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const outputPreviewOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const referencePickContextWhen = sourcePaletteWhen;
+const tsConversionWhen = "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly";
 const coordinatePointConversionSourceContextWhen = `${sourcePaletteWhen} && !editorReadonly`;
 const coordinatePointConversionCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget";
-const coordinatePointConversionEnablement = `(${coordinatePointConversionSourceContextWhen}) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`;
+const coordinatePointConversionEnablement = `((${coordinatePointConversionSourceContextWhen}) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen})`;
 const outputPreviewRevealEnablement = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const sourceValueStepKeybindingWhen = `editorTextFocus && ((${sourcePaletteWhen}) || ${tsRevealContextWhen}) && !editorReadonly`;
 const sourceValueStepContextWhen = `(${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || (${tsRevealContextWhen} && !editorReadonly)`;
@@ -256,7 +257,7 @@ const inlineModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly 
 const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.extractModuleCanvasTarget && ${webviewEditableFocusGuard})`;
 const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen}) || (editorTextFocus && ${tsCanvasEntryContextWhen} && !nuinuiCAD.tsCanvasRevealAvailable)`;
 const openOutputPreviewKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (${canvasFocusKeybindingWhen})`;
-const coordinatePointConversionKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})`;
+const coordinatePointConversionKeybindingWhen = `((${sourceKeybindingWhen} && !editorReadonly) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})) || (editorTextFocus && ${tsConversionWhen})`;
 const canvasBusySaveWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !terminalFocus";
 const canvasHistoryWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus";
 const outputPreviewHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
@@ -866,7 +867,7 @@ describe("VS Code extension manifest command contributions", () => {
         enablement: coordinatePointConversionEnablement
       });
       expect(commandPalette.find(({ command }) => command === conversion.id)?.when)
-        .toBe(sourceOrCanvasPaletteWhen);
+        .toBe(`(${sourceOrCanvasPaletteWhen}) || (${tsConversionWhen})`);
       expect(keybindings.some(({ command }) => command === conversion.id)).toBe(true);
     }
 
@@ -916,12 +917,12 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.pickReferenceFromCanvas", when: sourcePaletteWhen+" || "+tsRevealContextWhen },
       { command: "nuinuiCAD.inlineModuleInstance", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.extractModule", when: sourceOrCanvasPaletteWhen },
-      { command: "nuinuiCAD.convertPointToXYOffset", when: sourceOrCanvasPaletteWhen },
-      { command: "nuinuiCAD.convertPointToAngleDistanceOffset", when: sourceOrCanvasPaletteWhen },
+      { command: "nuinuiCAD.convertPointToXYOffset", when: `(${sourceOrCanvasPaletteWhen}) || (${tsConversionWhen})` },
+      { command: "nuinuiCAD.convertPointToAngleDistanceOffset", when: `(${sourceOrCanvasPaletteWhen}) || (${tsConversionWhen})` },
       { command: "nuinuiCAD.replaceGeometryReferences", when: sourcePaletteWhen },
       { command: "nuinuiCAD.shortenReference", when: sourcePaletteWhen },
       { command: "nuinuiCAD.expandReference", when: sourcePaletteWhen },
-      { command: "nuinuiCAD.convertPointToCoordinate", when: sourcePaletteWhen },
+      { command: "nuinuiCAD.convertPointToCoordinate", when: `(${sourcePaletteWhen}) || (${tsConversionWhen})` },
       { command: "nuinuiCAD.convertGeometryToConst", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.convertConstToDrawableGeometry", when: sourcePaletteWhen },
       { command: "nuinuiCAD.stepSourceValueForward", when: sourceRevealPaletteWhen },

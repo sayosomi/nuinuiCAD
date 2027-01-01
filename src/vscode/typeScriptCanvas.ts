@@ -38,6 +38,7 @@ import {TypeScriptNumericDrag,TypeScriptPolarDrag,TypeScriptBezierDrag,TypeScrip
 import type {CertifiedPolarDragTarget,CertifiedBezierDragTarget,CertifiedStationDragTarget,CertifiedTangentDragTarget,CertifiedCurveSideStepTarget} from '../../packages/pattern-runtime/src/drag-target'
 import {dragInspectionRows,encodePolarInspections,motionZeros,restoreTargetZeros,bezierMotionZeros,restoreBezierTargetZeros,restoreStationTarget,type StationTargetReceipt,restoreTangentTarget,restoreCurveSideStepTarget,type CurveSideStepReceipt,type TangentTargetReceipt,type PolarInspectionReceipt,type PolarMotionZero,type PolarTargetZero,type BezierMotionZero,type BezierTargetZero} from './typeScriptDragTransport'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
+import {encodePointConversionGeometry} from './typeScriptPointConversionTransport'
 import { DEFAULT_CANVAS_DISPLAY, canvasDisplayDefaultsDataAttribute, decodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../state/canvasDisplayDefaults'
 import { representativeCanvasScreenRun } from '../components/canvasDirectionArrow'
 import { canvasThemeCssVariables, type CanvasTheme } from '../components/canvasTheme'
@@ -72,6 +73,9 @@ export type PreviewHostMessage =
   | {type:'keyboardPickRoster';generation:number;request:number;roster:number;retry?:boolean;candidates:readonly PreviewKeyboardPickCandidate[]}
   | {type:'canvasRibbonPresentation';generation:number;positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
   | {type:'inspectSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'startNumericStep';generation:number;request:number;site:string;role:DragRole;delta:number;handle?:BezierHandle} | {type:'updateNumericStep'|'releaseNumericStep';generation:number;request:number;delta:number} | {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[];polarZeros?:readonly PolarTargetZero[];bezierZeros?:readonly BezierTargetZero[];stationReceipt?:StationTargetReceipt;tangentReceipt?:TangentTargetReceipt;curveSideReceipt?:CurveSideStepReceipt}
+  | {type:'requestPointConversionFrame';generation:number;request:number}
+  | {type:'verifyPointConversion';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
+  | {type:'finishPointConversion';generation:number;request:number}
   | {type:'startPointCreation';generation:number;run:number}
   | {type:'requestPointCreationFrame';generation:number;run:number;request:number}
   | {type:'verifyPointCreation';generation:number;run:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
@@ -82,6 +86,9 @@ export type PreviewHostMessage =
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number;retainPointCreation?:number} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
 export type PreviewViewMessage =
+  | {type:'pointConversionFrame';generation:number;request:number;sourceFingerprint?:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt}
+  | {type:'pointConversionVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt}
+  | {type:'pointConversionStatus';generation:number;request:number;state:string;diagnostic?:string}
   | {type:'pointCreationClick';generation:number;run:number;point:CanvasPosition}
   | {type:'pointCreationFrame';generation:number;run:number;request:number;outputs:readonly SourceOutput[];uses:readonly SourceUse[];geometry:readonly CanvasGeometry[]}
   | {type:'pointCreationVerified';generation:number;run:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:readonly CanvasGeometry[]}
@@ -112,7 +119,7 @@ if(!api)throw Error('VS Code Webview API required')
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
 const observe=document.documentElement.dataset.previewObservation==='true'
-const send=(m:PreviewViewMessage)=>{if(m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -210,6 +217,8 @@ type ActiveDrag={request:number;normal:NonNullable<typeof navigationData>;origin
   selected:SourceOutput;start?:CanvasPosition;polarOperation:boolean;tangentOperation:boolean;tangent?:CertifiedTangentDragTarget;curveSide?:CertifiedCurveSideStepTarget;stationGesture?:RelativePathStationGesture;station?:CertifiedStationDragTarget;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag|TypeScriptTangentDrag|TypeScriptCurveSideStep;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
   final?:{values:DragMotionValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession}
 let activeDrag:ActiveDrag|undefined,dragSequence=0
+let conversionProof:{request:number;session:PatternSession}|undefined
+const stopConversionProof=()=>{conversionProof?.session.stop();conversionProof=undefined}
 let pointCreation:{run:number;proof?:PatternSession;pointer?:{id:number;start:CanvasPosition}}|undefined
 const pointCreationText=()=>webviewCanvasChromePresentationFor(ribbonPresentation).text('canvas.coordinatePointCreation.instruction','Click the Canvas to create coordinate points')
 function renderPointCreationChrome(){
@@ -652,6 +661,33 @@ window.addEventListener('message',async event=>{
     if(initialEntry)reportInteraction()
     return
   }
+  if(message.type==='requestPointConversionFrame'){
+    if(message.generation!==generation||typeof message.request!=='number'||!Number.isSafeInteger(message.request))return
+    const data=navigationData
+    send({type:'pointConversionFrame',generation,request:message.request,
+      ...(data&&!pointCreation&&!activeDrag&&!activePick&&!activeCopy&&!provisionalDisplay&&!commitDisplay&&data.inspections?
+        {sourceFingerprint:data.sites.identity.sourceFingerprint,outputs:data.outputs,uses:data.uses,geometry:encodePointConversionGeometry(geometry),inspections:encodePolarInspections(data.inspections)}:{})})
+    return
+  }
+  if(message.type==='verifyPointConversion'){
+    const {request,pattern,authority,wasm}=message
+    if(message.generation!==generation||typeof request!=='number'||!Number.isSafeInteger(request)||!pattern?.sourceSites||!authority||!Array.isArray(wasm))return
+    stopConversionProof()
+    const proof=new PatternSession(()=>authority,()=>new BrowserWorkerTransport(document,nonce),5000)
+    const active={request,session:proof};conversionProof=active
+    const result=await proof.run(pattern,Uint8Array.from(wasm),{})
+    proof.stop()
+    if(conversionProof!==active||message.generation!==generation)return
+    conversionProof=undefined
+    send({type:'pointConversionVerified',generation,request,sourceFingerprint:pattern.sourceFingerprint,
+      ...(result.status==='success'&&result.sourceOutputs&&result.sourceUses&&result.canvasGeometry&&result.sourceInspections?
+        {outputs:result.sourceOutputs,uses:result.sourceUses,geometry:encodePointConversionGeometry(result.canvasGeometry),inspections:encodePolarInspections(result.sourceInspections)}:{})})
+    return
+  }
+  if(message.type==='finishPointConversion'){
+    if(conversionProof?.request===message.request)stopConversionProof()
+    return
+  }
   if(message.type==='startPointCreation'){
     if(message.generation===generation&&typeof message.run==='number'&&Number.isSafeInteger(message.run))startPointCreation(message.run)
     return
@@ -925,6 +961,7 @@ window.addEventListener('message',async event=>{
     return
   }
   if(message.type==='invalidate'){
+    stopConversionProof()
     const request=message.retainNumericDrag
     const keepCreation=pointCreation&&message.retainPointCreation===pointCreation.run
     const retained=request!==undefined?(activeDrag?.request===request?activeDrag.final?.geometry:commitDisplayRequest===request?geometry:undefined):keepCreation?geometry:undefined
@@ -1528,5 +1565,5 @@ canvas.addEventListener('keydown',event=>{
     if(clearSelection()){event.preventDefault();event.stopPropagation()}
   }
 })
-window.addEventListener('pagehide',()=>{const mode=pointCreation;pointCreation=undefined;mode?.proof?.stop();if(mode?.pointer&&canvas.hasPointerCapture(mode.pointer.id))canvas.releasePointerCapture(mode.pointer.id);modeRoot.unmount();hover.clear(true);hoverRoot.unmount();clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();overlap.dispose();ribbonRoot.unmount();rectangleRoot.unmount();dragFeedbackRoot.unmount();displayRoot.unmount()})
+window.addEventListener('pagehide',()=>{stopConversionProof();const mode=pointCreation;pointCreation=undefined;mode?.proof?.stop();if(mode?.pointer&&canvas.hasPointerCapture(mode.pointer.id))canvas.releasePointerCapture(mode.pointer.id);modeRoot.unmount();hover.clear(true);hoverRoot.unmount();clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();overlap.dispose();ribbonRoot.unmount();rectangleRoot.unmount();dragFeedbackRoot.unmount();displayRoot.unmount()})
 paint();send({type:'ready'})
