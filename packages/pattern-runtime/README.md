@@ -104,7 +104,11 @@ transform or mirror keeps the exact native dispatch and the new path
 certificate, with independent generated arc centers. Actual materialized
 author operands are witnessed before the SDK records consumed inputs.
 Direct local construction operands additionally require their exact
-compiler-proved producer and concrete invocation frame. Opaque transform
+compiler-proved producer and concrete invocation frame. Public refs and
+projected operands instead rely on this independently observed private
+Worker witness; they are not statically pinned to arbitrary external
+paths. The consistency receipt cannot authenticate a hypothetical fully
+rewritten payload; generic transports remain inadmissible. Opaque transform
 options and aggregate (array, record, Group or Part) transforms remain
 outside this mode. Receipts are limited to one current
 request. Selective execution has no cross-generation reuse,
