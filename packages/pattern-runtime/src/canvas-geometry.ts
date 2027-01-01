@@ -3,13 +3,19 @@ import type { CanvasGeometry, CanvasPosition } from '@nuinuicad/sdk/development'
 const isRecord=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value)
 const point=(value:unknown):value is CanvasPosition=>isRecord(value)&&typeof value.x==='number'&&Number.isFinite(value.x)&&typeof value.y==='number'&&Number.isFinite(value.y)
 const samePoint=(a:unknown,b:CanvasPosition)=>point(a)&&a.x===b.x&&a.y===b.y
-function atPath(value:unknown,path:readonly string[]):unknown {
+export function canvasValueAtPath(value:unknown,path:readonly string[]):unknown {
   for(const key of path){
     if(!value||typeof value!=='object'||!Object.hasOwn(value,key))return undefined
     value=(value as Record<string,unknown>)[key]
   }
   return value
 }
+// Native f64 closure decision is canonical; these are transport-only
+// bounds for JS/Rust hypot rounding on the same near-epsilon gap.
+const nativePolylineClosureEpsilon=1e-9
+export const polylineClosureUpper=nativePolylineClosureEpsilon*(1+8*Number.EPSILON)
+export const polylineClosureLower=nativePolylineClosureEpsilon*(1-8*Number.EPSILON)
+
 // Validate the data plane, including the relation to the actually serialized
 // selected result. Geometry alone is never permission to edit Source.
 export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly CanvasGeometry[] {
@@ -23,7 +29,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
     const id=JSON.stringify(path)
     if(totalPathChars>2*1024*1024||seen.has(id))return false
     seen.add(id)
-    const selected=atPath(value,path)
+    const selected=canvasValueAtPath(value,path)
     if(!isRecord(selected))return false
     if('measurement' in row&&(!Object.hasOwn(row,'measurement')||row.measurement===undefined||row.kind!=='offsetLine'&&row.kind!=='joinedPath'))return false
     if('offsetDerived' in row&&(!Object.hasOwn(row,'offsetDerived')||row.kind!=='joinedPath'||row.offsetDerived!==true))return false
@@ -57,9 +63,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
       // Native decides whether a closing edge exists. This is only a
       // transport consistency check: Rust f64::hypot and JS Math.hypot
       // may round the same sub-nanometre gap on opposite sides of epsilon.
-      const nativeClosureEpsilon=1e-9
-      const transportTolerance=nativeClosureEpsilon*(1+8*Number.EPSILON)
-      if(row.closed?(!samePoint(row.start,row.end)||Math.hypot(previous.x-row.start.x,previous.y-row.start.y)>transportTolerance):!samePoint(previous,row.end))return false
+      if(row.closed?(!samePoint(row.start,row.end)||Math.hypot(previous.x-row.start.x,previous.y-row.start.y)>polylineClosureUpper):!samePoint(previous,row.end))return false
     }else if(row.kind==='joinedPath'||row.kind==='offsetLine'){
       if('reference' in row||'source' in row||'extractionStations' in row)return false
       const offset=row.kind==='offsetLine'

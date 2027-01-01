@@ -41,14 +41,15 @@ const Drawing=definePart(()=>{
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
 writeFileSync(join(workspace,'preview-width.ts'),'export const width=10\n')
-writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,offset,segment,polyline,bezier,arc,through} from '@nuinuicad/sdk'
 const Drawing=definePart({draw:()=>{
   const base=point(0,0)
   const tip=offset(base,40,0)
   const unused=point(70,80)
-  const alt=point(20,20)
-  const line=segment(base,tip)
-  return {drawing:{base,tip,alt,line}}
+  const alt=point(20,${process.env.NUI_TS_SELECTIVE_THROUGH==='1'?30:20})
+  ${process.env.NUI_TS_SELECTIVE_THROUGH==='1'?'const knot=point(20,20)':''}
+  const line=${process.env.NUI_TS_SELECTIVE_ARC==='1'?'arc({center:base,radius:20,startAngle:0,endAngle:180})':process.env.NUI_TS_SELECTIVE_THROUGH==='1'?'through(base,tip,knot,{startAngle:0,endAngle:180})':process.env.NUI_TS_SELECTIVE_BEZIER==='1'?'bezier(base,tip,{startAngle:0,startLength:10,endAngle:0,endLength:10})':process.env.NUI_TS_SELECTIVE_POLYLINE==='1'?'polyline([base,tip])':'segment(base,tip)'}
+  return {drawing:{base,tip,alt,line${process.env.NUI_TS_SELECTIVE_THROUGH==='1'?',knot':''}}}
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
@@ -1331,7 +1332,7 @@ try{
     await window.keyboard.press('F12')
     await sourceKey('selective native inspection',process.platform==='darwin'?'Control+Shift+V':'Control+Shift+Alt+V')
     const picker=window.locator('.quick-input-widget:visible')
-    await picker.getByText('40 mm',{exact:true}).first().click({timeout:8000})
+    await picker.getByText(process.env.NUI_TS_SELECTIVE_ARC==='1'?'20 mm':'40 mm',{exact:true}).first().click({timeout:8000})
     await sourceKey('selective native reveal',process.platform==='darwin'?'Control+Shift+c':'Control+Shift+Alt+c')
     await sourceKey('selective native pick','Alt+Enter')
     await mouse('selective native alt')

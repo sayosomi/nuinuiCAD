@@ -101,3 +101,23 @@ export function scalarOperandAcceptsProducer(operation:string,role:string,produc
   if(operation==='lineDistance'&&role==='line')return sourceMatchesPathKind(producer,'segment')&&(!hasDynamicPathKind(producer)||input.pathKind==='segment')
   return true
 }
+
+// The bounded private demand Source observation lane is not the complete
+// ordinary Source vocabulary. Extend it only with exact operand, binding
+// and visible-result witnesses. Shared admission prevents the compiler
+// and receipt from drifting apart; members refer to the same
+// path construction except a direct arc center, whose consumed Point origin
+// requires its own precise witness.
+export function privateDemandSourceOperation(operation:string):boolean{
+  return ['part','point','offset','segment','polyline','bezier','arc','through'].includes(operation)
+}
+export function privateDemandPathMembers(operation:string):readonly ('start'|'end'|'center')[]{
+  if(!privateDemandSourceOperation(operation)||!sourceProducesPath(operation))return []
+  return operation==='arc'||operation==='through'?['start','end','center']:['start','end']
+}
+
+// The separate transient Cartesian proof is currently narrower than read
+// observation. Do not advertise unsupported edit targets in a read preview.
+export function privateDemandCartesianMotionOperation(operation:string):boolean{
+  return ['part','point','offset','segment'].includes(operation)
+}

@@ -1,3 +1,4 @@
+import {privateDemandCartesianMotionOperation} from '../../packages/pattern-runtime/src/source-operation'
 import {cartesianRole,motionNumber,selectiveMotionValues} from '../../packages/pattern-runtime/src/contracts'
 import type {SelectivePlan,SelectiveMotionRequest} from '../../packages/pattern-runtime/src/contracts'
 import {createPickMarkerDecorations} from './typeScriptPickMarkers'
@@ -1530,7 +1531,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const target=compiler.selectedNumericDragLiteral(sites,file,text,selection)
           // Only direct point/offset literals on a statically unique current
           // source occurrence enter this experimental certified Step lane.
-          if(!target||!published.readPlan?.sourceUniquePaths?.some(row=>row.site===target.site))return
+          if(!target||!published.readPlan?.sourceUniquePaths?.some(row=>row.site===target.site)||sites.calls.some(call=>!privateDemandCartesianMotionOperation(call.operation)))return
           return {target,curveSide:undefined,expressionStep:undefined}
         }
         const curveSide=compiler.selectedCurveSideStepLiteral(sites,file,text,selection)

@@ -4,7 +4,7 @@ import {proveDirectAggregateSource,type AggregateSourceLeaf} from './demand-aggr
 import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer } from './source-sites.ts'
-import {isTransform} from './source-operation.ts'
+import {isTransform,privateDemandSourceOperation,privateDemandPathMembers,privateDemandCartesianMotionOperation} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
 import {selectedNumericDragLiteral} from './drag-target.ts'
@@ -165,17 +165,19 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           return
         }
         if(!members.length)return
-        let call:ts.Expression=expression,projection:'result'|'start'|'end'='result'
-        if(ts.isPropertyAccessExpression(expression)&&!expression.questionDotToken&&['start','end'].includes(expression.name.text)){
+        let call:ts.Expression=expression,projection:'result'|'start'|'end'|'center'='result'
+        if(ts.isPropertyAccessExpression(expression)&&!expression.questionDotToken&&['start','end','center'].includes(expression.name.text)){
           const parent=unwrap(expression.expression,seen)
           if(!parent)return
-          call=parent;projection=expression.name.text as 'start'|'end'
+          call=parent;projection=expression.name.text as 'start'|'end'|'center'
         }
         if(!ts.isCallExpression(call))return
         const source=calls.get(call.getStart(file))
-        if(!source||source.call.end!==call.end||!['point','offset','segment'].includes(source.operation)||projection!=='result'&&source.operation!=='segment')return
+        if(!source||source.call.end!==call.end||source.operation==='part'||!privateDemandSourceOperation(source.operation))return
+        const pathMembers=privateDemandPathMembers(source.operation)
+        if(projection!=='result'&&!pathMembers.includes(projection))return
         publicSourcePaths.push({definition:definitionSite,members,fieldSlots,site:source.id,projection})
-        if(source.operation==='segment'&&projection==='result')for(const endpoint of ['start','end'] as const)
+        if(projection==='result')for(const endpoint of pathMembers)
           publicSourcePaths.push({definition:definitionSite,members:[...members,endpoint],fieldSlots,site:source.id,projection:endpoint})
       }
       emit(ts.isPropertyAssignment(refs)?refs.initializer:refs.name,[],[fieldSlot(refs)],new Set())
@@ -411,7 +413,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   if(observeSource&&!staticRoot)throw Error('Missing static selective Canvas topology')
   const uniqueSourceGeometryPaths=staticRoot?uniqueStaticGeometryPaths(staticRoot,possibleEdges,geometryOwners):new Map<string,readonly string[]>()
   const motionFrames=motionSite&&uniqueSourceGeometryPaths.get(motionSite.id)
-  if(motionRequest&&(!motionSite||motionEmissions.size!==operands.length||!motionFrames||hasLayer||sites.calls.some(call=>!['part','point','offset','segment'].includes(call.operation))))
+  if(motionRequest&&(!motionSite||motionEmissions.size!==operands.length||!motionFrames||hasLayer||sites.calls.some(call=>!privateDemandCartesianMotionOperation(call.operation))))
     throw Error('Unproven selective motion topology')
   const motion:SelectiveMotionPlan|undefined=motionRequest&&motionSite&&motionFrames?{
     site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands
