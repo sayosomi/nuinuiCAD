@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { indexedOrigin } from './indexed-conversion.ts'
 import { qualifiedOwners } from './qualified-conversion.ts'
 import { polarConversionWitness } from '@nuinuicad/sdk/development'
 import { AUTHOR, programReferenceExpressions, sdkValue } from './source-sites.ts'
@@ -42,6 +43,8 @@ export function literal(node:ts.Expression):number|undefined{
 }
 
 function baseReference(node:ts.Expression,checker:ts.TypeChecker,table:SourceSites){
+  if(ts.isElementAccessExpression(node)&&!node.questionDotToken&&ts.isIdentifier(node.expression))
+    return {root:node.expression,access:node,projection:'result' as const,member:undefined}
   if(ts.isIdentifier(node))return {root:node,projection:'result' as const,member:undefined}
   if(!ts.isPropertyAccessExpression(node)||node.questionDotToken||!ts.isIdentifier(node.name))return
   const projection=node.name.text,receiver=node.expression
@@ -204,7 +207,11 @@ export function conversionOperands(source:ts.SourceFile,program:ts.Program,table
   const imported=!!symbol&&(symbol.flags&ts.SymbolFlags.Alias)!==0
   if(from==='point'&&axes.some(a=>!a||a.base.projection!==projection||a.base.member!==reference.member
     ||checker.getSymbolAtLocation(a.base.root)!==symbol))return
-  const operands={call,first,second,x,y,axes,base,projection}
+  const references=from==='point'?axes.map(a=>a!.base):[reference]
+  const accesses=references.flatMap(r=>'access' in r&&r.access?[r.access]:[])
+  const tuple=accesses.length?indexedOrigin(source,checker,table,call,accesses):undefined
+  if(accesses.length&&(!tuple||accesses.length!==references.length))return
+  const operands={call,first,second,x,y,axes,base,projection,indexed:tuple?.indexed,access:accesses[0]}
   if(reference.member){
     if(imported||!symbol||from==='point'&&axes.some(a=>a?.bare))return
     const receiver=symbol.valueDeclaration
@@ -213,7 +220,7 @@ export function conversionOperands(source:ts.SourceFile,program:ts.Program,table
     return
   }
   if(imported&&projection!=='result')return
-  const authored=imported?importedConstructor(program,symbol,'point'):symbol?.valueDeclaration
+  const authored=tuple?.declaration??(imported?importedConstructor(program,symbol,'point'):symbol?.valueDeclaration)
   let declaration=authored
   // A direct local immutable identifier alias preserves the same Point
   // identity. Keep its authored spelling; resolve the terminal SDK producer
@@ -294,10 +301,11 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
     if(!polar)return
   }
   // Removed ranges retain their comments separately. Copy only the tokens.
-  const name=base.getText()+(member?'.'+member:'')+(projection==='result'?'':'.'+projection)
+  const name=operands.access?operands.access.getText().replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,' '):base.getText()+(member?'.'+member:'')+(projection==='result'?'':'.'+projection)
   const edits=rewritePointCall(source,site,to,callee,first,second,x,y,name,polar,axes)
   if(!edits)return
-  return {edits,next:applyConversionEdits(source.text,edits),baseSite,projection,polar,aliased,qualified}
+  const offset=operands.indexed&&!polar?numeric:undefined
+  return {offset,edits,next:applyConversionEdits(source.text,edits),baseSite,projection,polar,aliased,qualified,indexed:operands.indexed}
 }
 
 export function applyConversionEdits(text:string,edits:readonly ArgumentEdit[]){

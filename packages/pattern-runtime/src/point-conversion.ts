@@ -23,7 +23,7 @@ export type PointConversionPlan=Readonly<{
   requiresConfirmation:boolean; polar:Change['polar']
 }>
 const receipts=new WeakMap<PointConversionPlan,{
-  qualified:QualifiedOwners|undefined; patchedOwners:QualifiedOwners|undefined
+  indexed:Change['indexed']; offset:Change['offset']; qualified:QualifiedOwners|undefined; patchedOwners:QualifiedOwners|undefined
   shared:ReturnType<typeof sharedOwners>; selected:SourceOutput
   before:SourceSites; accepted:PointConversionEvidence; site:CallSite; base:CallSite; projection:BaseProjection; expected:SourceSites; snapshot:PatternSnapshot
 }>()
@@ -103,7 +103,46 @@ export function originPublication(accepted:PointConversionEvidence,base:CallSite
   return {path:output?.path}
 }
 
-export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite,projection:BaseProjection='result',qualified?:QualifiedOwners){
+// Each direct Point binding is mandatory, including siblings. An 'as const'
+// assertion has no separate array receipt in the native serialization.
+function indexedPublication(e:PointConversionEvidence,indexed:NonNullable<Change['indexed']>,selected:SourceOutput,base:CallSite){
+  const {property,target,targetBinding,collection,index,members}=indexed
+  function bound(output:SourceOutput,binding:string,path:string[]){
+    const receipt=output.bindings?.find(b=>b.binding===binding)
+    return !!receipt&&equal(receipt.members,path)
+      &&receipt.ordinal===0&&receipt.count===1&&receipt.totalCount===1
+      &&receipt.instance===output.instance&&equal(receipt.frames,output.frames)
+  }
+  if(targetBinding&&(selected.bindings?.length!==1||!bound(selected,targetBinding,[])))return false
+  if(selected.frames.length!==1||!equal(selected.path,[target])||members[index]?.site!==base.id
+    ||e.outputs.filter(o=>o.path[0]===property).length!==members.length
+    ||e.geometry.filter(g=>g.path[0]===property).length!==members.length)return false
+  const rowsBySite=new Map<string,SourceInspection[]>(),outputs=new Map<string,SourceOutput>()
+  for(const {site} of members)rowsBySite.set(site,[])
+  for(const row of e.inspections)rowsBySite.get(row.target.site)?.push(row)
+  for(const output of e.outputs){
+    if(!rowsBySite.has(output.site))continue
+    if(outputs.has(output.site))return false
+    outputs.set(output.site,output)
+  }
+  if(e.uses.some(u=>rowsBySite.has(u.target.site)))return false
+  const geometry=new Map(e.geometry.filter(g=>g.path[0]===property&&g.path.length===2).map(g=>[g.path[1],g]))
+  return members.every(({site,binding},i)=>{
+    const rows=rowsBySite.get(site)!,output=outputs.get(site),item=geometry.get(String(i))
+    const point=singlePoint({...e,inspections:rows},site)
+    if(!point||!output||!equal(output.path,[property,String(i)])
+      ||!sameReferenceOccurrence(output,point.occurrence)||!equal(output.frames,selected.frames)
+      ||output.bindings?.length!==(collection?2:1)||!bound(output,binding,[])
+      ||collection&&!bound(output,collection,[String(i)])||item?.kind!=='point'||!equal(item.point,point.point))return false
+    return rows.length===3&&rows.every(r=>sameReferenceOccurrence(r.target,output))
+      &&(['x','y'] as const).every(axis=>{
+        const value=rows.find(r=>r.role===axis)?.value
+        return value?.kind==='number'&&Object.is(value.value,point.point[axis])
+      })
+  })
+}
+
+export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite,projection:BaseProjection='result',qualified?:QualifiedOwners,indexed?:Change['indexed']){
   if(!Array.isArray(e.outputs)||!Array.isArray(e.uses)||!Array.isArray(e.geometry)
     ||!validInspectionSites(table,e.inspections))return
   const outputs:readonly SourceOutput[]=e.outputs.filter(o=>o.site===site.id),selected=outputs[0]
@@ -120,6 +159,7 @@ export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:Cal
     ||e.geometry.some(g=>!paths.has(JSON.stringify(g.path))))return
   const point=e.geometry.find(g=>equal(g.path,selected.path))
   if(point?.kind!=='point'||!equal(point.point,result.point))return
+  if(indexed&&!indexedPublication(e,indexed,selected,base))return
   const uses=e.uses.filter(u=>u.target.site===site.id),use=uses[0]
   const rows=e.inspections.filter(r=>r.target.site===site.id)
   if(rows.length!==site.arguments.length+1||rows.some(r=>!sameReferenceOccurrence(r.target,selected)))return
@@ -202,34 +242,44 @@ export function selectedCall(before:SourceSites,file:string,selection:Span){
   return site
 }
 
+// analyzeProgramSites omits calls with diagnostics except the proven
+// in-bounds reads. Keep the rest of the file diagnostic-free as before.
+function cleanOutsideCall(errors:readonly ts.Diagnostic[],site:CallSite,indexed:Change['indexed']){
+  return !errors.length||!!indexed&&errors.every(d=>d.start!==undefined&&d.start>=site.call.start
+    &&d.start+(d.length??0)<=site.call.end)
+}
+
 export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,sdk:ReadonlyMap<string,string>,
   accepted:PointConversionEvidence,file:string,selection:Span,to:PointOperation,module?:WebAssembly.Module,observed?:SourceOutput):PointConversionPlan|undefined{
   const site=selectedCall(before,file,selection)
   if(!site)return
   const program=createProgram(sources,sdk,before.identity.entry.file),source=program.getSourceFile(AUTHOR+file)
-  if(!source||program.getSyntacticDiagnostics(source).length||program.getSemanticDiagnostics(source).length)return
+  if(!source||program.getSyntacticDiagnostics(source).length)return
   if(!equal(before,analyzeProgramSites(before.identity,program,true)))return
   const change=conversionSource(source,program,before,site,to,module)
   if(!change)return
-  const {baseSite:base,projection,edits,next,polar,qualified}=change
+  if(!cleanOutsideCall(program.getSemanticDiagnostics(source),site,change.indexed))return
+  const {baseSite:base,projection,edits,next,polar,qualified,indexed}=change
   if(qualified&&polar?.requiresConfirmation&&!qualified.exclusiveTarget)return
   const multi=hasSharedOwner(source,before,site)
   // Shared alias binding multiplicities need their own complete receipt.
-  if(multi&&(qualified||change.aliased))return
+  if(multi&&(qualified||indexed||change.aliased))return
   const shared=multi&&projection==='result'?sharedOwners(source,program.getTypeChecker(),before,site,base):undefined
   if(multi&&!shared)return
   const selected=shared?sharedRoster(shared,before,accepted,site,base,polar,observed):
-    evidenceFor(before,accepted,site,base,projection,qualified)?.selected
+    evidenceFor(before,accepted,site,base,projection,qualified,indexed)?.selected
   if(!selected||observed&&!equal(selected,observed))return
-  if(projection!=='result'&&rootCall(source,before,program.getTypeChecker())?.site.id!==selected.frames[0]?.site)return
-  if((qualified||projection!=='result'||polar?.requiresConfirmation)&&!exclusiveConversionOwners(program,before,selected))return
+  if((indexed||projection!=='result')&&rootCall(source,before,program.getTypeChecker())?.site.id!==selected.frames[0]?.site)return
+  if((indexed||qualified||projection!=='result'||polar?.requiresConfirmation)&&!exclusiveConversionOwners(program,before,selected))return
   sources.set(file,next)
   const patched=createProgram(sources,sdk,before.identity.entry.file),updated=patched.getSourceFile(AUTHOR+file)
-  if(!updated||patched.getSyntacticDiagnostics(updated).length||patched.getSemanticDiagnostics(updated).length)return
+  if(!updated||patched.getSyntacticDiagnostics(updated).length)return
   const expected=analyzeProgramSites({...before.identity,sourceFingerprint:sourceFingerprint(sources)},patched,true)
   const target=expected.calls.find(c=>c.file===file&&c.call.start===site.call.start)
   if(target?.operation!==to||target.arguments.length!==(to==='point'?2:3))return
-  const operands=qualified&&conversionOperands(updated,patched,expected,target)
+  const operands=(qualified||indexed)&&conversionOperands(updated,patched,expected,target)
+  if(indexed&&(!equal(indexed,operands?.indexed)||operands?.baseSite.id!==base.id))return
+  if(!cleanOutsideCall(patched.getSemanticDiagnostics(updated),target,indexed))return
   const patchedOwners=operands?.qualified
   if(qualified&&(!patchedOwners||patchedOwners.caller.site!==qualified.caller.site
     ||patchedOwners.base.id!==base.id||operands?.projection!==projection))return
@@ -242,7 +292,7 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   const candidate={...snapshot,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
   const plan=Object.freeze({snapshot:candidate,edits:Object.freeze(edits),to,selected,
     requiresConfirmation:polar?.requiresConfirmation??false,polar})
-  receipts.set(plan,structuredClone({qualified,patchedOwners,shared:sharedAfter,selected,before,accepted,site,base,projection,expected,snapshot:candidate}))
+  receipts.set(plan,structuredClone({indexed,offset:change.offset,qualified,patchedOwners,shared:sharedAfter,selected,before,accepted,site,base,projection,expected,snapshot:candidate}))
   return plan
 }
 
@@ -266,8 +316,13 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
     if(!selected||!verifyConversionRoster(before,after,edits,accepted,actual,[{site,target}],true))return
     return actual.outputs.find(o=>o.site===target.id&&equal(o.path,receipt.selected.path))
   }
-  const old=evidenceFor(before,accepted,site,base,projection,receipt.qualified),next=evidenceFor(after,actual,target,origin,projection,receipt.patchedOwners)
+  const old=evidenceFor(before,accepted,site,base,projection,receipt.qualified,receipt.indexed)
+  const next=evidenceFor(after,actual,target,origin,projection,receipt.patchedOwners,receipt.indexed)
   if(!old||!next||!equal(old.base,next.base)||!equal(old.selected.path,next.selected.path))return
+  if(receipt.offset){
+    const observed=site.operation==='offset'?old.operands:next.operands
+    if(receipt.offset.some((n,i)=>n!==undefined&&!Object.is(observed[i],n)))return
+  }
   const p=plan.polar
   if(p){
     if(site.operation==='polar'&&!equal(old.operands,[p.angle,p.distance])
@@ -278,7 +333,8 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
     if(!equal(old.point,coordinates(p.original))||!equal(next.point,coordinates(p.proposed))
       ||!admissible(old.point.x,next.point.x)||!admissible(old.point.y,next.point.y))return
   }else if(!equal(old.point,next.point))return
-  if(verifyConversionRoster(before,after,edits,accepted,actual,[{site,target,selected:next.selected,point:next.point}],!!receipt.qualified||projection!=='result'||base.file!==site.file))return next.selected
+  const inspect=receipt.indexed?'complete':!!receipt.qualified||projection!=='result'||base.file!==site.file
+  if(verifyConversionRoster(before,after,edits,accepted,actual,[{site,target,selected:next.selected,point:next.point}],inspect))return next.selected
 }
 
 // A shared exact rewrite has no geometry exceptions. Singleton conversions
@@ -289,7 +345,7 @@ type RosterChange={site:CallSite;target:CallSite}&(
 
 export function verifyConversionRoster(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],
   accepted:PointConversionEvidence,actual:PointConversionEvidence,
-  changes:readonly RosterChange[],checkInspections=false){
+  changes:readonly RosterChange[],checkInspections:boolean|'complete'=false){
   if(!after.bindings||before.bindings?.length!==after.bindings.length||before.calls.length!==after.calls.length)return
   const replacements=new Map(changes.map(c=>[c.site.id,c.target.id]))
   const targets=new Set(replacements.values())
@@ -359,7 +415,7 @@ export function verifyConversionRoster(before:SourceSites,after:SourceSites,edit
     for(const [i,a] of oldRows.entries()){
       const b=newRows[i]!
       if(!matches(a.target,b.target)||a.role!==b.role||!equal(a.value,b.value))return
-      if(changes[0]?.selected===undefined&&!remapInspection(a,b))return
+      if((checkInspections==='complete'||changes[0]?.selected===undefined)&&!remapInspection(a,b))return
     }
   }
   const previous=accepted.uses.filter(u=>!replacements.has(u.target.site)),current=actual.uses.filter(u=>!targets.has(u.target.site))

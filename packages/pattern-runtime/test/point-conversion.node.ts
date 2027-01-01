@@ -1441,7 +1441,9 @@ test('indexed relative same numeric index is not identity; wrong sibling receipt
   const snapshot=indexedRelativeSnapshot('offset(Points[i], 3, 0)','point(10,20)')
   const {old,plan}=await qualified(snapshot),base=old.evidence.outputs.find(o=>o.path.join('.')==='Points.0')!
   const use=old.evidence.uses.find(u=>u.role==='from'&&u.target.site===old.evidence.outputs.find(o=>o.path.join('.')==='T')!.site)!
-  const {path: _path,bindings: _bindings,...wrongOrigin}=base
+  const {path,bindings:priorBindings,...wrongOrigin}=base
+  assert.deepEqual(path,['Points','0'])
+  assert.ok(priorBindings?.length)
   const forged={...old.evidence,uses:old.evidence.uses.map(u=>u===use?{...u,input:wrongOrigin}:u)}
   assert.equal(plan('point',forged),undefined)
   const proposal=plan('point')
@@ -1450,7 +1452,9 @@ test('indexed relative same numeric index is not identity; wrong sibling receipt
   assert.ok(verifyPointConversion(proposal,fresh.sites,fresh.evidence))
   const output=fresh.evidence.outputs.find(o=>o.path.join('.')==='Points.1')!
   const other=fresh.evidence.outputs.find(o=>o.path.join('.')==='Points.0')!
-  assert.equal(verifyPointConversion(proposal,fresh.sites,{...fresh.evidence,outputs:fresh.evidence.outputs.map(o=>o===output?{...o,bindings:other.bindings}:o)}),undefined)
+  const bindings=other.bindings
+  assert.ok(bindings?.length)
+  assert.equal(verifyPointConversion(proposal,fresh.sites,{...fresh.evidence,outputs:fresh.evidence.outputs.map(o=>o===output?{...o,bindings}:o)}),undefined)
 })
 
 test('indexed relative excludes mutable or effectful index',async()=>{
@@ -1461,4 +1465,81 @@ test('indexed relative excludes mutable or effectful index',async()=>{
     const {plan}=await qualified(indexedRelativeSnapshot(call,'point(30,40)',indices))
     assert.equal(plan('offset'),undefined)
   }
+})
+
+test('indexed relative inline return preserves index spelling, comments and negative zero',async()=>{
+  const call='offset(Points[i + 1], -0, 4)'
+  const snapshot=indexedRelativeSnapshot(call,'point(-0,40)','const i=0')
+  const text=snapshot.files[0]!.text=snapshot.files[0]!.text.replace(/ {2}const T=[\s\S]*?return \{Points,T,D\}/,
+    '  return {Points,T: /*keep*/ '+call+'}')
+  const old=await publication(snapshot),start=text.indexOf(call)
+  const proposal=planPointConversion(old.sites,snapshot,entry,old.authority,old.evidence,entry.file,{start,end:start},'point',wasm)
+  assert.ok(proposal)
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,'point(Points[i + 1].x + -0, Points[i + 1].y + 4)'))
+  const fresh=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,fresh.sites,fresh.evidence))
+  const target=fresh.evidence.geometry.find(g=>g.path[0]==='T')
+  assert.ok(target?.kind==='point'&&Object.is(target.point.x,-0))
+})
+
+test('indexed relative checks every member and fresh from even with coincident points',async()=>{
+  const {old,plan}=await qualified(indexedRelativeSnapshot('point(Points[1].x + 3, Points[1].y + 0)','point(10,20)'))
+  const sibling=old.evidence.outputs.find(o=>o.path.join('.')==='Points.0')!
+  assert.equal(plan('offset',{...old.evidence,outputs:old.evidence.outputs.filter(o=>o!==sibling),
+    geometry:old.evidence.geometry.filter(g=>g.path.join('.')!=='Points.0')}),undefined)
+  const proposal=plan('offset')
+  assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const {path,bindings,...input}=evidence.outputs.find(o=>o.path.join('.')==='Points.0')!
+  assert.deepEqual(path,['Points','0'])
+  assert.ok(bindings?.length)
+  const target=evidence.outputs.find(o=>o.path[0]==='T')!
+  const uses=evidence.uses.map(u=>u.target.site===target.site?{...u,input}:u)
+  assert.equal(verifyPointConversion(proposal,sites,{...evidence,uses}),undefined)
+  const wrongSign=evidence.inspections.map(r=>r.target.site===target.site&&r.role==='dy'
+    ?{...r,value:{kind:'number' as const,value:-0}}:r)
+  assert.equal(verifyPointConversion(proposal,sites,{...evidence,inspections:wrongSign}),undefined)
+  const inspections=evidence.inspections.filter(r=>r.target.site!==input.site)
+  assert.equal(verifyPointConversion(proposal,sites,{...evidence,inspections}),undefined)
+})
+
+test('indexed relative refuses an observable zero sign change',async()=>{
+  const {plan}=await qualified(indexedRelativeSnapshot('point(Points[i].x, Points[i].y + 4)','point(-0,20)'))
+  const proposal=plan('offset')
+  assert.ok(proposal)
+  const fresh=await publication(proposal.snapshot)
+  assert.equal(verifyPointConversion(proposal,fresh.sites,fresh.evidence),undefined)
+})
+
+test('indexed relative excludes escapes, unsafe intermediates, casts and different expression trees',async()=>{
+  for(const [before,after] of [
+    ['const i=', 'const escaped={Points}; const i='],
+    ['const i=', 'const alias=Points; const i='],
+    ['const i=', 'Reflect.set(Points,0,Q); const i='],
+    [' as const',''],
+    ['Points[i].x','Points[i as 1].x'],
+    ['Points[i].x','Points[0 + i].x'],
+    ['const Root','export const Root'],
+    ['const i=', 'const unrelated:number="invalid"; const i='],
+    ['[P,Q]','[P,P]'],
+    ['Points[i]', 'Points[9007199254740991 + 2 - 9007199254740991]'],
+  ] as const){
+    const snapshot=indexedRelativeSnapshot('point(Points[i].x + 3, Points[i].y + 4)')
+    snapshot.files[0]!.text=snapshot.files[0]!.text.replaceAll(before,after)
+    const {plan}=await qualified(snapshot)
+    assert.equal(plan('offset'),undefined,after)
+  }
+})
+
+test('indexed relative keeps typed readonly tuple, renamed publication and index comments',async()=>{
+  const snapshot=indexedRelativeSnapshot('point(Points[i - 1].x + 3, Points[(i /*index*/ - 1)].y + 4)')
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('Points=[P,Q] as const','Points:readonly [typeof P,typeof Q]=[P,Q]')
+    .replace('return {Points,T,D}','return {list:Points,T,D}')
+  const {plan}=await qualified(snapshot)
+  const proposal=plan('offset')
+  assert.ok(proposal)
+  assert.ok(proposal.snapshot.files[0]!.text.includes('offset(Points[i - 1], 3, /*index*/ 4)'))
+  const fresh=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,fresh.sites,fresh.evidence))
 })
