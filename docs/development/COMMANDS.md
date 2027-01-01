@@ -52,6 +52,8 @@ expressions. A Space tap stages the current candidate on release. Enter
 also stages a menu row. Space-drag pans without changing the staged
 reference. Only Enter outside the menu or the Canvas confirmation button
 submits the staged reference. Escape or Cancel abandons the pick.
+Show that confirmation is in progress immediately in the Canvas controls.
+Keep confirmation disabled while checking the proposed edit.
 
 Candidate expressions are compiler-resolved lexical bindings of the actual selected
 Worker value, not names inferred from displayed paths or coordinates. Verify

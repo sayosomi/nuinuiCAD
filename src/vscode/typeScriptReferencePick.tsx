@@ -35,7 +35,8 @@ export function TypeScriptReferencePick({
   const point = kind === "point";
   const highlighted = menu?.choices[menu.active];
   const candidate = highlighted ?? cursor ?? (hover ? candidates?.get(hover)?.[0] : undefined);
-  const instruction = candidates?.size === 0
+  const checking = text("canvas.referencePick.verifying", "Checking reference…");
+  const instruction = busy ? checking : candidates?.size === 0
     ? text("canvas.referencePick.empty", "No accessible references")
     : cursor && !menu ? text("canvas.referencePick.stage", "Press Space to select the candidate")
     : point ? text("canvas.referencePick.clickPoint", "Select a point on the Canvas")
@@ -62,7 +63,7 @@ export function TypeScriptReferencePick({
       selectionLabel: text("canvas.referencePick.selectionLabel", "Selected reference"),
       finishDisabled: !staged || busy || !!menu || !!cursor,
       finishLabel: text("canvas.referencePick.confirm", "Confirm"),
-      finishHint: text("canvas.referencePick.confirmHint", "Press Enter to confirm"),
+      finishHint: busy ? checking : text("canvas.referencePick.confirmHint", "Press Enter to confirm"),
       onFinish: confirm,
       actions: [{ label: text("canvas.referencePick.cancel", "Cancel"), onClick: cancel }]
     }} />

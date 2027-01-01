@@ -341,7 +341,12 @@ const testPickMarkers=async()=>{
   await until(()=>doc.getText()===partial,'only the selected marker changed')
   assert.equal(doc.version,version+1)
   const next=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='other')?o:undefined},'partial drawing')
+  const verifiedPublications=async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents
+    .filter(event=>event==='pick:verified-publication').length
+  assert.equal(await verifiedPublications(),1,'first exact edit publishes its verified Worker result')
   assert.ok(!next.geometry.some(g=>['edge','marker'].includes(g.path.join('.'))))
+  write({step:'partial marker published'})
+  await until(()=>fs.existsSync(path.join(root,'marker-publication-checked')),'one verification without another preview')
   await select('pick.point()',true)
   await cmd('nuinuiCAD.pickReferenceFromCanvas')
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'second marker ready')
@@ -372,6 +377,7 @@ const testPickMarkers=async()=>{
   await until(()=>reopened.getText()===partial.replace('pick.point()','c'),'point completed after reopen')
   const done=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='marker')?o:undefined},'dependent marker came back')
   assert.deepEqual(done.geometry.find(g=>g.path.join('.')==='marker').point,{x:20,y:-8})
+  assert.equal(await verifiedPublications(),2,'reopened marker releases the dependent geometry once')
   assert.ok(!done.geometry.some(g=>g.path[0]==='edge'))
   // The first shortcut may beat the first Worker for freshly inserted
   // markers. Force that ordering without depending on machine speed.
@@ -391,25 +397,29 @@ const testPickMarkers=async()=>{
   await until(()=>reopened.getText()===one&&vscode.window.activeTextEditor===live,'inserted path confirmed')
   await cmd('jumpToNextSnippetPlaceholder')
   await until(()=>reopened.getText(live.selection)==='pick.point()'&&reopened.offsetAt(live.selection.start)===one.lastIndexOf('pick.point()'),'next native marker')
-  write({step:'tab to point marker shortcut'})
   const final=one.replace('pickedLength = pathDistance(other, a, pick.point())','pickedLength = pathDistance(other, a, c)')
-  await until(()=>reopened.getText()===final,'inserted point confirmed')
-  // Source stays live while a separate segment is still waiting. A
-  // pending shortcut cannot steal focus after the caret moves away.
   const moved=final.replace('point(0, 20)','point(0, 30)')
-  await until(()=>vscode.window.activeTextEditor===live,'back in Source')
+  await until(async()=>await verifiedPublications()===3,'native snippet path published')
+  // Supersede a verified, written Pick before release. Neither the
+  // old frame nor its receipts may become the new drawing.
   await cmd('nuinuiCAD.testTsCanvasHold',true)
   try{
+    write({step:'tab to point marker shortcut'})
+    await until(()=>reopened.getText()===final,'inserted point confirmed')
+    const held=await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.pick?o:undefined},'verified marker publication held')
+    await until(()=>vscode.window.activeTextEditor===live,'back in Source')
     await replace(reopened,moved)
+    // A pending shortcut cannot steal focus after the caret moves away.
     const left=reopened.positionAt(moved.indexOf('pick.point()')+1)
     live.selection=new vscode.Selection(left,left)
     await until(()=>live.selection.active.isEqual(left),'remaining marker')
     await cmd('nuinuiCAD.pickReferenceFromCanvas')
-    await until(async()=>(await observation())?.type==='candidate','changed drawing held')
+    await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.generation>held.generation&&!o.pick},'new drawing supersedes held Pick')
     live.selection=new vscode.Selection(0,0,0,0)
     await until(()=>live.selection.active.line===0,'left pending marker')
   }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
   const update=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path[0]==='c'&&g.point.y===30)?o:undefined},'changed independent point')
+  assert.equal(await verifiedPublications(),3,'stale verified edit was never admitted')
   assert.equal(update.geometry.find(g=>g.path[0]==='marker').point.x,30)
   assert.ok(!update.geometry.some(g=>g.path[0]==='edge'))
   assert.equal(reopened.getText(),moved)

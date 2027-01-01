@@ -670,6 +670,16 @@ the usual actual consumption evidence. The Source editor decorates the
 compiler's ranges. Neither decoration state nor a prior drawing can
 authorize a marker edit. Ordinary SDK execution rejects unassigned values.
 
+For a Pick in complete TypeScript source, the compiler checks the edit
+against the proposed Canvas program. The webview runs that program once
+in a fresh isolated Worker using the panel's packaged geometry bytes.
+The webview holds the verified result and its private presentation and
+inspection data for that request only. After the exact next editor change
+and successful native write, the Host can admit this same result through
+the ordinary current-source check. A different change or missing result
+requires a new preview. Recovered blank arguments keep their separate
+draft and rebuild path.
+
 An aggregate transform has one invocation with distinct geometry members.
 Aliases and path projections resolve through those members during serialization.
 Derived Parts retain the original construction frames and each transform

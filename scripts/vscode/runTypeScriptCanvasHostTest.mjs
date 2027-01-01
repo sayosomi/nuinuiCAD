@@ -2752,7 +2752,30 @@ try{
       assert.equal(await canvas.evaluate(el=>getComputedStyle(el).cursor),'pointer')
       await canvas.click({position,timeout:4000})
       await frame.locator('.canvas-mode-status-current-reference').filter({hasText:new RegExp('^'+name+'$')}).waitFor({timeout:4000})
+      if(step==='first marker shortcut'){
+        await canvas.evaluate(()=>{
+          // Observe the actual webview protocol without changing its contents.
+          const trace=window.pickPublication=[]
+          window.addEventListener('message',e=>{
+            const event=e.data
+            if(event?.type==='verifyReferencePick'){
+              const feedback=document.querySelector('.canvas-mode-status.is-reference-pick-compact small')?.textContent
+              trace.push({verify:true,feedback,hasArtifact:'wasm' in event})
+            }else if(event?.type==='preview'||event?.type==='accept')trace.push(event.type)
+          })
+        })
+      }
       await window.keyboard.press('Enter')
+      if(step==='first marker shortcut'){
+        await waitCommandStep('partial marker published')
+        const events=await canvas.evaluate(()=>window.pickPublication)
+        assert.equal(events.length,2)
+        assert.equal(events[0].verify,true)
+        assert.equal(events[0].hasArtifact,false)
+        assert.match(events[0].feedback,/Checking reference|参照を確認中/)
+        assert.equal(events[1],'accept')
+        writeFileSync(join(workspace,'marker-publication-checked'),'ok')
+      }
     }
   }
   if(testScenario==='keyboardPick'){
