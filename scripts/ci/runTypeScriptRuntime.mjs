@@ -113,6 +113,16 @@ export function inventory() {
       [prefix + '-a']: rest.filter((_, index) => index % 2 === 0),
       [prefix + '-b']: rest.filter((_, index) => index % 2 === 1)
     };
+    // The initial alternating reuse split put four slow actual browser
+    // scenarios in one lane. Move the independently measured tangent case
+    // to the lighter group, without changing any registration or assertion.
+    if (prefix === 'reuse') {
+      const tangent = 'actual tangentOffset drag proves the native tangent, fixed operands and literal Step across overloads';
+      const from = groups['reuse-a'];
+      const index = from.indexOf(tangent);
+      assert(index >= 0, 'reuse timing split changed; reconcile the actual census');
+      groups['reuse-b'].push(...from.splice(index, 1));
+    }
     assert(Object.values(groups).every(names => names.length > 0));
     assert.deepEqual(Object.values(groups).flat().sort(), [...names].sort());
     Object.assign(partitions, groups);
