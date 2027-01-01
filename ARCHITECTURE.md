@@ -694,8 +694,19 @@ selected drawing is projected for ordinary Canvas geometry serialization.
 The private Worker reply carries generation-local reads, branch decisions,
 producer occurrences, consumed geometry and native dispatch counts. The
 session checks this evidence against the current request and compiler sites.
-Unsupported selective requests fail closed. This mode provides no retained
-cache entries, ordinary source-edit receipts or additional Host command.
+Unsupported selective requests fail closed. Named Style applications use
+the same verified drawing-occurrence and canonical presentation resolver as
+ordinary previews; a private field-only demand does not force an undrawn
+Part's Style target or properties. The session publishes a separate current
+drawing-style projection, not ordinary returned-Part or Source authority.
+For a strictly literal-only Style revision, a compiler equivalence
+certificate binds the unchanged reachable geometry program and exact
+current artifact. The private session may reuse one previously verified
+geometry snapshot, remap current occurrence identity, and publish only the
+new presentation without native construction. Other changes and loss of
+authority require fresh evaluation or rejection. This exception provides
+neither a retained Worker nor general cross-generation dependency reuse,
+ordinary source-edit receipts or additional Host command.
 
 The #3542 VS Code Canvas surface uses the existing registered `openCanvas`
 command for an explicitly selected named SDK `canvas({ draw })` declaration.
