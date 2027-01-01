@@ -293,6 +293,7 @@ function visiblePathKeys(){
 let fillProjection:{presentation:TypeScriptDrawingPresentation;geometry:readonly CanvasGeometry[];fills:ReadonlyMap<string,CanvasFillPresentation>}|undefined
 let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined}|undefined
 type ActivePick={request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
+  previousCursor?:string;
   fitted?:{before:Viewport;during:Viewport};operation?:string;candidates?:Map<string,PickChoice[]>;staged?:PickChoice;cursor?:PickChoice;hover?:string;menu?:PickMenu;pendingClick?:()=>void;
   frame?:ViewportSize & {viewport:Viewport;geometry:readonly CanvasGeometry[];projection:ReturnType<typeof hitProjection>;shapes:PickShape[]};
   baseCandidates?:readonly PreviewKeyboardPickCandidate[];priorSelection?:typeof selection;
@@ -513,6 +514,15 @@ function updateReferenceHover(id?:string){
   if(!pick||pick.claimed||pick.baseCandidates||pick.menu||pick.hover===id)return
   pick.hover=id;renderReferencePick(pick)
 }
+function setPickPointer(pick:ActivePick,selectable:boolean){
+  if(selectable){
+    pick.previousCursor??=canvas.style.cursor
+    canvas.style.cursor='pointer'
+  }else if(pick.previousCursor!==undefined){
+    canvas.style.cursor=pick.previousCursor
+    pick.previousCursor=undefined
+  }
+}
 function renderReferencePick(pick:ActivePick){
   if(pick!==activePick||pick.baseCandidates)return
   const bounds=size()
@@ -530,6 +540,7 @@ function renderReferencePick(pick:ActivePick){
     frame=pick.frame={viewport,geometry,...bounds,projection,shapes}
   }
   const menu=pick.menu
+  setPickPointer(pick,!!pick.hover&&!menu&&!pick.claimed)
   const current=()=>activePick===pick&&pick.menu===menu&&!pick.claimed
   modeRoot.render(createElement(TypeScriptReferencePick,{
     target:pick.operation+' / '+pick.role,kind:pick.kind,presentation:ribbonPresentation,
@@ -594,6 +605,7 @@ function cancelQueuedKeyboardPick(){
 function resetPick(publish=true){
   const wasActive=!!activePick
   if(activePick&&!activePick.baseCandidates){
+    setPickPointer(activePick,false)
     modeChrome.style.display='none';modeRoot.render(null)
   }
   if(activePick?.fitted&&viewport===activePick.fitted.during)viewport=activePick.fitted.before
@@ -641,6 +653,7 @@ const data=(items=visibleGeometry())=>{
   return {points,lines,curves,arcs,polylines,joinedPaths,offsetLines,ids,paths}
 }
 const size=()=>({width:canvas.clientWidth,height:canvas.clientHeight})
+let lastDrawingFit:Viewport|undefined
 function fitBelowPickControls(pick:ActivePick,force=false){
   if(pick.baseCandidates)return false
   const bounds=drawingBounds(visibleGeometry(),{showPoints:display.showCanvasPoints||pick.kind==='point'})
@@ -651,7 +664,7 @@ function fitBelowPickControls(pick:ActivePick,force=false){
   const rowHeight=modeChrome.querySelector('strong')?.offsetHeight??0
   const stack=Array.from(ribbons).reduce((sum,row,i)=>sum+row.offsetHeight+(i?VSCODE_CANVAS_RIBBON_GAP:FLOATING_RIBBON_MARGIN),0)
   const top=modeChrome.offsetHeight+rowHeight+stack
-  const next=fitPickViewport(bounds,size(),viewport,top,force)
+  const next=fitPickViewport(bounds,size(),viewport,top,force,lastDrawingFit)
   if(!next)return false
   if(!force)pick.fitted={before:viewport,during:next}
   viewport=next
@@ -663,7 +676,10 @@ const fitDrawing=(ids?:ReadonlySet<string>)=>{
   if(!bounds)return
   // Reveal caps magnification. Full Fit uses the shared padding without a cap.
   const next=fitCanvasViewportToBounds({bounds,size:size(),currentZoom:viewport.zoom,...(ids?{maxZoom:MAX_CANVAS_ZOOM}:{})})
-  if(next)viewport=next
+  if(next){
+    viewport=next
+    if(!ids)lastDrawingFit=next
+  }
 }
 function visibleClickMembers(mode:ReturnType<typeof rectangleUpdateMode>){
   if(mode==='replace')return undefined
@@ -1177,7 +1193,7 @@ window.addEventListener('message',async event=>{
     flushSync(()=>renderReferencePick(pick))
     fitBelowPickControls(pick)
     requestKeyboardPick('prime')
-    paint();send({type:'referencePickStatus',generation,request:message.request!,status:'ready',viewport,size:size()});return
+    paintViewport();send({type:'referencePickStatus',generation,request:message.request!,status:'ready',viewport,size:size()});return
   }
   if(message.type==='verifyReferencePick'||message.type==='verifyReferenceCopy'){
     const pick=activePick,copy=activeCopy,isCopy=message.type==='verifyReferenceCopy'
@@ -1306,6 +1322,9 @@ window.addEventListener('message',async event=>{
 })
 const screen=(event:MouseEvent)=>{const rect=canvas.getBoundingClientRect();return{x:event.clientX-rect.left,y:event.clientY-rect.top}}
 function reportInteraction(){if(observe)send({type:'interaction',generation,viewport,grid,size:size(),display})}
+// The bitmap updates immediately. Commit its SVG names and Pick marks in
+// the same input event so a browser frame cannot present two viewports.
+function paintViewport(){flushSync(paint)}
 function runViewportCommand(command:PreviewViewportCommand,anchor?:CanvasPosition){
   if(activeDrag?.step)resetNumericDrag(true,true)
   if(activeDrag)return
@@ -1317,7 +1336,7 @@ function runViewportCommand(command:PreviewViewportCommand,anchor?:CanvasPositio
     viewport=zoomViewportAt(viewport,command==='zoomInCanvas'?VIEWPORT_ZOOM_STEP:1/VIEWPORT_ZOOM_STEP,
       {width,height,...(anchor??{x:width/2,y:height/2})},normalizeCanvasZoom)
   }else return
-  paint()
+  paintViewport()
   if(!anchor)reportInteraction()
 }
 viewportElement.addEventListener('wheel',event=>{
@@ -1630,7 +1649,7 @@ function publishBlankContext(event:MouseEvent){
 }
 canvas.addEventListener('contextmenu',event=>{hover.clear();overlap.cancel();publishBlankContext(event)},{capture:true})
 canvas.addEventListener('pointerleave',()=>{hover.clear();updateReferenceHover()})
-canvas.addEventListener('pointercancel',()=>hover.clear())
+canvas.addEventListener('pointercancel',()=>{hover.clear();updateReferenceHover()})
 canvas.addEventListener('pointerdown',event=>{
   hover.clear()
   const confirmed=confirmedBezier;confirmedBezier=undefined
@@ -1645,6 +1664,7 @@ canvas.addEventListener('pointerdown',event=>{
   const mode=event.button===1?'middle':spaceInput.held?'space-primary':'ordinary'
   if(activePick&&!activePick.baseCandidates){
     if(mode==='ordinary')canvas.focus()
+    else updateReferenceHover()
     activePick.pendingClick=undefined
     if(activePick.keyboard&&!activePick.keyboard.items)activePick.keyboard.queue=[]
     if(activePick.menu){
@@ -1751,7 +1771,7 @@ canvas.addEventListener('pointermove',event=>{
       if(activeDrag.stationGesture){if(!replayedStation)for(const sample of samples)movePoint(drag,sample)}
       else movePoint(drag,p)
     }
-    else if(!drag.candidate){viewport=panViewportByScreenDelta(viewport,p.x-drag.last.x,p.y-drag.last.y);paint()}
+    else if(!drag.candidate){viewport=panViewportByScreenDelta(viewport,p.x-drag.last.x,p.y-drag.last.y);paintViewport()}
   }
   drag.last=p
 })

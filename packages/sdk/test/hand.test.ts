@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, between, segment, polarLine, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, spreadAngle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split, offsetLine } from '@nuinuicad/sdk'
+import { pick, bezier, offset, point, polar, between, segment, polarLine, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, spreadAngle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split, offsetLine } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -1192,4 +1192,9 @@ test('explicit Part public refs and private drawing with native geometry', () =>
   })
   assert.equal(result.status, 0, result.stdout + '\n' + result.stderr)
   assert.match(result.stdout, /PASS native explicit Part reference projection/)
+})
+
+test('Pick markers cannot create geometry outside the Canvas preview',()=>{
+  assert.throws(()=>pick.point(),/Unassigned point/)
+  assert.throws(()=>pick.path(),/Unassigned path/)
 })

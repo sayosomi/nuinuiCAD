@@ -200,6 +200,50 @@ const startPointPick=()=>{
 const stagedReference=()=>document.querySelector('.canvas-mode-status-current-reference')?.textContent
 const spaceDown=()=>fireEvent.keyDown(canvas,{key:' ',code:'Space'})
 const spaceUp=()=>fireEvent.keyUp(canvas,{key:' ',code:'Space'})
+it('uses the pointer only on available Pick hits and restores the previous cursor',()=>{
+  canvas.style.cursor='crosshair'
+  try{
+    startPointPick()
+    pointer('pointermove',400,280)
+    expect(canvas.style.cursor).toBe('pointer')
+    pointer('pointermove',200,180)
+    expect(canvas.style.cursor).toBe('crosshair')
+    pointer('pointermove',400,300)
+    expect(canvas.style.cursor).toBe('pointer')
+    pointer('pointerleave')
+    expect(canvas.style.cursor).toBe('crosshair')
+    pointer('pointermove',400,280)
+    pointer('pointerdown',400,280,{button:1})
+    expect(canvas.style.cursor).toBe('crosshair')
+    pointer('pointerup',400,280,{button:1})
+    pointer('pointermove',400,280)
+    expect(canvas.style.cursor).toBe('pointer')
+    key('Escape')
+    expect(canvas.style.cursor).toBe('crosshair')
+  }finally{canvas.style.cursor=''}
+})
+it('commits point names and Pick highlights with the drawing during pan and zoom',()=>{
+  startPointPick()
+  const synced=()=>{
+    const {viewport}=paint.mock.lastCall![0]
+    const x=400+viewport.panX,y=300+viewport.panY-20*viewport.zoom
+    const mark=Array.from(document.querySelectorAll('circle[data-pick-id]')).find(el=>el.getAttribute('data-pick-id')===JSON.stringify(single))!
+    const label=Array.from(document.querySelectorAll('text[data-element-identity]')).find(el=>el.textContent===single.join('.'))!
+    expect([Number(mark.getAttribute('cx')),Number(mark.getAttribute('cy'))]).toEqual([x,y])
+    expect([Number(label.getAttribute('x'))-8,Number(label.getAttribute('y'))+8]).toEqual([x,y])
+  }
+  synced()
+  pointer('pointerdown',100,100,{button:1})
+  act(()=>{
+    pointer('pointermove',120,110,{buttons:4})
+    synced()
+  })
+  pointer('pointerup',120,110,{button:1})
+  act(()=>{
+    fireEvent.wheel(canvas,{clientX:400,clientY:300,deltaY:-100})
+    synced()
+  })
+})
 it('stages the displayed hover candidate on a Space tap',()=>{
   startPointPick()
   pointer('pointermove',400,280)

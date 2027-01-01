@@ -26,3 +26,18 @@ it("keeps the staged label readable among coincident path endpoints", () => {
   expect(pickPointLabels([end, a, near], end.id)).toEqual([end, near]);
   expect(pickPointLabels([a, end, near], end.id)).toEqual([end, near]);
 });
+
+it("fits a moved point below Pick controls only while the previous automatic view is still active", () => {
+  const size = { width: 393, height: 773 };
+  const before = { minX: 0, minY: 0, maxX: 20, maxY: 20 };
+  const current = fitCanvasViewportToBounds({ bounds: before, size, currentZoom: 1 })!;
+  const moved = { ...before, minY: -8, maxY: 30 };
+  const point = { x: 0, y: 30 };
+  expect(worldToScreen(point, size, current).y).toBeLessThan(140);
+  const during = fitPickViewport(moved, size, current, 140, false, current);
+  expect(during).toBeDefined();
+  expect(worldToScreen(point, size, during!).y).toBeGreaterThan(140);
+  for (const manual of [{ ...current, panX: current.panX + 1 }, { ...current, zoom: current.zoom * 2 }]) {
+    expect(fitPickViewport(moved, size, manual, 140, false, current)).toBeUndefined();
+  }
+});
