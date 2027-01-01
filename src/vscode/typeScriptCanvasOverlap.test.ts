@@ -31,7 +31,7 @@ const geometry=[
 ]
 const frames=[{site:'root',instance:'root',ordinal:0,definition:1},{site:'nested',instance:'right',ordinal:0,definition:2}]
 const outputs=geometry.map(({path})=>({path,site:path.join('.'),projection:'result',frames:path[0]==='right'?frames:[],ordinal:0,instance:path[0]}))
-const sites={identity:{sourceFingerprint:'test'},calls:[{id:'nested',operation:'part'},...outputs.map(o=>({id:o.site,operation:o.path===first?'offset':'point'}))]}
+const sites={identity:{sourceFingerprint:'test',entry:{file:'sample',exportName:'sample'}},calls:[{id:'nested',operation:'part'},...outputs.map(o=>({id:o.site,operation:o.path===first?'offset':'point'}))]}
 let canvas:HTMLCanvasElement
 const key=(key:string)=>fireEvent.keyDown(canvas,{key})
 function pointer(type:string,x=400,y=300,options:MouseEventInit={}){
@@ -841,7 +841,7 @@ it('does not edit a nearby point after an explicit overlapping non-point body ch
     {kind:'segment',path:linePath,start:{x:-20,y:0},end:{x:20,y:0}}
   ]
   const actualOutputs=bodies.map((item,i)=>({path:item.path,site:'site'+i,projection:'result',frames:[],ordinal:0,instance:'root'}))
-  const actualSites={identity:{sourceFingerprint:'test'},calls:actualOutputs.map((o,i)=>({id:o.site,operation:['bezier','point','segment'][i]}))}
+  const actualSites={identity:{sourceFingerprint:'test',entry:{file:'sample',exportName:'sample'}},calls:actualOutputs.map((o,i)=>({id:o.site,operation:['bezier','point','segment'][i]}))}
   generation++
   host({type:'invalidate'})
   run.mockResolvedValueOnce({status:'success',canvasGeometry:bodies,sourceOutputs:actualOutputs,sourceUses:[],sourceInspections:[]})
@@ -891,7 +891,7 @@ it('sends complete selected pair producer censuses for mouse alternatives and ke
   const a=['pieces','near'],b=['other','first'],c=['independent']
   const bodies=[a,b,c].map((path,i)=>({kind:'segment',path,start:{x:-20,y:i===2?30:0},end:{x:20,y:i===2?30:0}}))
   const candidates=[a,b,c].map((path,i)=>({path,site:['split','edge','independent'][i],projection:['near','first','result'][i],frames:[],ordinal:0,instance:'root'}))
-  const actualSites={identity:{sourceFingerprint:'test'},calls:[{id:'target',operation:'reverse'},{id:'split',operation:'split'},{id:'edge',operation:'edge'},{id:'independent',operation:'segment'},{id:'unused',operation:'corner'}]}
+  const actualSites={identity:{sourceFingerprint:'test',entry:{file:'sample',exportName:'sample'}},calls:[{id:'target',operation:'reverse'},{id:'split',operation:'split'},{id:'edge',operation:'edge'},{id:'independent',operation:'segment'},{id:'unused',operation:'corner'}]}
   // Synthetic accepted data only exercises transport selection. The actual
   // Worker/Host tests prove construction roles, shape and binding identity.
   const row=(site:string,role:string,ordinal=0)=>({target:{site,ordinal,projection:'result',instance:'root',frames:[]},role})
@@ -935,4 +935,74 @@ it('paints certified Style on the exact body alias and preserves it across prese
   expect(run.mock.calls.length).toBe(evaluations)
   generation++;await publishFixture()
   expect(paint.mock.lastCall![0].effectiveDrawingModifierStrokes).toBeUndefined()
+})
+
+it('connects the shared Layer panel to current visibility without evaluating or selecting hidden coincident bodies',async()=>{
+  generation++;host({type:'invalidate'})
+  const parts=[
+    {path:[],parent:-1,start:0,end:6,frames:frames.slice(0,1),object:0},
+    {path:['left'],parent:0,start:0,end:1,frames,object:1},
+    {path:['right'],parent:0,start:1,end:4,frames,object:2}
+  ]
+  const bodies=geometry.map(({path},i)=>({path,owner:i===0?1:i<4?2:0,object:i+3}))
+  const applications=[{site:'layer-app',ownerPath:['left'],path:first,order:0,kind:'body',layer:'cut',members:[0]}]
+  const layerSites={...sites,calls:[...sites.calls,{id:'sample:100',file:'sample',operation:'layer',call:{start:100,end:120},arguments:[],layerDeclaration:{name:'Cut'}},
+    {id:'layer-app',file:'sample',operation:'inLayer',call:{start:130,end:150},presentation:{path:first,kind:'body',mode:'inline'}}]}
+  returnedParts.mockReturnValueOnce({parts,bodies,layers:{definitions:[{id:'cut',name:'Cut',site:'sample:100',frames:[]}],published:[],applications}})
+  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:layerSites},authority:{},wasm:[]}}))})
+  host({type:'accept'});command('resetCanvasView')
+  const group=screen.getByRole<HTMLInputElement>('checkbox',{name:'Show all layers named Cut'})
+  expect(group.checked).toBe(true)
+  const evaluations=run.mock.calls.length
+  click()
+  fireEvent.click(screen.getAllByRole('option').find(row=>row.querySelector('strong')?.textContent==='left.mark')!)
+  expect(highlight()).toEqual(new Set([JSON.stringify(first)]))
+  fireEvent.click(group)
+  expect(paint.mock.lastCall![0].visibleElementIds.has(JSON.stringify(first))).toBe(false)
+  expect(paint.mock.lastCall![0].visibleElementIds.has(JSON.stringify(second))).toBe(true)
+  expect(highlight().has(JSON.stringify(first))).toBe(false)
+  fireEvent.click(screen.getByRole('checkbox',{name:'Show all layers named Cut'}))
+  expect(paint.mock.lastCall![0].visibleElementIds.has(JSON.stringify(first))).toBe(true)
+  expect(run.mock.calls.length).toBe(evaluations)
+  fireEvent.click(screen.getByRole('checkbox',{name:'Show all layers named Cut'}))
+  const predecessor=generation
+  generation++;host({type:'invalidate'})
+  host({type:'showReferenceDraft',predecessor})
+  expect(paint.mock.lastCall![0].visibleElementIds.has(JSON.stringify(first))).toBe(false)
+  expect(paint.mock.lastCall![0].visibleElementIds.has(JSON.stringify(second))).toBe(true)
+  expect(screen.getByRole('checkbox',{name:'Show all layers named Cut'})).toBeDisabled()
+  host({type:'startReferencePick',request:451,kind:'point',site:'draft',role:'start',provisionalGeneration:predecessor})
+  expect(paint.mock.lastCall![0].visibleElementIds.has(JSON.stringify(first))).toBe(false)
+  expect(messages.filter(m=>m.type==='keyboardPickRequest').at(-1)?.candidates.some(o=>JSON.stringify(o.path)===JSON.stringify(first))).toBe(false)
+  host({type:'finishReferencePick',request:451})
+  expect(paint.mock.lastCall![0].visibleElementIds.size).toBe(0)
+})
+
+it('retains the canonical fill for a hidden Layer across accepted evaluations and shows it without rerunning geometry',async()=>{
+  const path=['square'],id=JSON.stringify(path)
+  const p=[{x:0,y:0},{x:20,y:0},{x:20,y:20},{x:0,y:20}]
+  const shape={kind:'polyline',path,start:p[0],end:p[0],segments:p.map((start,i)=>({start,end:p[(i+1)%4],length:20})),closed:true,length:80,reverseSum:false,startTangentAngleDeg:0,endTangentAngleDeg:90}
+  const tree={parts:[{path:[],parent:-1,start:0,end:1,frames:frames.slice(0,1),object:0}],bodies:[{path,owner:0,object:1}],styles:[{site:'style',ownerPath:[],path,order:0,properties:{fill:'#cc3311',fillOpacity:1},members:[0]}],
+    layers:{definitions:[{id:'square-layer',name:'Square',site:'sample:200',frames:[]}],published:[],applications:[{site:'square-app',ownerPath:[],path,order:0,kind:'body',layer:'square-layer',members:[0]}]}}
+  const layerSites={...sites,calls:[...sites.calls,{id:'square',operation:'polyline'}]}
+  const publish=async()=>{
+    generation++;host({type:'invalidate'})
+    returnedParts.mockReturnValueOnce(tree)
+    run.mockResolvedValueOnce({status:'success',canvasGeometry:[structuredClone(shape)],sourceOutputs:[{path,site:'square',projection:'result',frames:[],ordinal:0,instance:'root'}],sourceUses:[]})
+    await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:layerSites},authority:{},wasm:[]}}))})
+    host({type:'accept'})
+  }
+  await publish()
+  const toggle=()=>fireEvent.click(screen.getByRole('checkbox',{name:'Show all layers named Square'}))
+  expect(paint.mock.lastCall![0].canvasFills.has(id)).toBe(true)
+  toggle();expect(paint.mock.lastCall![0].visibleElementIds.has(id)).toBe(false)
+  await publish()
+  expect(paint.mock.lastCall![0].visibleElementIds.has(id)).toBe(false)
+  const fills=paint.mock.lastCall![0].canvasFills
+  expect(fills.has(id)).toBe(true)
+  const evaluations=run.mock.calls.length
+  toggle()
+  expect(paint.mock.lastCall![0].visibleElementIds.has(id)).toBe(true)
+  expect(paint.mock.lastCall![0].canvasFills).toBe(fills)
+  expect(run.mock.calls.length).toBe(evaluations)
 })

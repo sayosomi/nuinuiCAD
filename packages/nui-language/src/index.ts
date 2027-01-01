@@ -176,6 +176,7 @@ export * from "./model/runtimeElementPublication";
 export * from "./model/geometryValueOccurrence";
 export * from "./model/groups";
 export * from "./model/effectiveDrawableLayer";
+export * from "./model/occurrenceLayer";
 export { runtimeAncestors, runtimeDescendantIds } from "./model/containers";
 export * from "./scalars/angleMath";
 export * from "./scalars/bindingDiagnostics";

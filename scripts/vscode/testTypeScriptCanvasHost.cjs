@@ -373,6 +373,11 @@ const testPickMarkers=async()=>{
   editor.selection=new vscode.Selection(reopened.positionAt(at),reopened.positionAt(at+12))
   await cmd('nuinuiCAD.openCanvas')
   await vscode.window.showTextDocument(reopened,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  // Explicit native Source activation after reopening the Canvas. Opening the
+  // panel and showing the editor are asynchronous native focus operations.
+  // The first-marker race above remains intentionally un-synchronized.
+  await cmd('workbench.action.focusFirstEditorGroup')
+  await until(()=>vscode.window.activeTextEditor?.document===reopened&&vscode.window.activeTextEditor.document.getText(vscode.window.activeTextEditor.selection)==='pick.point()','reopened marker native Source selection')
   write({step:'reopened point marker shortcut'})
   await until(()=>reopened.getText()===partial.replace('pick.point()','c'),'point completed after reopen')
   const done=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='marker')?o:undefined},'dependent marker came back')
@@ -3675,6 +3680,63 @@ const testComputedReveal=async()=>{
   assert.equal(doc.getText(),changed)
   await cmd('workbench.action.closeAllEditors')
 }
+const testLayerPanel=async()=>{
+  const priorTabs=vscode.window.tabGroups.all.flatMap(group=>group.tabs).filter(tab=>tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))
+  if(priorTabs.length)assert.equal(await vscode.window.tabGroups.close(priorTabs),true)
+  await until(()=>panels('nuinuiCAD.tsCanvas')===0,'older synthetic panels closed')
+  const doc=await open('layer-panel.ts'),original=doc.getText();let version=doc.version
+  await cmd('nuinuiCAD.openCanvas')
+  const view=await until(async()=>{const o=await observation();if(o?.type==='rendered'&&o.diagnostic)throw Error(o.diagnostic);return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='left.edge')?o:undefined},'Layer Panel accepted geometry')
+  await until(canvasActive,'Layer Panel current Canvas')
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'layer-panel-'+name)),'actual Layer UI '+name)
+  const hit=()=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+10*view.viewport.zoom,y:view.size.height/2+view.viewport.panY})
+  await hit()
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='left.edge'},'visible Layer line hit')
+  let renders=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+  write({step:'layer panel ready',view:{viewport:view.viewport,size:view.size}})
+  await barrier('group-hidden')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,false)
+  await hit()
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null},'hidden Layer edge not hit')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,renders,'initial Layer toggles do not evaluate')
+  // Accept a different geometry revision while the Layer is hidden, then
+  // restore it. Turning the Layer on must still have its canonical fill.
+  await replace(doc,original.replace('point(20,40)','point(22,40)'))
+  const changed=await renderedAfter(view.generation)
+  assert.equal(changed.geometry.find(g=>g.path.join('.')==='baseline').end.x,22)
+  await replace(doc,original)
+  const restored=await renderedAfter(changed.generation)
+  assert.deepEqual(restored.geometry,view.geometry)
+  version=doc.version
+  renders=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+  write({step:'layer hidden hit rejected'})
+  await barrier('reset')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,renders,'Layer toggles produce no new evaluation')
+  assert.equal(doc.version,version);assert.equal(doc.getText(),original)
+  write({step:'layer panel source navigation ready'})
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection).includes('layer("cut")'),'current Layer definition location')
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'existing Layer Canvas focus restored')
+  write({step:'layer panel definition current'})
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection).startsWith('inLayer('),'current Layer assignment location')
+  assert.equal(doc.version,version);assert.equal(doc.getText(),original)
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'Layer Canvas focus after assignment')
+  const rootAt=original.lastIndexOf('layer("cut")'),rootPosition=doc.positionAt(rootAt)
+  write({step:'layer panel assignment current',rootLabel:'layer-panel.ts:'+(rootPosition.line+1)+':'+(rootPosition.character+1)})
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection).includes('layer("cut")')&&doc.offsetAt(vscode.window.activeTextEditor.selection.start)===rootAt,'distinct root Layer chosen from name group')
+  assert.equal(doc.version,version);assert.equal(doc.getText(),original)
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'Layer Canvas focus after group definition')
+  write({step:'layer hidden reveal ready'});await barrier('reveal-hide')
+  const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const expression='segment(point(0,60),point(20,60))',at=original.indexOf(expression)
+  source.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+expression.length))
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.temporaryPaths?.some(path=>path.join('.')==='third')&&o.selectedPaths?.length===0},'actual hidden Layer temporary Reveal, no selection')
+  await until(canvasActive,'hidden Layer Reveal active')
+  write({step:'layer hidden reveal visible'});await barrier('reveal-cleared')
+  assert.equal(doc.version,version);assert.equal(doc.getText(),original)
+  write({step:'Layer panel visibility, selection, focus and source navigation PASS'})
+}
+
 const testNestedRecord=async()=>{
   const doc=await open('nested-record.ts'),original=doc.getText()
   const selectReturn=async()=>{
@@ -3687,7 +3749,7 @@ const testNestedRecord=async()=>{
   const geometry=(v,name)=>v.geometry.find(g=>g.path.join('.')===name)
   await selectReturn()
   let view=await renderedAfter(0);assert.ok(!view.diagnostic,view.diagnostic)
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleNested'){
+  if(['styleNested','layerNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){
     write({step:'style pixels ready',view:{viewport:view.viewport,size:view.size}})
     await until(()=>fs.existsSync(path.join(root,'style-pixels-verified')),'actual Canvas Style colors')
   }
@@ -4459,7 +4521,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='computedReveal'){await testComputedReveal();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();write({pass:true});return}
-  if(['nestedRecord','styleNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();write({pass:true});return}
+  if(['nestedRecord','styleNested','layerNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='layerNested')await testLayerPanel();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();await testAggregateTransform();write({pass:true});return}

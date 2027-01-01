@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--style-visibility','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--nested-record|--style-nested|--style-visibility|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const selectedScenario=scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--nested-record|--style-nested|--layer-nested|--style-visibility|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const selectedScenario=scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 
 const extension=join(repository,'vscode-extension');
@@ -602,23 +602,25 @@ point base = coordinate(x: 0, y: 0)
 point free = coordinate(x: 10, y: 20)
 point anchor = coordinate(x: 40, y: 40)
 `);
-writeFileSync(join(workspace,'nested-numeric.ts'),`import {canvas,definePart,point,segment${testScenario==='styleNested'?',style':''}} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'nested-numeric.ts'),`import {canvas,definePart,point,segment${testScenario==='layerNested'?',style,layer,inLayer':testScenario==='styleNested'?',style':''}} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
  const box={notches:{tip:point(12, 10)},outline:{edge:segment(point(0,0),point(10,0))}}
  ${testScenario==='styleNested'?"style(box,{color:'#cc3311',widthPx:3})":''}
- return {box}
+ ${testScenario==='layerNested'?'const cutLayer=layer("cut")':''}
+ return ${testScenario==='layerNested'?"{box:inLayer(style(box,{color:'#cc3311',widthPx:3}),cutLayer),layers:{cut:cutLayer}}":"{box}"}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
-writeFileSync(join(workspace,'nested-piece.ts'),`import {definePart,point,segment${testScenario==='styleNested'?',style':''}} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'nested-piece.ts'),`import {definePart,point,segment${testScenario==='layerNested'?',style,layer,inLayer':testScenario==='styleNested'?',style':''}} from '@nuinuicad/sdk'
 export const Piece=definePart({draw:()=>{
  const cutting={outline:{top:segment(point(10,30),point(30,30))}}
  const hidden=point(40,30)
  ${testScenario==='styleNested'?"style(cutting,{color:'#0055aa',widthPx:3})":''}
- return {drawing:{cutting,hidden},refs:{cutting}}
+ ${testScenario==='layerNested'?'const cutLayer=layer("cut")':''}
+ return ${testScenario==='layerNested'?"{drawing:{cutting:inLayer(style(cutting,{color:'#0055aa',widthPx:3}),cutLayer),hidden},refs:{cutting,layers:{cut:cutLayer}}}":"{drawing:{cutting,hidden},refs:{cutting}}"}
 }})
 `)
-writeFileSync(join(workspace,'nested-record.ts'),`import {canvas,definePart,point,segment${testScenario==='styleNested'?',style':''}} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'nested-record.ts'),`import {canvas,definePart,point,segment${testScenario==='layerNested'?',style,layer,inLayer':testScenario==='styleNested'?',style':''}} from '@nuinuicad/sdk'
 import {Piece} from './nested-piece.ts'
 const Drawing=definePart(()=>{
  const cutting={outline:{top:segment(point(10,0),point(30,0))}}
@@ -626,7 +628,25 @@ const Drawing=definePart(()=>{
  const front=Piece({}),other=Piece({})
  const a=point(0,20),b=point(0,15)
  const consumer=segment(a,b)
- return {cutting,front,other,consumer}
+ ${testScenario==='layerNested'?'const cutLayer=layer("cut")':''}
+ return ${testScenario==='layerNested'?"{cutting:inLayer(style(cutting,{color:'#cc3311',widthPx:4}),cutLayer),front,other,consumer,layers:{cut:cutLayer}}":"{cutting,front,other,consumer}"}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`)
+if(testScenario==='layerNested')writeFileSync(join(workspace,'layer-panel.ts'),`import {canvas,definePart,point,offset,segment,polyline,layer,inLayer,style} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+const Piece=definePart(({base}:{base:Point})=>{
+ const cutLayer=layer("cut")
+ const edge=segment(base,offset(base,20,0))
+ return {edge:inLayer(style(edge,{color:'#cc3311',widthPx:4}),cutLayer)}
+})
+const Drawing=definePart(()=>{
+ const left=Piece({base:point(0,0)}),right=Piece({base:point(0,20)})
+ const baseline=style(segment(point(0,40),point(20,40)),{color:'#0055aa',widthPx:4})
+ const thirdLayer=layer("cut")
+ const third=segment(point(0,60),point(20,60))
+ const square=polyline([point(0,70),point(20,70),point(20,90),point(0,90)],true)
+ return {left,right,baseline,third:inLayer(style(third,{color:'#cc3311',widthPx:4}),thirdLayer),square:inLayer(style(square,{fill:'#44aa66',fillOpacity:1}),thirdLayer)}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
@@ -1941,9 +1961,9 @@ try{
     }
 
   }
-  if(testScenario==='nestedRecord'||testScenario==='styleNested'){
+  if(['nestedRecord','styleNested','layerNested'].includes(testScenario)){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
-    if(testScenario==='styleNested'){
+    if(['styleNested','layerNested'].includes(testScenario)){
       await waitCommandStep('style pixels ready')
       const record=readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step==='style pixels ready')
       const {viewport,size}=record.view,canvas=frame.locator('canvas')
@@ -1958,6 +1978,74 @@ try{
     await waitCommandStep('nested public overlapping instances')
     await popup.getByText('front.cutting.outline.top',{exact:true}).waitFor()
     await popup.getByText('other.cutting.outline.top',{exact:true}).click()
+    if(testScenario==='layerNested'){
+      await waitCommandStep('layer panel ready')
+      const panel=frame.locator('.canvas-layer-panel'),canvas=frame.locator('canvas').first()
+      await panel.waitFor({state:'visible'})
+      const group=panel.getByRole('checkbox',{name:'Show all layers named cut'})
+      const initial=readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step==='layer panel ready')
+      const {viewport,size}=initial.view
+      const pixel=async(y,color,expected)=>{
+        const p={x:size.width/2+viewport.panX+10*viewport.zoom,y:size.height/2+viewport.panY-y*viewport.zoom}
+        const pixels=await canvas.evaluate((el,p)=>{const dpr=el.width/el.clientWidth;return Array.from(el.getContext('2d').getImageData(Math.round(p.x*dpr)-1,Math.round(p.y*dpr)-1,3,3).data)},p)
+        assert.equal(Array.from({length:9},(_,i)=>pixels.slice(i*4,i*4+3)).some(rgb=>rgb.every((v,i)=>Math.abs(v-color[i])<=4)),expected,JSON.stringify({y,expected,pixels}))
+      }
+      const marker=name=>writeFileSync(join(workspace,'layer-panel-'+name),'ok')
+      const waitPaint=()=>canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+      const red=[204,51,17],blue=[0,85,170],green=[68,170,102]
+      await group.waitFor();assert.equal(await group.isChecked(),true)
+      await pixel(0,red,true);await pixel(20,red,true);await pixel(40,blue,true);await pixel(60,red,true);await pixel(80,green,true)
+      await group.click();await waitPaint();assert.equal(await group.isChecked(),false)
+      await pixel(0,red,false);await pixel(20,red,false);await pixel(40,blue,true);await pixel(60,red,false);await pixel(80,green,false)
+      assert.equal(await canvas.evaluate(el=>el.ownerDocument.activeElement===el),true)
+      await canvas.hover({position:{x:size.width/2+viewport.panX+10*viewport.zoom,y:size.height/2+viewport.panY}})
+      await waitPaint()
+      assert.equal(await frame.locator('.overlay-element-identity-hovered').count(),0,'hidden Layer does not hover')
+      marker('group-hidden');await waitCommandStep('layer hidden hit rejected')
+      assert.equal(await group.isChecked(),false,'hidden Layer override survives an accepted unrelated Source edit')
+      await pixel(80,green,false)
+      await group.click();await waitPaint();assert.equal(await group.isChecked(),true)
+      await pixel(80,green,true)
+      await panel.getByRole('button',{name:'Individual layers for cut'}).click()
+      const left=panel.getByRole('checkbox',{name:'Show layer left.cut'})
+      const right=panel.getByRole('checkbox',{name:'Show layer right.cut'})
+      await left.waitFor();await left.focus();await window.keyboard.press('Space');await waitPaint()
+      assert.equal(await left.isChecked(),false);assert.equal(await right.isChecked(),true)
+      assert.equal(await group.evaluate(el=>el.indeterminate),true)
+      assert.equal(await left.evaluate(el=>el.ownerDocument.activeElement===el),true)
+      await pixel(0,red,false);await pixel(20,red,true)
+      await panel.getByText('left.cut',{exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Restore Source visibility for left.cut'}).click()
+      await waitPaint();assert.equal(await left.isChecked(),true);await pixel(0,red,true)
+      marker('reset');await waitCommandStep('layer panel source navigation ready')
+      await panel.getByText('right.cut',{exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Go to Layer Definition'}).click()
+      await waitCommandStep('layer panel definition current')
+      await panel.getByText('right.cut',{exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Go to Layer Assignment'}).click()
+      await waitCommandStep('layer panel assignment current')
+      await panel.locator('.canvas-layer-named-header').getByText('cut',{selector:'.canvas-layer-name',exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Go to Layer Definition'}).click()
+      const picker=window.locator('.quick-input-widget:visible')
+      const target=readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step==='layer panel assignment current').rootLabel
+      const choice=picker.getByText(target,{exact:true})
+      await choice.waitFor()
+      assert.equal(await picker.locator('.quick-input-list .monaco-list-row').count(),2,'same declaration in two instances appears only once')
+      await choice.click()
+      await waitCommandStep('layer hidden reveal ready')
+      await group.click()
+      await waitPaint()
+      assert.equal(await group.isChecked(),false)
+      marker('reveal-hide')
+      await waitCommandStep('layer hidden reveal visible')
+      const revealOverlay=frame.locator('canvas[data-immutable-geometry-reveal]')
+      await revealOverlay.waitFor({state:'visible'})
+      await frame.locator('text[data-immutable-geometry-reveal-name]').getByText('third',{exact:true}).waitFor()
+      await canvas.focus();await window.keyboard.press('Escape')
+      await revealOverlay.waitFor({state:'detached'})
+      assert.equal(await group.isChecked(),false,'temporary Reveal never unhides a Layer')
+      marker('reveal-cleared')
+    }
   }
   if(testScenario==='styleVisibility'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

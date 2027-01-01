@@ -28,6 +28,9 @@ import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceU
 import { renderCanvasGeometry } from '../components/canvasRenderer'
 import {projectTypeScriptPresentation,type TypeScriptDrawingPresentation} from '../geometry/typeScriptPresentation'
 import {styleVisibleGeometry,typeScriptRevealShape} from './typeScriptStyleVisibility'
+import {CanvasLayerPanel} from '../components/CanvasLayerPanel'
+import {typeScriptLayerPanelProps} from './typeScriptLayerPanel'
+import {acceptTypeScriptLayerView,changeTypeScriptLayerView,type TypeScriptLayerViewFrame} from './typeScriptLayerView'
 import {ImmutableGeometryRevealOverlay} from './ImmutableGeometryRevealOverlay'
 import type {TemporaryRevealPresentation} from './canvasTemporaryRevealGeometry'
 import {projectResolvedCanvasFills,type CanvasFillPresentation} from '../components/canvasFillPresentation'
@@ -126,6 +129,7 @@ export type PreviewViewMessage =
   | {type:'numericDragCancelled';generation:number;epoch:number;request:number;diagnostic?:string}
   | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
+  | {type:'layerNavigation';generation:number;sourceFingerprint:string;kind:'definition'|'assignment';targets:readonly CanvasSourceTarget[]}
   | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string;pick?:number} | {type:'rendered';generation:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
   {type:'ribbonGridCommand';generation:number;commandId:PreviewGridCommand} |
   {type:'ribbonPositionCommit';generation:number;ribbonId:string;x:number;y:number} |
@@ -139,7 +143,7 @@ bindVscodeWebviewEditableFocus({postMessage:message=>{
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
 const observe=document.documentElement.dataset.previewObservation==='true'
-const send=(m:PreviewViewMessage)=>{if(m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -244,17 +248,60 @@ let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:reado
 let computedReveals:readonly ComputedReveal[]|undefined
 let provisionalDisplay=false,commitDisplay=false,commitDisplayRequest:number|undefined
 let presentation:TypeScriptDrawingPresentation|undefined
-let visibilityFrame:{geometry:readonly CanvasGeometry[];presentation:TypeScriptDrawingPresentation|undefined;visible:readonly CanvasGeometry[]}|undefined
+let layerFrame:TypeScriptLayerViewFrame|undefined,lastAcceptedLayerFrame:TypeScriptLayerViewFrame|undefined
+const layerPanelRoot=createRoot(document.createDocumentFragment())
+let lastLayerPanel:{frame:TypeScriptLayerViewFrame;enabled:boolean;topInset:number}|undefined
+function layerPanelCanOperate(){
+  return !!layerFrame&&layerFrame.generation===generation&&!!authority&&!pending&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!overlap.preview&&!provisionalDisplay&&!commitDisplay&&!pointCreation&&!pendingRange
+}
+function paintLayerPanel(){
+  // Keep display chrome mounted while an exact new publication is pending;
+  // retain only its layout/disclosure state, never display stale Layer rows.
+  viewportElement.classList.toggle('ts-layer-panel-unavailable',!layerFrame)
+  const frame=layerFrame??lastAcceptedLayerFrame,enabled=layerPanelCanOperate(),topInset=modeChrome.offsetHeight
+  if(!frame){if(lastLayerPanel){lastLayerPanel=undefined;layerPanelRoot.render(null)}return}
+  if(lastLayerPanel?.frame===frame&&lastLayerPanel.enabled===enabled&&lastLayerPanel.topInset===topInset)return
+  lastLayerPanel={frame,enabled,topInset}
+  const props=typeScriptLayerPanelProps(frame,topInset,{
+    current:()=>layerFrame,canOperate:layerPanelCanOperate,
+    change:(accepted,action)=>{
+      if(layerFrame!==accepted||!layerPanelCanOperate())return
+      const next=changeTypeScriptLayerView(accepted,accepted.presentation,action)
+      if(next===accepted)return
+      retireTemporaryReveal();clearPendingPointer(false)
+      layerFrame=lastAcceptedLayerFrame=next
+      if(lastDisplay?.generation===generation)lastDisplay={...lastDisplay,layer:next}
+      const shown=visiblePathKeys()
+      if(selection.paths.some(path=>!shown.has(JSON.stringify(path))))selection=canvasSelection(selection.paths.filter(path=>shown.has(JSON.stringify(path))))
+      ranges=createCanvasRanges(next.tree,geometry,site=>next.sites?.calls.some(call=>call.id===site&&call.operation==='part')??false,shown)
+      // Drop outdated gesture/context witnesses before publishing the new view.
+      // Model/geometry/Worker stay unchanged.
+      blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined
+      pendingRange=undefined;confirmedBezier=undefined
+      draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterRequest++
+      bezierRosterGeneration=undefined
+      paint();refreshBezierRoster()
+      if(showDraggableTargets)requestDraggableRoster()
+      reportInteraction()
+    },
+    navigate:(accepted,kind,targets)=>{
+      if(layerFrame===accepted&&layerPanelCanOperate()&&accepted.sites)send({type:'layerNavigation',generation,sourceFingerprint:accepted.sites.identity.sourceFingerprint,kind,targets})
+    },
+    focusCanvas:()=>canvas.focus()
+  })
+  layerPanelRoot.render(createPortal(createElement(CanvasLayerPanel,props),viewportElement))
+}
+let visibilityFrame:{geometry:readonly CanvasGeometry[];presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined;visible:readonly CanvasGeometry[]}|undefined
 function visibleGeometry(){
-  if(visibilityFrame?.geometry!==geometry||visibilityFrame.presentation!==presentation)
-    visibilityFrame={geometry,presentation,visible:styleVisibleGeometry(geometry,presentation)}
+  if(visibilityFrame?.geometry!==geometry||visibilityFrame.presentation!==presentation||visibilityFrame.layer!==layerFrame)
+    visibilityFrame={geometry,presentation,layer:layerFrame,visible:styleVisibleGeometry(geometry,presentation,layerFrame?.presentation)}
   return visibilityFrame.visible
 }
 function visiblePathKeys(){
   return new Set(visibleGeometry().map(item=>JSON.stringify(item.path)))
 }
 let fillProjection:{presentation:TypeScriptDrawingPresentation;geometry:readonly CanvasGeometry[];fills:ReadonlyMap<string,CanvasFillPresentation>}|undefined
-let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined}|undefined
+let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined}|undefined
 type ActivePick={request:number;
   verified?:{authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>}
   kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
@@ -576,7 +623,7 @@ function resetPick(publish=true){
   if(activePick?.fitted&&viewport===activePick.fitted.during)viewport=activePick.fitted.before
   if(activePick?.priorSelection)selection=activePick.priorSelection
   if(activePick?.provisional&&!navigationData){
-    geometry=[];presentation=undefined;fillProjection=undefined;selection=canvasSelection();provisionalDisplay=false
+    geometry=[];presentation=undefined;fillProjection=undefined;layerFrame=undefined;selection=canvasSelection();provisionalDisplay=false
   }
   activePick=undefined;proofSession?.stop();proofSession=undefined
   if(wasActive&&publish)publishCurrentContext()
@@ -584,10 +631,10 @@ function resetPick(publish=true){
 const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path),navigationData.bindingInspections)):undefined)
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|{request:number;computed:ComputedReveal}|undefined
 let startedGeneration:number|undefined
-const data=()=>{
+const data=(items=visibleGeometry())=>{
   const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[],arcs:ComputedArcLine[]=[],polylines:ComputedPolyline[]=[],joinedPaths:(ComputedJoinedPath & {preserveGaps?:boolean})[]=[],offsetLines:ComputedOffsetLine[]=[]
   const ids:string[]=[],paths=new Map<string,readonly string[]>()
-  for(const item of visibleGeometry()){
+  for(const item of items){
     const elementId=JSON.stringify(item.path),name=item.path.join('.')
     ids.push(elementId);paths.set(elementId,item.path)
     if(item.kind==='point')points.push({kind:'point',elementId,name,...item.point})
@@ -793,7 +840,11 @@ function paint(){
   const rankById=new Map(d.ids.map((id,index)=>[id,index]))
   const theme=resolveVSCodeCanvasTheme(getComputedStyle(document.body)),shown=previewSelection()??selection
   if(presentation&&(fillProjection?.presentation!==presentation||fillProjection.geometry!==geometry)){
-    const closed=new Map([...d.polylines,...d.joinedPaths,...d.offsetLines].map(item=>[item.elementId,item]))
+    // Canonical fill evidence must not depend on whichever Layers were
+    // visible when this generation first painted. A later view toggle uses
+    // the exact same geometry and authored fill, without reevaluation.
+    const all=visibleGeometry()===geometry?d:data(geometry.filter(item=>item.kind==='polyline'||item.kind==='joinedPath'||item.kind==='offsetLine'))
+    const closed=new Map([...all.polylines,...all.joinedPaths,...all.offsetLines].map(item=>[item.elementId,item]))
     fillProjection={presentation,geometry,fills:projectResolvedCanvasFills(presentation.resolutions,id=>closed.get(id))}
   }
   renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
@@ -803,6 +854,7 @@ function paint(){
   paintDisplay(d,s,theme)
   temporaryRevealRoot.render(temporaryReveal?createElement(ImmutableGeometryRevealOverlay,{shape:temporaryReveal,size:s,viewport,theme,showPointNames:true,showGeometryNames:true}):null)
   paintRibbon(s)
+  paintLayerPanel()
   if(activePick&&!activePick.baseCandidates)renderReferencePick(activePick)
 }
 const refreshActiveDragFeedback=()=>{
@@ -821,7 +873,7 @@ const chromeObserver=new ResizeObserver(()=>{
 })
 chromeObserver.observe(modeChrome)
 const themeObserver=new MutationObserver(()=>{paint();refreshActiveDragFeedback()});themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined}selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined;layerFrame=undefined}selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -1004,7 +1056,7 @@ window.addEventListener('message',async event=>{
   if(message.type==='showReferenceDraft'){
     const retained=lastDisplay
     if(message.generation!==generation||activePick||navigationData||!retained||retained.generation!==message.predecessor)return
-    provisionalDisplay=true;geometry=retained.geometry;presentation=retained.presentation;viewport=retained.viewport;selection=canvasSelection()
+    provisionalDisplay=true;geometry=retained.geometry;presentation=retained.presentation;layerFrame=retained.layer;viewport=retained.viewport;selection=canvasSelection()
     diagnostic.textContent='';status.textContent='Draft · previous Canvas · Option+Enter to pick';paint()
     send({type:'referenceDraftDisplay',generation,predecessor:retained.generation,geometry,viewport,size:size(),status:status.textContent});return
   }
@@ -1142,7 +1194,7 @@ window.addEventListener('message',async event=>{
     const retained=provisional&&lastDisplay?.generation===message.provisionalGeneration?lastDisplay:undefined
     const data=provisional?retained?.data:navigationData
     if(!data)return
-    if(retained){geometry=retained.geometry;presentation=retained.presentation;if(!provisionalDisplay)viewport=retained.viewport;provisionalDisplay=true;selection=canvasSelection()}
+    if(retained){geometry=retained.geometry;presentation=retained.presentation;layerFrame=retained.layer;if(!provisionalDisplay)viewport=retained.viewport;provisionalDisplay=true;selection=canvasSelection()}
     retireRange()
     retireTemporaryReveal();activePick={request:message.request!,kind:message.kind,site:message.site,role:message.role,operation:message.operation,claimed:false,provisional,data,priorSelection:selection}
     status.textContent=pickHeading(activePick)
@@ -1279,14 +1331,14 @@ window.addEventListener('message',async event=>{
     }
     const {tree,sites}=current
     computedReveals=navigationData?current.computed:undefined
-    try{presentation=tree&&projectTypeScriptPresentation(tree,geometry);fillProjection=undefined}
-    catch(error){geometry=[];presentation=undefined;fillProjection=undefined;navigationData=undefined;navigation=undefined;ranges=undefined;paint();report(error instanceof Error?error.message:String(error));return}
+    try{presentation=tree&&projectTypeScriptPresentation(tree,geometry);fillProjection=undefined;layerFrame=tree?acceptTypeScriptLayerView(lastAcceptedLayerFrame,current.entry,generation,tree,sites):undefined;lastAcceptedLayerFrame=layerFrame}
+    catch(error){geometry=[];presentation=undefined;fillProjection=undefined;layerFrame=undefined;navigationData=undefined;navigation=undefined;ranges=undefined;paint();report(error instanceof Error?error.message:String(error));return}
     const shown=visibleGeometry()===geometry?undefined:visiblePathKeys()
     if(shown&&selection.paths.some(path=>!shown.has(JSON.stringify(path))))selection=canvasSelection(selection.paths.filter(path=>shown.has(JSON.stringify(path))))
     ranges=tree?createCanvasRanges(tree,geometry,site=>sites?.calls.some(call=>call.id===site&&call.operation==='part')??false,shown):undefined
     status.textContent=pointCreation?pointCreationText():current.name;diagnostic.textContent=current.result.offsetWarnings?.join('\n')??'';paint()
     if(navigationData){
-      lastDisplay={generation,geometry,data:navigationData,viewport,presentation}
+      lastDisplay={generation,geometry,data:navigationData,viewport,presentation,layer:layerFrame}
       send({type:'acceptedDisplay',generation,sourceFingerprint:navigationData.sites.identity.sourceFingerprint})
       bezierAcceptedGeneration=generation;refreshBezierRoster()
       if(showDraggableTargets)requestDraggableRoster()
@@ -1946,5 +1998,5 @@ canvas.addEventListener('keydown',event=>{
     if(clearSelection()){event.preventDefault();event.stopPropagation()}
   }
 })
-window.addEventListener('pagehide',()=>{stopConversionProof();const mode=pointCreation;pointCreation=undefined;mode?.proof?.stop();if(mode?.pointer&&canvas.hasPointerCapture(mode.pointer.id))canvas.releasePointerCapture(mode.pointer.id);hover.clear(true);hoverRoot.unmount();clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();modeRoot.unmount();temporaryRevealRoot.unmount();session.stop();observer.disconnect();chromeObserver.disconnect();themeObserver.disconnect();overlap.dispose();ribbonRoot.unmount();rectangleRoot.unmount();dragFeedbackRoot.unmount();displayRoot.unmount()})
+window.addEventListener('pagehide',()=>{stopConversionProof();const mode=pointCreation;pointCreation=undefined;mode?.proof?.stop();if(mode?.pointer&&canvas.hasPointerCapture(mode.pointer.id))canvas.releasePointerCapture(mode.pointer.id);hover.clear(true);hoverRoot.unmount();clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();modeRoot.unmount();temporaryRevealRoot.unmount();session.stop();observer.disconnect();chromeObserver.disconnect();themeObserver.disconnect();overlap.dispose();ribbonRoot.unmount();layerPanelRoot.unmount();rectangleRoot.unmount();dragFeedbackRoot.unmount();displayRoot.unmount()})
 paint();send({type:'ready'})
