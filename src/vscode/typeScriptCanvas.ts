@@ -899,6 +899,9 @@ const observer=new ResizeObserver(()=>{
 });observer.observe(canvas)
 const chromeObserver=new ResizeObserver(()=>{
   ribbonFrame=undefined;paintRibbon(size())
+  // Mode chrome is rendered asynchronously and can wrap in a narrow
+  // Canvas. Reconcile the Layer panel from its measured height as well.
+  paintLayerPanel()
   if(activePick?.menu)renderReferencePick(activePick)
 })
 chromeObserver.observe(modeChrome)

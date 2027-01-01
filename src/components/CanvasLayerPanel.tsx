@@ -382,7 +382,7 @@ export const CanvasLayerPanel = ({
   const layerMouse = useRef<LayerMouseGesture | null>(null);
   const mouseToggle = useRef<{ control: HTMLInputElement; click: MouseEvent } | null>(null);
   const labelActivation = useRef<LayerLabelActivation | null>(null);
-  const manuallyPositionedRef = useRef(false);
+  const manualPositionRef = useRef<CanvasLayerPanelPosition | null>(null);
   const [position, setPosition] = useState(INITIAL_POSITION);
   const panelId = useId();
   const [panelExpanded, setPanelExpanded] = useState(true);
@@ -480,11 +480,13 @@ export const CanvasLayerPanel = ({
     const measureAndPlace = () => {
       const layout = layoutFor(panel, viewport);
       const measuredRibbons = ribbonRectsFor(viewport, layout.origin);
-      if (manuallyPositionedRef.current) {
-        setPosition((current) => {
-          const next = clampPosition(current, layout);
-          return current.left === next.left && current.top === next.top ? current : next;
-        });
+      if (manualPositionRef.current) {
+        // Keep the user's placement through a transient mode chrome inset.
+        // Real viewport resizing still clamps that placement as before.
+        const preferred = clampPosition(manualPositionRef.current, layout);
+        manualPositionRef.current = preferred;
+        const next = clampPosition(preferred, layout, safeTopInset + VIEWPORT_GUTTER);
+        setPosition((current) => current.left === next.left && current.top === next.top ? current : next);
         return;
       }
       const next = initialPositionFor(layout, measuredRibbons, safeTopInset);
@@ -602,7 +604,7 @@ export const CanvasLayerPanel = ({
   const beginDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     if (event.button !== 0 || !event.isPrimary) return;
-    manuallyPositionedRef.current = true;
+    manualPositionRef.current ??= position;
     dragRef.current = {
       pointerId: event.pointerId,
       startClientX: event.clientX,
@@ -619,10 +621,12 @@ export const CanvasLayerPanel = ({
     const panel = panelRef.current;
     const viewport = panel?.closest<HTMLElement>(".canvas-viewport");
     if (!panel || !viewport) return;
-    setPosition(clampPosition({
+    const next = clampPosition({
       left: drag.startPosition.left + event.clientX - drag.startClientX,
       top: drag.startPosition.top + event.clientY - drag.startClientY
-    }, layoutFor(panel, viewport)));
+    }, layoutFor(panel, viewport), safeTopInset + VIEWPORT_GUTTER);
+    manualPositionRef.current = next;
+    setPosition(next);
   };
 
   const endDrag = (event: ReactPointerEvent<HTMLFieldSetElement>) => {
@@ -885,7 +889,10 @@ export const CanvasLayerPanel = ({
       ref={panelRef}
       className={namedMode ? "canvas-layer-panel canvas-layer-panel-named" : "canvas-layer-panel"}
       aria-label="Canvas layer visibility"
-      style={{ left: `${position.left}px`, top: `${position.top}px` }}
+      style={{ left: `${position.left}px`, top: `${position.top}px`,
+        // Preserve a scrollable panel below the mode chrome even when the
+        // available vertical space is smaller than the ordinary panel cap.
+        maxHeight: safeTopInset > 0 ? `min(38vh, max(0px, calc(100% - ${safeTopInset + 2 * VIEWPORT_GUTTER}px)))` : undefined }}
       onPointerDownCapture={startLayerMouse}
       onPointerMoveCapture={trackLayerMouse}
       onPointerUpCapture={releaseLayerMouse}

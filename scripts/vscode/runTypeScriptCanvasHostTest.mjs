@@ -1731,7 +1731,13 @@ try{
     await handles.first().waitFor({state:'detached',timeout:5000})
     writeFileSync(join(workspace,'ts-create-palette-started'),'ok')
     await waitCommandStep('TS creation palette confirmed')
-    await frame.locator('[data-canvas-mode-chrome=true]').getByRole('button',{name:'Finish',exact:true}).click({timeout:5000})
+    const finish=frame.locator('[data-canvas-mode-chrome=true]').getByRole('button',{name:'Finish',exact:true})
+    // Verify the original Finish actionability before touching the Layer
+    // panel, then prove the separate move grip also accepts a real click.
+    await finish.click({trial:true,timeout:5000})
+    await frame.getByRole('button',{name:'Move Layers panel',exact:true}).click({timeout:5000})
+    await mode.waitFor({state:'attached',timeout:5000})
+    await finish.click({timeout:5000})
     await mode.waitFor({state:'detached',timeout:5000})
     await handles.first().waitFor({state:'visible',timeout:5000})
     assert.deepEqual(await handlePositions(),beforeHandles)
