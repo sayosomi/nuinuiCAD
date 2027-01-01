@@ -1,3 +1,4 @@
+import { namedTargetMembers, normalizeNamedTarget } from './named-target.ts'
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
 import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
@@ -1794,22 +1795,17 @@ let activeInvocation: object | undefined
 declare const groupKind: unique symbol
 export type Group = Readonly<{ [groupKind]: true }>
 type GroupMember = Point | Path | Group
+type NamedTargetRecord = Readonly<{ [name: string]: GroupMember | NamedTargetRecord }> & { readonly [partKind]?: never }
 // Membership lives outside the enumerable drawing result.
 const groupPrototype = Object.freeze(Object.create(null))
 let constructedGroup=false
 
 /** Collect actual SDK values without adding any drawing occurrences. */
-export function group(members: readonly GroupMember[]): Group {
-  if (!Array.isArray(members)) throw new TypeError('Expected a Group member array')
-  const snapshot: GroupMember[] = []
-  for (let i = 0; i < members.length; i++) {
-    const slot = Object.getOwnPropertyDescriptor(members, i)
-    const member = slot && 'value' in slot ? slot.value : undefined
-    if (!points.has(member) && !paths.has(member) && !groups.has(member))
-      throw new TypeError('Expected a constructed Point, Path or Group at member ' + i)
-    snapshot.push(member)
-  }
-  return registerGroup(snapshot,activeInvocation)
+export function group(members: readonly (GroupMember | NamedTargetRecord)[] | NamedTargetRecord): Group {
+  const target = normalizeNamedTarget(members,
+    (value): value is GroupMember => !!value && typeof value === 'object' && (points.has(value) || paths.has(value) || groups.has(value)),
+    value => partResults.has(value))
+  return registerGroup(namedTargetMembers(target),activeInvocation)
 }
 
 function registerGroup(snapshot: GroupMember[], invocation: object | undefined): Group {

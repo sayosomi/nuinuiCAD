@@ -30,6 +30,29 @@ let shared = later
 for (let i = 0; i < 5000; i++) shared = group([shared, shared])
 expectMembers(shared, b, a)
 
+const nestedRecord = { outline: { top: segment(a, b), left: a }, notches: { center: b } }
+const fromRecord = group(nestedRecord)
+expectMembers(fromRecord, nestedRecord.outline.top, a, b)
+expectMembers(group([nestedRecord, group([b]), nestedRecord]), nestedRecord.outline.top, a, b)
+const recordAlias = { first: nestedRecord, second: nestedRecord }
+expectMembers(group(recordAlias), nestedRecord.outline.top, a, b)
+const oldLine = nestedRecord.outline.top
+nestedRecord.outline.top = segment(b, point(80, 90))
+expectMembers(fromRecord, oldLine, a, b)
+const cycle: Record<string, unknown> = {}
+cycle.self = cycle
+assert.throws(() => group(cycle as never), /cycle/i)
+const accessorRecord = Object.defineProperty({a}, 'danger', { enumerable:true, get(){throw new Error('getter read')} })
+assert.throws(() => group(accessorRecord as never), /member|property/)
+let recordDag: Record<string, unknown> = { leaf: a }
+for (let i = 0; i < 80; i++) recordDag = { first: recordDag, second: recordDag }
+expectMembers(group(recordDag as never), a)
+assert.throws(() => group(Object.create({ inherited: a }) as never), /array or named record/)
+const symbolRecord = { a, [Symbol('internal')]: b }
+assert.throws(() => group(symbolRecord as never), /member array or named record/)
+
+
+
 const helper = point(7, 2), otherHelper = point(7, 2)
 const Piece = definePart(({ start, helper }: { start: Point; helper: Point }) => {
   const edge = segment(start, helper)
@@ -63,8 +86,8 @@ for (const invalid of [new Lookalike(), { ...left.edge }, { ...outline }, left, 
 const accessor = Object.defineProperty([a], 0, { get() { reads++; return a } })
 assert.throws(() => group(accessor), /member 0/)
 assert.equal(reads, 0)
-// @ts-expect-error Only the positional array is supported.
-assert.throws(() => group({ members: [a] }), /member array/)
+// @ts-expect-error Nested arrays are not named record leaves.
+assert.throws(() => group({ members: [a] }), /member members/)
 assert.throws(() => expandGroup({ ...outline }), /constructed Group/)
 assert.throws(() => runCanvas(canvas({
   // @ts-expect-error A Group is not a Canvas root.
@@ -149,6 +172,31 @@ try {
   const expected = [first.curve, first.edge, first.edge, second.curve, second.edge]
   expected.forEach((value, index) => assert.equal(occurrences[5]!.members[index]!.value, value))
 } finally { endSourceEvaluation() }
+
+// A direct named record and a cross-record Group designate existing drawings
+// without exposing a construction-only member or moving a concrete Part.
+const NamedPiece=definePart(()=>{
+  const a0=point(0,0), b0=point(10,0), d0=point(0,20), helper0=point(99,99)
+  const cutting={outline:{top:segment(a0,b0),left:segment(a0,d0)},notches:{center:segment(point(5,0),point(5,2))}}
+  return {cutting,selection:group([cutting,{helper:helper0}])}
+})
+const NamedRoot=definePart(()=>{
+  const left0=NamedPiece({}),right0=NamedPiece({})
+  return {left:left0,right:right0,combined:group([left0.cutting,right0.cutting,left0.cutting])}
+})
+beginSourceEvaluation()
+try {
+  const named=NamedRoot({}),observed:{value:object;path:CanvasGeometry['path']}[]=[],geometry:CanvasGeometry[]=[]
+  serializeSourceResult(runCanvas(canvas({draw:()=>named})),JSON.stringify,(value,path)=>{
+    observed.push({value,path});const item=canvasGeometry(value,path);if(item)geometry.push(item);return item?.kind
+  })
+  const bodies=['left','right'].flatMap(side=>[['outline','top'],['outline','left'],['notches','center']].map(parts=>[side,'cutting',...parts]))
+  assert.deepEqual(geometry.filter(g=>g.kind!=='point').map(g=>g.path),bodies)
+  assert.ok(!geometry.some(g=>g.path.includes('helper')||g.path.includes('selection')||g.path.includes('combined')))
+  const rows=returnedGroupOccurrences(observed,canvasBodyKeys(geometry))
+  assert.deepEqual(rows.map(row=>[row.path,row.concreteMembers?.map(member=>member.path)]),[[['left','selection'],bodies.slice(0,3)],[['right','selection'],bodies.slice(3)],[['combined'],bodies]])
+  assert.notEqual(named.left.cutting.outline.top,named.right.cutting.outline.top)
+} finally {endSourceEvaluation()}
 
 // The same input is drawn under two invocations and two aliases of one
 // invocation. Forwarding a handle never moves its construction scope.
