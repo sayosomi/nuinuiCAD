@@ -59,8 +59,8 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.convertPointToCoordinate", `(${sourceWhen} && !editorReadonly) || (${tsConversionWhen})`],
   ["nuinuiCAD.convertGeometryToConst", `(${sourceWhen} && !editorReadonly && activeCustomEditorId != 'nuinuiCAD.canvas') || (${canvasWhen} && nuinuiCAD.canvasHasGeometryConstConversionTarget) || (webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1)`],
   ["nuinuiCAD.convertConstToDrawableGeometry", `${sourceWhen} && !editorReadonly`],
-  ["nuinuiCAD.stepSourceValueForward", `(${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || (${tsSourceWhen} && !editorReadonly)`],
-  ["nuinuiCAD.stepSourceValueBackward", `(${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || (${tsSourceWhen} && !editorReadonly)`],
+  ["nuinuiCAD.stepSourceValueForward", `(${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || (${tsSourceWhen.replace('tsCanvasRevealAvailable','tsSourceValueStepTarget')} && !editorReadonly)`],
+  ["nuinuiCAD.stepSourceValueBackward", `(${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || (${tsSourceWhen.replace('tsCanvasRevealAvailable','tsSourceValueStepTarget')} && !editorReadonly)`],
   ["nuinuiCAD.findUnusedItems", sourceWhen],
   ["nuinuiCAD.showEvaluationResult", sourceRevealWhen],
   ["nuinuiCAD.copySourceGeometryReference", `${sourceWhen} && !editorHasMultipleSelections`],
@@ -245,6 +245,29 @@ describe("VS Code contextual Command Palette enablement", () => {
       expect(evaluate(condition,".ts",true,"javascript")).toBe(false);
       expect(evaluate(condition,".ts",true,"typescript","untitled")).toBe(false);
     }
+  });
+
+  it.each(["Forward","Backward"])("offers TS %s Step only for the authored target, keeping legacy and keyboard guidance", async direction=>{
+    const manifest=await readManifest();
+    const command="nuinuiCAD.stepSourceValue"+direction;
+    const enable=manifest.contributes?.commands?.find(c=>c.command===command)?.enablement;
+    const menu=manifest.contributes?.menus?.["nuinuiCAD.sourceContext"]?.find(c=>c.command===command)?.when;
+    const shortcut=manifest.contributes?.keybindings?.find(c=>c.command===command+".keybinding")?.when;
+    const evaluate=(when:string|undefined,target:boolean,legacy=false,readonly=false,reveal=true)=>Boolean(runInNewContext(
+      (when??"false").replace(/== (\.(?:nui|mts|ts))/g,'== "$1"'),{
+        editorLangId:legacy?"nui":"typescript",resourceExtname:legacy?".nui":".ts",resourceScheme:"file",
+        editorReadonly:readonly,editorTextFocus:true,nui:"nui",typescript:"typescript",file:"file",
+        nuinuiCAD:{sourceValueStepTarget:legacy&&target,tsSourceValueStepTarget:!legacy&&target,tsCanvasRevealAvailable:reveal}
+      }));
+    for(const condition of [enable,menu]){
+      expect(evaluate(condition,true)).toBe(true);
+      expect(evaluate(condition,false)).toBe(false);
+      expect(evaluate(condition,true,false,true)).toBe(false);
+      expect(evaluate(condition,true,true)).toBe(true);
+      expect(evaluate(condition,false,true)).toBe(false);
+    }
+    expect(evaluate(shortcut,false)).toBe(true);
+    expect(evaluate(shortcut,false,false,false,false)).toBe(false);
   });
 
   it("routes TypeScript Pick and Copy only through the explicit Canvas scope", async () => {

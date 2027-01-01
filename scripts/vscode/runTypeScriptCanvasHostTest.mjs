@@ -1061,6 +1061,21 @@ try{
         await menu.first().waitFor({state:'hidden',timeout:10000})
       }
     }
+    if(process.env.NUI_TS_CURVE_CHOICE_TEST!=='1'){
+      await waitCommandStep('TS Step formula native menu')
+      const menu=window.locator('.monaco-menu:visible')
+      const group=menu.getByText('nuinuiCAD',{exact:true}).first()
+      await group.waitFor({state:'visible',timeout:10000})
+      const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      await row.hover();await row.click({delay:150})
+      // The submenu itself must be open, not just a missing text search.
+      await menu.getByText('Reveal in Canvas',{exact:true}).first().waitFor({state:'visible',timeout:10000})
+      assert.equal(await menu.getByText('Step Source Value Forward',{exact:true}).count(),0)
+      assert.equal(await menu.getByText('Step Source Value Backward',{exact:true}).count(),0)
+      await window.keyboard.press('Escape');await window.keyboard.press('Escape')
+      await menu.first().waitFor({state:'hidden',timeout:10000})
+      writeFileSync(join(workspace,'ts-curve-side-formula-menu'),'ok')
+    }
   }
   if(testScenario==='tangentDrag'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

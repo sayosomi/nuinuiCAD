@@ -2217,6 +2217,7 @@ const testCurveSideStep=async()=>{
       await cmd('workbench.action.focusActiveEditorGroup')
       const start=text.indexOf(raw);assert.ok(start>=0)
       editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+raw.length))
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===true,'current numeric Step target')
       const before=doc.version,expected=text.slice(0,start)+next+text.slice(start+raw.length)
       write({step:'TS Step '+surface+' '+direction})
       if(surface==='context')await cmd('editor.action.showContextMenu')
@@ -2227,6 +2228,10 @@ const testCurveSideStep=async()=>{
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
     const formula=text.indexOf('3*5');editor.selection=new vscode.Selection(doc.positionAt(formula),doc.positionAt(formula+3))
     const version=doc.version
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===false,'formula has no writable Step offer')
+    write({step:'TS Step formula native menu'})
+    await cmd('editor.action.showContextMenu')
+    await until(()=>fs.existsSync(path.join(root,'ts-curve-side-formula-menu')),'native formula menu absence checked')
     await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
     assert.equal(doc.getText(),text);assert.equal(doc.version,version)
     await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:-14,curveSide:', 'distance:-13,curveSide:'))
@@ -2249,7 +2254,8 @@ const testCurveSideStep=async()=>{
       try{
         editor.selection=next
         await until(async()=>received&&vscode.window.activeTextEditor===editor&&editor.selection.isEqual(next)
-          &&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).settled===true,'current choice Source selection')
+          &&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).settled===true
+          &&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===(token!=='3*5'),'current choice Source selection')
       }finally{listener.dispose()}
       return at
     }
