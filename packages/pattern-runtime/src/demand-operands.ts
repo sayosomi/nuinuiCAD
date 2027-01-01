@@ -9,6 +9,8 @@ const fixed:Record<string,Roles>={
   through:[['point1','point'],['point2','point'],['point3','point']],
   onLine:[['path','path']],reverse:[['path','path']],
   commonTangent:[['first','path'],['second','path']],
+  split:[['source','path'],['at','point']],
+  edge:[['line1','path'],['line2','path']],corner:[['line1','path'],['line2','path']],
   extendTrim:[['source','path'],['target','point']],
   bezierExtremePoint:[['source','path']],bezierBulgePoint:[['source','path']],
   tangentOffset:[['line','path'],['base','point']],intersection:[['line1','path'],['line2','path']],

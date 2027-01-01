@@ -2,7 +2,7 @@ import { createDemand } from './demand.ts'
 import { namedTargetMembers, normalizeNamedTarget } from './named-target.ts'
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -2141,6 +2141,39 @@ export const demand=createDemand({
     }
   },
   geometry:value=>points.has(value)||paths.has(value),
+  pair(value,fn){
+    function centers(...members:Path[]){
+      const result:Point[]=[]
+      for(const member of members){
+        if(member.kind!=='arc')continue
+        const {center}=member as Arc
+        const origin=directOrdinaryOrigins.get(member)
+        if(origin?.kind==='split'||origin?.kind==='reverse'){
+          // A raw split or reversal preserves the existing Point and its actual producer.
+          const source=origin.kind==='split'?origin.pair.source:origin.source
+          if(center!==(source as Arc).center)throw Error('Changed shared center')
+          continue
+        }
+        recordSelectiveCenter(member,center)
+        result.push(center)
+      }
+      return result
+    }
+    if(fn===extendTrim||fn===reverse)centers(value as Path)
+    const path=(p:Path)=>[p,p.start,p.end]
+    if(splitPairs.has(value)){
+      const {near,far}=value as SplitResult
+      return [...path(near),...path(far),...centers(near,far)]
+    }
+    if(edgePairs.has(value)){
+      const {first,second,intersection}=value as EdgeResult
+      return [...path(first),...path(second),intersection,...centers(first,second)]
+    }
+    if(cornerResults.has(value)){
+      const {first,second,arc}=value as CornerResult
+      return [...path(first),...path(second),...path(arc),arc.center]
+    }
+  },
   drawing:privateDrawingRecord,
   trace:traceSourceCall,
 })

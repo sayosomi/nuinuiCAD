@@ -53,7 +53,21 @@ function checkHand(calls:Reply['calls']){
   assert.equal(hand!.instance,line!.instance)
   assert.notEqual(hand!.instance,base!.instance)
 }
-async function compare(file:File,files=modules){
+// Unused eager pair calls allocate object numbers. Renumber only those
+// transaction-local IDs by first display, preserving every alias and owner.
+function displayedPairs(rows:CanvasGeometry[]){
+  const ids=new Map<number,number>()
+  return rows.map(row=>{
+    if(!('pairOccurrence' in row))return row
+    assert.equal(typeof row.pairOccurrence,'string')
+    const [id,...owner]=JSON.parse(row.pairOccurrence as string)
+    assert.ok(Number.isSafeInteger(id)&&id>=0)
+    if(!ids.has(id))ids.set(id,ids.size)
+    return {...row,pairOccurrence:[ids.get(id),...owner]}
+  })
+}
+
+async function compare(file:File,files=modules,comparison?:'renumberPairs'|'generatedCenters'){
   const pattern=await fixture(file,true,files)
   assert.ok(pattern.selective&&!pattern.reusable&&!pattern.sourceSites)
   const r=await run(pattern)
@@ -71,7 +85,24 @@ async function compare(file:File,files=modules){
     assert.deepEqual(matches,[call])
   }
   assert.equal(r.json,eager.json)
-  assert.deepEqual(r.canvasGeometry,eager.canvasGeometry)
+  if(comparison==='generatedCenters'){
+    // Ordinary Canvas allocates no IDs for these generated centers.
+    // Remove only those slots, preserving every other ID and owner.
+    const extra=r.demand.work.flatMap(w=>w.members??[]).filter(m=>m.projection==='center').map(m=>m.splitId!)
+    const rows=r.canvasGeometry.map(item=>{
+      if(!('pairOccurrence' in item))return item
+      const {pairOccurrence,...geometry}=item
+      assert.equal(typeof pairOccurrence,'string')
+      const [id,...owner]=JSON.parse(pairOccurrence as string)
+      if(extra.includes(id)){
+        assert.equal(owner[3],'center')
+        return geometry
+      }
+      return {...geometry,pairOccurrence:JSON.stringify([id-extra.filter(slot=>slot<id).length,...owner])}
+    })
+    assert.deepEqual(rows,eager.canvasGeometry)
+  }else if(comparison==='renumberPairs')assert.deepEqual(displayedPairs(r.canvasGeometry),displayedPairs(eager.canvasGeometry))
+  else assert.deepEqual(r.canvasGeometry,eager.canvasGeometry)
   return {...r,demand:r.demand,plan:pattern.selective,eagerCalls:eager.calls}
 }
 const hand=(text:string)=>({...modules,'Hand.ts':text})
@@ -611,6 +642,298 @@ export const view=canvas({draw:()=>Both({})})`)
   reject({inputs:inputs.map(use=>use===cuts[1]?{...use,input:cuts[0]!.input!}:use)})
 })
 
+const multi=(body:string)=>hand(`
+import {arc,distance,split,edge,corner,reverse,extendTrim,onLine,offsetLine,join,extract} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+  const base=segment(point(0,0),point(20,0))
+  ${body}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+
+test('multi-result split shares lazy certification and preserves coincident cut objects',async()=>{
+  const result=await compare('Hand.ts',multi(`
+  const halves=split(base,point(10,0))
+  const first=extendTrim(halves.near,'start',point(-2,0))
+  const other=reverse(halves.far)
+  const unused=split(other,onLine(other,2))
+  return {drawing:{first,other,a:halves.near.end,b:halves.far.start,again:halves.near}}`))
+  const derive=['ordinaryDerive','ordinaryVerifyDerived','ordinaryPresentation']
+  const reject=checkDispatches(result,[
+    'point','point','segment','point','split','point',
+    ['nativePathInit','certifiedPrimitive','verifyCertifiedPrimitive','ordinaryDerive','ordinaryVerifyDerived','ordinaryVerifyDerived',...derive],
+    derive,
+  ])
+  assert.equal(result.eagerCalls.length,result.calls.length+2)
+  const {outputs,inputs}=result.demand
+  const a=outputs.find(o=>o.path[0]==='a')!,b=outputs.find(o=>o.path[0]==='b')!
+  assert.deepEqual([a.projection,b.projection],['near.end','far.start'])
+  assert.notEqual(a.splitId,b.splitId)
+  reject({outputs:outputs.map(o=>o===a?{...b,path:a.path}:o)})
+  reject({pairPaths:[]})
+  const near=inputs.find(u=>u.input?.projection==='near')!.input!
+  reject({inputs:inputs.map(u=>u.input?.projection==='far'?{...u,input:near}:u)})
+  rejectMembers(result,reject)
+})
+
+test('multi-result mixed edge and corner feed derived paths',async()=>{
+  const result=await compare('Hand.ts',multi(`
+  const seam=offsetLine([base],1)
+  const side=segment(point(20,-4),point(20,20))
+  const meet=edge(seam,'end',side,'start')
+  const round=corner(meet.first,'end',meet.second,'start',3)
+  const halves=split(round.first,onLine(round.first,4))
+  const back=reverse(halves.far)
+  const section=extract(round.second,'start','end')
+  const mid=onLine(round.arc,1)
+  return {drawing:{back,section,mid,center:round.arc.center,hit:meet.intersection}}`))
+  const view='ordinaryPresentation'
+  const reject=checkDispatches(result,[
+    'point','point','segment',['nativePathInit','offsetLine'],'point','point','segment',
+    ['certifiedPrimitive','verifyCertifiedPrimitive','retainedEdge','verifyRetainedEdge',view],
+    ['retainedCorner','verifyRetainedCorner',view,view],'onLine',['split','nativePathVerifyExact'],
+    ['reverse','nativePathVerifyExact'],['ordinaryDerive','ordinaryVerifyDerived'],'onLine',
+  ])
+  rejectMembers(result,reject)
+  const {inputs}=result.demand
+  reject({inputs:inputs.map(u=>u.cornerArguments?{...u,cornerArguments:{...u.cornerArguments,radius:4}}:u)})
+  reject({inputs:inputs.map(u=>u.role==='line2'?{...u,target:inputs.find(v=>v.target.site===u.target.site)!.target}:u)})
+})
+
+function rejectMembers(result:Awaited<ReturnType<typeof compare>>,reject:ReturnType<typeof checkDispatches>){
+  const {work}=result.demand
+  for(const row of work){
+    if(!row.members)continue
+    const members=row.members
+    const change=(replacement:typeof members)=>reject({work:work.map(w=>w===row?{...w,members:replacement}:w)})
+    change([])
+    for(const [i,member] of members.entries()){
+      change(members.filter((_,j)=>i!==j))
+      change(members.with(i,members[(i+1)%members.length]!))
+      change(members.with(i,{...member,instance:'entry'}))
+      change(members.with(i,{...member,projection:'result'}))
+      change(members.with(i,{...member,pathKind:member.pathKind==='arc'?'segment':'arc'}))
+      change(members.with(i,{...member,splitId:members[(i+1)%members.length]!.splitId!}))
+    }
+  }
+}
+
+test('multi-result Part refs keep independent instances and leave unused pairs cold',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {split,edge,corner} from '@nuinuicad/sdk'
+const Child=definePart({draw:()=>{
+  const base=segment(point(0,0),point(20,0))
+  const halves=split({source:base,at:point(10,0)})
+  const side=segment(point(20,-4),point(20,20))
+  const meet=edge(base,'end',side,'start')
+  const round=corner(base,'end',side,'start',2)
+  return {drawing:{meet,round},refs:{halves}}
+}})
+const Hand=definePart({draw:()=>{
+  const left=Child({})
+  const right=Child({})
+  return {drawing:{a:left.halves.near,b:right.halves.near,c:left.halves.far}}
+}})
+export const view=canvas({draw:()=>Hand({})})`),'renumberPairs')
+  const one=['point','point','segment','point','split']
+  const reject=checkDispatches(result,[...one,...one])
+  assert.equal(result.eagerCalls.filter(c=>c.op==='edge'||c.op==='corner').length,4)
+  const [left,right]=result.demand.work.filter(w=>w.members)
+  assert.equal(left!.site,right!.site)
+  assert.notEqual(left!.instance,right!.instance)
+  reject({work:result.demand.work.map(w=>w===left?{...w,members:right!.members!}:w)})
+})
+
+test('multi-result ordinary edge and corner certify both lines and split the exact arc',async()=>{
+  const result=await compare('Hand.ts',multi(`
+  const side=segment(point(20,-4),point(20,20))
+  const meet=edge(base,side,{endpoint1:'end',endpoint2:'start'})
+  const round=corner({line1:meet.first,line2:meet.second,endpoint1:'end',endpoint2:'start',radius:3})
+  const halves=split(round.arc,onLine(round.arc,1))
+  return {drawing:{meet,round,a:halves.near.end,b:halves.far.start}}`))
+  const view='ordinaryPresentation',primitive=['certifiedPrimitive','verifyCertifiedPrimitive']
+  checkDispatches(result,[
+    'point','point','segment','point','point','segment',
+    ['nativePathInit',...primitive,...primitive,'retainedEdge','verifyRetainedEdge',view,view],
+    ['retainedCorner','verifyRetainedCorner',view,view,view],'onLine',
+    ['ordinaryDerive','ordinaryVerifyDerived',view,'ordinaryVerifyDerived',view],
+  ])
+  const {outputs}=result.demand
+  const first=outputs.find(row=>row.projection==='first.end')!
+  const second=outputs.find(row=>row.projection==='second.start')!
+  const hit=outputs.find(row=>row.projection==='intersection')!
+  assert.equal(new Set([first.splitId,second.splitId,hit.splitId]).size,3)
+  const geometry=result.canvasGeometry.map(row=>row.path[0]==='a'?{...row,pairOccurrence:'[]'}:row)
+  assert.equal(validDemand(result.plan,result.demand,'test',geometry),false)
+})
+
+test('multi-result raw retained halves and joined halves preserve native verification',async()=>{
+  const result=await compare('Hand.ts',multi(`
+  const seam=offsetLine([base],1)
+  const halves=split(seam,onLine(seam,10))
+  const joined=join([halves.near,halves.far])
+  const parts=split(joined,onLine(joined,8))
+  const back=reverse(parts.far)
+  const section=extract(parts.near,'start','end')
+  return {drawing:{back,section}}`))
+  const verify='nativePathVerifyOffsetJoined'
+  checkDispatches(result,[
+    'point','point','segment',['nativePathInit','offsetLine'],'onLine','split',['join',verify],
+    'onLine',['split',verify,verify],['reverse',verify],['extract',verify],
+  ])
+})
+
+test('multi-result missing certified arc center still fails before Canvas publication',async()=>{
+  const files=multi(`
+  const side=segment(point(20,-4),point(20,20))
+  const round=corner(base,'end',side,'start',3)
+  const halves=split(round.arc,onLine(round.arc,1))
+  return {drawing:{half:halves.near}}`)
+  const pattern=await fixture('Hand.ts',true,files)
+  // Simulate a lost receipt at serialization after construction succeeded.
+  const bundle=pattern.bundle.replace('source.receipts.get(current)',"current === holder?.center ? undefined : $&")
+  assert.notEqual(bundle,pattern.bundle)
+  const result=await run({...pattern,bundle})
+  assert.equal(result.status,'error')
+  assert.match(result.diagnostic!,/Missing selective Canvas geometry projection/)
+  assert.equal(result.demand,undefined)
+  assert.deepEqual(result.outside,['nativePathDispose'])
+  const eager=await run(await fixture('Hand.ts',false,files))
+  assert.equal(eager.status,'success',eager.diagnostic)
+  assert.deepEqual(eager.canvasGeometry.filter(item=>item.path.at(-1)==='center').map(item=>item.path),[['half','center']])
+})
+
+test('multi-result certified arc centers preserve distinct owners and actual aliases',async()=>{
+  const result=await compare('Hand.ts',multi(`
+  const side=segment(point(20,-4),point(20,20))
+  const round=corner(base,'end',side,'start',3)
+  const halves=split(round.arc,onLine(round.arc,1))
+  const radius=segment(halves.near.center,halves.far.end)
+  const unused=split(base,point(5,0))
+  return {drawing:{half:halves.near,other:halves.far,again:halves.near.center,original:round.arc.center,radius}}`),'generatedCenters')
+  const view='ordinaryPresentation',primitive=['certifiedPrimitive','verifyCertifiedPrimitive']
+  const reject=checkDispatches(result,[
+    'point','point','segment','point','point','segment',
+    ['nativePathInit',...primitive,...primitive,'retainedCorner','verifyRetainedCorner',view,view,view],'onLine',
+    ['ordinaryDerive','ordinaryVerifyDerived',view,'ordinaryVerifyDerived',view],'segment',
+  ])
+  assert.equal(result.eagerCalls.length,result.calls.length+2)
+  const {inputs,outputs,work}=result.demand
+  const centers=outputs.filter(o=>o.projection==='center')
+  assert.deepEqual(centers.map(o=>[o.path,o.member,o.splitId]),[[['half','center'],10,16],[['other','center'],13,17],[['again'],10,16]])
+  assert.equal(outputs.find(o=>o.path[0]==='original')!.splitId,9)
+  const points=result.canvasGeometry.filter(o=>o.kind==='point'&&['center','again','original'].includes(o.path.at(-1)!))
+  assert.deepEqual(points.map(o=>o.kind==='point'&&o.point),Array(4).fill({x:17,y:-3}))
+  const row=work.find(w=>w.members?.length===8)!,members=row.members!
+  const near=members[6]!,far=members[7]!
+  assert.deepEqual(inputs.find(u=>u.input?.projection==='center')!.input,near)
+  reject({inputs:inputs.map(u=>u.input?.projection==='center'?{...u,input:far}:u)})
+  reject({outputs:outputs.map(o=>o===centers[0]?{...o,...far}:o)})
+  reject({work:work.map(w=>w===row?{...w,members:members.with(6,{...near,member:far.member!})}:w)})
+  // Swap all three transport records together. Only the actual owning
+  // path distinguishes these coincident centers.
+  const swapped=outputs.map(o=>o===centers[0]?{...o,...far}:o===centers[1]?{...o,...near}:o)
+  const pairPaths=swapped.filter(o=>o.splitId!==undefined).map(o=>JSON.stringify([o.path,o.splitId,o.site,o.instance,o.ordinal,o.projection]))
+  const geometry=result.canvasGeometry.map((item,i)=>{
+    const o=swapped[i]!
+    return o===outputs[i]?item:{...item,pairOccurrence:JSON.stringify([o.splitId,o.site,o.instance,o.ordinal,o.projection,o.pathKind])}
+  })
+  assert.equal(validDemand(result.plan,{...result.demand,outputs:swapped,pairPaths},'test',geometry),false)
+  rejectMembers(result,reject)
+})
+
+test('multi-result raw arc split shares the authored center and keeps both triples',async()=>{
+  const result=await compare('Hand.ts',multi(`
+  const origin=point(0,0)
+  const circle=arc(origin,10,0,90)
+  const halves=split(circle,point(6,8))
+  const radius=segment(halves.far.center,halves.near.end)
+  return {drawing:{halves,origin,radius}}`))
+  const reject=checkDispatches(result,['point','arc','point','split','segment'])
+  const {outputs,work}=result.demand
+  const aliases=outputs.filter(o=>o.path.at(-1)==='center'||o.path[0]==='origin')
+  assert.equal(aliases.length,3)
+  assert.ok(aliases.every(o=>o.site===aliases[0]!.site&&o.projection==='result'&&o.splitId===undefined))
+  assert.deepEqual(work[3]!.members!.map(o=>o.splitId),[0,1,2,3,4,5])
+  rejectMembers(result,reject)
+})
+
+for(const first of [true,false])test('multi-result edge arc center and outer trim '+(first?'first':'second'),async()=>{
+  const result=await compare('Hand.ts',multi(`
+  const circle=arc(point(0,0),10,0,90)
+  const guide=segment(point(6,-4),point(6,12))
+  const meet=edge(${first?"circle,'end',guide,'start'":"guide,'start',circle,'end'"})
+  const curve=meet.${first?'first':'second'}
+  const trimmed=extendTrim(curve,'end',point(8,6))
+  const back=reverse(trimmed)
+  const radius=segment(curve.center,trimmed.end)
+  const diagonal=segment(point(-1,-1),point(1,1))
+  const cut=split(diagonal,curve.center)
+  const length=distance(curve.center,trimmed.end)
+  return {drawing:{meet,trimmed,back,radius,anchor:cut.near.end,mark:point(length,0)}}`),'generatedCenters')
+  const view='ordinaryPresentation',primitive=['certifiedPrimitive','verifyCertifiedPrimitive']
+  const reject=checkDispatches(result,[
+    ...(first?['point','arc','point','point','segment']:['point','point','segment','point','arc']),
+    ['nativePathInit',...primitive,...primitive,'retainedEdge','verifyRetainedEdge',view,view],
+    'point',['ordinaryDerive','ordinaryVerifyDerived',view],['ordinaryDerive','ordinaryVerifyDerived',view],'segment',
+    'point','point','segment','split','distance','point',
+  ])
+  const centers=result.demand.outputs.filter(o=>o.projection==='center')
+  assert.deepEqual(centers.map(o=>[o.member,o.splitId]),[[first?0:3,7],[undefined,undefined],[undefined,undefined]])
+  assert.equal(result.demand.outputs.find(o=>o.path[0]==='anchor')!.splitId,10)
+  assert.deepEqual(result.demand.inputs.filter(u=>u.input?.splitId===7).map(u=>u.role),['start','at','point1'])
+  rejectMembers(result,reject)
+})
+
+test('multi-result invalid demanded corner cleans up the native store, unused corner stays cold',async()=>{
+  const files=(drawing:string)=>multi(`
+  const side=segment(point(20,-4),point(20,20))
+  const round=corner(base,'end',side,'start',3,999)
+  return {drawing:{value:${drawing}}}`)
+  const cold=await run(await fixture('Hand.ts',true,files('base')))
+  assert.equal(cold.status,'success')
+  assert.deepEqual(cold.calls.map(c=>c.op),['point','point','segment'])
+  assert.deepEqual(cold.outside,[])
+  const failed=await run(await fixture('Hand.ts',true,files('round.arc')))
+  assert.equal(failed.status,'error')
+  assert.equal(failed.demand,undefined)
+  assert.equal(failed.calls.at(-1)?.native.at(-1),'retainedCorner')
+  assert.deepEqual(failed.outside,['nativePathDispose'])
+})
+
+test('multi-result lazy joined split certifies both members before an exact second split',async()=>{
+  const result=await compare('Hand.ts',multi(`
+  const joined=join([base])
+  const halves=split(joined,onLine(joined,10))
+  const moved=extendTrim(halves.near,'start',point(-1,0))
+  const pieces=split(halves.far,onLine(halves.far,3))
+  return {drawing:{moved,a:pieces.near,b:pieces.far}}`))
+  const verify='ordinaryVerifyDerived',view='ordinaryPresentation'
+  checkDispatches(result,[
+    'point','point','segment','join','onLine','split','point',
+    ['nativePathInit','join','ordinaryVerifyJoin','ordinaryDerive',verify,verify,'ordinaryExtendTrim','ordinaryVerifyEndpoint',view],
+    'onLine',['ordinaryDerive',verify,view,verify,view],
+  ])
+})
+
+test('multi-result Bézier split shares both lazy peer proofs and keeps exact derived dispatches',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {bezier,split,onLine,extendTrim} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+  const curve=bezier(point(0,0),point(20,0),{startAngle:0,endAngle:0,startLength:5,endLength:5})
+  const halves=split(curve,onLine(curve,10))
+  const moved=extendTrim(halves.near,'start',point(-1,0))
+  const pieces=split(halves.far,onLine(halves.far,3))
+  return {drawing:{moved,a:pieces.near,b:pieces.far}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const process='bezierProcess',verify='bezierVerify',view='ordinaryPresentation'
+  checkDispatches(result,[
+    'point','point','bezier','onLine','split','point',
+    ['nativePathInit',process,verify,process,verify,verify,process,verify,view],
+    'onLine',[process,verify,view,verify,view],
+  ])
+})
+
 test('displayed ordinary path endpoints retain their exact producer and projection',async()=>{
   const result=await compare('Hand.ts',hand(`
 import {reverse} from '@nuinuicad/sdk'
@@ -655,5 +978,39 @@ export const view=canvas({draw:()=>Hand({})})`))
     const swapped=outputs.map((o,i)=>i===left?{...outputs[right]!,path:o.path}:i===right?{...outputs[left]!,path:o.path}:o)
     assert.equal(validDemand(result.plan,{...result.demand,outputs:swapped},'test',geometry),false,a)
     assert.equal(validDemand(result.plan,{...result.demand,outputs:outputs.filter((_,i)=>i!==left)},'test',geometry.filter((_,i)=>i!==left)),false,a+' missing')
+  }
+})
+
+test('displayed path endpoint evidence cannot be swapped with a coincident sibling',async()=>{
+  const result=await compare('Hand.ts',multi(`
+  const halves=split(base,point(10,0))
+  const side=segment(point(20,-4),point(20,20))
+  const meet=edge(base,'end',side,'start')
+  const ordinaryA=segment(point(30,0),point(40,0))
+  const ordinaryB=segment(point(40,0),point(50,0))
+  return {drawing:{halves,meet,ordinaryA,ordinaryB}}`))
+  const {outputs,pairPaths}=result.demand
+  const geometry=result.canvasGeometry
+  const at=(path:string)=>outputs.findIndex(o=>o.path.join('.')===path)
+  const ledger=(rows:typeof outputs)=>rows.filter(o=>o.splitId!==undefined).map(o=>JSON.stringify([o.path,o.splitId,o.site,o.instance,o.ordinal,o.projection]))
+  assert.deepEqual(ledger(outputs),pairPaths)
+  for(const [a,b] of [['halves.near.end','halves.far.start'],['meet.first.end','meet.second.start'],['ordinaryA.end','ordinaryB.start']] as const){
+    const left=at(a),right=at(b)
+    assert.ok(left>=0&&right>=0)
+    const one=geometry[left]!,two=geometry[right]!
+    assert.ok(one.kind==='point'&&two.kind==='point')
+    assert.deepEqual(one.point,two.point)
+    // Coordinated substitution changes all replicated identity carriers,
+    // while retaining the original displayed path and exactly equal geometry.
+    const swapped=outputs.map((o,i)=>i===left?{...outputs[right]!,path:o.path}:i===right?{...outputs[left]!,path:o.path}:o)
+    const changedGeometry=geometry.map((row,i)=>{
+      if(i!==left&&i!==right)return row
+      const output=swapped[i]!
+      if(output.splitId===undefined)return row
+      return {...row,pairOccurrence:JSON.stringify([output.splitId,output.site,output.instance,output.ordinal,output.projection,output.pathKind])}
+    })
+    assert.equal(validDemand(result.plan,{...result.demand,outputs:swapped,pairPaths:ledger(swapped)},'test',changedGeometry),false,a)
+    const missing=outputs.filter((_,i)=>i!==left)
+    assert.equal(validDemand(result.plan,{...result.demand,outputs:missing,pairPaths:ledger(missing)},'test',geometry.filter((_,i)=>i!==left)),false,a+' missing')
   }
 })

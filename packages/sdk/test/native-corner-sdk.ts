@@ -207,6 +207,17 @@ try{
   const alias=evidence.outputs.find(o=>o.path[0]==='center')!
   assert.equal(alias.splitId,evidence.bindingInspections![0]!.geometry!.splitId)
   assert.deepEqual(alias.bindings!.map(b=>b.members),[['arc','center'],[]])
+  // Ordinary Source must still allocate only the two triples, even when
+  // the native split creates distinct centers at identical coordinates.
+  const cut=onLine(triple.arc,{ratio:.5})
+  const divide=()=>traceSourceCall('divide',split,[triple.arc,cut] as never[]) as {near:typeof triple.arc;far:typeof triple.arc}
+  const one=divide(),two=divide()
+  assert.notEqual(one.near.center,one.far.center)
+  assert.notEqual(one.near.center,triple.arc.center)
+  assert.deepEqual(one.near.center,one.far.center)
+  const ordinary=serializeSourceResult({one,two},JSON.stringify)
+  assert.deepEqual(ordinary.outputs.map(o=>o.splitId),[10,11,12,13,14,15,16,17,18,19,20,21])
+  assert.ok(!ordinary.outputs.some(o=>o.path.at(-1)==='center'))
 }finally{endSourceEvaluation()}
 disposeNativePathReferences()
 assert.deepEqual(stats(),before)
