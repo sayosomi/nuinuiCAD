@@ -20,6 +20,48 @@ export function containsReturnedBody(tree:ReturnedParts,part:number,body:number)
   return part>0&&!!range&&Number.isInteger(body)&&range.start<=body&&body<range.end
 }
 
+// One canonical body roster is shared by Canvas selection, presentation and
+// output membership. These lookups project an already verified structural
+// path; they do not prove that an authored expression selected that path.
+// In particular, never infer a named target from shared geometry identity.
+export function returnedTargetIndex(tree:ReturnedParts){
+  const key=(path:Path)=>JSON.stringify(path)
+  const bodies=new Map(tree.bodies.map((body,index)=>[key(body.path),index]))
+  type RangeNode={start:number;end:number;invalid:boolean;children:Map<string,RangeNode>}
+  let namedRanges:Map<string,RangeNode>|undefined
+  let partPaths:Set<string>|undefined,groupPaths:Set<string>|undefined
+  function recordRange(path:Path):Readonly<{start:number;end:number}>|undefined{
+    if(!path.length)return
+    const name=key(path)
+    // A body, Part and Group are distinct target kinds, even if a name is
+    // also an ancestor of emitted automatic point projections.
+    partPaths??=new Set(tree.parts.map(part=>key(part.path)))
+    groupPaths??=new Set(tree.groups?.aliases.map(group=>key(group.path)))
+    if(bodies.has(name)||partPaths.has(name)||groupPaths.has(name))return
+    if(!namedRanges){
+      // Only needed for record applications; ordinary Canvas selection
+      // and Part/Group-only clients do not build another prefix index.
+      // Depth-first serialization gives exact contiguous body intervals.
+      namedRanges=new Map()
+      for(const [i,body] of tree.bodies.entries()){
+        let children=namedRanges
+        for(let n=0;n<body.path.length-1;n++){
+          const part=body.path[n]!,prior=children.get(part)
+          const node:RangeNode=prior??{start:i,end:i,invalid:false,children:new Map()}
+          if(node.end!==i)node.invalid=true
+          node.end=i+1
+          if(!prior)children.set(part,node)
+          children=node.children
+        }
+      }
+    }
+    let children=namedRanges,interval:RangeNode|undefined
+    for(const part of path){interval=children.get(part);if(!interval||interval.invalid)return;children=interval.children}
+    return interval&&Object.freeze({start:interval.start,end:interval.end})
+  }
+  return Object.freeze({bodyByPath:(path:Path)=>bodies.get(key(path)),bodyByKey:(id:string)=>bodies.get(id),recordRange})
+}
+
 // Resolve visibility only on demand against the Host's exact output keys.
 // The frozen canonical roster (including hidden Points) remains unchanged.
 export function visibleReturnedBodies(tree:ReturnedParts,visible:ReadonlyMap<string,Path>){

@@ -131,3 +131,29 @@ describe('accepted Canvas range projection',()=>{
     expect(createCanvasRanges({...tree},geometry,()=>false).next(selected,true)).toBeUndefined()
   })
 })
+
+it('indexes named record ranges without conflating shared geometry aliases or dotted keys',async()=>{
+  const {returnedTargetIndex}=await import('../../packages/pattern-runtime/src/returned-parts')
+  const scoped:ReturnedParts={parts:[{...tree.parts[0]!,end:4}],bodies:[
+    {path:['cutting','outline','top'],owner:0,object:4},
+    {path:['cutting','outline','bottom'],owner:0,object:5},
+    {path:['cutting.outline','top'],owner:0,object:4},
+    {path:['seam','top'],owner:0,object:4}
+  ],groups:{aliases:[{path:['group'],id:0}],members:[[0,3]]}}
+  const index=returnedTargetIndex(scoped)
+  expect(index.bodyByPath(['cutting','outline','top'])).toBe(0)
+  expect(index.bodyByPath(['cutting.outline','top'])).toBe(2)
+  expect(index.recordRange(['cutting'])).toEqual({start:0,end:2})
+  expect(index.recordRange(['cutting','outline'])).toEqual({start:0,end:2})
+  expect(index.recordRange(['cutting.outline'])).toEqual({start:2,end:3})
+  expect(index.recordRange(['seam'])).toEqual({start:3,end:4})
+  expect(index.recordRange(['cutting','outline','top'])).toBeUndefined()
+  expect(index.recordRange(['group'])).toBeUndefined()
+  expect(index.recordRange(['unemitted'])).toBeUndefined()
+  const interleaved=returnedTargetIndex({...scoped,bodies:[scoped.bodies[0]!,scoped.bodies[2]!,scoped.bodies[1]!,scoped.bodies[3]!]})
+  expect(interleaved.recordRange(['cutting'])).toBeUndefined()
+  expect(interleaved.recordRange(['cutting','outline'])).toBeUndefined()
+  const parts=returnedTargetIndex(tree)
+  expect(parts.recordRange(['outer'])).toBeUndefined()
+  expect(parts.recordRange(['outer','only','leaf'])).toBeUndefined()
+})
