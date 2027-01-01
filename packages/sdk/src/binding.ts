@@ -134,6 +134,9 @@ export function construct(op: string, args: object): unknown {
   return constructWith(requireGeometryWasm(),op,args)
 }
 
+let dispatchObserver:((op:string)=>void)|undefined
+export function observeNativeDispatch(observer:typeof dispatchObserver){dispatchObserver=observer}
+
 function constructWith(wasm:GeometryExports,op:string,args:object):unknown{
   // JSON numeric deserialization on the native boundary can round a
   // shortest decimal by an ULP. Carry exact finite binary64 inputs as
@@ -149,6 +152,7 @@ function constructWith(wasm:GeometryExports,op:string,args:object):unknown{
     const input = wasm.nui_geometry_prepare(request.byteLength) >>> 0
     if (!input) throw new Error('Geometry WASM rejected the request size')
     new Uint8Array(wasm.memory.buffer, input, request.byteLength).set(request)
+    dispatchObserver?.(op)
     const output = wasm.nui_geometry_run() >>> 0
     const length = wasm.nui_geometry_result_len() >>> 0
     if (!output || !length) throw new Error('Geometry WASM failed to return a response')
