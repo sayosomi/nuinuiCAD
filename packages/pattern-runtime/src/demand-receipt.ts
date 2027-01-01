@@ -591,6 +591,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           const actual=inspected.get(originKey(geometry))?.get('result'),value=binding.value
           if(actual?.kind!=='path'||value.kind!=='path'||actual.pathKind!==value.pathKind||!samePoint(actual.start,value.start)||!samePoint(actual.end,value.end)
             ||!Object.is(actual.length,value.length)||!Object.is(actual.startAngleDeg,value.startAngleDeg)||!Object.is(actual.endAngleDeg,value.endAngleDeg))return false
+          // An arc binding exposes more than its endpoints and length.
+          // Match every center/radius/direction/radial-angle value against
+          // the exact already observed path, not a second source of truth.
+          if(actual.pathKind==='arc'&&(!actual.center||!value.center||!samePoint(actual.center,value.center)||
+            !Object.is(actual.radius,value.radius)||!Object.is(actual.sweepAngleDeg,value.sweepAngleDeg)||actual.direction!==value.direction||
+            !Object.is(actual.startRadiusAngleDeg,value.startRadiusAngleDeg)||!Object.is(actual.endRadiusAngleDeg,value.endRadiusAngleDeg)))return false
         }
       }else if(binding.geometry)return false
     }

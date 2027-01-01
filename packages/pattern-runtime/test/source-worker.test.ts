@@ -5531,6 +5531,15 @@ export const view=canvas({draw:()=>Drawing({})})`
   const generatedCenter=observation.bindings.find(b=>b.origin.site===generated.site&&b.binding.members.join('.')==='generated.center')!
   assert.ok(generatedCenter)
   assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:{...observation,bindings:observation.bindings.map(row=>row===publicCenter?{...row,origin:generatedCenter.origin}:row)}},receipt.id,result.canvasGeometry!,result.value),false)
+  const binding=observation.bindingInspections.find(row=>row.geometry&&row.value.kind==='path'&&row.value.pathKind==='arc')!
+  assert.ok(binding?.value.kind==='path'&&binding.value.center&&binding.value.radius)
+  // Keep the exact path identity, length, endpoints and tangents while
+  // corrupting arc-only metadata in the public calculation-value binding.
+  for(const value of [
+    {...binding.value,radius:binding.value.radius+1},
+    {...binding.value,center:{x:binding.value.center.x+1,y:binding.value.center.y}},
+    {...binding.value,startRadiusAngleDeg:(binding.value.startRadiusAngleDeg??0)+1}
+  ])assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:{...observation,bindingInspections:observation.bindingInspections.map(row=>row===binding?{...row,value}:row)}},receipt.id,result.canvasGeometry!,result.value),false)
   const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
   const full=await run(ordinary)
