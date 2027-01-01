@@ -329,6 +329,12 @@ test('hidden endpoint preserves source direction before reverse and private pola
     const {sites,evidence}=await evaluate(plan.snapshot)
     if(to==='polar')assert.equal(verifyBaseConversion(plan,sites,evidence),undefined)
     assert.ok(verifyBaseConversion(plan,sites,evidence,true))
+    const authority={...inspectPatternIdentity(plan.snapshot,entry),trusted:true}
+    const start=plan.snapshot.files[0]!.text.indexOf('cad.'+to+'(')
+    const direct=planPointConversion(sites,plan.snapshot,entry,authority,evidence,entry.file,{start,end:start},'point',wasm)
+    assert.ok(direct)
+    const next=await evaluate(direct.snapshot)
+    assert.deepEqual(verifyPointConversion(direct,next.sites,next.evidence,true)?.path,['B'])
   }
   const shared=await absolute(body,'B,R',true,true)
   assert.deepEqual(shared.search('offset',shared.select('B'))?.candidates,[])
@@ -352,4 +358,70 @@ test('only direct prior endpoint bindings with unique current receipts can be pr
   assert.ok(plan)
   const changed=await evaluate({...plan.snapshot,files:plan.snapshot.files.map(f=>({...f,text:f.text+'\n'}))})
   assert.equal(verifyBaseConversion(plan,changed.sites,changed.evidence),undefined)
+})
+
+async function endpoint(call:string,shared=false){
+  const body=[
+    '  const L=cad.segment(cad.point(10,20),cad.point(10,20)), dx=5',
+    '  const M=cad.segment(L.start,L.end), alias=L, nested={L}',
+    '  const B=cad.'+call,
+  ].join('\n')
+  const {old,text}=await absolute(body,'L,B',true,shared)
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const start=text.indexOf('cad.'+call)
+  const plan=(to:PointOperation,evidence=old.evidence)=>planPointConversion(old.sites,snapshot,entry,old.authority,
+    evidence,entry.file,{start,end:start},to,wasm)
+  return {old,text,plan}
+}
+
+for(const [call,to,expected,approximate] of [
+  ['offset(L /*edge*/ .end, dx, 0)','point','point(/*edge*/ L.end.x + dx, L.end.y + 0)',false],
+  ['offset(L.start, 0, 5)','polar','polar(L.start, 90, 5)',true],
+  ['polar({from: L.end, "angle":0, distance:5})','offset','offset({from: L.end, "dx":5, dy:0})',false],
+  ['polar(L.start, 0, 5)','point','point(L.start.x + 5, L.start.y + 0)',false],
+  ["point({'y':L.end.y + 0, x:L.end.x + /*mm*/ dx})",'offset',"offset({from: L.end, 'dy':0, dx:/*mm*/ dx})",false],
+  ['point(L.start.x + 5, L.start.y + 0)','polar','polar(L.start, 0, 5)',false],
+] as const)test('direct endpoint '+call+' to '+to,async()=>{
+  const {old,text,plan}=await endpoint(call)
+  const proposal=plan(to)
+  assert.ok(proposal)
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
+  assert.equal(proposal.requiresConfirmation,approximate)
+  const {sites,evidence}=await evaluate(proposal.snapshot)
+  assert.deepEqual(evidence.geometry,old.evidence.geometry)
+  if(approximate)assert.equal(verifyPointConversion(proposal,sites,evidence),undefined)
+  assert.deepEqual(verifyPointConversion(proposal,sites,evidence,approximate)?.path,['B'])
+  const sibling:'start'|'end'=call.includes('.start')?'end':'start'
+  const swap=(e:typeof evidence)=>({...e,uses:e.uses.map(u=>u.role==='from'&&u.input?
+    {...u,input:{...u.input,projection:sibling as typeof sibling}}:u)})
+  if(!call.startsWith('point'))assert.equal(plan(to,swap(old.evidence)),undefined)
+  if(to!=='point')assert.equal(verifyPointConversion(proposal,sites,swap(evidence),true),undefined)
+})
+
+test('direct endpoint refuses ambiguous axes, indirect origins and shared ownership',async()=>{
+  for(const call of ['point(L.start.x + 5, L.end.y + 0)','point(L.end.x + 5, M.end.y + 0)',
+    'offset(alias.end,5,0)','offset(nested.L.end,5,0)','offset(L["end"],5,0)','offset(L?.end,5,0)']){
+    assert.equal((await endpoint(call)).plan(call.startsWith('point')?'offset':'point'),undefined,call)
+  }
+  assert.equal((await endpoint('offset(L.end,5,0)',true)).plan('point'),undefined)
+})
+
+test('direct endpoint needs the exact path result, publication and proposed source',async()=>{
+  const {old,plan}=await endpoint('point(L.end.x + 5, L.end.y + 0)')
+  const {outputs,inspections,geometry}=old.evidence
+  const end=outputs.find(o=>o.projection==='end')!
+  const result=inspections.find(r=>r.target.site===end.site&&r.role==='result')!
+  for(const wrong of [
+    {inspections:inspections.filter(r=>r!==result)},
+    {inspections:[...inspections,result]},
+    {outputs:outputs.map(o=>o===end?{...o,projection:'start' as const}:o)},
+    {geometry:geometry.filter(g=>g.path[1]!=='end')},
+  ])assert.equal(plan('offset',{...old.evidence,...wrong}),undefined)
+  const proposal=plan('offset')
+  assert.ok(proposal)
+  const {sites,evidence}=await evaluate(proposal.snapshot)
+  const sibling=await evaluate({...proposal.snapshot,files:proposal.snapshot.files.map(f=>({...f,text:f.text.replace('offset(L.end','offset(L.start')}))})
+  assert.equal(verifyPointConversion(proposal,sibling.sites,sibling.evidence),undefined)
+  assert.equal(verifyPointConversion(proposal,sites,{...evidence,inspections:evidence.inspections.filter(r=>r.target.site!==end.site)}),undefined)
+  assert.deepEqual(verifyPointConversion(proposal,sites,evidence)?.path,['B'])
 })

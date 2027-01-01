@@ -4,7 +4,7 @@ import type { SourceInvocation, SourceOutput } from '@nuinuicad/sdk/development'
 import { rootCall } from './coordinate-point.ts'
 import type { PatternSnapshot } from './compiler.ts'
 import type { BaseProjection, PointConversionEvidence } from './point-conversion.ts'
-import { conversionOrigin, evidenceFor, exclusiveConversionOwners, selectedCall, verifyConversionRoster } from './point-conversion.ts'
+import { conversionOrigin, originPublication, evidenceFor, exclusiveConversionOwners, selectedCall, verifyConversionRoster } from './point-conversion.ts'
 import { admissible, applyConversionEdits, destinationName, expressionAt, polarChange, rewritePointCall } from './conversion-source.ts'
 import type { ArgumentEdit, CallSite, SourceSites, Span } from './source-sites.ts'
 import { AUTHOR, analyzeProgramSites, createProgram, programReferenceExpressions, sdkValue } from './source-sites.ts'
@@ -203,16 +203,8 @@ export function baseChoices(table:SourceSites,input:PatternSnapshot,sources:Map<
       if(!root||root.site.id!==first.old.selected.frames[0]?.site||
         !targets.every(t=>exclusiveConversionOwners(program,before,t.old.selected)))continue
     }
-    const published=accepted.outputs.filter(o=>o.site===base.id)
-    const outputs=projection==='result'?published:published.filter(o=>o.projection===projection)
-    const output=outputs[0]
-    if(projection!=='result'){
-      const parents=published.filter(o=>o.projection==='result')
-      if(parents.length>1||parents[0]&&(!output||!equal(output.path,[...parents[0].path,projection])))continue
-    }
-    if(outputs.length>1||output&&(!sameReferenceOccurrence(output,origin.occurrence)
-      ||!output.bindings?.some(b=>b.binding===binding&&equal(b.members,members)&&b.count===1&&b.totalCount===1&&equal(b.frames,output.frames))
-      ||!accepted.geometry.some(g=>equal(g.path,output.path)&&g.kind==='point'&&equal(g.point,origin.point))))continue
+    const publication=originPublication(accepted,base,projection,origin,binding)
+    if(!publication)continue
     const changes:Change[]=[]
     for(const target of targets){
       const d=displacement(target,origin.point,to,module)
@@ -225,7 +217,7 @@ export function baseChoices(table:SourceSites,input:PatternSnapshot,sources:Map<
       changes.push({site:target.site,selected:target.old.selected,...d})
     }
     if(changes.length!==targets.length)continue
-    const identity={expression,label:expression,binding,...origin,path:output?.path}
+    const identity={expression,label:expression,binding,...origin,path:publication.path}
     const candidate=structuredClone(identity)
     candidates.push(candidate)
     choices.set(candidate,()=>{

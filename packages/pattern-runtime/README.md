@@ -187,7 +187,7 @@ array generation, cross-file navigation and repeated/deleted/stale cases
 through the actual registered commands, plus the built-in TS definition
 provider.
 
-### Absolute point conversion (#3634, package only)
+### Point conversion (#3634, package only)
 
 Call `pointConversionBaseCandidates(table, snapshot, entry, authority, accepted,
 selection, to, wasm)` on invocation using one current accepted ordinary Canvas
@@ -229,11 +229,22 @@ Subtraction must round-trip including zero signs. Polar uses Y-up degrees,
 zero angle at coincidence and the direct conversion's native tolerance and sign
 checks. Approximation additionally requires a private exclusive root Part
 returned directly by draw and no target reads outside its direct returned
-member. Computed references, aliases as bases, projected or nested member
+member. Computed references, aliases as bases, nested member
 expressions, repeated occurrences, cross-Part choices and multi-Part
 approximation remain outside this proof. The Node WASM fixtures above cover
 the package boundary only. Registered commands, search, visual picking and
-editor transactions require separate Host evidence. Direct prior ordinary path endpoints may be chosen as existing absolute conversion bases only when exact projection, private ownership and fresh proof agree. Imported and nested projections are not admitted. The isolated actual VS Code runner exercises that surface with `--endpoint-convert`.
+editor transactions require separate Host evidence.
+
+Absolute base choice and direct conversion both accept a prior local `const`
+initialized by an ordinary SDK path call in the same private Part execution.
+The `--endpoint-convert` Host runner covers absolute base choice.
+For direct conversion, `planPointConversion` accepts `offset(edge.end, dx, dy)`,
+`polar(edge.end, angle, distance)` and `point(edge.end.x + dx, edge.end.y + dy)`.
+Both axes must use the same binding and the same endpoint (`.start` or `.end`),
+even when the endpoints coincide. Imported, computed, nested and split-pair
+references are excluded. Existing literal and confirmation rules for polar
+conversion apply. Reevaluate the proposed snapshot and pass the fresh sites
+and evidence to `verifyPointConversion` before applying the edits.
 
 ## Projected fixed-operand motion proof (#3634)
 
