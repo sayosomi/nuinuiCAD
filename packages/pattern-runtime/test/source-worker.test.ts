@@ -5990,6 +5990,9 @@ export const view=canvas({draw:()=>Drawing({})})`
   Object.defineProperty(accessor,'value',{enumerable:true,get(){accessorRead=true;return 90}})
   reject({...receipt,work:receipt.work.map(row=>row===feature?{...row,constructionNumbers:[accessor,{role:'segmentIndex',value:0}]}:row)})
   assert.equal(accessorRead,false)
+  const inherited=Object.assign(Object.create({get constructionChoices(){accessorRead=true;return []}}),feature)
+  reject({...receipt,work:receipt.work.map(row=>row===feature?inherited:row)})
+  assert.equal(accessorRead,false)
 
   const twin=outputs.find(row=>row.path.join('.')==='twin')!,vertical=outputs.find(row=>row.path.join('.')==='vertical')!
   const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),cross.id,'line2','twin','2',pattern.selective)

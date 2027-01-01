@@ -28,6 +28,7 @@ function ownsRow(row:unknown):row is {role:string;value:unknown}{
     &&Reflect.ownKeys(row).length===2&&!!dataSlot(row,'role')&&!!dataSlot(row,'value')
 }
 export function validPrivateConstructionInputs(row:DemandReceipt['work'][number],operation:string|undefined,observeSource:boolean):boolean{
+  if(Object.getPrototypeOf(row)!==Object.prototype&&Object.getPrototypeOf(row)!==null)return false
   const shapes=observeSource&&operation&&Object.hasOwn(evidence,operation)?evidence[operation]:undefined
   if(!shapes)return !Object.hasOwn(row,'constructionNumbers')&&!Object.hasOwn(row,'constructionChoices')
   const numbers=dataSlot(row,'constructionNumbers')?.value,choiceSlot=dataSlot(row,'constructionChoices'),choices=choiceSlot?.value
