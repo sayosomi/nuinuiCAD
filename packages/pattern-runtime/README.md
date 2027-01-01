@@ -56,9 +56,15 @@ initialization order. Invoke Parts inside explicit draw callbacks.
 The initial subset covers acyclic local `.ts` modules with direct named
 imports, immutable identifier declarations, explicit `definePart({draw})`
 and `canvas({draw})` arrow callbacks, named or flat destructured parameters,
-literal records, static fields, scalar expressions and conditional or
-short-circuit branches. Supported geometry calls are `point`, `offset`,
-`polar` and `segment`, positional or named. A Part's callback returns a
+literal records, static fields, bounded literal arrays in SDK operands,
+scalar expressions and conditional or short-circuit branches. Supported
+geometry calls are `point`, `offset`, `polar`, `segment`, `polarLine`,
+`between`, `arc`, `through`, `bezier`, `polyline`, `join`, `reverse`,
+`onLine`, `tangentOffset`, `intersection`, `offsetLine`, `extract`,
+`commonTangent`, `extendTrim`, `bezierExtremePoint` and `bezierBulgePoint`,
+positional or named. The scalar measurements `distance`, `angle`, `lineDistance`,
+`lineAngle`, `pathDistance`, `tangentAngle` and `spreadAngle` use their separate actual
+invocation coordinates. A Part's callback returns a
 literal containing `drawing` and optional `refs`. Drawing a child demands
 its private drawing. Reading a public field demands that field alone.
 A shared initializer runs at most once per lexical invocation. Unused
@@ -67,9 +73,16 @@ executing them. Unsupported syntax, effects, dynamic access, cycles and
 unproven calls fail preparation. Demanded errors abort the generation.
 
 The successful `demand` receipt relates actual source frames, read slots,
-branches and consumed Point occurrences to native work and emitted paths.
-Each supported constructor currently dispatches once. A new constructor
-needs explicit proof and native-count coverage. Receipts are limited to
+branches and consumed Point/Path occurrences in exact operand order to
+native work and emitted paths. Scalar results have no geometry identity.
+Each authored call has one work row. Its ordered native dispatches include
+any required initialization, path certification, verification and presentation.
+Terminal store disposal is counted separately. For a raw reversal of a retained
+offset, the first `extract` or `extendTrim` that needs custody records one
+native reverse and exact verification per missing reversal in its work row.
+Aliases share verified references. If the exact path differs from the
+published path, evaluation fails without publishing a receipt.
+Multi-output operations and transforms remain unsupported. Receipts are limited to
 one current request. Selective execution has no cross-generation reuse,
 Source/Pick or drag authority, returned-Part membership or Style/Layer
 update contract. Ordinary Canvas and reusable sessions keep their existing

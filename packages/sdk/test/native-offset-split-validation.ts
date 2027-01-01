@@ -2,9 +2,9 @@
 // only the decoded receipt, after the native store allocated real tokens.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { point, segment, bezier, arc, extract, offsetLine, join, split, reverse, pathDistance, onLine } from '@nuinuicad/sdk'
+import { point, segment, bezier, arc, polyline, extract, offsetLine, join, split, reverse, pathDistance, onLine } from '@nuinuicad/sdk'
 import { canvasGeometry, initializeGeometryWasm, nativePathReferenceStats, disposeNativePathReferences } from '@nuinuicad/sdk/development'
-import { construct, nativePathReference } from '../src/binding.ts'
+import { construct, discardPacket, nativePathReference } from '../src/binding.ts'
 const artifact=process.env.NUI_GEOMETRY_WASM
 if(!artifact)throw Error('Expected real WASM')
 initializeGeometryWasm(new WebAssembly.Module(readFileSync(artifact)))
@@ -225,6 +225,72 @@ assert.deepEqual(onLine(joined,{ratio:.5}),point(5,-2))
 assert.throws(()=>badReceipt(()=>split(source,cut),pairReceipt,g=>{g.near.reference=sourceToken}))
 assert.deepEqual(onLine(source,{ratio:.5}),point(5,-2))
 assert.deepEqual(onLine(other,{ratio:.5}),point(5,8))
+// Compare independent raw and exact WASM lanes before asking the SDK for
+// custody. A verified exact output alone need not match the published path.
+{
+  const a=point(0,0),b=point(10,0)
+  for(const seam of [
+    source,
+    offsetLine([bezier(a,b,{startAngle:45,endAngle:-45,startLength:3,endLength:3})],1),
+    offsetLine([arc(a,5,0,90)],1),
+    offsetLine([polyline([a,b,point(10,10),point(0,10)],{closed:true})],1,{closed:true}),
+  ]){
+    const original=structuredClone(canvasGeometry(seam,[]))
+    let parent=seam
+    for(let i=0;i<2;i++){
+      const path=nativePathReference(parent)
+      assert.ok(path)
+      const raw=construct('reverse',{path}) as NativePeer
+      const exact=construct('reverse',{path,exact:true}) as NativePeer
+      assert.deepEqual(raw.path,exact.path)
+      discardPacket(exact)
+      const back=reverse(parent)
+      assert.equal(back.kind,'offsetLine')
+      assert.equal(back.closed,seam.closed)
+      assert.equal(back.length,seam.length)
+      assert.deepEqual(back.warnings,[])
+      assert.equal(nativePathReference(back),undefined)
+      const view=structuredClone(canvasGeometry(back,[]))
+      assert.ok(view?.kind==='offsetLine')
+      assert.deepEqual(view.segments,Reflect.get(raw.path,'segments'))
+      const end=back.closed?onLine(back,{ratio:.125}):back.end
+      const section=extract(back,'start',end)
+      assert.ok(section.extractionStations)
+      assert.deepEqual(section.start,back.start)
+      assert.deepEqual(section.end,end)
+      assert.ok(nativePathReference(back))
+      assert.notDeepEqual(nativePathReference(back),path)
+      assert.deepEqual(canvasGeometry(back,[]),view)
+      assert.deepEqual(canvasGeometry(seam,[]),original)
+      parent=back
+    }
+  }
+  for(const angle of [123,300]){
+    const seam=offsetLine([arc(a,5,angle,angle+90)],1)
+    const path=nativePathReference(seam)
+    const raw=construct('reverse',{path}) as NativePeer
+    const exact=construct('reverse',{path,exact:true}) as NativePeer
+    assert.notDeepEqual(raw.path,exact.path)
+    discardPacket(exact)
+    const back=reverse(seam),view=structuredClone(canvasGeometry(back,[])),count=entries()
+    assert.ok(view?.kind==='offsetLine')
+    assert.deepEqual(view.segments,Reflect.get(raw.path,'segments'))
+    assert.throws(()=>extract(back,'start','end'),/differs from published offset geometry/)
+    assert.equal(nativePathReference(back),undefined)
+    assert.deepEqual(canvasGeometry(back,[]),view)
+    assert.equal(entries(),count)
+  }
+  // Equal geometry from a second constructor cannot certify this origin.
+  const twin=offsetLine([segment(a,b)],2)
+  const peer=construct('reverse',{path:nativePathReference(twin),exact:true}) as NativePeer
+  const outputs=[{path:peer.path,reference:peer.reference}]
+  assert.throws(()=>construct('nativePathVerifyExact',{operation:{kind:'reverse',path:nativePathReference(source)},outputs}))
+  discardPacket(peer)
+  const back=reverse(source)
+  assert.throws(()=>badReceipt(()=>extract(back,'start','end'),offsetReceipt,g=>{g.reference=sourceToken}))
+  assert.equal(nativePathReference(back),undefined)
+  assert.deepEqual(onLine(other,{ratio:.5}),point(5,8))
+}
 disposeNativePathReferences()
 assert.deepEqual(stats(),{entries:0,bytes:0,primitives:0})
 console.log('PASS native split response validation and unpublished peer cleanup')

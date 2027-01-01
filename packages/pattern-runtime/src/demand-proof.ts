@@ -1,3 +1,4 @@
+import { arrayLimit, demandOperands } from './demand-operands.ts'
 import ts from 'typescript'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue } from './source-sites.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
@@ -79,6 +80,10 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         graph.get(owner)!.add(target)
         return node.getText(file)+'.read()'
       }
+      if(ts.isArrayLiteralExpression(node)){
+        admit(node.elements.length<=arrayLimit,node)
+        return helper+'.array(['+node.elements.map(item=>memo(item,emit(item))).join(',')+'])'
+      }
       if(ts.isObjectLiteralExpression(node)){
         const keys=new Set<string>()
         const fields=node.properties.map(prop=>{
@@ -127,7 +132,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         const arg=node.arguments[0]!
         return helper+'.part('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(arg,emit(arg))+')'
       }
-      admit(ts.isFunctionDeclaration(target)&&['point','offset','segment','polar'].includes(site.operation),node)
+      admit(ts.isFunctionDeclaration(target)&&demandOperands(site.operation),node)
       return helper+'.call('+prefix+node.arguments.map(emit).join(',')+'])'
     }
     function variable(node:ts.VariableDeclaration,top:boolean):string{

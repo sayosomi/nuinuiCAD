@@ -1,14 +1,15 @@
 import { finite, observeNativeDispatch } from './binding.ts'
-import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOrigin, sourceRecordingActive } from './part-reuse.ts'
-import type { SourceOccurrence, SourceFrame, SourceOutput, SourceUse } from './part-reuse.ts'
+import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive } from './part-reuse.ts'
+import type { SourceInvocation, SourceFrame, SourceOutput, SourceUse, SpreadAngleInvocation } from './part-reuse.ts'
 
 const MAX_EVIDENCE=2*1024*1024
 type Cell = {read:()=>unknown}
 type Fields = Record<string,Cell>
-type Work = {site:string;instance:string;native:string[];origin:SourceOccurrence;consumer:number}
+type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;inputCount:number;consumer:number}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 export type DemandReceipt = {
-  counts:{constructions:number;parts:number;attempts:number;dispatches:number}
+  counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number}
+  angles:readonly SpreadAngleInvocation[]
   id:string;identity:string;root:string
   frames:SourceFrame[];work:Work[];reads:Read[];branches:Branch[]
   outputs:readonly SourceOutput[];inputs:readonly SourceUse[]
@@ -24,13 +25,14 @@ export function createDemand(context:{
   drawing:(value:object)=>object
   trace:(site:string,fn:(...args:never[])=>unknown,args:never[])=>unknown
 }){
+  const arrays=new WeakMap<object,readonly Cell[]>()
   const records=new WeakMap<object,Fields>()
   const parts=new WeakMap<object,Fields>()
   const publicRecords=new WeakSet<object>()
   let state:{
     work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[]
     next:number;consumer:number;budget:number;remaining:number;root?:object
-    attempts:number;dispatches:number;native:string[]|undefined
+    attempts:number;dispatches:number;disposals:number;native:string[]|undefined
   }|undefined
   // Charge repeated strings before serialization. Deep frames and repeated
   // reads can exceed the wire limit long before the operation limit.
@@ -89,6 +91,8 @@ export function createDemand(context:{
     current()
     if(depth>128)throw Error('Selective drawing depth exceeded')
     if(!value||typeof value!=='object'||context.geometry(value))return value
+    const elements=arrays.get(value)
+    if(elements&&!drawing)return Object.freeze(elements.map(item=>materialize(item.read(),false,depth+1)))
     const part=parts.get(value)
     if(part&&drawing){
       if(!partDrawings.has(value)){
@@ -104,12 +108,22 @@ export function createDemand(context:{
   }
   return {
     memo,record,field,
+    array(elements:Cell[]){
+      const value=Object.freeze({})
+      arrays.set(value,Object.freeze(elements))
+      return value
+    },
     begin(){
       if(state||!sourceRecordingActive())throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,native:undefined}
+      state={work:[],reads:[],frames:[],branches:[],next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,native:undefined}
       observeNativeDispatch(op=>{
+        // Failure cleanup must still reach WASM after a budget error.
+        if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
+          state.disposals++
+          return
+        }
         const owner=current()
-        if(!owner.native)throw Error('Unattributed selective native dispatch')
+        if(!owner.native||owner.disposals)throw Error('Unattributed selective native dispatch')
         owner.dispatches++
         owner.native.push(op)
       })
@@ -144,24 +158,30 @@ export function createDemand(context:{
     call(site:string,fn:(...args:never[])=>unknown,args:unknown[]){
       const values=args.map(arg=>materialize(arg,false))
       const owner=current(),instance=selectiveInstance(),native:string[]=[]
+      const first=selectiveUseCount()
       owner.attempts++
       owner.native=native
       try{
         const value=context.trace(site,fn,values as never[])
-        const origin=selectiveOrigin(value as object)
+        const origin=selectiveOrigin(value,first)
         if(!origin||origin.site!==site||origin.instance!==instance||!native.length)throw Error('Missing selective construction evidence')
         current(origin.frames.reduce((n,f)=>n+f.site.length+f.instance.length+48,2*(site.length+instance.length)+96))
-        owner.work.push({site,instance,native,origin,consumer:owner.consumer})
+        const operands=selectiveOperands(first)
+        current(operands.reduce((n,key)=>n+key.length,0))
+        owner.work.push({site,instance,native,operands,origin,inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },
     receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[]):DemandReceipt{
-      const {root,work,reads,frames,branches,attempts,dispatches}=current()
+      const {root,work,reads,frames,branches,attempts,dispatches,disposals}=current()
       if(!root||!id||!partDrawings.has(root))throw Error('Missing selective root')
-      const counts={...selectiveCensus(),attempts,dispatches}
-      if(counts.parts!==frames.length||counts.constructions!==work.length||attempts!==work.length||dispatches!==work.length)
+      const {angles,parts,constructions}=selectiveCensus()
+      const counts={parts,constructions,attempts,dispatches,disposals}
+      if(counts.parts!==frames.length||counts.constructions!==work.length||attempts!==work.length
+        ||dispatches!==work.reduce((n,row)=>n+row.native.length,0)
+        ||disposals!==Number(work.some(row=>row.native.includes('nativePathInit'))))
         throw Error('Incomplete selective construction census')
-      const receipt={id,identity,counts,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs}
+      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs}
       if(JSON.stringify(receipt).length>MAX_EVIDENCE)throw Error('Selective evidence exceeds limit')
       return receipt
     },

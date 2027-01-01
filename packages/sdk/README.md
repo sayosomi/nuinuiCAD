@@ -211,8 +211,11 @@ Splits and interval extracts on offsets and their joins require native retention
 Extraction rejects gapped sources and preserves sampled endpoints. Its length
 uses the native interval measurement, which can differ from the sum of stored
 primitive lengths after reversal. An explicit `reverse` preserves that length
-and returns a joined path without source stations. Offset endpoint trimming
-remains unsupported.
+and returns a joined path without source stations. For a raw reversal of a retained offset,
+`extract` and `extendTrim` request a native reference on first use. Each
+reversal must match the verified native path and warnings exactly. If raw
+arc normalization changes a start angle, even by rounding or a full turn,
+the request fails and the original geometry remains unchanged.
 
 ### Single-target transformations
 
