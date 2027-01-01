@@ -266,3 +266,30 @@ return { piece, first, second, bridge }
 ```
 
 The original is unchanged; `first` and `second` can be selected and referenced separately, including coincident endpoints. An alias such as `const alias = first` instead refers to the same result. Re-evaluating after changing the original parameter updates dependent copies; changing just one destination leaves other copies' geometry unaffected.
+
+### Ordinary Canvas presentation
+
+A Style is a named, reusable TypeScript value. Apply it to a named drawing
+record or an individual returned occurrence without listing its members again:
+
+```ts
+import { canvas, definePart, point, segment, style, type Style } from '@nuinuicad/sdk'
+const cuttingStyle: Style = { color: '#cc3311', widthPx: 2 }
+const helperStyle: Style = { color: 'muted', lineType: 'dashed' }
+const Drawing = definePart(() => {
+  const edge = segment(point(0, 0), point(10, 0))
+  const cutting = { top: edge, side: segment(point(10, 0), point(10, 10)) }
+  style(cutting, cuttingStyle)
+  return { cutting, helper: style(edge, helperStyle) }
+})
+export const view = canvas({ draw: () => Drawing({}) })
+```
+
+The source compiler verifies the actual returned occurrence. `style` preserves
+its geometry object and normal reference identity; here the separately returned
+`helper` receives its own presentation. A standalone application to an object
+returned at several ambiguous aliases is rejected rather than styling all of
+those aliases accidentally. The ordinary Canvas supports this bounded named
+record, Part, Group and leaf path; unproved dynamic/escaping selectors, mixed record targets containing Group handles,
+styled transformed Part propagation, the selective evaluator, presentation-only visibility/Reveal and
+source-revision reuse are not certified by this ordinary-stage contract.

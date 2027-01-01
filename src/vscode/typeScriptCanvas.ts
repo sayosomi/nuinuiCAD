@@ -22,6 +22,8 @@ import { inspectSourceEvaluation, type InspectionQuery } from '../../packages/pa
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceUse, SourceInspection, BindingInspection, NumericDragValues, PolarDragValues, BezierDragValues, CurveSideStepValues, StationDragValues, BezierHandle, PartTrace } from '@nuinuicad/sdk/development'
 import { renderCanvasGeometry } from '../components/canvasRenderer'
+import {projectTypeScriptPresentation,type TypeScriptDrawingPresentation} from '../geometry/typeScriptPresentation'
+import {projectResolvedCanvasFills,type CanvasFillPresentation} from '../components/canvasFillPresentation'
 import { POINT_HIT_RADIUS_PX, hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
 import { DEFAULT_CANVAS_VIEWPORT, MAX_CANVAS_ZOOM, VIEWPORT_ZOOM_STEP, normalizeCanvasZoom, screenToWorld, worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport, type ViewportSize } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
@@ -215,7 +217,9 @@ let pending:{result:ExecutionResult;entry:string;name:string;sites?:SourceSites}
 let navigation:ReturnType<typeof createCanvasNavigation>|undefined
 let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[]}|undefined
 let provisionalDisplay=false,commitDisplay=false,commitDisplayRequest:number|undefined
-let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport}|undefined
+let presentation:TypeScriptDrawingPresentation|undefined
+let fillProjection:{presentation:TypeScriptDrawingPresentation;geometry:readonly CanvasGeometry[];fills:ReadonlyMap<string,CanvasFillPresentation>}|undefined
+let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined}|undefined
 type ActivePick={request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
   baseCandidates?:readonly PreviewKeyboardPickCandidate[];basePriorSelection?:typeof selection;
   keyboard?:{roster:number;requested:readonly SourceOutput[];queue:KeyboardPickAction[];items?:readonly PreviewKeyboardPickCandidate[];index:number;option:number}}
@@ -429,7 +433,7 @@ function cancelQueuedKeyboardPick(){
     status.textContent=activePick.kind==='point'?'Select a reference point · Esc to cancel':'Select a reference path · Esc to cancel'
   }
 }
-function resetPick(publish=true){const wasActive=!!activePick;if(activePick?.basePriorSelection)selection=activePick.basePriorSelection;if(activePick?.provisional&&!navigationData){geometry=[];selection=canvasSelection();provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined;if(wasActive&&publish)publishCurrentContext()}
+function resetPick(publish=true){const wasActive=!!activePick;if(activePick?.basePriorSelection)selection=activePick.basePriorSelection;if(activePick?.provisional&&!navigationData){geometry=[];presentation=undefined;fillProjection=undefined;selection=canvasSelection();provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined;if(wasActive&&publish)publishCurrentContext()}
 const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path),navigationData.bindingInspections)):undefined)
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
 let startedGeneration:number|undefined
@@ -616,8 +620,13 @@ function paint(){
   // document. Use exactly the existing Canvas painter and viewport mapping.
   const rankById=new Map(d.ids.map((id,index)=>[id,index]))
   const theme=resolveVSCodeCanvasTheme(getComputedStyle(document.body)),shown=previewSelection()??selection
+  if(presentation&&(fillProjection?.presentation!==presentation||fillProjection.geometry!==geometry)){
+    const closed=new Map([...d.polylines,...d.joinedPaths,...d.offsetLines].map(item=>[item.elementId,item]))
+    fillProjection={presentation,geometry,fills:projectResolvedCanvasFills(presentation.resolutions,id=>closed.get(id))}
+  }
   renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
     visibleElementIds:new Set(d.ids),selectedElementIdSet:shown.ids,selectedElementId:shown.primary,
+    ...(presentation?{effectiveDrawingModifierStrokes:presentation.strokes,effectiveDrawingModifierResolutions:presentation.resolutions,canvasFills:fillProjection!.fills}:{}),
     canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,isPointPickActive:activePick?.kind==='point',isNumericReferencePickActive:false,isLinePickActive:activePick?.kind==='path'})
   paintDisplay(d,s,theme)
   paintRibbon(s)
@@ -633,7 +642,7 @@ const observer=new ResizeObserver(()=>{
   paint();refreshActiveDragFeedback()
 });observer.observe(canvas)
 const themeObserver=new MutationObserver(()=>{paint();refreshActiveDragFeedback()});themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined}selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -810,7 +819,7 @@ window.addEventListener('message',async event=>{
   if(message.type==='showReferenceDraft'){
     const retained=lastDisplay
     if(message.generation!==generation||activePick||navigationData||!retained||retained.generation!==message.predecessor)return
-    provisionalDisplay=true;geometry=retained.geometry;viewport=retained.viewport;selection=canvasSelection()
+    provisionalDisplay=true;geometry=retained.geometry;presentation=retained.presentation;viewport=retained.viewport;selection=canvasSelection()
     diagnostic.textContent='';status.textContent='Draft · previous Canvas · Option+Enter to pick';paint()
     send({type:'referenceDraftDisplay',generation,predecessor:retained.generation,geometry,viewport,size:size(),status:status.textContent});return
   }
@@ -948,7 +957,7 @@ window.addEventListener('message',async event=>{
     const retained=provisional&&lastDisplay?.generation===message.provisionalGeneration?lastDisplay:undefined
     const data=provisional?retained?.data:navigationData
     if(!data)return
-    if(retained){geometry=retained.geometry;if(!provisionalDisplay)viewport=retained.viewport;provisionalDisplay=true;selection=canvasSelection()}
+    if(retained){geometry=retained.geometry;presentation=retained.presentation;if(!provisionalDisplay)viewport=retained.viewport;provisionalDisplay=true;selection=canvasSelection()}
     retireRange()
     activePick={request:message.request!,kind:message.kind,site:message.site,role:message.role,claimed:false,provisional,data}
     status.textContent=(provisional?'Draft · previous Canvas · ':'')+(message.kind==='point'?'Select a reference point · Esc to cancel':'Select a reference path · Esc to cancel')
@@ -1026,10 +1035,12 @@ window.addEventListener('message',async event=>{
       if(message.restorePaths.every(path=>paths.has(JSON.stringify(path))))selection=canvasSelection(message.restorePaths)
     }
     const tree=session.returnedParts(current.result),sites=current.sites
+    try{presentation=tree&&projectTypeScriptPresentation(tree,geometry);fillProjection=undefined}
+    catch(error){geometry=[];presentation=undefined;fillProjection=undefined;navigationData=undefined;navigation=undefined;ranges=undefined;paint();report(error instanceof Error?error.message:String(error));return}
     ranges=tree?createCanvasRanges(tree,geometry,site=>sites?.calls.some(call=>call.id===site&&call.operation==='part')??false):undefined
     status.textContent=pointCreation?pointCreationText():current.name;diagnostic.textContent=current.result.offsetWarnings?.join('\n')??'';paint()
     if(navigationData){
-      lastDisplay={generation,geometry,data:navigationData,viewport}
+      lastDisplay={generation,geometry,data:navigationData,viewport,presentation}
       send({type:'acceptedDisplay',generation,sourceFingerprint:navigationData.sites.identity.sourceFingerprint})
       bezierAcceptedGeneration=generation;refreshBezierRoster()
       if(showDraggableTargets)requestDraggableRoster()

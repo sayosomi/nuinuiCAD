@@ -37,7 +37,10 @@ export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
 type ReturnedCall = { frame:SourceFrame; caller:ReturnedCall|undefined }
 type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin}
-type SourceRecording = { station:MotionBudget; tangent:MotionBudget; curveSide:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type PresentationKind='body'|'part'|'group'|'record'
+type PresentationApplication=Readonly<{site:string;owner:SourceFrame;path:readonly string[];kind:PresentationKind;properties:Readonly<Record<string,string|number>>;order:number;target:object}>
+type PresentationRecording={byInstance:Map<string,PresentationApplication[]>;targets:WeakSet<object>;snapshots:WeakMap<object,object>;count:number}
+type SourceRecording = { presentation?:PresentationRecording; station:MotionBudget; tangent:MotionBudget; curveSide:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -511,6 +514,25 @@ function allocateSourceCoordinate(site:string):SourceCoordinate|undefined {
   }
   return {instance,site,ordinal,frames}
 }
+// Style applications are separate from geometry and Source allocation. A
+// numeric preview uses the same geometry without adding a presentation row.
+export const transientPresentationActive=()=>!!transaction?.drag
+export function recordPresentationApplication(site:string,path:readonly string[],target:object,kind:PresentationKind,properties:Readonly<Record<string,string|number>>){
+  const source=transaction?.source
+  if(!source?.bindingMode)return
+  const owner=currentFrame()?.sourceFrame
+  if(!owner||source.disabled||path.length>1024)throw new Error('Style occurrence is not certified')
+  const recorder=source.presentation??={byInstance:new Map(),targets:new WeakSet(),snapshots:new WeakMap(),count:0}
+  if(++recorder.count>10000)throw new Error('Style application limit exceeded')
+  const rows=recorder.byInstance.get(owner.instance)??[]
+  rows.push({site,owner,path,kind,properties,order:rows.length,target});recorder.byInstance.set(owner.instance,rows)
+  recorder.targets.add(target)
+}
+export function rememberPresentationSnapshot(snapshot:object,original:object){
+  const capture=transaction?.source?.presentation
+  if(capture?.targets.has(original))capture.snapshots.set(snapshot,original)
+}
+
 export function sourceRecordingActive(){return !!transaction?.source&&!transaction.source.disabled}
 
 const transformLane=({instance,site}:SourceCoordinate)=>instance.length+':'+instance+site
@@ -828,6 +850,54 @@ export function canvasPairOccurrence(value:object,stringify:typeof JSON.stringif
   return stringify([receipt.splitId,receipt.site,receipt.instance,receipt.ordinal,receipt.projection,receipt.pathKind])
 }
 
+// Resolve only emitted concrete Part occurrences and the compiler's exact
+// named structural slot; matching the actual target object is independent
+// of the path. Explicit Part drawing snapshots retain a targeted origin.
+function presentationTraversal(source:PresentationRecording,stringify:typeof JSON.stringify){
+  const pending=new Map<string,{row:PresentationApplication;ownerPath:readonly string[];path:readonly string[]}[]>()
+  const rows:unknown[]=[],census:unknown[]=[]
+  let count=0,chars=0
+  // Census comes from execution, independently of returned aliases.
+  for(const list of source.byInstance.values())for(const row of list){
+    const item={site:row.site,owner:row.owner,kind:row.kind,properties:row.properties,order:row.order}
+    chars+=stringify(item).length
+    if(chars>1024*1024)throw new Error('Style receipt limit exceeded')
+    census.push(item)
+  }
+  return {
+    visit(current:object,path:readonly string[],call:ReturnedCall|DerivedOrigin|null|undefined){
+      if(call&&'producer' in call){
+        let original:ReturnedCall|DerivedOrigin=call
+        while('producer' in original)original=original.input
+        if(source.byInstance.has(original.frame.instance))throw new Error('Style on transformed Part is not yet certified')
+      }
+      if(call&&'frame' in call){
+        for(const row of source.byInstance.get(call.frame.instance)??[]){
+          const absolute=[...path,...row.path],key=stringify(absolute)
+          if(++count>10000||absolute.length>1024)throw new Error('Style projection limit exceeded')
+          const group=pending.get(key)??[]
+          group.push({row,ownerPath:path,path:absolute});pending.set(key,group)
+        }
+      }
+      const key=stringify(path),group=pending.get(key)
+      if(!group)return
+      pending.delete(key)
+      const drawing=partDrawings.get(current)
+      for(const {row,ownerPath,path:absolute} of group){
+        if(current!==row.target&&source.snapshots.get(current)!==row.target&&drawing!==row.target&&(!drawing||source.snapshots.get(drawing)!==row.target))throw new Error('Style target does not match its drawing occurrence')
+        const result={site:row.site,owner:row.owner,ownerPath,path:absolute,kind:row.kind,properties:row.properties,order:row.order}
+        chars+=stringify(result).length
+        if(chars>2*1024*1024)throw new Error('Style receipt limit exceeded')
+        rows.push(result)
+      }
+    },
+    finish(){
+      if(pending.size)throw new Error('Style target was not emitted')
+      return {rows,census}
+    }
+  }
+}
+
 // The JSON holder is the actual parent occurrence. A later alias visits
 // the same object again only after the previous subtree has finished.
 function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringify,root:unknown,publication:string){
@@ -837,6 +907,7 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
   // derived parent labels. The Host independently resolves path ancestry.
   const rows:unknown[]=[],partCensus:string[]=[],bodyCensus:string[]=[]
   const prefix='['+stringify(publication)+',['
+  const presentation=source.presentation&&presentationTraversal(source.presentation,stringify)
   let parts=0,nextObject=0,chars=prefix.length+6,overflow=false
   function record(current:object,holder:object,path:readonly string[],kind:string|void){
     if(overflow)return
@@ -844,6 +915,7 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
     if(path.length&&container?.value!==holder&&(!container||partDrawings.get(container.value)!==holder)){overflow=true;return}
     const parent=container?.owner??-1
     let call=source.returned.get(current)
+    presentation?.visit(current,path,call)
     if(call===null||(!path.length&&(current!==root||!call))){overflow=true;return}
     owners[path.length]={value:current,owner:call?parts++:parent}
     if(!call&&!kind)return
@@ -879,8 +951,9 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
       try{record(current,holder,path,kind)}catch{overflow=true}
     },
     finish(){
-      if(overflow||source.partCount>10000)return
-      try{return {rows,census:prefix+partCensus.join(',')+'],['+bodyCensus.join(',')+']]'}}catch{return}
+      if(overflow||source.partCount>10000){if(presentation)throw new Error('Style occurrence proof unavailable');return}
+      const style=presentation?.finish()
+      try{return {rows,census:prefix+partCensus.join(',')+'],['+bodyCensus.join(',')+']]',...(style?{style}:{})}}catch{if(presentation)throw new Error('Style occurrence proof unavailable');return}
     }
   }
 }
@@ -927,6 +1000,7 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
   includeEmptyTransforms(source,source.uses,totals)
   includeEmptyTransforms(source,source.inspections)
   const uses=totals.size?source.uses.map(use=>totals.has(use.target.site)?{...use,invocationCount:totals.get(use.target.site)!}:use):source.uses
+  if(source.presentation&&(!traversal||source.disabled))throw new Error('Style occurrence proof unavailable')
   return {json,returned:source.disabled?undefined:traversal?.finish(),...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }
 

@@ -747,3 +747,25 @@ it('sends complete selected pair producer censuses for mouse alternatives and ke
   expect(messages.filter(m=>m.type==='keyboardPickRequest').at(-1)).toMatchObject({request:91,uses:wanted})
   host({type:'finishReferencePick',request:91})
 })
+
+it('paints certified Style on the exact body alias and preserves it across presentation-only viewport changes',async()=>{
+  generation++
+  host({type:'invalidate'})
+  const bodies=geometry.map(({path},i)=>({path,owner:i===0?1:i<4?2:0,object:i<2?10:i+10}))
+  returnedParts.mockReturnValueOnce({parts:[
+    {path:[],parent:-1,start:0,end:6,frames:frames.slice(0,1)},
+    {path:['left'],parent:0,start:0,end:1,frames},
+    {path:['right'],parent:0,start:1,end:4,frames}
+  ],bodies,styles:[{site:'style',ownerPath:['left'],path:first,order:0,properties:{widthPx:0,color:'#ff0000'},members:[0]}]})
+  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:sites},authority:{},wasm:[]}}))})
+  host({type:'accept'})
+  const stroke=paint.mock.lastCall![0].effectiveDrawingModifierStrokes
+  expect(stroke.get(JSON.stringify(first))).toEqual({widthPx:0,style:'solid',color:{kind:'fixed',hex:'#ff0000'}})
+  expect(stroke.get(JSON.stringify(second))).toBeUndefined()
+  const evaluations=run.mock.calls.length
+  command('zoomInCanvas');command('zoomOutCanvas')
+  expect(paint.mock.lastCall![0].effectiveDrawingModifierStrokes).toBe(stroke)
+  expect(run.mock.calls.length).toBe(evaluations)
+  generation++;await publishFixture()
+  expect(paint.mock.lastCall![0].effectiveDrawingModifierStrokes).toBeUndefined()
+})

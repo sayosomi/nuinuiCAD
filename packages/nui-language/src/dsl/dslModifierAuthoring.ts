@@ -13,10 +13,12 @@ import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { IDENTIFIER_PATTERN, scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { choiceAfterStep, stepDslNumericLiteral, type DslValueStepDirection } from "./dslValueStep";
 
+import { drawingColor, drawingFill, drawingLineTypes, drawingThemeRoles, isDrawingLineType, isDrawingThemeRole } from "../model/drawingStyleValues";
+
 const visibleOptions = ["true", "false"] as const;
-const lineTypeOptions = ["solid", "dashed", "dotted"] as const;
+const lineTypeOptions = drawingLineTypes;
 const noFill = "none";
-const themeColorOptions = ["foreground", "muted", "accent", "info", "warning", "error"] as const;
+const themeColorOptions = drawingThemeRoles;
 
 export const modifierPropertySchema = [
   { key: "visible", kind: "choice", options: visibleOptions },
@@ -50,9 +52,6 @@ export const isStaticModulePaintOwner=(statements:readonly DslStatement[],index:
   return true;
 };
 
-const styles = new Set<string>(lineTypeOptions);
-const themeRoles = new Set<string>(themeColorOptions);
-const fixedColor = /^#[0-9a-fA-F]{6}$/;
 
 const widthLiteral = /^(\d+(?:\.\d*)?|\.\d+)(px)/;
 export const parseModifierWidthValue = (value: string): { value: number } | ModifierValueParseFailure => {
@@ -64,8 +63,8 @@ export const parseModifierWidthValue = (value: string): { value: number } | Modi
 };
 
 export const parseModifierLineTypeValue = (value: string): { value: DrawingModifierStrokeStyle } | ModifierValueParseFailure =>
-  styles.has(value)
-    ? { value: value as DrawingModifierStrokeStyle }
+  isDrawingLineType(value)
+    ? { value }
     : { message: `style の lineType は ${lineTypeOptions.join(" / ")} のいずれかで指定してください。`, code: "style-line-type-invalid" };
 
 export const parseModifierVisibleValue = (value: string): { value: boolean } | ModifierValueParseFailure =>
@@ -74,11 +73,10 @@ export const parseModifierVisibleValue = (value: string): { value: boolean } | M
     : { message: `style の visible は ${visibleOptions.join(" / ")} のいずれかで指定してください。`, code: "style-visible-invalid" };
 
 export const parseModifierColorValue = (value: string): { value: DrawingModifierStrokeColor } | ModifierValueParseFailure => {
-  if (themeRoles.has(value)) return { value: { kind: "themeRole", role: value as (typeof themeColorOptions)[number] } };
+  const color = drawingColor(value);
+  if (color) return { value: color };
   if (value.startsWith("#")) {
-    return fixedColor.test(value)
-      ? { value: { kind: "fixed", hex: value.toLowerCase() } }
-      : { message: "style の color 固定色は #RRGGBB の形式で指定してください。", code: "style-color-fixed-invalid" };
+    return { message: "style の color 固定色は #RRGGBB の形式で指定してください。", code: "style-color-fixed-invalid" };
   }
   return { message: `style の color は ${themeColorOptions.join(" / ")} または #RRGGBB で指定してください。`, code: "style-color-invalid" };
 };
@@ -86,11 +84,10 @@ export const parseModifierColorValue = (value: string): { value: DrawingModifier
 export const parseModifierFillValue = (
   value: string, property: Exclude<ModifierColorProperty, "color"> = "fill"
 ): { value: DrawingModifierFill } | ModifierValueParseFailure => {
-  if (value === noFill) return { value: { kind: "none" } };
-  const parsed = parseModifierColorValue(value);
-  return "message" in parsed
-    ? { message: `style の ${property} は ${themeColorOptions.join(" / ")}、#RRGGBB、または ${noFill} で指定してください。`, code: `style-${property}-invalid` }
-    : { value: parsed.value };
+  const paint = drawingFill(value);
+  return paint
+    ? { value: paint }
+    : { message: `style の ${property} は ${themeColorOptions.join(" / ")}、#RRGGBB、または ${noFill} で指定してください。`, code: `style-${property}-invalid` };
 };
 
 // A direct literal keeps its existing grammar, even if a const has the same
@@ -115,7 +112,7 @@ export const modifierConstReference = (key: string, value: string): string | nul
   if (!modifierConstExpectedType(key)) return null;
   const name = value.trim();
   if (IDENTIFIER_PATTERN.exec(name)?.[0] !== name) return null;
-  if (isModifierColorProperty(key) && (themeRoles.has(name) || name === noFill)) return null;
+  if (isModifierColorProperty(key) && (isDrawingThemeRole(name) || name === noFill)) return null;
   return name;
 };
 

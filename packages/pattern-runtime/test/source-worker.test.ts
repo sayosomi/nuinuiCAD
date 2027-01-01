@@ -3918,3 +3918,132 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(verifyReferenceProposal(sites,next.sites,edit,target,'path',near,mouse,next.outputs,next.uses),true)
   assert.equal(verifyReferenceProposal(sites,next.sites,edit,target,'path',other,keyboard,next.outputs,next.uses),false)
 }))
+
+test('actual named presentation capture distinguishes aliases of the same returned Part and its private record',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,style,type Style} from '@nuinuicad/sdk'
+const red:Style={color:'#ff0000',widthPx:0},blue:Style={color:'#0000ff'}
+const Child=definePart({draw:()=>{
+ const edge=segment(point(0,0),point(10,0))
+ const cutting={top:edge,bottom:segment(point(0,5),point(10,5))}
+ style(cutting,red)
+ return {drawing:{cutting,plain:edge},refs:{edge}}
+}})
+const Root=definePart(()=>{
+ const child=Child({})
+ return {plain:child,painted:style(child,blue)}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snap:PatternSnapshot={projectId:'style-identity',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snap,entry,auth(snap),{canvasPreview:true})
+  assert.deepEqual(pattern.sourceSites!.calls.filter(c=>c.operation==='style').map(c=>c.presentation?.path),[['cutting'],['painted']])
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  assert.equal(actual.result.status,'success',JSON.stringify(actual.result))
+  if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+  assert.ok(actual.tree&&actual.tree.styles,JSON.stringify(actual))
+  const {tree}=actual
+  assert.deepEqual(tree.styles!.map(row=>[row.ownerPath,row.path,row.members.map(i=>tree.bodies[i]!.path),row.properties.color]).sort((a,b)=>JSON.stringify(a[1]).localeCompare(JSON.stringify(b[1]))),[
+    [[],['painted'],[['painted','cutting','top'],['painted','cutting','bottom'],['painted','plain']],'#0000ff'],
+    [['plain'],['plain','cutting'],[['plain','cutting','top'],['plain','cutting','bottom']],'#ff0000'],
+    [['painted'],['painted','cutting'],[['painted','cutting','top'],['painted','cutting','bottom']],'#ff0000']
+  ].sort((a,b)=>JSON.stringify(a[1]).localeCompare(JSON.stringify(b[1]))))
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  assert.ok(actual.receipt&&actual.publication)
+  const accept=(raw:unknown)=>acceptReturnedParts(raw,actual.publication!,pattern.sourceSites!,actual.result.status==='success'?actual.result.value:{},actual.result.status==='success'?actual.result.canvasGeometry!:[])
+  const wire=actual.receipt as {style:{rows:{ownerPath:string[];path:string[];properties:Record<string,string|number>}[];census:unknown[]}}
+  assert.deepEqual(accept(wire),tree)
+  for(const mutate of [
+    (r:typeof wire)=>{r.style.rows.pop()},
+    (r:typeof wire)=>{r.style.rows[0]!.path=['different',...r.style.rows[0]!.path]},
+    (r:typeof wire)=>{r.style.rows[0]!.ownerPath=['different',...r.style.rows[0]!.ownerPath]},
+    (r:typeof wire)=>{r.style.rows[0]!.properties.color='#111111'},
+    (r:typeof wire)=>{r.style.census.pop()}
+  ]){const bad=structuredClone(wire);mutate(bad);assert.notDeepEqual(bad,wire);assert.equal(accept(bad),undefined,String(mutate))}
+  const outputs=actual.result.sourceOutputs!
+  const origin=outputs.find(o=>o.path.join('.')==='plain.cutting.top')!
+  assert.ok(origin)
+  for(const path of ['plain.plain','painted.cutting.top','painted.plain']){
+    const alias=outputs.find(o=>o.path.join('.')===path)!
+    assert.equal(alias.site,origin.site);assert.equal(alias.instance,origin.instance)
+  }
+
+}))
+
+test('actual transparent inline and Group styles preserve source identity and reject ambiguous standalone applications',()=>withSourceWorker(async page=>{
+  const source=`import {canvas,definePart,point,segment,group,style} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const edge=segment(point(0,0),point(10,0))
+ const other=segment(point(0,10),point(10,10))
+ const crossing=group([other])
+ style(crossing,{color:'accent'})
+ return {plain:edge,painted:style(edge,{color:'#123456'}),other,crossing}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snap:PatternSnapshot={projectId:'style-group',revision:'1',dependencies:[],files:[{path:'entry.ts',text:source}]}
+  const prepare=(s:PatternSnapshot)=>preparePattern(s,entry,auth(s),{canvasPreview:true})
+  const pattern=await prepare(snap)
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+  assert.ok(actual.tree?.styles)
+  const {tree}=actual
+  assert.deepEqual(tree.styles!.map(row=>[row.path,row.members.map(i=>tree.bodies[i]!.path)]),[[['painted'],[['painted']]],[['crossing'],[['other']]]])
+  const plain=actual.result.sourceOutputs!.find(o=>o.path.join('.')==='plain')!,painted=actual.result.sourceOutputs!.find(o=>o.path.join('.')==='painted')!
+  assert.equal(plain.site,painted.site);assert.equal(plain.instance,painted.instance)
+  const ordinary={...snap,revision:'2',files:[{path:'entry.ts',text:source.replace("style(crossing,{color:'accent'})",'').replace("style(edge,{color:'#123456'})",'edge')}]}
+  const freshPattern=await prepare(ordinary)
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:freshPattern,wasm})
+  if(fresh.result.status!=='success')assert.fail(JSON.stringify(fresh.result))
+  assert.deepEqual(actual.result.canvasGeometry,fresh.result.canvasGeometry)
+  const bad={...snap,revision:'3',files:[{path:'entry.ts',text:source.replace("style(crossing,{color:'accent'})","style(edge,{color:'accent'})").replace("style(edge,{color:'#123456'})",'edge')}]}
+  const badPattern=await prepare(bad)
+  const rejected=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:badPattern,wasm})
+  assert.equal(rejected.result.status,'error')
+  if(rejected.result.status==='error')assert.match(rejected.result.diagnostic,/Style requires a certified drawing occurrence/)
+}))
+
+test('mandatory Style census rejects complete omission and coordinated transfer to a different same-file Part',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,style} from '@nuinuicad/sdk'
+const A=definePart(()=>({edge:style(segment(point(0,0),point(10,0)),{color:'#cc3311'})}))
+const B=definePart(()=>({edge:segment(point(0,0),point(10,0))}))
+const Root=definePart(()=>({a:A({}),b:B({})}))
+export const view=canvas({draw:()=>Root({})})`
+  const snap:PatternSnapshot={projectId:'style-mandatory',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snap,entry,auth(snap),{canvasPreview:true})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+  assert.ok(actual.tree?.styles&&actual.receipt&&actual.publication)
+  assert.deepEqual(actual.tree.styles.map(row=>row.path),[['a','edge']])
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const accept=(raw:unknown)=>acceptReturnedParts(raw,actual.publication!,pattern.sourceSites!,actual.result.status==='success'?actual.result.value:{},actual.result.status==='success'?actual.result.canvasGeometry!:[])
+  type StyleRow={owner:SourceOutput['frames'][number];ownerPath?:string[];path?:string[]}
+  const raw=actual.receipt as {style?:{rows:StyleRow[];census:StyleRow[]}}
+  assert.deepEqual(accept(raw),actual.tree)
+  const omitted=structuredClone(raw);delete omitted.style
+  assert.equal(accept(omitted),undefined)
+  assert.equal(accept({...raw,style:{rows:[],census:[]}}),undefined)
+  const moved=structuredClone(raw),other=actual.tree.parts.find(part=>part.path.join('.')==='b')!.frames.at(-1)!
+  moved.style!.census[0]!.owner=other
+  moved.style!.rows[0] = {...moved.style!.rows[0]!,owner:other,ownerPath:['b'],path:['b','edge']}
+  assert.equal(accept(moved),undefined)
+}))
+
+test('named record Style coexists with a Group wrapper but never partially styles a mixed crossing record',()=>withSourceWorker(async page=>{
+  const prefix=`import {canvas,definePart,point,segment,group,style} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const edge=segment(point(0,0),point(10,0)),other=segment(point(0,10),point(10,10))\n`
+  const suffix=`\n})\nexport const view=canvas({draw:()=>Drawing({})})`
+  const run=async(text:string,revision:string)=>{
+    const snap:PatternSnapshot={projectId:'style-record-safety',revision,dependencies:[],files:[{path:'entry.ts',text:prefix+text+suffix}]}
+    const pattern=await preparePattern(snap,entry,auth(snap),{canvasPreview:true})
+    return page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  }
+  const actual=await run(`const cutting={edge};style(cutting,{color:'accent'});const selected=group([cutting]);return {cutting,selected}`,'1')
+  if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+  assert.ok(actual.tree?.styles&&actual.tree.groups)
+  assert.deepEqual(actual.tree.styles.map(row=>row.members),[[0]])
+  assert.deepEqual(actual.tree.groups.members,[[0]])
+  const mixed=await run(`const set={edge,cross:group([other])};style(set,{color:'accent'});return {set,other}`,'2')
+  assert.equal(mixed.result.status,'error')
+  const mutated=await run(`const box={edge};const styled=style(box,{color:'accent'});box.edge=other;return {styled}`,'3')
+  assert.equal(mutated.result.status,'error')
+  if(mutated.result.status==='error')assert.match(mutated.result.diagnostic,/Style requires a certified drawing occurrence/)
+}))

@@ -485,3 +485,18 @@ The twelve fixtures exercise ordinary endpoint and split member/endpoint identit
 Run the isolated actual VS Code `--curve-side-step` scenario with `NUI_TS_PROJECTED_OPERANDS_TEST=1` for projected operands; add `NUI_TS_CURVE_CHOICE_TEST=1` to exercise discrete choice bursts, otherwise it exercises the actual numeric Palette and Source menu. Run both variants in Dark and Light.
 
 Coordinate point creation accepts an optional current same-file Source caret anchor only for safe whitespace statement boundaries of the existing private direct root block. The plan provides the next exact position after its inserted declaration; a caret in an expression, nested scope or adjacent comment falls back to the existing insertion before the explicit return. The Host advances its shared source authoring history only after the exact native document-change receipt, and restores it on native Undo/Redo. Inline expression returns retain direct property insertion. No new Part ownership is admitted.
+
+### Ordinary presentation occurrence evidence
+
+Style applications have a separate compiler proof and execution census. They
+never allocate a geometry source receipt. The actual returned Part and exact
+named path must match the runtime target object (or the corresponding explicit
+private-drawing snapshot). The host joins each concrete returned alias to that
+census and the existing body roster, then projects canonical property winners
+through the shared Language Core resolver. Source proposals retain the original
+geometry owner. Ordinary numeric previews admit the transparent presentation
+operation only within their existing certified drawing proof. Presentation
+values do not add geometry sites to that proof. Mixed record targets that contain crossing Group handles are held rather than
+partially styled; direct Group applications remain supported. Normal current Canvas paint
+consumes the same resolved attributes; selective demand, presentation-only visibility/Reveal and zero-construction
+style-only revision equivalence are separate held boundaries.
