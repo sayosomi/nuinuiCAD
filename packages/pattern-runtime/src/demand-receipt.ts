@@ -139,7 +139,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const occurrence=JSON.stringify([instance,site])
       if(work.has(occurrence)||!validConsumer(consumer))return false
       const checked=validateAggregateDemandRow({row,call:calls.get(site),calls,frames,parents,inputs:receipt.inputs,next,
-        invocationCount:transformCounts.get(site),kind,validOccurrence,pathKey,sequence})
+        invocationCount:transformCounts.get(site),kind,validOccurrence,pathKey,priorCenter:(instance,site)=>centers.get(JSON.stringify([instance,site,'result'])),sequence})
       if(!checked)return false
       next=checked.next;collectionExtra+=checked.extra
       for(const [key,center] of checked.centers)centers.set(key,center)
@@ -248,6 +248,18 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   let pairIndex=0
   const pending=new Map<string,SourceOccurrence>()
   const displayed=new Set<string>()
+  // The private Worker observes authored drawing leaves independently of
+  // serialization; matching coordinates alone never establish an alias.
+  const aggregateWork=[...work.values()].filter(row=>row.aggregate)
+  const aggregateOutputs=new Map<string,SourceOccurrence>()
+  if(aggregateWork.length? !Array.isArray(receipt.aggregateOutputs):receipt.aggregateOutputs!==undefined)return false
+  for(const row of receipt.aggregateOutputs??[]){
+    if(!row||!Array.isArray(row.path)||!row.path.every((item:unknown)=>typeof item==='string')||!validOccurrence(row.output)||
+      !work.get(JSON.stringify([row.output.instance,row.output.site]))?.aggregate||!kind(row.output))return false
+    const key=JSON.stringify(row.path)
+    if(aggregateOutputs.has(key))return false
+    aggregateOutputs.set(key,row.output)
+  }
   const valid=receipt.outputs.every((output,index)=>{
     if(!output)return false
     const {path,bindings,...occurrence}=output
@@ -281,6 +293,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       if(!sameReferenceOccurrence(expected,output))return false
       pending.delete(key)
     }
+    const aggregate=work.get(JSON.stringify([output.instance,output.site]))?.aggregate
+    const emitted=aggregateOutputs.get(key)
+    if(emitted){
+      if(!aggregate||!sameReferenceOccurrence(emitted,output))return false
+      aggregateOutputs.delete(key)
+    }else if(aggregate&&!expected)return false
     if(output.splitId===undefined){
       if('pairOccurrence' in item)return false
     }else if(!('pairOccurrence' in item)||item.pairOccurrence!==JSON.stringify([output.splitId,output.site,output.instance,output.ordinal,output.projection,output.pathKind]))return false
@@ -288,7 +306,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       &&(item.kind==='point'||item.kind===(output.pathKind??sourcePathKind(calls.get(output.site)!.operation)))
       &&JSON.stringify(path)===JSON.stringify(item.path)
   })
-  const complete=valid&&pending.size===0&&pairIndex===receipt.pairPaths.length
+  const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length
   if(complete&&validatedPresentation)onPresentation?.(validatedPresentation)
   if(complete&&validatedLayers)onLayers?.(validatedLayers)
   return complete

@@ -114,7 +114,10 @@ use a checked authored leaf roster (exact local producer/occurrence and
 projection), actual materialized argument and returned object identities,
 canonical unique native members in path-before-point execution order,
 shared options consumed once and explicit alias/projection ownership.
-A returned local collection may be read by named/indexed leaf or drawn;
+Retained arc centers follow their original Point producer and actual path
+owner; a separate observed drawing-leaf roster checks serialized member
+identity and cannot be replaced by same-coordinate members.
+A returned local collection may be read by named leaf or drawn (indexed reads remain outside this lane);
 this does not authorize ordinary Source edits or arbitrary aggregate inputs.
 Applying Style or Layer directly to an aggregate result remains outside the
 certified presentation target lane until its concrete target proof is added.

@@ -1148,6 +1148,42 @@ export const view=canvas({draw:()=>Drawing({})})`)
   assert.equal(validDemand(wrongOptions,r.demand,'test',r.canvasGeometry,value),false)
 })
 
+test('aggregate centers retain actual prior Point producer and canonical projection aliases',async()=>{
+  const r=await compare('Hand.ts',hand(`
+import {transform,arc,reverse,through} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const center=point(5,4),round=arc(center,3),otherCenter=point(8,7),reversed=reverse(arc(otherCenter,4))
+ const a=point(1,2),equal=point(1,2),from=point(0,0),to=point(3,4)
+ const moved=transform({round,center:round.center,alias:center,a,again:a,equal},{from,to})
+ const movedReverse=transform([reversed.center,reversed,otherCenter],{from,to})
+ const centerOnly=transform({center:round.center},{from,to})
+ const generated=through(point(6,0),point(8,2),point(6,4))
+ const movedGenerated=transform({generated,center:generated.center},{from,to})
+ const chosen=moved.a
+ return {drawing:{moved,movedReverse,centerOnly,movedGenerated,chosen}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const rows=r.demand.work.filter(row=>row.aggregate)
+  assert.deepEqual(rows.map(row=>row.aggregate!.members.length),[3,1,1,1])
+  const leaves=rows[0]!.aggregate!.leaves
+  assert.equal(leaves[1]!.source.site,leaves[2]!.source.site)
+  assert.equal(leaves[1]!.output.projection,'center')
+  assert.deepEqual(leaves[1]!.output,leaves[2]!.output)
+  const data=JSON.parse(r.json)
+  assert.deepEqual(data.moved.center,{x:8,y:8});assert.deepEqual(data.movedReverse[0],{x:11,y:11})
+  assert.deepEqual(data.centerOnly.center,{x:8,y:8})
+  const index=r.demand.outputs.findIndex(o=>o.path.join('.')==='moved.a')
+  assert.ok(index>=0)
+  const equalOutput=r.demand.outputs.find(o=>o.path.join('.')==='moved.equal')!
+  assert.ok(equalOutput&&equalOutput.member!==r.demand.outputs[index]!.member)
+  const forged=structuredClone(r.demand)
+  forged.outputs=forged.outputs.map((item,i)=>i===index?{...item,member:equalOutput.member!}:item)
+  assert.equal(validDemand(r.plan,forged,'test',r.canvasGeometry,data),false)
+  const missing=structuredClone(r.demand)
+  missing.aggregateOutputs=missing.aggregateOutputs!.filter(row=>row.path.join('.')!=='moved.a')
+  assert.equal(validDemand(r.plan,missing,'test',r.canvasGeometry,data),false)
+})
+
 test('selective mirror aggregate validates ordered array members and native alias dedup',async()=>{
   const r=await compare('Hand.ts',hand(`
 import {mirrorMove} from '@nuinuicad/sdk'

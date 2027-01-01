@@ -12,13 +12,13 @@ type Work=DemandReceipt['work'][number]
 // and frame ledgers as ordinary leaf operations. An aggregate result's
 // member ordinal is not its array index and projected Points do no extra
 // native work. This returns only selective evidence, never edit authority.
-export function validateAggregateDemandRow({row,call,calls,frames,parents,inputs,next,invocationCount,kind,validOccurrence,pathKey,sequence}:{
+export function validateAggregateDemandRow({row,call,calls,frames,parents,inputs,next,invocationCount,kind,validOccurrence,pathKey,priorCenter,sequence}:{
   row:Work;call:Call|undefined;calls:ReadonlyMap<string,Call>;
   frames:ReadonlyMap<string,DemandReceipt['frames'][number]>;parents:ReadonlyMap<string,string>;
   inputs:DemandReceipt['inputs'];next:number;invocationCount:number|undefined;
   kind:(input:SourceOccurrence)=>'point'|'path'|undefined;
   validOccurrence:(input:SourceOccurrence)=>boolean;
-  pathKey:(input:SourceOccurrence)=>string;sequence:ReturnType<typeof nativeSequence>
+  pathKey:(input:SourceOccurrence)=>string;priorCenter:(instance:string,site:string)=>SourceOccurrence|undefined;sequence:ReturnType<typeof nativeSequence>
 }){
   const options=call?.aggregateOptions,operation=call?.operation,aggregatePlan=call?.aggregateSource,aggregate=row.aggregate
   const {site,instance,origin,native}=row
@@ -38,11 +38,21 @@ export function validateAggregateDemandRow({row,call,calls,frames,parents,inputs
   }
   const selected=new Map<string,{source:SourceOccurrence;output:SourceOccurrence}>(),owned=new Map<string,SourceOccurrence>()
   const keyOf=(o:SourceOccurrence)=>JSON.stringify([o.instance,o.site,o.ordinal,o.projection,o.member,o.splitId])
+  // A direct arc or retained reverse can share its original center Point.
+  // The prior validated constructor ledger, not coordinates or a synthetic
+  // arc-site projection, owns that reference.
+  function matchesProducer(input:SourceOccurrence,expected:NonNullable<Call['aggregateSource']>[number]){
+    if(expected.projection==='center'){
+      const center=priorCenter(instance,expected.site)
+      return !!center&&sameReferenceOccurrence(input,center)
+    }
+    return input.site===expected.site&&input.instance===instance&&input.projection===expected.projection
+  }
   const leafPaths=new Set<string>()
   for(const [i,leaf] of aggregate.leaves.entries()){
     const expected=aggregatePlan[i]!
     if(!leaf||!expected||Object.keys(leaf).length!==3||!Array.isArray(leaf.path)||!leaf.path.length||leaf.path.length>32||!leaf.path.every((k:unknown)=>typeof k==='string')||JSON.stringify(leaf.path)!==JSON.stringify(expected.path)||
-      !validOccurrence(leaf.source)||kind(leaf.source)!==expected.kind||leaf.source.site!==expected.site||leaf.source.instance!==instance||leaf.source.projection!==expected.projection||leaf.source.member!==undefined||leaf.source.splitId!==undefined||
+      !validOccurrence(leaf.source)||kind(leaf.source)!==expected.kind||!matchesProducer(leaf.source,expected)||leaf.source.member!==undefined||leaf.source.splitId!==undefined||
       !currentOutput(leaf.output)||sourceReferenceKind(operation,leaf.output)!==expected.kind)return undefined
     const path=JSON.stringify(leaf.path)
     if(leafPaths.has(path))return undefined
@@ -55,7 +65,9 @@ export function validateAggregateDemandRow({row,call,calls,frames,parents,inputs
   for(const row of selected.values()){
     if(kind(row.source)!=='path')continue
     for(const role of ['start','end','center'] as const){
-      const source={...row.source,projection:role},projected=selected.get(keyOf(source))
+      const source=role==='center'?priorCenter(row.source.instance,row.source.site):{...row.source,projection:role}
+      if(!source)continue
+      const projected=selected.get(keyOf(source))
       if(!projected)continue
       if(!sameReferenceOccurrence(source,projected.source)||projections.has(keyOf(source))||!sameReferenceOccurrence({...row.output,projection:role},projected.output))return undefined
       projections.add(keyOf(source))

@@ -4926,11 +4926,12 @@ export const view=canvas({draw:()=>Drawing({})})`
 test('actual selective aggregate Worker retains native members and refuses altered authored roster without Source authority',()=>withSourceWorker(async page=>{
   const {fixture,modules}=await import('./demand-fixture.ts')
   const files={...modules,'Hand.ts':`
-import {transform,reverse} from '@nuinuicad/sdk'
+import {transform,reverse,arc} from '@nuinuicad/sdk'
 const Piece=definePart({draw:({n}:{n:number})=>{
  const from=point(0,0),to=point(10,0),a=point(n,2),edge=segment(a,point(n+4,2)),equal=point(n,2)
  const unused=transform([point(n,50),point(n,51)],{from,to})
- const moved=transform({edge,start:edge.start,alias:edge,points:[a,a,equal]},{from,to})
+ const center=point(n,8),round=reverse(arc(center,3))
+ const moved=transform({edge,start:edge.start,alias:edge,points:[a,a,equal],round,center:round.center,centerAlias:center},{from,to})
  return {drawing:{moved,reversed:reverse(moved.edge)}}
 }})
 const Drawing=definePart({draw:()=>({drawing:{first:Piece({n:1}),second:Piece({n:20})}})})
@@ -4941,7 +4942,7 @@ export const view=canvas({draw:()=>Drawing({})})`}
   const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selected,wasm})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.equal(result.demand?.work.filter(row=>row.aggregate).length,2)
-  assert.equal(result.demand?.counts.collectionExtra,4)
+  assert.equal(result.demand?.counts.collectionExtra,6)
   assert.equal(result.sourceOutputs,undefined);assert.equal(result.sourceUses,undefined)
   assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['first','moved','edge'])),undefined)

@@ -23,6 +23,7 @@ export type DemandReceipt = {
   frames:SourceFrame[];work:Work[];reads:Read[];branches:Branch[]
   presentation?:{returned:unknown;parts:readonly EmittedPart[]}
   pairPaths:readonly string[]
+  aggregateOutputs?:readonly Readonly<{path:readonly string[];output:SourceOccurrence}>[]
   outputs:readonly SourceOutput[];inputs:readonly SourceUse[]
 }
 type Read = {slot:string;instance:string;consumer:number;cell:number}
@@ -51,7 +52,7 @@ export function createDemand(context:{
     work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[]
     next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number
     attempts:number;dispatches:number;disposals:number;native:string[]|undefined
-    presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>
+    presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>
   }|undefined
   // Charge repeated strings before serialization. Deep frames and repeated
   // reads can exceed the wire limit long before the operation limit.
@@ -167,7 +168,7 @@ export function createDemand(context:{
     },
     begin(){
       if(state||!sourceRecordingActive())throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap()}
+      state={work:[],reads:[],frames:[],branches:[],next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map()}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
@@ -253,6 +254,14 @@ export function createDemand(context:{
         const origin=members?members[0]:selectiveOrigin(value,first)
         if(!origin||origin.site!==site||origin.instance!==instance||!native.length)throw Error('Missing selective construction evidence')
         current(origin.frames.reduce((n,f)=>n+f.site.length+f.instance.length+48,2*(site.length+instance.length)+96))
+        if(value&&typeof value==='object'){
+          const center=context.pathParts(value)?.find(([role])=>role==='center')?.[1]
+          if(center){
+            const key=JSON.stringify([instance,site])
+            current(key.length)
+            owner.pathCenters.set(key,center)
+          }
+        }
         const operands=selectiveOperands(first)
         current(operands.reduce((n,key)=>n+key.length,0))
         owner.work.push({site,instance,native,operands,origin,...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
@@ -301,7 +310,7 @@ export function createDemand(context:{
       }
       const authored=source.map((row,i)=>{
         const expected=proof[i]!,actual=origin(row.value),kind=context.pathParts(row.value)?'path':'point'
-        if(JSON.stringify(row.path)!==JSON.stringify(expected.path)||kind!==expected.kind||actual.site!==expected.site||actual.instance!==instance||actual.projection!==expected.projection||actual.member!==undefined||actual.splitId!==undefined)throw Error('Wrong authored aggregate leaf identity')
+        if(JSON.stringify(row.path)!==JSON.stringify(expected.path)||kind!==expected.kind||(expected.projection==='center'?owner.pathCenters.get(JSON.stringify([instance,expected.site]))!==row.value:actual.site!==expected.site||actual.instance!==instance||actual.projection!==expected.projection)||actual.member!==undefined||actual.splitId!==undefined)throw Error('Wrong authored aggregate leaf identity')
         return actual
       })
       const options=operands.slice(1).map(origin)
@@ -353,11 +362,23 @@ export function createDemand(context:{
         ||dispatches!==work.reduce((n,row)=>n+row.native.length,0)
         ||disposals!==Number(work.some(row=>row.native.includes('nativePathInit'))))
         throw Error('Incomplete selective construction census')
-      const emitted:EmittedPart[]=[]
+      // Independently observe the actual drawn leaves, before trusting the
+      // ordinary serializer output roster. Automatically emitted endpoints
+      // are checked separately by the host against their path owner.
+      const emitted:EmittedPart[]=[],aggregateOutputs:{path:readonly string[];output:SourceOccurrence}[]=[]
+      const aggregateCalls=new Set(work.filter(row=>row.aggregate).map(row=>JSON.stringify([row.instance,row.site])))
       function collect(value:unknown,path:readonly string[],depth=0){
         current()
         if(depth>128||emitted.length>10000)throw Error('Selective presentation limit')
-        if(!value||typeof value!=='object'||context.geometry(value)||context.layer(value)||pairs.has(value))return
+        if(!value||typeof value!=='object'||context.layer(value)||pairs.has(value))return
+        if(context.geometry(value)){
+          const output=selectiveOrigin(value,0)
+          if(output&&output.projection!=='scalar'&&aggregateCalls.has(JSON.stringify([output.instance,output.site]))){
+            current(JSON.stringify([path,output]).length)
+            aggregateOutputs.push({path,output})
+          }
+          return
+        }
         if(parts.has(value)){
           const frame=selectiveFrame(value),drawing=partDrawings.get(value)
           if(!drawing)throw Error('Missing emitted selective Part')
@@ -366,8 +387,8 @@ export function createDemand(context:{
         }
         for(const [key,item] of Object.entries(value as object))collect(item,[...path,key],depth+1)
       }
-      if(returned!==undefined)collect(root,[])
-      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths,...(returned!==undefined?{presentation:{returned,parts:emitted}}:{})}
+      if(returned!==undefined||aggregateCalls.size)collect(root,[])
+      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths,...(aggregateCalls.size?{aggregateOutputs}:{}),...(returned!==undefined?{presentation:{returned,parts:emitted}}:{})}
       if(JSON.stringify(receipt).length>MAX_EVIDENCE)throw Error('Selective evidence exceeds limit')
       return receipt
     },
