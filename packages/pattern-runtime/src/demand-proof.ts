@@ -23,6 +23,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const graph=new Map<Dependency,Set<Dependency>>()
   const slots=new Set<string>()
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
+  let usesBuiltinLayer=false
   for(const file of program.getSourceFiles()){
     const path=authorPath(file.fileName)
     if(!path)continue
@@ -114,7 +115,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         if(parameter)return parameter
         // A real imported builtin is a data-only branded handle, not an
         // author cell. Author aliases still go through the memo graph.
-        if(!authorPath(target.getSourceFile().fileName)&&isSdkDefaultLayer(checker,node))return node.getText(file)
+        if(!authorPath(target.getSourceFile().fileName)&&isSdkDefaultLayer(checker,node)){usesBuiltinLayer=true;return node.getText(file)}
         admit(ts.isVariableDeclaration(target)&&!factory(target,'definePart')&&!factory(target,'canvas'),node)
         graph.get(owner)!.add(target)
         return node.getText(file)+'.read()'
@@ -296,6 +297,6 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     done.add(node)
   }
   for(const node of graph.keys())visit(node)
-  const hasLayer=sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
-  return {files,sites,slots:[...slots],transformLocalSources,styleRevision:hasLayer?undefined:proveStyleRevision(program,sites,sdk,identity)}
+  const hasLayer=usesBuiltinLayer||!!sites.layerPublications?.length||sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+  return {files,sites,slots:[...slots],transformLocalSources,hasLayer,styleRevision:hasLayer?undefined:proveStyleRevision(program,sites,sdk,identity)}
 }

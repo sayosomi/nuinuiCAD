@@ -144,7 +144,7 @@ export class PatternSession {
     })
     const retained=this.retained
     const cachedPaint=selective?.styleRevision?this.paintCache:undefined
-    const layerPlan=selective?.presentationSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+    const layerPlan=selective?.layerPresentation||!!selective?.presentationSites?.layerPublications?.length||selective?.presentationSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
     if(selective&&(!preview||sites||pattern.reusable||transientCanvas||layerPlan&&selective.styleRevision||!authorized({...identity,trusted:true},selective.identity))){
       this.stop();return {status:'error',diagnostic:'Invalid selective Canvas authority'}
     }

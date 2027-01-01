@@ -28,6 +28,9 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
+  const layerSites=plan.presentationSites
+  const certifiedLayers=!!layerSites?.layerPublications?.length||layerSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+  if((certifiedLayers&&!plan.layerPresentation)||plan.layerPresentation&&!layerSites)return false
   const counts=receipt.counts
   if(!validSpreadAngleCensus(receipt.angles)||!counts||counts.parts!==receipt.frames.length||counts.constructions!==receipt.work.length
     ||counts.attempts!==receipt.work.length)return false
@@ -66,7 +69,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const emitted=new Set(presentation.parts.map(part=>part.frame.instance))
     if(style?.census.some(row=>!emitted.has(row.owner.instance)))return false
     const definitions=tree.layers?.definitions.filter(row=>row.id!=='source-layer:builtin:default')??[]
-    const expectsLayer=plan.presentationSites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+    const expectsLayer=plan.layerPresentation===true
     if(tree.layers&&(!expectsLayer||!exactSelectiveLayerPublications(tree,plan.presentationSites))||definitions.length!==(counts.layerDeclarations??0)
       ||definitions.some(row=>!row.frames.length
         ?!row.site||!plan.presentationSites!.rootLayerSites?.includes(row.site)

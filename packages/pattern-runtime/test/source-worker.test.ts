@@ -4833,3 +4833,32 @@ export const view=canvas({draw:()=>Drawing({})})`}
   await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),{...selected.selective!.identity,trusted:true})
   assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
 }))
+
+test('builtin-only published Layer has current read-only Worker projection and cannot inherit Style-only cache',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  for(const drawing of ["a:point(1,2),published:defaultLayer","a:style(point(1,2),{color:'#111111'}),published:defaultLayer"]){
+    const files={...modules,'Hand.ts':`
+import {defaultLayer,style} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>({drawing:{${drawing}}})})
+export const view=canvas({draw:()=>Drawing({})})`}
+    const plan=await fixture('Hand.ts',true,files)
+    assert.equal(plan.selective?.layerPresentation,true)
+    assert.equal(plan.selective?.styleRevision,undefined)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),{...plan.selective!.identity,trusted:true})
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    const layers=await page.evaluate(()=>window.patternTest.selectiveLayerPresentation())
+    assert.deepEqual(layers?.layers?.published,[{id:'source-layer:builtin:default',path:['published']}])
+    assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+    assert.equal(result.presentationReuse,undefined)
+  }
+  const dynamic={...modules,'Hand.ts':`
+import {defaultLayer} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>({drawing:{a:point(1,2),published:true?defaultLayer:defaultLayer}})})
+export const view=canvas({draw:()=>Drawing({})})`}
+  const plan=await fixture('Hand.ts',true,dynamic)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...plan.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
+  assert.equal(result.status,'error')
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
+}))

@@ -1511,3 +1511,41 @@ export const view=canvas({draw:()=>Drawing({})})` }
   }
   assert.equal(validDemand(plan.selective!,{...result.demand!,presentation:{...packet,returned:forged}},'test',result.canvasGeometry,value),false)
 })
+
+test('builtin-only Layer publication activates exact receipt independently of constructor or application calls',async()=>{
+  for(const [drawing,path] of [
+    ["a:point(1,2),published:defaultLayer",['published']],
+    ["a:style(point(1,2),{color:'#111111'}),published:defaultLayer",['published']],
+    ["a:point(1,2),layers:{nested:alias}",['layers','nested']],
+  ] as const){
+    const files=hand(`
+import {defaultLayer,style} from '@nuinuicad/sdk'
+const alias=defaultLayer
+const Drawing=definePart({draw:()=>({drawing:{${drawing}}})})
+export const view=canvas({draw:()=>Drawing({})})`)
+    const plan=await fixture('Hand.ts',true,files),result=await run(plan)
+    assert.equal(result.status,'success',result.diagnostic)
+    assert.ok(result.demand?.presentation)
+    assert.equal(plan.selective!.styleRevision,undefined)
+    const value=JSON.parse(result.json)
+    assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value),true)
+    const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+    const tree=acceptReturnedParts(result.demand.presentation.returned,'test',plan.selective!.presentationSites!,value,result.canvasGeometry)
+    assert.deepEqual(tree?.layers?.published,[{id:'source-layer:builtin:default',path}])
+    const withoutLayer={...plan.selective!};delete withoutLayer.layerPresentation
+    assert.equal(validDemand(withoutLayer,result.demand,'test',result.canvasGeometry,value),false)
+    assert.equal(result.demand.counts.layerDeclarations,undefined)
+  }
+})
+
+test('dynamic builtin-only Layer publication cannot bypass selective receipt activation',async()=>{
+  const files=hand(`
+import {defaultLayer} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>({drawing:{a:point(1,2),published:1===1?defaultLayer:{}}})})
+export const view=canvas({draw:()=>Drawing({})})`)
+  const plan=await fixture('Hand.ts',true,files),result=await run(plan)
+  if(result.status==='success'){
+    assert.ok(result.demand?.presentation)
+    assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,JSON.parse(result.json)),false)
+  }else assert.equal(result.status,'error')
+})
