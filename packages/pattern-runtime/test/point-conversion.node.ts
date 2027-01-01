@@ -716,3 +716,33 @@ test('shared conversion remaps dependent inspection sources without accepting a 
   Object.assign(row,{betweenSources:[wrong,row.betweenSources[1]]})
   assert.equal(verifyPointConversion(proposal,sites,forged),undefined)
 })
+
+test('shared conversion preserves downstream station and tangent receipt identity',async()=>{
+  const {old,plan}=await shared('offset(A, dx, 4)',s=>s
+    .replace('offset,polar}','offset,polar,segment,onLine,tangentOffset}')
+    .replace('return {A,B,twin,other:', `const copy=offset(A,dx,4)
+  const line=segment(B,twin), lineCopy=segment(B,twin)
+  const station=onLine(line,{ratio:0.5})
+  const tip=tangentOffset(line,B,2)
+  return {A,B,twin,copy,line,lineCopy,station,tip,other:`))
+  const proposal=plan('point')
+  assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.deepEqual(evidence.geometry,old.evidence.geometry)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const second=evidence.outputs.find(o=>o.path.join('.')==='second.B')!.instance
+  const station=evidence.inspections.find(r=>r.target.instance===second&&r.onLineSource)!
+  const tangent=evidence.inspections.find(r=>r.target.instance===second&&r.tangentMotion)!
+  const lineCopy=evidence.outputs.find(o=>o.path.join('.')==='second.lineCopy')!
+  const pointCopy=evidence.outputs.find(o=>o.path.join('.')==='second.copy')!
+  assert.ok(station?.onLineSource&&tangent?.tangentMotion&&lineCopy&&pointCopy)
+  const redirect=(o:typeof station.onLineSource,copy:typeof lineCopy)=>({...o!,site:copy.site,instance:copy.instance,frames:copy.frames,ordinal:copy.ordinal})
+  for(const [row,patch] of [
+    [station,{onLineSource:redirect(station.onLineSource,lineCopy)}],
+    [tangent,{tangentMotion:{...tangent.tangentMotion,base:redirect(tangent.tangentMotion.base,pointCopy)}}],
+    [tangent,{tangentMotion:{...tangent.tangentMotion,tangentAngleDeg:tangent.tangentMotion.tangentAngleDeg+1}}]
+  ] as const){
+    const changed={...evidence,inspections:evidence.inspections.map(r=>r===row?{...r,...patch}:r)}
+    assert.equal(verifyPointConversion(proposal,sites,changed),undefined)
+  }
+})
