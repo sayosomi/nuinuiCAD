@@ -109,11 +109,11 @@ export function scalarOperandAcceptsProducer(operation:string,role:string,produc
 // path construction except a direct arc center, whose consumed Point origin
 // requires its own precise witness.
 export function privateDemandSourceOperation(operation:string):boolean{
-  return sourceProducesScalar(operation)||['part','point','offset','polar','between','segment','polarLine','onLine','tangentOffset','intersection','commonTangent','bezierExtremePoint','bezierBulgePoint','join','extract','reverse','polyline','bezier','arc','through'].includes(operation)
+  return sourceProducesScalar(operation)||['part','point','offset','polar','between','segment','polarLine','onLine','tangentOffset','intersection','commonTangent','bezierExtremePoint','bezierBulgePoint','offsetLine','join','extract','reverse','extendTrim','polyline','bezier','arc','through'].includes(operation)
 }
 export function privateDemandPathMembers(operation:string,actualKind?:string):readonly ('start'|'end'|'center')[]{
   if(!privateDemandSourceOperation(operation)||!sourceProducesPath(operation))return []
-  return operation==='arc'||operation==='through'||operation==='reverse'&&(actualKind===undefined||actualKind==='arc')?['start','end','center']:['start','end']
+  return operation==='arc'||operation==='through'||(operation==='reverse'||operation==='extendTrim')&&(actualKind===undefined||actualKind==='arc')?['start','end','center']:['start','end']
 }
 
 // The separate transient Cartesian proof is currently narrower than read

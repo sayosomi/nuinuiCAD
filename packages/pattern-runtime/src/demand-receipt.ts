@@ -9,6 +9,8 @@ import { nativeSequence } from './demand-native.ts'
 import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
 import { validScalarUse,matchingScalarLedgers,matchingSpreadAngles,completeScalarRosters,sameSummary } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
+import { matchingConstructionLedgers } from './construction-ledger.ts'
+import { matchingOffsetLedgers } from './offset-invocation.ts'
 import { matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, scalarMeasurementOperands, scalarInspectionChoices, sourceReferenceKind, validResultKind, privateDemandSourceOperation, privateDemandPathMembers } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame, exactOccurrenceKey } from './source-occurrence.ts'
@@ -419,7 +421,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
             if(!path.fieldSlots.every(slot=>readSlots.get(slot)?.instances.has(child.instance)))continue
             const producer=work.get(JSON.stringify([child.instance,path.site]))
             if(!producer)return false
-            if(path.projection==='center'&&calls.get(path.site)?.operation==='reverse'&&producer.origin.pathKind!=='arc')continue
+            if(path.projection==='center'&&['reverse','extendTrim'].includes(calls.get(path.site)?.operation??'')&&producer.origin.pathKind!=='arc')continue
             if(expectedKeys.size>=10000)return false
             expectedKeys.add(rowKey(binding.id,instance,path.members))
           }
@@ -563,8 +565,11 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           if(!samePoint(seam.resultEnd,input.start)||!samePoint(result.start,seam.sourceEnd)||!samePoint(result.end,seam.closed?result.start:seam.resultEnd))return false
           reversedPolylines.set(originKey(row.origin),seam)
         }else if(!samePoint(input.start,result.end)||!samePoint(input.end,result.start))return false
-      }else if(operation==='join'||operation==='extract'){
-        if(result?.kind!=='path'||result.pathKind!=='joinedPath'||operation==='join'&&roles.get('closed')?.kind!=='boolean')return false
+      }else if(operation==='extendTrim'){
+        const source=roles.get('source'),target=roles.get('target'),endpoint=roles.get('endpoint')
+        if(source?.kind!=='path'||target?.kind!=='point'||endpoint?.kind!=='choice'||result?.kind!=='path'||source.pathKind!==result.pathKind)return false
+      }else if(operation==='join'||operation==='extract'||operation==='offsetLine'){
+        if(result?.kind!=='path'||result.pathKind!==(operation==='offsetLine'?'offsetLine':'joinedPath')||operation==='join'&&roles.get('closed')?.kind!=='boolean')return false
       }else if(operation==='commonTangent'){
         if(result?.kind!=='path'||result.pathKind!=='segment')return false
       }else if(operation==='polarLine'){
@@ -638,17 +643,17 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(item.kind==='segment'){
         const inspectedPath=inspected.get(originKey(output))?.get('result')
         if(inspectedPath?.kind!=='path'||inspectedPath.pathKind!=='segment'||!samePoint(inspectedPath.start,item.start)||!samePoint(inspectedPath.end,item.end))return false
-        if(calls.get(output.site)?.operation==='commonTangent'||calls.get(output.site)?.operation==='reverse'){
+        if(calls.get(output.site)?.operation==='commonTangent'||calls.get(output.site)?.operation==='reverse'||calls.get(output.site)?.operation==='extendTrim'){
           const native=canvasValueAtPath(value,output.path)
           if(!native||typeof native!=='object')return false
           const selected=native as Record<string,unknown>
           if(selected.kind!=='segment'||selected.length!==inspectedPath.length||selected.startAngleDeg!==inspectedPath.startAngleDeg||selected.endAngleDeg!==inspectedPath.endAngleDeg)return false
         }
-      }else if(item.kind==='joinedPath'){
+      }else if(item.kind==='joinedPath'||item.kind==='offsetLine'){
         const path=inspected.get(originKey(output))?.get('result'),row=work.get(JSON.stringify([output.instance,output.site])),operation=calls.get(output.site)?.operation
-        if((operation!=='join'&&operation!=='extract'&&operation!=='reverse')||path?.kind!=='path'||path.pathKind!=='joinedPath'||!samePoint(path.start,item.start)||!samePoint(path.end,item.end)||
+        if((operation!=='join'&&operation!=='extract'&&operation!=='reverse'&&operation!=='offsetLine'&&operation!=='extendTrim')||path?.kind!=='path'||path.pathKind!==item.kind||!samePoint(path.start,item.start)||!samePoint(path.end,item.end)||
           !Object.is(path.length,item.length)||!Object.is(path.startAngleDeg??null,item.startTangentAngleDeg)||!Object.is(path.endAngleDeg??null,item.endTangentAngleDeg))return false
-        if(operation==='join'?row?.constructionChoices?.find(choice=>choice.role==='closed')?.value!==item.closed:operation==='extract'&&item.closed)return false
+        if(operation==='join'||operation==='offsetLine'?row?.constructionChoices?.find(choice=>choice.role==='closed')?.value!==item.closed:operation==='extract'&&item.closed)return false
         if(operation==='extract'){
           const selected=canvasValueAtPath(value,output.path)
           if(!selected||typeof selected!=='object'||!row?.extractionStations||!sameSummary(row.extractionStations,(selected as Record<string,unknown>).extractionStations,true))return false
@@ -680,9 +685,9 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
       }else if(item.kind==='bezier'){
         const id=originKey(output),points=beziers.get(id),path=inspected.get(id)?.get('result')
-        const reversed=calls.get(output.site)?.operation==='reverse'
+        const derived=['reverse','extendTrim'].includes(calls.get(output.site)?.operation??'')
         if(path?.kind!=='path'||path.pathKind!=='bezier'||!item.segments.length||!samePoint(path.start,item.segments[0]!.start)||!samePoint(path.end,item.segments.at(-1)!.end))return false
-        if(!reversed){
+        if(!derived){
           if(!points||item.segments.length!==points.length-1)return false
           for(let i=0;i<item.segments.length;i++){
             const edge=item.segments[i]!
@@ -717,6 +722,10 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const invocations=receipt.work.filter(row=>calls.get(row.site)?.operation===operation).map(row=>row.origin)
       if(invocations.length&&!matchingFixedConstructionLedgers(sites,value,receipt.outputs,receipt.inputs,packet.inspections,packet.bindingInspections,invocations.filter((origin):origin is SourceOccurrence=>origin.projection!=='scalar'),operation))return false
     }
+    const offsets=receipt.work.filter(row=>calls.get(row.site)?.operation==='offsetLine').map(row=>row.origin).filter((origin):origin is SourceOccurrence=>origin.projection!=='scalar')
+    if(offsets.length&&!matchingOffsetLedgers(sites,value,receipt.outputs,receipt.inputs,packet.inspections,packet.bindingInspections,offsets))return false
+    const endpoints=receipt.work.filter(row=>calls.get(row.site)?.operation==='extendTrim').map(row=>row.origin).filter((origin):origin is SourceOccurrence=>origin.projection!=='scalar')
+    if(endpoints.length&&!matchingConstructionLedgers(sites,endpoints,value,receipt.outputs,receipt.inputs,packet.inspections,packet.bindingInspections))return false
     const expectedInspections=new Set<string>()
     for(const site of declared.values())if(site.inspection){
       const readGroup=readSlots.get(site.file+':'+site.initializer.start+'-'+site.initializer.end)

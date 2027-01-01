@@ -4,7 +4,7 @@ import {observedSourceOutputs} from '../src/demand-source-observation.ts'
 import { checkReturnedParts } from './returned-parts.ts'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import type { SourceOutput } from '@nuinuicad/sdk/development'
+import type { SourceOutput, DemandReceipt } from '@nuinuicad/sdk/development'
 import { createServer } from 'node:http'
 import { Worker } from 'node:worker_threads'
 import { existsSync, readFileSync } from 'node:fs'
@@ -6360,4 +6360,123 @@ export const view=canvas({draw:()=>Drawing({})})`
   rejected(w=>{Object.defineProperty(w.reversePolylineSeam!,Symbol('extra'),{value:1})})
   rejected(w=>{Object.defineProperty(w.reversePolylineSeam!.sourceEnd,'x',{enumerable:true,get(){assert.fail('Do not invoke untrusted physical endpoint accessor')}})})
 
+}))
+
+test('private offsetLine retains native ordered sources and option evidence through hidden and reversed retained paths',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,offsetLine,reverse,join,extract} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(10,10),d=point(0,10)
+  const line=segment(a,b),twin=segment(a,b),side=segment(b,c),top=segment(c,d),end=segment(d,a)
+  const seam=offsetLine([line,side],2)
+  const closed=offsetLine({sources:[line,side,top,end],distance:1,side:'left',closed:true,suppressTrimWarnings:true})
+  const flipped=reverse(seam),twice=reverse(flipped)
+  const assembled=join([twice])
+  return {drawing:{a,b,c,d,line,twin,closed,flipped,twice,assembled}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-offset-line',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!
+  const calls=sites.calls.filter(c=>c.operation==='offsetLine'),closed=receipt.work.find(row=>row.site===calls[1]!.id)!
+  assert.deepEqual(closed.constructionNumbers,[{role:'distance',value:1}])
+  assert.deepEqual(closed.constructionChoices,[{role:'side',value:'left'},{role:'closed',value:true},{role:'suppressTrimWarnings',value:true}])
+  const mutate=(change:(row:typeof closed)=>void)=>{
+    const altered=structuredClone(receipt),target=altered.work.find(r=>r.site===closed.site&&r.instance===closed.instance)!
+    change(target);assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)
+  }
+  mutate(row=>{row.constructionChoices=row.constructionChoices!.map(c=>c.role==='closed'?{...c,value:false}:c)})
+  mutate(row=>{row.constructionNumbers=[{role:'distance',value:2}]})
+  const altered=structuredClone(receipt)
+  const target=altered.sourceObservation!.inspections.find(row=>row.target.site===closed.site&&row.role==='result')!
+  assert.equal(target.offsetSources?.length,4)
+  Object.assign(target,{offsetSources:[...target.offsetSources!].reverse()})
+  assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)
+  const outputs=observedSourceOutputs(receipt)!,twin=outputs.find(row=>row.path.join('.')==='twin')!,original=outputs.find(row=>row.path.join('.')==='line')!
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),calls[0]!.id,'sources[0]','twin','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,calls[0]!,'sources[0]',twin))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,calls[0]!,'sources[0]',original),false)
+  assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
+
+}))
+
+test('private extendTrim observes exact endpoint choices and actual retained, joined, Bezier, segment and arc result kinds',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,arc,bezier,offsetLine,join,extract,reverse,extendTrim} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),cut=point(8,0),same=point(8,0),more=point(12,0)
+  const base=segment(a,b),rail=join([base]),curve=bezier(a,b,{startAngle:0,startLength:3,endAngle:0,endLength:3})
+  const circle=arc(a,5,{startAngle:0,endAngle:180}),arcTarget=point(0,5)
+  const seam=offsetLine([base],2,{side:'left'}),seamTarget=point(8,2)
+  const line=extendTrim(base,'end',cut),curveEdit=extendTrim(curve,{endpoint:'end',target:more}),railEdit=extendTrim({source:rail,endpoint:'end',target:cut})
+  const arcEdit=extendTrim(circle,'end',arcTarget),seamEdit=extendTrim(seam,'end',seamTarget)
+  const doubled=reverse(reverse(seamEdit))
+  return {drawing:{a,b,cut,same,base,line,curveEdit,railEdit,arcEdit,seamEdit,doubled}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-extend-trim',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!
+  const calls=sites.calls.filter(call=>call.operation==='extendTrim')
+  const kinds=receipt.work.filter(row=>calls.some(call=>call.id===row.site)).map(row=>row.origin.pathKind)
+  assert.deepEqual(kinds,['segment','bezier','joinedPath','arc','offsetLine'])
+  const mutate=(change:(row:DemandReceipt['work'][number])=>void)=>{
+    const altered=structuredClone(receipt),target=altered.work.find(r=>r.site===calls[0]!.id)!
+    change(target);assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)
+  }
+  mutate(row=>{row.constructionChoices=[{role:'endpoint',value:'start'}]})
+  mutate(row=>{delete row.constructionChoices})
+  const altered=structuredClone(receipt)
+  const target=altered.sourceObservation!.inspections.find(row=>row.target.site===calls[0]!.id&&row.role==='result')!
+  assert.equal(target.endpointSources?.length,2)
+  Object.assign(target,{endpointSources:[...target.endpointSources!].reverse()})
+  assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)
+  const outputs=observedSourceOutputs(receipt)!,same=outputs.find(row=>row.path.join('.')==='same')!,cut=outputs.find(row=>row.path.join('.')==='cut')!
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),calls[0]!.id,'target','same','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,calls[0]!,'target',same))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,calls[0]!,'target',cut),false)
+  assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
+
+}))
+
+test('private extendTrim public arc centers keep the generated concrete Part occurrence',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,arc,extendTrim,offset,type Point} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({center}:{center:Point})=>{
+  const circle=arc(center,5,{startAngle:0,endAngle:180})
+  const cut=extendTrim(circle,'end',point(0,5))
+  return {drawing:{cut},refs:{cut}}
+}})
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(0,0),first=Piece({center:a}),second=Piece({center:b})
+  const p=offset(first.cut.center,1,0),q=offset(second.cut.center,1,0)
+  return {drawing:{first,second,p,q}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-extend-trim-centers',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const outputs=observedSourceOutputs(result.demand!)!
+  const first=outputs.find(row=>row.path.join('.')==='first.cut.center')!,second=outputs.find(row=>row.path.join('.')==='second.cut.center')!
+  assert.ok(first&&second&&first.instance!==second.instance)
+  assert.equal(first.projection,'center');assert.equal(second.projection,'center')
 }))

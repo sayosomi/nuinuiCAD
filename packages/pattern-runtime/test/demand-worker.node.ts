@@ -2160,3 +2160,30 @@ export const view=canvas({draw:()=>Drawing({})})`
     console.log(JSON.stringify({count,digestCalls:observed.digestCalls,digestBytes:observed.digestBytes,digestMs:observed.digestMs,native:observed.demand.counts.dispatches,observedWire:observed.wireBytes,baseWire:unobserved.wireBytes,hiddenDigestCalls:hidden.digestCalls}))
   }
 })
+
+test('private offset and endpoint observation keeps actual native work, hidden projections and untouched branches cold',async()=>{
+  const files={'Hand.ts':`import {offsetLine,extendTrim,reverse,onLine} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const base=point(0,0),tip=offset(base,40,0),alt=point(20,20),unused=point(70,80)
+  const cut=point(20,0),alternative=point(19,0),upper=point(40,20),initial=segment(base,tip)
+  const line=extendTrim(initial,'end',cut)
+  const seam=offsetLine([line],2,{side:'left'})
+  const flipped=reverse(seam)
+  const station=onLine(flipped,1)
+  return {drawing:{base,tip,alt,line,cut,alternative,upper,flipped,station}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`}
+  const plan=await fixture('Hand.ts',true,files,true)
+  const observed=await run(plan,true,true),unobserved=await run(await fixture('Hand.ts',true,files),true,true)
+  const hidden=await run(await fixture('Hand.ts',true,{'Hand.ts':files['Hand.ts'].replace('alt,line,cut,alternative,upper,flipped,station','alt,cut,alternative,upper,station')},true),true,true)
+  const ordinary=await run(await fixture('Hand.ts',false,files),true,true)
+  for(const result of [observed,unobserved,hidden,ordinary])assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(observed.demand&&plan.selective&&validDemand(plan.selective,observed.demand,'test',observed.canvasGeometry,JSON.parse(observed.json)))
+  assert.deepEqual(observed.calls,unobserved.calls)
+  assert.deepEqual(observed.canvasGeometry,ordinary.canvasGeometry)
+  assert.equal(observed.digestCalls,1);assert.equal(hidden.digestCalls,0)
+  assert.equal(observed.stationCalls,0);assert.equal(hidden.stationCalls,0)
+  assert.equal(observed.demand.counts.dispatches,hidden.demand!.counts.dispatches)
+  const first=observed.calls.findIndex(c=>c.op==='offsetLine')
+  console.log(JSON.stringify({native:observed.demand.counts.dispatches,beforeOffset:observed.calls.slice(0,first).flatMap(c=>c.native),digestCalls:observed.digestCalls,hiddenCalls:hidden.digestCalls,digestMs:observed.digestMs,wire:observed.wireBytes,baseWire:unobserved.wireBytes}))
+})
