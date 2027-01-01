@@ -336,10 +336,21 @@ producer and native point/path geometry. The fresh ordinary proposal must
 agree with the exact changed leaf, complete evaluated operands and native
 geometry. No formula pointer drag or inverse solving, no arbitrary dynamic
 formula or shared occurrence, no offset-derived station geometry or
-undefined polar angle at a zero-length base. Tangent and Bezier arithmetic
-leaves remain held. The registered `--expression-step` Host additionally
+undefined polar angle at a zero-length base. The registered `--expression-step` Host additionally
 checks angle, distance, line station and ratio via actual Source key
 commands, unchanged other geometry, one edit and Undo/Redo.
+
+The same scoped arithmetic leaf Step now covers explicit tangent angle and
+distance, and the four simple single-cubic Bezier endpoint controls. The
+retained native Worker proves the fixed tangent producer path and base with
+exact tangent direction, or distinct direct endpoint point producers with
+all four native control operands and cubic geometry. The fresh proposal
+verifies mapped producers, full evaluated operands and complete geometry.
+No formula pointer dragging; zero-radius/zero-length angle, dynamic/shared,
+intermediate knots, curvature-side distance, split/joined/offset-derived
+tangent paths and unproved topology are held. The actual registered Source
+Host exercises all six roles and checks one edit, unrelated geometry and
+Undo/Redo.
 
 Existing indexed relative Source conversion is additionally supported for
 a prior immutable readonly tuple of directly authored distinct Point values
