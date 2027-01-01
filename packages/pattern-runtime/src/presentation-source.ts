@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 
 // A source proof addresses a returned *occurrence*, not an object identity.
 // The runtime must independently join this path to the actual evaluated Part
@@ -9,9 +10,11 @@ export type PresentationTargetProof=Readonly<{
   part:Readonly<{start:number;end:number}>
   kind:'body'|'part'|'group'|'record'
   mode:'inline'|'forwarded'|'statement'
+  transformRecord?:true
 }>
 
 type ValuePredicate=(expression:ts.Expression)=>boolean
+type MemberPredicate=(expression:ts.Expression,indexed?:boolean)=>boolean
 type ImmutableTarget=(expression:ts.Expression)=>Exclude<PresentationTargetProof['kind'],'record'>|undefined
 const invalidNames=new Set(['__proto__','constructor','prototype','toJSON'])
 const propertyName=(name:ts.PropertyName):string|undefined=>{
@@ -100,9 +103,14 @@ function groupMemberUse(node:ts.Expression,isGroup:ValuePredicate){
 // Reading a genuine immutable geometric/scalar leaf does not forward or
 // mutate the containing record itself. Permit non-mutating Group wrappers
 // and subsequent geometric references (including an exact Pick edit).
-function safeOtherUse(node:ts.Identifier,fn:ts.ArrowFunction|ts.FunctionExpression,immutableMember:ValuePredicate,isGroup:ValuePredicate){
+function safeOtherUse(checker:ts.TypeChecker,node:ts.Identifier,fn:ts.ArrowFunction|ts.FunctionExpression,immutableMember:MemberPredicate,isGroup:ValuePredicate,allowIndex=false){
   let member:ts.Expression=node
-  while(ts.isPropertyAccessExpression(member.parent)&&member.parent.expression===member&&!member.parent.questionDotToken)member=member.parent
+  while(true){
+    const parent:ts.Node=member.parent
+    if(ts.isPropertyAccessExpression(parent)&&parent.expression===member&&!parent.questionDotToken||
+      allowIndex&&ts.isElementAccessExpression(parent)&&parent.expression===member&&boundedLiteralArrayIndex(checker,parent)!==undefined)member=parent
+    else break
+  }
   let enclosing:ts.Node=member.parent
   while(!ts.isFunctionLike(enclosing)&&!ts.isSourceFile(enclosing))enclosing=enclosing.parent
   if(enclosing!==fn)return false
@@ -113,30 +121,33 @@ function safeOtherUse(node:ts.Identifier,fn:ts.ArrowFunction|ts.FunctionExpressi
       ||ts.isDeleteExpression(outer)||ts.isPrefixUnaryExpression(outer)&&(outer.operator===ts.SyntaxKind.PlusPlusToken||outer.operator===ts.SyntaxKind.MinusMinusToken)||ts.isPostfixUnaryExpression(outer))return false
     if(ts.isStatement(outer))break
   }
-  return immutableMember(member)||groupMemberUse(member,isGroup)
+  return immutableMember(member,allowIndex)||groupMemberUse(member,isGroup)
 }
 
 // A transparent application can return the original record through another
 // binding. Certify the ORIGINAL container too; the forwarded result alone
 // would not detect mutation or an escape after the application.
 function stableRecordTarget(checker:ts.TypeChecker,target:ts.Expression,fn:ts.ArrowFunction|ts.FunctionExpression,root:ts.Expression,
-  immutableTarget:ImmutableTarget,immutableMember:ValuePredicate,isGroup:ValuePredicate,isStyle:ValuePredicate):boolean{
+  immutableTarget:ImmutableTarget,immutableMember:MemberPredicate,isGroup:ValuePredicate,isStyle:ValuePredicate,isRecordFactory:ValuePredicate):boolean{
   function literalTree(value:ts.Expression):boolean{
     while(ts.isParenthesizedExpression(value))value=value.expression
     if(!ts.isObjectLiteralExpression(value))return !!immutableTarget(value)||immutableMember(value)
     return safeRecord(value)&&value.properties.every(prop=>ts.isPropertyAssignment(prop)?literalTree(prop.initializer):ts.isShorthandPropertyAssignment(prop)&&literalTree(prop.name))
   }
+  if(isRecordFactory(target))return true
   if(ts.isObjectLiteralExpression(target))return literalTree(target)
   if(!ts.isIdentifier(target))return false
   const symbol=checker.getSymbolAtLocation(target),decl=symbol?.valueDeclaration
-  if(!symbol||!localConst(decl,fn)||!ts.isObjectLiteralExpression(decl.initializer!)||!literalTree(decl.initializer!))return false
+  if(!symbol||!localConst(decl,fn))return false
+  const factory=isRecordFactory(decl.initializer!)
+  if(!factory&&(!ts.isObjectLiteralExpression(decl.initializer!)||!literalTree(decl.initializer!)))return false
   const name=decl.name
   let stable=true
   function visit(node:ts.Node){
     if(!stable)return
     if(ts.isIdentifier(node)&&node!==name){
       const parent=node.parent,actual=ts.isShorthandPropertyAssignment(parent)&&parent.name===node?checker.getShorthandAssignmentValueSymbol(parent):checker.getSymbolAtLocation(node)
-      if(actual===symbol&&!resultPath(node,root,isStyle)&&!(ts.isCallExpression(parent)&&parent.arguments[0]===node&&isStyle(parent.expression))&&!safeOtherUse(node,fn,immutableMember,isGroup))stable=false
+      if(actual===symbol&&!resultPath(node,root,isStyle)&&!(ts.isCallExpression(parent)&&parent.arguments[0]===node&&isStyle(parent.expression))&&!safeOtherUse(checker,node,fn,immutableMember,isGroup,factory))stable=false
     }
     ts.forEachChild(node,visit)
   }
@@ -145,7 +156,7 @@ function stableRecordTarget(checker:ts.TypeChecker,target:ts.Expression,fn:ts.Ar
 }
 
 function uniqueReturnPath(checker:ts.TypeChecker,fn:ts.ArrowFunction|ts.FunctionExpression,root:ts.Expression,
-  binding:ts.Symbol,decl:ts.VariableDeclaration,isStyle:ValuePredicate,explicit:boolean,immutableMember:ValuePredicate,isGroup:ValuePredicate):string[]|undefined{
+  binding:ts.Symbol,decl:ts.VariableDeclaration,isStyle:ValuePredicate,explicit:boolean,immutableMember:MemberPredicate,isGroup:ValuePredicate,allowIndex=false):string[]|undefined{
   let result:string[]|undefined,invalid=false
   function visit(node:ts.Node){
     if(invalid)return
@@ -162,7 +173,7 @@ function uniqueReturnPath(checker:ts.TypeChecker,fn:ts.ArrowFunction|ts.Function
         }
         else if(!(ts.isCallExpression(parent)&&parent.arguments[0]===node&&isStyle(parent.expression)
           &&ts.isExpressionStatement(parent.parent)&&parent.parent.parent===fn.body)){
-          if(!safeOtherUse(node,fn,immutableMember,isGroup))invalid=true
+          if(!safeOtherUse(checker,node,fn,immutableMember,isGroup,allowIndex))invalid=true
         }
       }
     }
@@ -174,7 +185,7 @@ function uniqueReturnPath(checker:ts.TypeChecker,fn:ts.ArrowFunction|ts.Function
 
 // Caller verifies the actual imported SDK value and TypeScript signature.
 // No text/name match for SDK functions is accepted by this source proof.
-export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpression,isPart:ValuePredicate,isStyle:ValuePredicate,immutableMember:ValuePredicate=()=>false,isGroup:ValuePredicate=()=>false,immutableTarget:ImmutableTarget=()=>undefined):PresentationTargetProof|undefined{
+export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpression,isPart:ValuePredicate,isStyle:ValuePredicate,immutableMember:MemberPredicate=()=>false,isGroup:ValuePredicate=()=>false,immutableTarget:ImmutableTarget=()=>undefined,isRecordFactory:ValuePredicate=()=>false):PresentationTargetProof|undefined{
   if(call.questionDotToken||call.arguments.length!==2||!isStyle(call.expression))return
   const owner=enclosingPart(call,isPart)
   if(!owner)return
@@ -182,21 +193,23 @@ export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpre
   let target=call.arguments[0]!
   while(ts.isCallExpression(target)&&!target.questionDotToken&&target.arguments.length===2&&isStyle(target.expression))target=target.arguments[0]!
   const kind=immutableTarget(target)??'record'
-  if(kind==='record'&&!stableRecordTarget(checker,target,fn,root,immutableTarget,immutableMember,isGroup,isStyle))return
+  if(kind==='record'&&!stableRecordTarget(checker,target,fn,root,immutableTarget,immutableMember,isGroup,isStyle,isRecordFactory))return
+  const targetDeclaration=ts.isIdentifier(target)?checker.getSymbolAtLocation(target)?.valueDeclaration:undefined
+  const transformRecord=kind==='record'&&(isRecordFactory(target)||localConst(targetDeclaration,fn)&&isRecordFactory(targetDeclaration.initializer!))
   let path=resultPath(call,root,isStyle),mode:PresentationTargetProof['mode']='inline'
   if(!path){
     const parent=call.parent
     if(ts.isVariableDeclaration(parent)&&parent.initializer===call&&localConst(parent,fn)){
       const binding=checker.getSymbolAtLocation(parent.name)
-      if(binding){path=uniqueReturnPath(checker,fn,root,binding,parent,isStyle,explicit,immutableMember,isGroup);mode='forwarded'}
+      if(binding){path=uniqueReturnPath(checker,fn,root,binding,parent,isStyle,explicit,immutableMember,isGroup,transformRecord);mode='forwarded'}
     }else if(ts.isExpressionStatement(parent)&&parent.parent===fn.body&&ts.isIdentifier(call.arguments[0]!)){
       const binding=checker.getSymbolAtLocation(call.arguments[0]!)
       const decl=binding?.valueDeclaration
-      if(binding&&localConst(decl,fn)){path=uniqueReturnPath(checker,fn,root,binding,decl,isStyle,explicit,immutableMember,isGroup);mode='statement'}
+      if(binding&&localConst(decl,fn)){path=uniqueReturnPath(checker,fn,root,binding,decl,isStyle,explicit,immutableMember,isGroup,transformRecord);mode='statement'}
     }
   }
   if(!path||explicit&&path[0]!=='drawing')return
-  return {path:explicit?path.slice(1):path,owner:{start:fn.getStart(),end:fn.getEnd()},part:{start:owner.part.getStart(),end:owner.part.getEnd()},kind,mode}
+  return {path:explicit?path.slice(1):path,owner:{start:fn.getStart(),end:fn.getEnd()},part:{start:owner.part.getStart(),end:owner.part.getEnd()},kind,mode,...(transformRecord?{transformRecord:true as const}:{})}
 }
 
 

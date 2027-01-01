@@ -1,6 +1,7 @@
 import type {ExecutionAuthority,ExecutionIdentity} from './contracts.ts'
 import {authorized} from './contracts.ts'
-import type {DrawingStyleProjection} from './returned-parts.ts'
+import type {DrawingStyleProjection,DrawingLayerProjection,ReturnedPartSites,ReturnedLayerDefinition} from './returned-parts.ts'
+import {sameSourceFrame} from './source-occurrence.ts'
 import type {CanvasGeometry,SourceOutput} from '@nuinuicad/sdk/development'
 import type {StyleRevisionCertificate} from './style-revision.ts'
 
@@ -12,11 +13,12 @@ async function digest(text:string){
   const result=await globalThis.crypto.subtle.digest('SHA-256',bytes)
   return Array.from(new Uint8Array(result),v=>v.toString(16).padStart(2,'0')).join('')
 }
-export async function verifyStyleRevision(plan:StyleRevisionCertificate,identity:ExecutionIdentity,bundle:string){
+export async function verifyStyleRevision(plan:StyleRevisionCertificate,identity:ExecutionIdentity,bundle:string,layerSites?:ReturnedPartSites){
   try{
     if(!/^[0-9a-f]{64}$/.test(plan.geometryKey)||!Array.isArray(plan.styles)||!plan.styles.length||plan.styles.length>10000||!Array.isArray(plan.sites)||plan.sites.length>10000)return false
     const hash=await digest(bundle)
-    return hash===plan.artifactHash&&await digest(JSON.stringify([identity,plan.geometryKey,plan.sites,plan.styles,hash]))===plan.seal
+    const layerProof=layerSites?await digest(JSON.stringify(layerSites)):undefined
+    return plan.layerProof===layerProof&&hash===plan.artifactHash&&await digest(JSON.stringify([identity,plan.geometryKey,plan.sites,plan.styles,hash,layerProof]))===plan.seal
   }catch{return false}
 }
 export function sameStyleScope(authority:ExecutionAuthority,identity:ExecutionIdentity){
@@ -56,7 +58,7 @@ export function reviseStyleProjection(previous:DrawingStyleProjection,old:StyleR
 export function reviseStyleGeometry(
   geometry:readonly CanvasGeometry[],frames:readonly SourceOutput['frames'][number][],
   old:StyleRevisionCertificate,next:StyleRevisionCertificate
-):{geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][]}|undefined{
+){
   if(old.geometryKey!==next.geometryKey)return
   const nextSites=new Map(next.sites.map(row=>[row.key,row]))
   if(nextSites.size!==next.sites.length||new Set(next.sites.map(row=>row.site)).size!==next.sites.length||old.sites.length!==next.sites.length)return
@@ -92,5 +94,47 @@ export function reviseStyleGeometry(
     carrier[1]=site.site;carrier[2]=instance
     projected.push(Object.assign(clone,{pairOccurrence:JSON.stringify(carrier)}))
   }
-  return {geometry:projected,frames:newFrames}
+  return {geometry:projected,frames:newFrames,sites,instances}
+}
+
+// All metadata came from a previously admitted actual Worker. A Style-only
+// source revision may shift call-site offsets, never the authored Layer roster.
+// Preserve identity by the same certified correspondence used for geometry.
+export function reviseStyleLayerProjection(previous:DrawingLayerProjection,oldFrames:readonly SourceOutput['frames'][number][],revised:NonNullable<ReturnType<typeof reviseStyleGeometry>>):DrawingLayerProjection|undefined{
+  const bodies=Object.freeze(previous.bodies.map(row=>Object.freeze({path:Object.freeze([...row.path]),instancePath:Object.freeze([...row.instancePath])})))
+  if(!previous.layers)return Object.freeze({bodies})
+  const {sites,instances,frames}=revised
+  const before=new Map(oldFrames.map(f=>[f.instance,f])),after=new Map(frames.map(f=>[f.instance,f]))
+  const ids=new Map<string,string>(),nextIds=new Set<string>(),definitions:ReturnedLayerDefinition[]=[]
+  const builtin='source-layer:builtin:default'
+  for(const row of previous.layers.definitions){
+    if(ids.has(row.id))return
+    if(row.id===builtin){
+      if(row.name!=='default'||row.site!==undefined||row.frames.length)return
+      ids.set(row.id,row.id);nextIds.add(row.id);definitions.push(Object.freeze({id:builtin,name:row.name,frames:Object.freeze([])}));continue
+    }
+    const site=row.site&&sites.get(row.site)
+    if(!site||site.operation!=='layer'||row.id!==JSON.stringify([row.site,row.frames.at(-1)?.instance??'entry',0]))return
+    const mapped:SourceOutput['frames'][number][]=[]
+    for(const frame of row.frames){
+      const prior=before.get(frame.instance),instance=instances.get(frame.instance),current=instance&&after.get(instance)
+      if(!prior||!sameSourceFrame(prior,frame)||!current)return
+      mapped.push(Object.freeze({...current}))
+    }
+    const id=JSON.stringify([site.site,mapped.at(-1)?.instance??'entry',0])
+    if(nextIds.has(id))return
+    ids.set(row.id,id);nextIds.add(id);definitions.push(Object.freeze({...row,id,site:site.site,frames:Object.freeze(mapped)}))
+  }
+  const applications:NonNullable<DrawingLayerProjection['layers']>['applications'][number][]=[]
+  for(const row of previous.layers.applications){
+    const site=sites.get(row.site),layer=ids.get(row.layer)
+    if(!site||site.operation!=='inLayer'||layer===undefined)return
+    applications.push(Object.freeze({...row,site:site.site,layer,ownerPath:Object.freeze([...row.ownerPath]),path:Object.freeze([...row.path]),members:Object.freeze([...row.members])}))
+  }
+  const published:NonNullable<DrawingLayerProjection['layers']>['published'][number][]=[]
+  for(const row of previous.layers.published){
+    const id=ids.get(row.id);if(id===undefined)return
+    published.push(Object.freeze({...row,id,path:Object.freeze([...row.path])}))
+  }
+  return Object.freeze({bodies,layers:Object.freeze({definitions:Object.freeze(definitions),applications:Object.freeze(applications),published:Object.freeze(published)})})
 }

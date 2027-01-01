@@ -3,11 +3,12 @@ import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget } from './source-inspection.ts'
 import { demandOperands } from './demand-operands.ts'
 import { nativeSequence } from './demand-native.ts'
+import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
 import { validScalarUse } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame } from './source-occurrence.ts'
-import { acceptReturnedParts, drawingStyleProjection, type DrawingStyleProjection } from './returned-parts.ts'
+import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, exactSelectiveLayerPublications, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
 
 const halves=['near','near.start','near.end','far','far.start','far.end']
 const trims=['first','first.start','first.end','second','second.start','second.end']
@@ -24,13 +25,16 @@ function validOccurrence(value:SourceOccurrence){
 
 // This proves work in one admitted generation only. It grants neither
 // ordinary source authority nor permission to retain a deferred result.
-export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void){
+export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection)=>void){
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
+  const layerSites=plan.presentationSites
+  const certifiedLayers=!!layerSites?.layerPublications?.length||layerSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+  if((certifiedLayers&&!plan.layerPresentation)||plan.layerPresentation&&!layerSites)return false
   const counts=receipt.counts
   if(!validSpreadAngleCensus(receipt.angles)||!counts||counts.parts!==receipt.frames.length||counts.constructions!==receipt.work.length
-    ||counts.attempts!==receipt.work.length)return false
+    ||counts.attempts!==receipt.work.length||(counts.collectionExtra!==undefined&&(!Number.isSafeInteger(counts.collectionExtra)||counts.collectionExtra<0)))return false
   const calls=new Map(plan.calls.map(site=>[site.id,site]))
   const frames=new Map<string,DemandReceipt['frames'][number]>()
   const parents=new Map<string,string>()
@@ -45,7 +49,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     parents.set(frame.instance,parent)
   }
   if(!frames.has(receipt.root))return false
-  let validatedPresentation:DrawingStyleProjection|undefined
+  let validatedPresentation:DrawingStyleProjection|undefined,validatedLayers:DrawingLayerProjection|undefined
   if(plan.presentationSites){
     const presentation=receipt.presentation
     if(!presentation||!Array.isArray(presentation.parts)||!value)return false
@@ -65,8 +69,22 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const style=(presentation.returned as {style?:{census:readonly {owner:DemandReceipt['frames'][number]}[]}}).style
     const emitted=new Set(presentation.parts.map(part=>part.frame.instance))
     if(style?.census.some(row=>!emitted.has(row.owner.instance)))return false
+    const definitions=tree.layers?.definitions.filter(row=>row.id!=='source-layer:builtin:default')??[]
+    const expectsLayer=plan.layerPresentation===true
+    if(tree.layers&&(!expectsLayer||!exactSelectiveLayerPublications(tree,plan.presentationSites))||definitions.length!==(counts.layerDeclarations??0)
+      ||definitions.some(row=>!row.frames.length
+        ?!row.site||!plan.presentationSites!.rootLayerSites?.includes(row.site)
+        :!emitted.has(row.frames.at(-1)!.instance)||row.frames.some(frame=>{
+          const exact=frames.get(frame.instance);return !exact||!sameSourceFrame(exact,frame)
+        })))return false
+    const layer=(presentation.returned as {layer?:{applications:{census:readonly {owner:DemandReceipt['frames'][number]}[]}}}).layer
+    if(layer?.applications.census.some(row=>{
+      const exact=frames.get(row.owner.instance)
+      return !emitted.has(row.owner.instance)||!exact||!sameSourceFrame(exact,row.owner)
+    }))return false
     validatedPresentation=drawingStyleProjection(tree)
-  }else if(receipt.presentation!==undefined)return false
+    if(tree.layers)validatedLayers=drawingLayerProjection(tree)
+  }else if(receipt.presentation!==undefined||counts.layerDeclarations!==undefined)return false
   const slots=new Set(plan.slots),cells=new Map<number,string>()
   const validConsumer=(cell:number)=>cell===0||cells.has(cell)
   const known=(instance:string)=>instance==='entry'||frames.has(instance)
@@ -83,7 +101,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   const transformCounts=new Map<string,number>()
   for(const row of receipt.work)if(row&&isTransform(calls.get(row.site)?.operation??''))transformCounts.set(row.site,(transformCounts.get(row.site)??0)+1)
   const centers=new Map<string,SourceOccurrence>()
-  const pathKey=(o:SourceOccurrence)=>JSON.stringify([o.instance,o.site,resultProjection(o.projection)])
+  const pathKey=(o:SourceOccurrence)=>JSON.stringify([o.instance,o.site,resultProjection(o.projection),...(isTransform(calls.get(o.site)?.operation??'')&&o.member!==undefined?[o.member]:[])])
   const generated=(o:SourceOccurrence)=>o.projection==='center'&&
     (o.splitId!==undefined||['extendTrim','reverse'].includes(calls.get(o.site)!.operation))
   // Match actual consumed geometry objects, including Path projections,
@@ -91,7 +109,9 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   function kind(input:SourceOccurrence){
     const producer=work.get(JSON.stringify([input.instance,input.site]))
     if(!producer)return
-    if(producer.members){
+    if(producer.aggregate){
+      if(!producer.aggregate.members.some(member=>sameReferenceOccurrence({...input,projection:'result'},member.output)))return
+    }else if(producer.members){
       if(!producer.members.some(member=>sameReferenceOccurrence(input,member)))return
     }else if(!sameReferenceOccurrence({...input,projection:'result'},producer.origin))return
     if(generated(input)){
@@ -107,13 +127,24 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   const roster=receipt.inputs.slice()
   const sequence=nativeSequence()
   let memberId=0
-  let next=0,dispatches=0,angleIndex=0
+  let next=0,dispatches=0,angleIndex=0,collectionExtra=0
   for(const row of receipt.work){
     if(!row)return false
     const {site,instance,origin,native,consumer}=row
     const operation=calls.get(site)?.operation
     const trans=!!operation&&isTransform(operation)
     const roles=operation&&Number.isSafeInteger(row.inputCount)&&(trans?calls.get(site)?.transformRoles:demandOperands(operation)?.(row.inputCount,receipt.inputs[next+1]?.role))
+    const aggregatePlan=calls.get(site)?.aggregateSource,aggregate=row.aggregate
+    if(aggregatePlan||aggregate){
+      const occurrence=JSON.stringify([instance,site])
+      if(work.has(occurrence)||!validConsumer(consumer))return false
+      const checked=validateAggregateDemandRow({row,call:calls.get(site),calls,frames,parents,inputs:receipt.inputs,next,
+        invocationCount:transformCounts.get(site),kind,validOccurrence,pathKey,priorCenter:(instance,site)=>centers.get(JSON.stringify([instance,site,'result'])),sequence})
+      if(!checked)return false
+      next=checked.next;collectionExtra+=checked.extra
+      for(const [key,center] of checked.centers)centers.set(key,center)
+      dispatches+=native.length;work.set(occurrence,row);continue
+    }
     const projections=operation==='split'?halves:operation==='edge'?edge:operation==='corner'?corner:undefined
     if(!operation||!roles||roles.length!==row.inputCount||trans&&(origin.member!==undefined||sourceReferenceKind(operation,origin)!==roles[0]?.[1])||!validTarget(origin,true)||!validResultKind(operation,origin)||origin.site!==site||origin.instance!==instance
       ||origin.projection!==(projections?.[0]??(sourceProducesScalar(operation)?'scalar':'result'))||origin.ordinal!==0||!validConsumer(consumer)
@@ -212,11 +243,23 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     work.set(key,row)
   }
   if(counts.dispatches!==dispatches||counts.disposals!==sequence.disposals()
-    ||angleIndex!==receipt.angles.length||next!==receipt.inputs.length)return false
+    ||angleIndex!==receipt.angles.length||next!==receipt.inputs.length||(counts.collectionExtra??0)!==collectionExtra)return false
   if(!completeConstructionUseRosters(plan,roster)||!Array.isArray(receipt.pairPaths))return false
   let pairIndex=0
   const pending=new Map<string,SourceOccurrence>()
   const displayed=new Set<string>()
+  // The private Worker observes authored drawing leaves independently of
+  // serialization; matching coordinates alone never establish an alias.
+  const aggregateWork=[...work.values()].filter(row=>row.aggregate)
+  const aggregateOutputs=new Map<string,SourceOccurrence>()
+  if(aggregateWork.length? !Array.isArray(receipt.aggregateOutputs):receipt.aggregateOutputs!==undefined)return false
+  for(const row of receipt.aggregateOutputs??[]){
+    if(!row||!Array.isArray(row.path)||!row.path.every((item:unknown)=>typeof item==='string')||!validOccurrence(row.output)||
+      !work.get(JSON.stringify([row.output.instance,row.output.site]))?.aggregate||!kind(row.output))return false
+    const key=JSON.stringify(row.path)
+    if(aggregateOutputs.has(key))return false
+    aggregateOutputs.set(key,row.output)
+  }
   const valid=receipt.outputs.every((output,index)=>{
     if(!output)return false
     const {path,bindings,...occurrence}=output
@@ -250,6 +293,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       if(!sameReferenceOccurrence(expected,output))return false
       pending.delete(key)
     }
+    const aggregate=work.get(JSON.stringify([output.instance,output.site]))?.aggregate
+    const emitted=aggregateOutputs.get(key)
+    if(emitted){
+      if(!aggregate||!sameReferenceOccurrence(emitted,output))return false
+      aggregateOutputs.delete(key)
+    }else if(aggregate&&!expected)return false
     if(output.splitId===undefined){
       if('pairOccurrence' in item)return false
     }else if(!('pairOccurrence' in item)||item.pairOccurrence!==JSON.stringify([output.splitId,output.site,output.instance,output.ordinal,output.projection,output.pathKind]))return false
@@ -257,7 +306,8 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       &&(item.kind==='point'||item.kind===(output.pathKind??sourcePathKind(calls.get(output.site)!.operation)))
       &&JSON.stringify(path)===JSON.stringify(item.path)
   })
-  const complete=valid&&pending.size===0&&pairIndex===receipt.pairPaths.length
+  const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length
   if(complete&&validatedPresentation)onPresentation?.(validatedPresentation)
+  if(complete&&validatedLayers)onLayers?.(validatedLayers)
   return complete
 }

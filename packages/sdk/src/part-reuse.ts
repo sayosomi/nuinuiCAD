@@ -55,7 +55,7 @@ type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin
 type PresentationKind='body'|'part'|'group'|'record'
 type PresentationApplication=Readonly<{site:string;owner:SourceFrame;path:readonly string[];kind:PresentationKind;properties:Readonly<Record<string,string|number|boolean>>;order:number;target:object}>
 type PresentationRecording={byInstance:Map<string,PresentationApplication[]>;targets:WeakSet<object>;snapshots:WeakMap<object,object>;count:number}
-type SourceRecording = { layer?:LayerRecording;computedSites?:ReadonlySet<string>;computedWitnesses?:WeakMap<object,{origin:SourceOccurrence;geometry:(value:object,path:readonly string[],canonical:boolean)=>CanvasGeometry|undefined}>;presentation?:PresentationRecording; station:MotionBudget; tangent:MotionBudget; curveSide:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type SourceRecording = { layer?:LayerRecording;computedSites?:ReadonlySet<string>;computedWitnesses?:WeakMap<object,{origin:SourceOccurrence;geometry:(value:object,path:readonly string[],canonical:boolean)=>CanvasGeometry|undefined}>;presentation?:PresentationRecording; station:MotionBudget; tangent:MotionBudget; curveSide:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;collectionExtra:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -509,7 +509,7 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
 // transaction. It never keys, freezes, or replays author values for caching.
 export function beginSourceEvaluation(bindingMode=false,computedSites:readonly string[]=[]) {
   beginPartEvaluation()
-  transaction!.source={...(computedSites.length?{computedSites:new Set(computedSites),computedWitnesses:new WeakMap()}:{}),curveSide:{paths:new WeakSet(),chars:0},station:{paths:new WeakSet(),chars:0},tangent:{paths:new WeakSet(),chars:0},emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
+  transaction!.source={...(computedSites.length?{computedSites:new Set(computedSites),computedWitnesses:new WeakMap()}:{}),curveSide:{paths:new WeakSet(),chars:0},station:{paths:new WeakSet(),chars:0},tangent:{paths:new WeakSet(),chars:0},emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,collectionExtra:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -635,7 +635,7 @@ export function beginCollectionSource(site:string,empty:boolean){
       if(source.disabled)return undefined
       // The call already reserves its first geometry receipt. Additional
       // distinct members share the same cumulative recording budget.
-      if(geometry>0&&++source.recorded>10000){source.disabled=true;return undefined}
+      if(geometry>0){source.collectionExtra++;if(++source.recorded>10000){source.disabled=true;return undefined}}
       return {...coordinate,member:geometry++}
     },
     part(original:object,result:object){
@@ -1199,5 +1199,9 @@ export function selectiveFrame(value:object){
 export function selectiveCensus(){
   const source=transaction?.source
   if(!source||source.disabled||source.usesOverflow||source.spreadAngles.overflow)throw Error('Incomplete selective source census')
-  return {constructions:source.recorded,parts:source.partCount,angles:source.spreadAngles.values.slice()}
+  // Each genuine Layer declaration reserves one source coordinate but
+  // performs no native construction. Keep that independent metadata
+  // census explicit; the demand owner checks both counts separately.
+  const layerDeclarations=source.layer?.declarations.size??0
+  return {constructions:source.recorded-layerDeclarations-source.collectionExtra,layerDeclarations,collectionExtra:source.collectionExtra,parts:source.partCount,angles:source.spreadAngles.values.slice()}
 }

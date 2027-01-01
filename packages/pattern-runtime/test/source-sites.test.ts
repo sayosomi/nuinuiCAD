@@ -1042,3 +1042,50 @@ test('pending Pick accepts immutable intermediate points in data options and ref
   assert.equal(args[1]!.marker,true)
   assert.throws(()=>make('get point(){return k}'),/Pick marker/)
 })
+
+test('direct aggregate transform compiler roster preserves authored leaf paths, aliases and actual path projections',async()=>{
+  const ts=(await import('typescript')).default
+  const {createProgram,analyzeProgramSites}=await import('../src/source-sites.ts')
+  const {proveDirectAggregateSource}=await import('../src/demand-aggregate-proof.ts')
+  function proof(source:string,op='transform'){
+    const text=`import {canvas,definePart,point,segment,transform,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const a=point(1,2),b=point(5,2),edge=segment(a,b),equal=point(1,2),alias=edge
+ const box={edge,start:edge.start,alias,points:[a,a,equal]}
+ const moved=${source}
+ return {drawing:{moved}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+    const files=[{path:'entry.ts',text}],identity=inspectPatternIdentity({projectId:'aggregate-proof',revision:'1',files,dependencies:[]},{file:'entry.ts',exportName:'view'})
+    const program=createProgram(new Map(files.map(f=>[f.path,f.text])),sdk,'entry.ts'),sites=analyzeProgramSites(identity,program,true)
+    const file=program.getSourceFile('/author/entry.ts')!,transform=sites.calls.find(c=>c.operation===op)!
+    const argument=transform?.arguments.find(a=>a.role==='source')
+    if(!argument)return
+    let node:import('typescript').CallExpression|undefined,operand:import('typescript').Expression|undefined
+    function visit(n:import('typescript').Node){
+      if(ts.isCallExpression(n)&&n.getStart(file)===transform.call.start)node=n
+      if(ts.isExpression(n)&&n.getStart(file)===argument!.value.start&&n.end===argument!.value.end)operand=n
+      ts.forEachChild(n,visit)
+    }
+    visit(file)
+    assert.ok(node&&operand)
+    const roster=proveDirectAggregateSource(program.getTypeChecker(),node,operand,new Map(sites.calls.map(c=>[c.call.start,c])))
+    return {roster,sites}
+  }
+  const a=proof('transform(box,{from:a,to:b})')!
+  assert.ok(a.roster)
+  const [pA,pB,path,pEqual]=a.sites.calls
+  assert.deepEqual(a.roster.map(row=>[row.path.join('.'),row.kind,row.site,row.projection]),[
+    ['edge','path',path!.id,'result'],['start','point',path!.id,'start'],['alias','path',path!.id,'result'],
+    ['points.0','point',pA!.id,'result'],['points.1','point',pA!.id,'result'],['points.2','point',pEqual!.id,'result']
+  ])
+  assert.notEqual(pA!.id,pEqual!.id,'equal coordinates do not imply equal source identities')
+  const b=proof('mirrorMove([edge,edge.end,a],a,b)','mirrorMove')!
+  assert.deepEqual(b.roster?.map(x=>[x.path.join('.'),x.projection,x.kind]),[['0','result','path'],['1','end','point'],['2','result','point']])
+  const named=proof('transform({source:box,from:a,to:b})')!
+  assert.deepEqual(named.roster?.map(x=>[x.path,x.projection]),a.roster.map(x=>[x.path,x.projection]))
+  for(const source of ['transform({...box},{from:a})','transform({["edge"]:edge},{from:a})','transform({"0":edge,a},{from:a})','transform({edge,empty:[]},{from:a})','transform([a,,b],{from:a})','transform(a,{from:b})']){
+    assert.equal(proof(source)?.roster,undefined,source)
+  }
+  assert.ok(pB)
+})

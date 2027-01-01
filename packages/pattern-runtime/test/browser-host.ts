@@ -64,6 +64,7 @@ const host = {
   },
   occurrence: (path:readonly string[],evaluation?:number) => session.sourceOccurrence(path,evaluation),
   selectivePresentation:()=>session.result&&session.selectivePresentation(session.result),
+  selectiveLayerPresentation:()=>session.result&&session.selectiveLayerPresentation(session.result),
   membership:()=>session.result&&session.returnedParts(session.result),
   computedReveals:()=>session.result&&session.computedReveals(session.result),
   stop: () => session.stop(),

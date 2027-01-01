@@ -19,7 +19,16 @@ export type ReturnedLayers=Readonly<{definitions:readonly ReturnedLayerDefinitio
 export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[];groups?:Groups;styles?:readonly ReturnedStyleApplication[];layers?:ReturnedLayers}>
 // Presentation consumers need only named drawing body membership and
 // concrete owner paths, never author-edit/returned-Part authority.
-export type DrawingStyleProjection=Readonly<{bodies:readonly Readonly<{path:Path;instancePath:Path}>[];styles:readonly ReturnedStyleApplication[]}>
+export type DrawingBodyMembership=readonly Readonly<{path:Path;instancePath:Path}>[]
+export type DrawingLayerProjection=Readonly<{bodies:DrawingBodyMembership;layers?:ReturnedLayers}>
+export function drawingLayerProjection(tree:ReturnedParts):DrawingLayerProjection{
+  return Object.freeze({bodies:Object.freeze(tree.bodies.map(body=>{
+    const owner=tree.parts[body.owner]
+    if(!owner)throw Error('Layer body does not match the current drawing')
+    return Object.freeze({path:body.path,instancePath:owner.path})
+  })),...(tree.layers?{layers:tree.layers}:{})})
+}
+export type DrawingStyleProjection=Readonly<{bodies:DrawingBodyMembership;styles:readonly ReturnedStyleApplication[]}>
 export function drawingStyleProjection(tree:ReturnedParts):DrawingStyleProjection{
   const styles=tree.styles??Object.freeze([])
   if(!styles.length)return Object.freeze({bodies:Object.freeze([]),styles})
@@ -217,6 +226,18 @@ function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSit
   if(!mandatory)return
   const {calls,required,byDefinition}=mandatory
   const bodies=returnedTargetIndex(tree),parts=new Map(tree.parts.map(p=>[JSON.stringify(p.path),p]))
+  // Only the geometry-only transformed-record lane needs this independent
+  // descendant check. The sorted exact path index avoids scanning every
+  // returned Part for every paint application.
+  let sortedPartKeys:string[]|undefined
+  function hasNestedPart(path:Path){
+    const partKeys=sortedPartKeys??=[...parts.keys()].sort()
+    if(!path.length)return partKeys.length>1||partKeys[0]!=='[]'
+    const prefix=JSON.stringify(path).slice(0,-1)+','
+    let lo=0,hi=partKeys.length
+    while(lo<hi){const mid=(lo+hi)>>>1;if(partKeys[mid]!<prefix)lo=mid+1;else hi=mid}
+    return !!partKeys[lo]?.startsWith(prefix)
+  }
   const byInstance=new Map<string,Part[]>()
   for(const part of tree.parts){
     const instance=part.frames.at(-1)?.instance
@@ -285,6 +306,7 @@ function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSit
       if(!matchesSnapshot(entry.owner,part.frames.at(-1)))return
       const path=Object.freeze([...part.path,...call.presentation.path]),resolved=members(entry.kind,path,part)
       if(!resolved||path.length>1024||expected.size>=10000)return
+      if(call.presentation.transformRecord&&(entry.kind!=='record'||hasNestedPart(path)))return
       // A scoped application must not escape the actual returned occurrence.
       if(resolved.some(i=>i<part.start||i>=part.end))return
       weight+=resolved.length+JSON.stringify(properties).length+JSON.stringify(path).length
@@ -352,6 +374,20 @@ function mandatoryLayerPublications(tree:ReturnedParts,sites:ReturnedPartSites):
   }
   return required
 }
+/** Selective publication admits only the independently source-certified
+ * concrete drawing handles, not additional dynamic serializer observations
+ * that ordinary full evaluation may safely render. */
+export function exactSelectiveLayerPublications(tree:ReturnedParts,sites:ReturnedPartSites):boolean{
+  const expected=mandatoryLayerPublications(tree,sites)
+  if(!expected)return false
+  for(const row of tree.layers?.published??[]){
+    const path=JSON.stringify(row.path)
+    if(expected.get(path)!==row.id)return false
+    expected.delete(path)
+  }
+  return expected.size===0
+}
+
 function readReturnedLayers(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSites,value:unknown,independent:unknown):ReturnedLayers|undefined{
   if(!exact(raw,['declarations','published','publishedCensus','applications'])||!list(raw.declarations,10000)||!list(raw.published,10000)||!matchesSnapshot(raw.published,raw.publishedCensus))return
   if(!exact(independent,['declarations','published','operands'])||!list(independent.declarations,10000)||!list(independent.operands,10000)||!matchesSnapshot(raw.published,independent.published))return

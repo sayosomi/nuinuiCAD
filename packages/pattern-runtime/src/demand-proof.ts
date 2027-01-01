@@ -1,7 +1,9 @@
-import { arrayLimit, demandOperands, demandTransformRoles } from './demand-operands.ts'
+import { arrayLimit, demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
+import {boundedLiteralArrayIndex} from './literal-array-index.ts'
+import {proveDirectAggregateSource,type AggregateSourceLeaf} from './demand-aggregate-proof.ts'
 import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
-import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue } from './source-sites.ts'
+import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer } from './source-sites.ts'
 import {isTransform} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
 import type { ExecutionIdentity } from './contracts.ts'
@@ -23,6 +25,8 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const graph=new Map<Dependency,Set<Dependency>>()
   const slots=new Set<string>()
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
+  const aggregateTransforms=new Map<string,readonly AggregateSourceLeaf[]>()
+  let usesBuiltinLayer=false
   for(const file of program.getSourceFiles()){
     const path=authorPath(file.fileName)
     if(!path)continue
@@ -69,6 +73,16 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       return type.isUnion()?type.types.every(primitive):!!(type.flags&(ts.TypeFlags.StringLike|ts.TypeFlags.NumberLike
         |ts.TypeFlags.BooleanLike|ts.TypeFlags.Null|ts.TypeFlags.Undefined))
     }
+    function argumentExpression(root:ts.CallExpression,span:{start:number;end:number}){
+      let value:ts.Expression|undefined
+      function locate(node:ts.Node){
+        if(node.getStart(file)>span.start||node.end<span.end)return
+        if(ts.isExpression(node)&&node.getStart(file)===span.start&&node.end===span.end)value=node
+        ts.forEachChild(node,locate)
+      }
+      locate(root)
+      return value
+    }
     // The operand's authored direct local construction has the same
     // concrete frame as this call. Follow immutable local aliases only;
     // parameters, public refs and projections use independent runtime evidence.
@@ -77,13 +91,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         while(!ts.isArrowFunction(node)&&!ts.isSourceFile(node))node=node.parent
         return node
       }
-      let value:ts.Expression|undefined
-      function locate(node:ts.Node){
-        if(node.getStart(file)>span.start||node.end<span.end)return
-        if(ts.isExpression(node)&&node.getStart(file)===span.start&&node.end===span.end)value=node
-        ts.forEachChild(node,locate)
-      }
-      locate(root)
+      let value=argumentExpression(root,span)
       const seen=new Set<ts.Node>()
       while(value&&!seen.has(value)){
         seen.add(value)
@@ -112,6 +120,9 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         admit(target,node)
         const parameter=parameters.get(target)
         if(parameter)return parameter
+        // A real imported builtin is a data-only branded handle, not an
+        // author cell. Author aliases still go through the memo graph.
+        if(!authorPath(target.getSourceFile().fileName)&&isSdkDefaultLayer(checker,node)){usesBuiltinLayer=true;return node.getText(file)}
         admit(ts.isVariableDeclaration(target)&&!factory(target,'definePart')&&!factory(target,'canvas'),node)
         graph.get(owner)!.add(target)
         return node.getText(file)+'.read()'
@@ -134,6 +145,11 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       if(ts.isPropertyAccessExpression(node)){
         admit(!node.questionDotToken,node)
         return helper+'.field('+emit(node.expression)+','+key(node.name)+')'
+      }
+      if(ts.isElementAccessExpression(node)){
+        const n=boundedLiteralArrayIndex(checker,node)
+        admit(n!==undefined,node)
+        return helper+'.index('+emit(node.expression)+','+n+')'
       }
       if(ts.isConditionalExpression(node))return '('+helper+'.branch('+slotOf(node)+','+emit(node.condition)+')?'+emit(node.whenTrue)+':'+emit(node.whenFalse)+')'
       if(ts.isBinaryExpression(node)){
@@ -168,23 +184,45 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         const arg=node.arguments[0]!
         return helper+'.part('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(arg,emit(arg))+')'
       }
-      if(site.operation==='style'){
+      if(site.operation==='layer'){
+        // Direct literal declarations, with certified root or concrete
+        // Part owner. No computed or opaque Layer constructor.
+        admit(ts.isFunctionDeclaration(target)&&site.layerDeclaration&&node.parent===owner&&owner.initializer===node&&node.arguments.length===1&&ts.isStringLiteral(node.arguments[0]!),node)
+        return helper+'.layer('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+node.arguments[0]!.getText(file)+')'
+      }
+      if(site.operation==='style'||site.operation==='inLayer'){
+        // For checked, properly nested or disjoint calls, end offsets are
+        // JavaScript's argument-before-callee evaluation order. A nested
+        // transparent application executes before its outer application.
         const proof=site.presentation
         admit(ts.isFunctionDeclaration(target)&&proof&&proof.kind!=='group'&&node.arguments.length===2,node)
         const [value,properties]=node.arguments as readonly ts.Expression[]
-        return helper+'.style('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(value!,emit(value!))+','+memo(properties!,emit(properties!))+','+JSON.stringify({path:proof.path,kind:proof.kind,order:site.call.start,standalone:proof.mode==='statement'})+')'
+        let operand:string
+        if(site.operation==='inLayer'){
+          const handle=site.layerOperand
+          admit(handle,node)
+          operand=emit(properties!)
+        }else operand=emit(properties!)
+        return helper+'.'+site.operation+'('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(value!,emit(value!))+','+memo(properties!,operand)+','+JSON.stringify({path:proof.path,kind:proof.kind,...(proof.transformRecord?{transformRecord:true}:{}),order:site.call.end,standalone:proof.mode==='statement'})+')'
       }
-      admit(ts.isFunctionDeclaration(target)&&(isTransform(site.operation)?demandTransformRoles(site):demandOperands(site.operation)),node)
+      let aggregate:readonly AggregateSourceLeaf[]|undefined
+      if(isTransform(site.operation)&&!demandTransformRoles(site)){
+        const operand=site.arguments.find(a=>a.role==='source')
+        const source=operand&&argumentExpression(node,operand.value)
+        aggregate=source&&demandTransformOptions(site)?proveDirectAggregateSource(checker,node,source,calls):undefined
+        if(aggregate)aggregateTransforms.set(site.id,aggregate)
+      }
+      admit(ts.isFunctionDeclaration(target)&&(isTransform(site.operation)?demandTransformRoles(site)||aggregate:demandOperands(site.operation)),node)
       if(isTransform(site.operation)){
         const local:Record<string,string>={}
-        for(const [role] of demandTransformRoles(site)!){
+        for(const [role] of (aggregate?demandTransformOptions(site):demandTransformRoles(site))!){
           const argument=site.arguments.find(a=>a.role===role)!
           const producer=directLocalProducer(node,argument.value)
           if(producer)local[role]=producer
         }
         transformLocalSources.set(site.id,local)
       }
-      return helper+'.call('+prefix+node.arguments.map(emit).join(',')+'])'
+      return helper+(aggregate?'.aggregateCall(':'.call(')+prefix+node.arguments.map(emit).join(',')+']'+(aggregate?','+JSON.stringify(aggregate):'')+')'
     }
     function variable(node:ts.VariableDeclaration,top:boolean):string{
       const init=node.initializer
@@ -197,7 +235,8 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         const binding=bindings.get(node.name.getStart(file))
         const body=expression(init,node)
         const traced=binding?bind+'('+JSON.stringify(binding.id)+',false,'+body+(binding.inspection?','+JSON.stringify(binding.inspection):'')+')':body
-        return prefix+memo(init,traced)+';'
+        const directLayer=ts.isCallExpression(init)&&calls.get(init.getStart(file))?.operation==='layer'
+        return prefix+memo(init,traced)+';'+(directLayer?helper+'.declareLayer('+node.name.getText(file)+');':'')
       }
       admit(top&&ts.isCallExpression(init)&&!init.questionDotToken&&init.arguments.length===1&&ts.isIdentifier(init.expression),node)
       const target=declaration(init.expression)
@@ -277,5 +316,6 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     done.add(node)
   }
   for(const node of graph.keys())visit(node)
-  return {files,sites,slots:[...slots],transformLocalSources,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
+  const hasLayer=usesBuiltinLayer||!!sites.layerPublications?.length||sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+  return {files,sites,slots:[...slots],transformLocalSources,aggregateTransforms,hasLayer,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
 }
