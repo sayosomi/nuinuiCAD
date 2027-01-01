@@ -10,7 +10,7 @@ exports.run=async()=>{
  // Manifest enablement alone is not execution-time admission. Directly invoke
  // the registered CAD command on a trusted ordinary TypeScript number.
  const plain=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'plain.ts')))
- const ordinary=await vscode.window.showTextDocument(plain,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+ const ordinary=await vscode.window.showTextDocument(plain,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
  const plainText=plain.getText(),plainNumber=plainText.indexOf('1')
  ordinary.selection=new vscode.Selection(plain.positionAt(plainNumber),plain.positionAt(plainNumber))
  await cmd('nuinuiCAD.stepSourceValueForward')
