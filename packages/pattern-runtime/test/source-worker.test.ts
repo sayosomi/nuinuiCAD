@@ -4736,3 +4736,54 @@ export const view=canvas({draw:()=>Root({})})`
   const raw={rows,census:JSON.stringify(['probe',rows.slice(0,2).map(([path,,obj,evidence])=>[path,obj,evidence]),[[['moved','dot'],2,'point']]])}
   assert.equal(acceptReturnedParts(raw,'probe',sites,{moved:{dot:{x:3,y:5}}},[{path:['moved','dot'],kind:'point',point:{x:3,y:5}}]),undefined)
 })
+
+test('selective local Layer exposes only current read-only membership from actual Chromium Worker',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {layer,inLayer,style,defaultLayer} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({base}:{base:Point})=>{
+ const cut=layer("cut"),unused=layer("unused")
+ const tip=offset(base,5,3)
+ const edge=segment(base,tip),guide=segment(tip,offset(tip,0,5))
+ return {drawing:{edge:inLayer(style(edge,{color:'#123456'}),cut),guide:inLayer(guide,defaultLayer)},refs:{tip}}
+}})
+const Drawing=definePart({draw:()=>{
+ const base=point(0,0)
+ const cold=Piece({base}),left=Piece({base:offset(base,10,0)}),right=Piece({base:offset(base,20,0)})
+ const outside=layer("outside")
+ const link=segment(base,cold.tip)
+ return {drawing:{left,right:inLayer(right,outside),link}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`}
+  const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  assert.equal(selective.selective!.styleRevision,undefined,'Layer-bearing result has no unproved Style-only cache certificate')
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(result.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['left','edge'])),undefined)
+  const layers=await page.evaluate(()=>window.patternTest.selectiveLayerPresentation())
+  assert.ok(layers?.layers)
+  assert.equal(layers.layers.definitions.filter(d=>d.name==='cut').length,2)
+  assert.equal(layers.layers.definitions.filter(d=>d.name==='unused').length,2)
+  assert.equal(result.demand?.counts.layerDeclarations,5)
+  assert.equal(result.demand?.work.filter(w=>selective.selective!.calls.find(c=>c.id===w.site)?.operation==='segment').length,5)
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  if(eager.result.status!=='success')assert.fail(JSON.stringify(eager.result))
+  assert.deepEqual(result.value,eager.result.value)
+  assert.deepEqual(result.canvasGeometry,eager.result.canvasGeometry)
+  const {drawingLayerProjection}=await import('../src/returned-parts.ts')
+  assert.ok(eager.tree?.layers)
+  const eagerProjection=drawingLayerProjection(eager.tree)
+  assert.deepEqual(layers.bodies,eagerProjection.bodies)
+  assert.deepEqual(layers.layers.applications,eager.tree.layers.applications)
+  for(const definition of layers.layers.definitions){
+    assert.deepEqual(definition,eager.tree.layers.definitions.find(row=>row.id===definition.id))
+  }
+  // Old metadata cannot be observed again after permission changes; no
+  // ordinary source edits or generic transport authority are granted.
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),{...selective.selective!.identity,trusted:true})
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
+}))

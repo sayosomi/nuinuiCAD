@@ -19,7 +19,16 @@ export type ReturnedLayers=Readonly<{definitions:readonly ReturnedLayerDefinitio
 export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[];groups?:Groups;styles?:readonly ReturnedStyleApplication[];layers?:ReturnedLayers}>
 // Presentation consumers need only named drawing body membership and
 // concrete owner paths, never author-edit/returned-Part authority.
-export type DrawingStyleProjection=Readonly<{bodies:readonly Readonly<{path:Path;instancePath:Path}>[];styles:readonly ReturnedStyleApplication[]}>
+export type DrawingBodyMembership=readonly Readonly<{path:Path;instancePath:Path}>[]
+export type DrawingLayerProjection=Readonly<{bodies:DrawingBodyMembership;layers?:ReturnedLayers}>
+export function drawingLayerProjection(tree:ReturnedParts):DrawingLayerProjection{
+  return Object.freeze({bodies:Object.freeze(tree.bodies.map(body=>{
+    const owner=tree.parts[body.owner]
+    if(!owner)throw Error('Layer body does not match the current drawing')
+    return Object.freeze({path:body.path,instancePath:owner.path})
+  })),...(tree.layers?{layers:tree.layers}:{})})
+}
+export type DrawingStyleProjection=Readonly<{bodies:DrawingBodyMembership;styles:readonly ReturnedStyleApplication[]}>
 export function drawingStyleProjection(tree:ReturnedParts):DrawingStyleProjection{
   const styles=tree.styles??Object.freeze([])
   if(!styles.length)return Object.freeze({bodies:Object.freeze([]),styles})

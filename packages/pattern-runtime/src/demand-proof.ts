@@ -168,11 +168,26 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         const arg=node.arguments[0]!
         return helper+'.part('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(arg,emit(arg))+')'
       }
-      if(site.operation==='style'){
+      if(site.operation==='layer'){
+        // Initial bounded Layer support: direct authored Part-local
+        // declarations only; root/public handles require their own census.
+        admit(ts.isFunctionDeclaration(target)&&site.layerDeclaration?.part&&node.parent===owner&&owner.initializer===node&&node.arguments.length===1&&ts.isStringLiteral(node.arguments[0]!),node)
+        return helper+'.layer('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+node.arguments[0]!.getText(file)+')'
+      }
+      if(site.operation==='style'||site.operation==='inLayer'){
         const proof=site.presentation
         admit(ts.isFunctionDeclaration(target)&&proof&&proof.kind!=='group'&&node.arguments.length===2,node)
         const [value,properties]=node.arguments as readonly ts.Expression[]
-        return helper+'.style('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(value!,emit(value!))+','+memo(properties!,emit(properties!))+','+JSON.stringify({path:proof.path,kind:proof.kind,order:site.call.start,standalone:proof.mode==='statement'})+')'
+        let operand:string
+        if(site.operation==='inLayer'){
+          const handle=site.layerOperand
+          admit(handle&&(!('scope' in handle)||handle.scope==='local'),node)
+          if('builtin' in handle){
+            admit(ts.isIdentifier(properties!),node) // exact builtin Layer operand proof above
+            operand=properties!.getText(file)
+          }else operand=emit(properties!)
+        }else operand=emit(properties!)
+        return helper+'.'+site.operation+'('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(value!,emit(value!))+','+memo(properties!,operand)+','+JSON.stringify({path:proof.path,kind:proof.kind,order:site.call.start,standalone:proof.mode==='statement'})+')'
       }
       admit(ts.isFunctionDeclaration(target)&&(isTransform(site.operation)?demandTransformRoles(site):demandOperands(site.operation)),node)
       if(isTransform(site.operation)){
@@ -197,7 +212,9 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         const binding=bindings.get(node.name.getStart(file))
         const body=expression(init,node)
         const traced=binding?bind+'('+JSON.stringify(binding.id)+',false,'+body+(binding.inspection?','+JSON.stringify(binding.inspection):'')+')':body
-        return prefix+memo(init,traced)+';'
+        const directLayer=ts.isCallExpression(init)&&calls.get(init.getStart(file))?.operation==='layer'
+        admit(!directLayer||!top,node)
+        return prefix+memo(init,traced)+';'+(directLayer?helper+'.declareLayer('+node.name.getText(file)+');':'')
       }
       admit(top&&ts.isCallExpression(init)&&!init.questionDotToken&&init.arguments.length===1&&ts.isIdentifier(init.expression),node)
       const target=declaration(init.expression)
@@ -277,5 +294,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     done.add(node)
   }
   for(const node of graph.keys())visit(node)
-  return {files,sites,slots:[...slots],transformLocalSources,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
+  if(sites.layerPublications?.length)throw Error('Unsupported selective Canvas Layer publication')
+  const hasLayer=sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+  return {files,sites,slots:[...slots],transformLocalSources,styleRevision:hasLayer?undefined:proveStyleRevision(program,sites,sdk,identity)}
 }

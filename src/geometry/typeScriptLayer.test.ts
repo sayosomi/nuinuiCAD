@@ -1,8 +1,8 @@
 import {describe,expect,it} from 'vitest'
-import {projectTypeScriptLayers} from './typeScriptLayer'
+import {projectTypeScriptLayers,projectTypeScriptLayerProjection} from './typeScriptLayer'
 import {typeScriptLayerPresentation,typeScriptLayerSourceTargets} from '../vscode/typeScriptLayerPresentation'
 import {canvasLayerVisibleElementIds,changeCanvasLayerViewOverrides} from '../model/canvasLayerPresentation'
-import type {ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
+import {drawingLayerProjection,type ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
 
 describe('shared TS concrete Layer membership',()=>{
   it('uses current body roster, exact named Layer instance and later caller override',()=>{
@@ -24,6 +24,7 @@ describe('shared TS concrete Layer membership',()=>{
       }
     }
     const projected=projectTypeScriptLayers(tree)
+    expect(projectTypeScriptLayerProjection(drawingLayerProjection(tree)).membership).toEqual(projected.membership)
     const select=(kind:'identity'|'name',value:string)=>projected.select([{kind,value}]).map(key=>JSON.parse(key).join('.'))
     expect(select('identity','left-cut')).toEqual(['left.cutting.top'])
     expect(select('identity','right-cut')).toEqual([])

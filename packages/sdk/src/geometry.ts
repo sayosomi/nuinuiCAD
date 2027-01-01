@@ -2169,6 +2169,7 @@ export const demand=createDemand({
     }
   },
   geometry:value=>points.has(value)||paths.has(value),
+  layer:value=>layerHandles.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
   transformOperands(fn,values){

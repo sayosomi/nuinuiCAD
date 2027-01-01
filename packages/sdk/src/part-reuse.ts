@@ -1199,5 +1199,9 @@ export function selectiveFrame(value:object){
 export function selectiveCensus(){
   const source=transaction?.source
   if(!source||source.disabled||source.usesOverflow||source.spreadAngles.overflow)throw Error('Incomplete selective source census')
-  return {constructions:source.recorded,parts:source.partCount,angles:source.spreadAngles.values.slice()}
+  // Each genuine Layer declaration reserves one source coordinate but
+  // performs no native construction. Keep that independent metadata
+  // census explicit; the demand owner checks both counts separately.
+  const layerDeclarations=source.layer?.declarations.size??0
+  return {constructions:source.recorded-layerDeclarations,layerDeclarations,parts:source.partCount,angles:source.spreadAngles.values.slice()}
 }

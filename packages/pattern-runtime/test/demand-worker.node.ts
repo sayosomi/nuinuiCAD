@@ -1321,3 +1321,110 @@ export const view=canvas({draw:()=>Hand({})})`
   const shared=await fixture('Hand.ts',true,{...files,'Hand.ts':source.replace('point(7,0)','point(cuttingStyle.widthPx,0)')})
   assert.equal(shared.selective!.styleRevision,undefined)
 })
+
+// The Layer definitions in drawn Parts are intentionally observable even
+// when unused. A cold Part used only for a public Point must never force
+// its drawing, or execute its private Layer applications.
+const selectiveLayerFixture=hand(`
+import {layer,inLayer,defaultLayer} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({base}:{base:Point})=>{
+  const cut=layer("cut"),empty=layer("empty")
+  const tip=offset(base,5,3)
+  const outline={edge:segment(base,tip)}
+  const guide=segment(tip,offset(tip,0,5))
+  return {drawing:{outline:inLayer(outline,cut),guide:inLayer(guide,defaultLayer)},refs:{tip}}
+}})
+const Drawing=definePart({draw:()=>{
+  const base=point(0,0)
+  const cold=Piece({base}),left=Piece({base:offset(base,10,0)}),right=Piece({base:offset(base,20,0)})
+  const outer=layer("outer")
+  const connector=segment(base,cold.tip)
+  return {drawing:{left,right:inLayer(right,outer),connector}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`)
+
+test('ordinary Layer fixture has two emitted distinct same-name occurrences and actual native cold work',async()=>{
+  const ordinary=await run(await fixture('Hand.ts',false,selectiveLayerFixture))
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(ordinary.calls.filter(call=>call.op==='segment').length,7)
+  assert.deepEqual(ordinary.canvasGeometry.map(g=>g.path.join('.')),['left.outline.edge','left.guide','right.outline.edge','right.guide','connector'].flatMap(path=>[path,path+'.start',path+'.end']))
+})
+
+test('selective Layer drawing preserves concrete membership and skips cold private geometry',async()=>{
+  const plan=await fixture('Hand.ts',true,selectiveLayerFixture)
+  assert.ok(plan.selective?.presentationSites&&!plan.sourceSites)
+  const result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(result.demand?.presentation)
+  const value=JSON.parse(result.json)
+  assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value),true)
+  const ordinary=await run(await fixture('Hand.ts',false,selectiveLayerFixture))
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(result.json,ordinary.json)
+  assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  assert.equal(result.calls.filter(call=>call.op==='segment').length,5)
+  assert.equal(ordinary.calls.filter(call=>call.op==='segment').length,7)
+  const packet=result.demand.presentation
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const tree=acceptReturnedParts(packet.returned,'test',plan.selective!.presentationSites!,value,result.canvasGeometry)
+  assert.ok(tree?.layers)
+  const cut=tree.layers.definitions.filter(d=>d.name==='cut')
+  const empty=tree.layers.definitions.filter(d=>d.name==='empty')
+  assert.equal(cut.length,2);assert.notEqual(cut[0]!.id,cut[1]!.id)
+  assert.equal(empty.length,2)
+  const emitted=new Set(packet.parts.map(p=>p.frame.instance))
+  assert.ok(tree.layers.definitions.every(d=>!d.frames.length||emitted.has(d.frames.at(-1)!.instance)))
+  const byPath=(path:string)=>tree.layers!.applications.find(row=>row.path.join('.')===path)!
+  const name=(id:string)=>tree.layers!.definitions.find(d=>d.id===id)?.name
+  assert.equal(name(byPath('left.outline').layer),'cut')
+  assert.equal(name(byPath('right.outline').layer),'cut')
+  assert.notEqual(byPath('left.outline').layer,byPath('right.outline').layer)
+  assert.equal(name(byPath('right').layer),'outer')
+  assert.equal(byPath('left.guide').layer,'source-layer:builtin:default')
+  assert.equal(result.demand.counts.layerDeclarations,5)
+  assert.equal(result.demand.counts.dispatches,result.calls.flatMap(call=>call.native).length)
+  const forgedCount={...result.demand,counts:{...result.demand.counts,layerDeclarations:4}}
+  assert.equal(validDemand(plan.selective!,forgedCount,'test',result.canvasGeometry,value),false)
+  const omitted=structuredClone(packet.returned) as {layer?:unknown};delete omitted.layer
+  assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,returned:omitted}},'test',result.canvasGeometry,value),false)
+  const switched=structuredClone(packet.returned) as {layer:{applications:{rows: {properties:{layer:string}}[];census:{properties:{layer:string}}[]}}}
+  for(const row of [...switched.layer.applications.rows,...switched.layer.applications.census]){
+    if(row.properties.layer===byPath('left.outline').layer)row.properties.layer=byPath('right.outline').layer
+  }
+  assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,returned:switched}},'test',result.canvasGeometry,value),false)
+})
+
+test('selective Layer does not silently admit root handles or public Layer publications',async()=>{
+  const root=hand(`
+import {layer,inLayer} from '@nuinuicad/sdk'
+const cut=layer("cut")
+const Drawing=definePart({draw:()=>({drawing:{a:inLayer(point(0,0),cut)}})})
+export const view=canvas({draw:()=>Drawing({})})`)
+  await assert.rejects(fixture('Hand.ts',true,root),/Unsupported selective Canvas/)
+  const published=hand(`
+import {layer,inLayer} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const cut=layer("cut")
+ return {drawing:{point:inLayer(point(0,0),cut),cut}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`)
+  await assert.rejects(fixture('Hand.ts',true,published),/Unsupported selective Canvas/)
+})
+
+test('selective builtin Layer needs no native or declaration work',async()=>{
+  const files=hand(`
+import {inLayer,defaultLayer} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>({drawing:{a:inLayer(point(0,0),defaultLayer)}})})
+export const view=canvas({draw:()=>Drawing({})})`)
+  const plan=await fixture('Hand.ts',true,files)
+  const result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.equal(result.demand?.counts.layerDeclarations,undefined)
+  assert.equal(result.demand?.counts.constructions,1)
+  const value=JSON.parse(result.json),packet=result.demand!.presentation!
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const tree=acceptReturnedParts(packet.returned,'test',plan.selective!.presentationSites!,value,result.canvasGeometry)
+  assert.equal(tree?.layers?.definitions.length,1)
+  assert.equal(tree?.layers?.applications[0]?.layer,'source-layer:builtin:default')
+  assert.equal(validDemand(plan.selective!,result.demand!,'test',result.canvasGeometry,value),true)
+})

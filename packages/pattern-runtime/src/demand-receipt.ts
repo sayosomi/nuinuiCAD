@@ -7,7 +7,7 @@ import { validScalarUse } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame } from './source-occurrence.ts'
-import { acceptReturnedParts, drawingStyleProjection, type DrawingStyleProjection } from './returned-parts.ts'
+import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
 
 const halves=['near','near.start','near.end','far','far.start','far.end']
 const trims=['first','first.start','first.end','second','second.start','second.end']
@@ -24,7 +24,7 @@ function validOccurrence(value:SourceOccurrence){
 
 // This proves work in one admitted generation only. It grants neither
 // ordinary source authority nor permission to retain a deferred result.
-export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void){
+export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection)=>void){
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
@@ -45,7 +45,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     parents.set(frame.instance,parent)
   }
   if(!frames.has(receipt.root))return false
-  let validatedPresentation:DrawingStyleProjection|undefined
+  let validatedPresentation:DrawingStyleProjection|undefined,validatedLayers:DrawingLayerProjection|undefined
   if(plan.presentationSites){
     const presentation=receipt.presentation
     if(!presentation||!Array.isArray(presentation.parts)||!value)return false
@@ -65,8 +65,20 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const style=(presentation.returned as {style?:{census:readonly {owner:DemandReceipt['frames'][number]}[]}}).style
     const emitted=new Set(presentation.parts.map(part=>part.frame.instance))
     if(style?.census.some(row=>!emitted.has(row.owner.instance)))return false
+    const definitions=tree.layers?.definitions.filter(row=>row.id!=='source-layer:builtin:default')??[]
+    const expectsLayer=plan.presentationSites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+    if(tree.layers&&!expectsLayer||definitions.length!==(counts.layerDeclarations??0)
+      ||definitions.some(row=>!row.frames.length||!emitted.has(row.frames.at(-1)!.instance)||row.frames.some(frame=>{
+        const exact=frames.get(frame.instance);return !exact||!sameSourceFrame(exact,frame)
+      }))||tree.layers?.published.length)return false
+    const layer=(presentation.returned as {layer?:{applications:{census:readonly {owner:DemandReceipt['frames'][number]}[]}}}).layer
+    if(layer?.applications.census.some(row=>{
+      const exact=frames.get(row.owner.instance)
+      return !emitted.has(row.owner.instance)||!exact||!sameSourceFrame(exact,row.owner)
+    }))return false
     validatedPresentation=drawingStyleProjection(tree)
-  }else if(receipt.presentation!==undefined)return false
+    if(tree.layers)validatedLayers=drawingLayerProjection(tree)
+  }else if(receipt.presentation!==undefined||counts.layerDeclarations!==undefined)return false
   const slots=new Set(plan.slots),cells=new Map<number,string>()
   const validConsumer=(cell:number)=>cell===0||cells.has(cell)
   const known=(instance:string)=>instance==='entry'||frames.has(instance)
@@ -259,5 +271,6 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   })
   const complete=valid&&pending.size===0&&pairIndex===receipt.pairPaths.length
   if(complete&&validatedPresentation)onPresentation?.(validatedPresentation)
+  if(complete&&validatedLayers)onLayers?.(validatedLayers)
   return complete
 }
