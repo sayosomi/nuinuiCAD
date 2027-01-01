@@ -944,8 +944,18 @@ export function captureSourceProducer(){
     try{return read()}finally{owner.stack=previous}
   }
 }
-export function selectiveOrigin(value:object){
-  return transaction?.source?.receipts.get(value)
+export function selectiveUseCount(){
+  return transaction!.source!.uses.length
+}
+export function selectiveOrigin(value:unknown,first:number){
+  const source=transaction!.source!
+  // A scalar has no object identity. Its first captured operand belongs
+  // to this invocation only, after all deferred arguments were forced.
+  if(typeof value==='number'){
+    const target=source.uses[first]?.target
+    return target?.projection==='scalar'?target:undefined
+  }
+  return value&&typeof value==='object'?source.receipts.get(value):undefined
 }
 export function selectiveInstance(){
   return currentFrame()?.instance??'entry'

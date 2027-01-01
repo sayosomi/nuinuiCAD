@@ -1,11 +1,11 @@
 import { finite, observeNativeDispatch } from './binding.ts'
-import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOrigin, sourceRecordingActive } from './part-reuse.ts'
-import type { SourceOccurrence, SourceFrame, SourceOutput, SourceUse } from './part-reuse.ts'
+import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOrigin, selectiveUseCount, sourceRecordingActive } from './part-reuse.ts'
+import type { SourceInvocation, SourceFrame, SourceOutput, SourceUse } from './part-reuse.ts'
 
 const MAX_EVIDENCE=2*1024*1024
 type Cell = {read:()=>unknown}
 type Fields = Record<string,Cell>
-type Work = {site:string;instance:string;native:string[];origin:SourceOccurrence;consumer:number}
+type Work = {site:string;instance:string;native:string[];origin:SourceInvocation;inputCount:number;consumer:number}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 export type DemandReceipt = {
   counts:{constructions:number;parts:number;attempts:number;dispatches:number}
@@ -24,6 +24,7 @@ export function createDemand(context:{
   drawing:(value:object)=>object
   trace:(site:string,fn:(...args:never[])=>unknown,args:never[])=>unknown
 }){
+  const arrays=new WeakMap<object,readonly Cell[]>()
   const records=new WeakMap<object,Fields>()
   const parts=new WeakMap<object,Fields>()
   const publicRecords=new WeakSet<object>()
@@ -89,6 +90,8 @@ export function createDemand(context:{
     current()
     if(depth>128)throw Error('Selective drawing depth exceeded')
     if(!value||typeof value!=='object'||context.geometry(value))return value
+    const elements=arrays.get(value)
+    if(elements&&!drawing)return Object.freeze(elements.map(item=>materialize(item.read(),false,depth+1)))
     const part=parts.get(value)
     if(part&&drawing){
       if(!partDrawings.has(value)){
@@ -104,6 +107,11 @@ export function createDemand(context:{
   }
   return {
     memo,record,field,
+    array(elements:Cell[]){
+      const value=Object.freeze({})
+      arrays.set(value,Object.freeze(elements))
+      return value
+    },
     begin(){
       if(state||!sourceRecordingActive())throw Error('Invalid selective generation')
       state={work:[],reads:[],frames:[],branches:[],next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,native:undefined}
@@ -144,14 +152,15 @@ export function createDemand(context:{
     call(site:string,fn:(...args:never[])=>unknown,args:unknown[]){
       const values=args.map(arg=>materialize(arg,false))
       const owner=current(),instance=selectiveInstance(),native:string[]=[]
+      const first=selectiveUseCount()
       owner.attempts++
       owner.native=native
       try{
         const value=context.trace(site,fn,values as never[])
-        const origin=selectiveOrigin(value as object)
+        const origin=selectiveOrigin(value,first)
         if(!origin||origin.site!==site||origin.instance!==instance||!native.length)throw Error('Missing selective construction evidence')
         current(origin.frames.reduce((n,f)=>n+f.site.length+f.instance.length+48,2*(site.length+instance.length)+96))
-        owner.work.push({site,instance,native,origin,consumer:owner.consumer})
+        owner.work.push({site,instance,native,origin,inputCount:selectiveUseCount()-first,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },

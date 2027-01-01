@@ -1,7 +1,8 @@
 import type { CanvasGeometry, DemandReceipt, SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
 import { validTarget } from './source-inspection.ts'
-import { sourceReferenceKind } from './source-operation.ts'
+import { demandOperands } from './demand-operands.ts'
+import { scalarOperandAcceptsProducer, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame } from './source-occurrence.ts'
 
 // This proves work in one admitted generation only. It grants neither
@@ -40,7 +41,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(!slots.has(slot)||!known(instance)||typeof taken!=='boolean'||!validConsumer(consumer))return false
   }
   const work=new Map<string,DemandReceipt['work'][number]>()
-  // Match actual consumed Point objects, including Segment projections,
+  // Match actual consumed geometry objects, including Path projections,
   // to earlier construction receipts without comparing coordinates.
   function kind(input:SourceOccurrence){
     const producer=work.get(JSON.stringify([input.instance,input.site]))
@@ -51,8 +52,9 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   for(const row of receipt.work){
     const {site,instance,origin,native,consumer}=row
     const operation=calls.get(site)?.operation
-    if(!operation||operation==='part'||!validTarget(origin)||origin.site!==site||origin.instance!==instance
-      ||origin.projection!=='result'||origin.ordinal!==0||!validConsumer(consumer)
+    const roles=operation&&Number.isSafeInteger(row.inputCount)&&demandOperands(operation)?.(row.inputCount)
+    if(!operation||!roles||roles.length!==row.inputCount||!validTarget(origin,true)||!validResultKind(operation,origin)||origin.site!==site||origin.instance!==instance
+      ||origin.projection!==(sourceProducesScalar(operation)?'scalar':'result')||origin.ordinal!==0||!validConsumer(consumer)
       ||!Array.isArray(native)||native.length!==1||native[0]!==operation)return false
     let parent='entry'
     for(const frame of origin.frames){
@@ -62,16 +64,23 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     }
     const key=JSON.stringify([instance,site])
     if(parent!==instance||work.has(key))return false
-    const roles=operation==='segment'?['start','end']:operation==='point'?[]:['from']
-    for(const role of roles){
+    for(const [role,expected] of roles){
       const use=receipt.inputs[next++]
-      if(!use?.input||use.role!==role||!sameReferenceOccurrence(use.target,origin)||kind(use.input)!=='point')return false
+      if(!use?.input||!validTarget(use.input)||!validTarget(use.target,true)||use.role!==role
+        ||!sameReferenceOccurrence(use.target,origin)||kind(use.input)!==expected||use.numeric||use.cornerArguments)return false
+      const producer=calls.get(use.input.site)!.operation
+      if(sourceProducesScalar(operation)&&!scalarOperandAcceptsProducer(operation,role,producer,use.input))return false
+      if(operation==='reverse'){
+        const inputKind=use.input.pathKind??sourcePathKind(producer)
+        if(!inputKind||use.pathKinds?.input!==inputKind||use.pathKinds.result!==origin.pathKind||origin.pathKind!==inputKind)return false
+      }else if(use.pathKinds)return false
     }
     work.set(key,row)
   }
   return next===receipt.inputs.length&&receipt.outputs.every((output,index)=>{
     const item=geometry[index]!
     return !output.bindings&&kind(output)===(item.kind==='point'?'point':'path')
+      &&(item.kind==='point'||item.kind===(output.pathKind??sourcePathKind(calls.get(output.site)!.operation)))
       &&JSON.stringify(output.path)===JSON.stringify(item.path)
   })
 }
