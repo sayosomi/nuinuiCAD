@@ -2073,7 +2073,7 @@ const testSourceConvert=async()=>{
     const before=polarDoc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
     await cmd('nuinuiCAD.testTsPointConversionDecision',[true,action==='acceptBoth'])
     write({step:'TS multi polar select '+action})
-    await until(async()=>{const o=await observation();return o?.type==='selection'&&JSON.stringify(o.paths?.map(p=>p.join('.')).sort())===JSON.stringify(['p','q'])&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion===true},'two polar conversion targets selected')
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&JSON.stringify(o.paths?.map(p=>p.join('.')).sort())===JSON.stringify(action==='acceptBoth'?['computed','p','q']:['p','q'])&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion===true},'two polar conversion targets selected')
     write({step:'TS multi polar menu '+action})
     await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='pointConversionStatus'&&o.state==='confirming').length===2,'two independent approximation confirmations')
     if(action==='declineSecond'){
@@ -2084,7 +2084,7 @@ const testSourceConvert=async()=>{
     const next=polarOriginal.replace('point(10,24)','polar(base, 90,4)').replace('point(10,28)','polar(base, 90,8)')
     await until(()=>polarDoc.getText()===next,'both polar approximations explicitly accepted')
     assert.equal(polarDoc.version,before+1)
-    const accepted=await renderedAfter(polarView.generation);assert.deepEqual(accepted.geometry,polarView.geometry);assert.deepEqual(accepted.selectedPaths.map(p=>p.join('.')).sort(),['p','q'])
+    const accepted=await renderedAfter(polarView.generation);assert.deepEqual(accepted.geometry,polarView.geometry);assert.deepEqual(accepted.selectedPaths.map(p=>p.join('.')).sort(),['computed','p','q'])
     await sourceUndoOrRedo(polarDoc,'undo',()=>polarDoc.getText()===polarOriginal)
     await sourceUndoOrRedo(polarDoc,'redo',()=>polarDoc.getText()===next)
   }

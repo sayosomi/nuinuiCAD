@@ -218,8 +218,9 @@ const Drawing=definePart(()=>{
   const base=point(10,20)
   const p=point(10,24)
   const q=point(10,28)
+  const computed=point(25,base.y)
   const corner1=point(-20,0), corner2=point(40,50)
-  return {base,p,q,corner1,corner2}
+  return {base,p,q,computed,corner1,corner2}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
@@ -926,6 +927,7 @@ try{
     for(const action of ['declineSecond','acceptBoth']){
       await waitCommandStep('TS multi polar select '+action)
       await clickPoint('p');await clickPoint('q',['Shift'])
+      if(action==='acceptBoth')await clickPoint('computed',['Shift'])
       await waitCommandStep('TS multi polar menu '+action)
       await clickPoint('p',[],'right')
       const menu=window.locator('.monaco-menu:visible')
@@ -938,6 +940,7 @@ try{
       await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150})
       const input=palette.locator('.quick-input-box input').first()
       await input.waitFor({state:'visible',timeout:5000})
+      if(action==='acceptBoth')await window.getByText('Skipped unsupported targets: computed',{exact:true}).first().waitFor({state:'visible',timeout:5000})
       await input.fill('base');await palette.getByText('base',{exact:true}).first().waitFor({state:'visible',timeout:5000})
       await input.press('Enter');await palette.waitFor({state:'hidden',timeout:5000})
     }
