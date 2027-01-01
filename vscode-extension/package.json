@@ -9,6 +9,7 @@
     "vscode": ">=1.90.0"
   },
   "main": "./dist/extension.js",
+  "activationEvents": ["onLanguage:typescript"],
   "nuinuiPatternRuntime": true,
   "contributes": {
     "configurationDefaults": {
