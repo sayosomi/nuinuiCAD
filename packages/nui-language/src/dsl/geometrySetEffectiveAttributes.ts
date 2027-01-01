@@ -1,6 +1,7 @@
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
 import { runtimeAncestors } from "../model/containers";
+import { orderPresentationContributions } from "../model/presentationContributionOrder";
 import type { CadElement, ElementId, EffectiveApplyLayer, OrderedStyleContribution } from "../types/geometry";
 import type { DslDocumentData } from "./dslDocument";
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
@@ -150,7 +151,7 @@ export const compileGeometrySetEffectiveAttributes = (
     // If malformed provenance does not establish one chain, fail closed.
     const ancestry=instancePathFor(path);
     const contributions=[...directContributions,...applied];
-    if(contributions.some(c=>!samePath(c.instancePath,ancestry.slice(0,c.instancePath.length)))){
+    if(!orderPresentationContributions(contributions,ancestry,c=>c.instancePath,c=>c.statementIndex)){
       const site=applied[0]!;
       const source=sourceFor(site.documentId);
       const statement=source?.statements[site.statementIndex];
@@ -162,7 +163,6 @@ export const compileGeometrySetEffectiveAttributes = (
           ?{location:{source:identity,range:physical.segments[0]!}}:physical?{physicalSpan:physical}:{})});
       continue;
     }
-    contributions.sort((a,b)=>b.instancePath.length-a.instancePath.length||a.statementIndex-b.statementIndex);
     const hasLayer=applied.some(c=>c.layer!==undefined);
     const hasStyle=applied.some(c=>c.styles!==undefined);
     const layer=hasLayer?contributions.filter(c=>c.layer).at(-1)?.layer:undefined;
