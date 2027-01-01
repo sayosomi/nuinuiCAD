@@ -74,6 +74,7 @@ export type PreviewHostMessage =
   | {type:'canvasRibbonPresentation';generation:number;positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
   | {type:'inspectSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'startNumericStep';generation:number;request:number;site:string;role:DragRole;delta:number;handle?:BezierHandle} | {type:'updateNumericStep'|'releaseNumericStep';generation:number;request:number;delta:number} | {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[];polarZeros?:readonly PolarTargetZero[];bezierZeros?:readonly BezierTargetZero[];stationReceipt?:StationTargetReceipt;tangentReceipt?:TangentTargetReceipt;curveSideReceipt?:CurveSideStepReceipt}
   | {type:'requestPointConversionFrame';generation:number;request:number}
+  | {type:'startPointConversionBasePick';generation:number;request:number;candidates:readonly PreviewKeyboardPickCandidate[]}
   | {type:'verifyPointConversion';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishPointConversion';generation:number;request:number}
   | {type:'startPointCreation';generation:number;run:number}
@@ -86,7 +87,9 @@ export type PreviewHostMessage =
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number;retainPointCreation?:number} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
 export type PreviewViewMessage =
-  | {type:'pointConversionFrame';generation:number;request:number;sourceFingerprint?:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt}
+  | {type:'pointConversionFrame';generation:number;request:number;sourceFingerprint?:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt;selected?:readonly SourceOutput[]}
+  | {type:'pointConversionBaseChoice';generation:number;request:number;selected:SourceOutput;alternatives:readonly SourceOutput[];preferredExpression?:string}
+  | {type:'pointConversionBaseCancelled';generation:number;request:number}
   | {type:'pointConversionVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt}
   | {type:'pointConversionStatus';generation:number;request:number;state:string;diagnostic?:string}
   | {type:'pointCreationClick';generation:number;run:number;point:CanvasPosition}
@@ -208,6 +211,7 @@ let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:reado
 let provisionalDisplay=false,commitDisplay=false,commitDisplayRequest:number|undefined
 let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport}|undefined
 type ActivePick={request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
+  baseCandidates?:readonly PreviewKeyboardPickCandidate[];basePriorSelection?:typeof selection;
   keyboard?:{roster:number;requested:readonly SourceOutput[];queue:KeyboardPickAction[];items?:readonly PreviewKeyboardPickCandidate[];index:number;option:number}}
 let activePick:ActivePick|undefined
 let keyboardRosterSequence=0
@@ -368,6 +372,9 @@ function claimPick(pick:ActivePick,output:SourceOutput,alternatives:readonly Sou
   selection=canvasSelection([output.path])
   status.textContent=output.path.join('.')
   paint()
+  if(pick.baseCandidates){
+    send({type:'pointConversionBaseChoice',generation,request:pick.request,selected:output,alternatives,...(preferredExpression===undefined?{}:{preferredExpression})});return
+  }
   send({type:'referencePickChoice',generation,request:pick.request,selected:output,
     ...(alternatives.length?{alternatives}:{}),...(preferredExpression===undefined?{}:{preferredExpression}),uses:pickUses(pick)})
 }
@@ -414,7 +421,7 @@ function cancelQueuedKeyboardPick(){
     status.textContent=activePick.kind==='point'?'Select a reference point · Esc to cancel':'Select a reference path · Esc to cancel'
   }
 }
-function resetPick(publish=true){const wasActive=!!activePick;if(activePick?.provisional&&!navigationData){geometry=[];selection=canvasSelection();provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined;if(wasActive&&publish)publishCurrentContext()}
+function resetPick(publish=true){const wasActive=!!activePick;if(activePick?.basePriorSelection)selection=activePick.basePriorSelection;if(activePick?.provisional&&!navigationData){geometry=[];selection=canvasSelection();provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined;if(wasActive&&publish)publishCurrentContext()}
 const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path),navigationData.bindingInspections)):undefined)
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
 let startedGeneration:number|undefined
@@ -666,8 +673,17 @@ window.addEventListener('message',async event=>{
     const data=navigationData
     send({type:'pointConversionFrame',generation,request:message.request,
       ...(data&&!pointCreation&&!activeDrag&&!activePick&&!activeCopy&&!provisionalDisplay&&!commitDisplay&&data.inspections?
-        {sourceFingerprint:data.sites.identity.sourceFingerprint,outputs:data.outputs,uses:data.uses,geometry:encodePointConversionGeometry(geometry),inspections:encodePolarInspections(data.inspections)}:{})})
+        {sourceFingerprint:data.sites.identity.sourceFingerprint,outputs:data.outputs,uses:data.uses,geometry:encodePointConversionGeometry(geometry),inspections:encodePolarInspections(data.inspections),selected:selection.paths.flatMap(path=>{const matches=data.outputs.filter(o=>JSON.stringify(o.path)===JSON.stringify(path));return matches.length===1?matches:[]})}:{})})
     return
+  }
+  if(message.type==='startPointConversionBasePick'){
+    if(message.generation!==generation||!Number.isSafeInteger(message.request)||!navigationData||pointCreation||activeDrag||activeCopy||activePick||commitDisplay||provisionalDisplay||!Array.isArray(message.candidates))return
+    const data=navigationData
+    const candidates=message.candidates.filter(c=>c.expressions.length>0&&data.outputs.some(o=>JSON.stringify(o.path)===JSON.stringify(c.selected.path)&&sameReferenceOccurrence(o,c.selected))&&geometry.some(g=>g.kind==='point'&&JSON.stringify(g.path)===JSON.stringify(c.selected.path)))
+    if(!candidates.length){send({type:'pointConversionBaseCancelled',generation,request:message.request!});return}
+    hover.clear();clearPendingPointer();retireRange();overlap.cancel()
+    activePick={request:message.request!,kind:'point',site:'',role:'',claimed:false,provisional:false,data,baseCandidates:candidates,basePriorSelection:selection,keyboard:{roster:++keyboardRosterSequence,requested:candidates.map(c=>c.selected),queue:[],items:candidates,index:-1,option:0}}
+    status.textContent='Select conversion base point · Esc to cancel';canvas.focus();paint();return
   }
   if(message.type==='verifyPointConversion'){
     const {request,pattern,authority,wasm}=message
@@ -686,6 +702,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='finishPointConversion'){
     if(conversionProof?.request===message.request)stopConversionProof()
+    if(activePick?.baseCandidates&&activePick.request===message.request){resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint()}
     return
   }
   if(message.type==='startPointCreation'){
@@ -1178,7 +1195,9 @@ function screenGeometry(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|u
   return {...screenPaths(d,toScreen,pick==='point'?null:undefined),points}
 }
 function hitProjection(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|undefined=activePick?.kind){
-  return {...screenGeometry(d,pick),paintRank:new Map(d.ids.map((id,index)=>[id,index]))}
+  const projection=screenGeometry(d,pick),bases=activePick?.baseCandidates
+  const points=bases&&pick==='point'?projection.points.filter(p=>bases.some(c=>JSON.stringify(c.selected.path)===p.point.elementId)):projection.points
+  return {...projection,points,paintRank:new Map(d.ids.map((id,index)=>[id,index]))}
 }
 function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition,projection=hitProjection(d)){
   const {lines,curves,arcs,polylines,joinedPaths,offsetLines,points,paintRank:rank}=projection
@@ -1558,7 +1577,7 @@ canvas.addEventListener('keydown',event=>{
     if(!activePick&&!activeCopy){event.preventDefault();return}
   }
   if(event.key==='Escape'&&activeCopy){resetCopy(true);status.textContent=initialEntry?.split(':').at(-1)??'';paint();event.preventDefault();return}
-  if(event.key==='Escape'&&activePick){const request=activePick.request;resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint();send({type:'referencePickCancelled',generation,request});event.preventDefault();return}
+  if(event.key==='Escape'&&activePick){const request=activePick.request,base=!!activePick.baseCandidates;resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint();send({type:base?'pointConversionBaseCancelled':'referencePickCancelled',generation,request});event.preventDefault();return}
   if(event.key==='Escape'&&document.activeElement===canvas&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey){
     if(event.repeat){event.preventDefault();event.stopPropagation();return}
     if(showDraggableTargets&&!provisionalDisplay&&!commitDisplay){toggleDraggableTargets();event.preventDefault();event.stopPropagation();return}
