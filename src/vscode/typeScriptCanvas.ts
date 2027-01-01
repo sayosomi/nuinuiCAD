@@ -244,7 +244,7 @@ function visiblePathKeys(){
 let fillProjection:{presentation:TypeScriptDrawingPresentation;geometry:readonly CanvasGeometry[];fills:ReadonlyMap<string,CanvasFillPresentation>}|undefined
 let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined}|undefined
 type ActivePick={request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
-  fitted?:{before:Viewport;during:Viewport};operation?:string;candidates?:Map<string,PickChoice[]>;staged?:PickChoice;hover?:string;menu?:PickMenu;pendingClick?:()=>void;
+  fitted?:{before:Viewport;during:Viewport};operation?:string;candidates?:Map<string,PickChoice[]>;staged?:PickChoice;cursor?:PickChoice;hover?:string;menu?:PickMenu;pendingClick?:()=>void;
   frame?:ViewportSize & {viewport:Viewport;geometry:readonly CanvasGeometry[];projection:ReturnType<typeof hitProjection>;shapes:PickShape[]};
   baseCandidates?:readonly PreviewKeyboardPickCandidate[];priorSelection?:typeof selection;
   keyboard?:{roster:number;requested:readonly SourceOutput[];queue:KeyboardPickAction[];items?:readonly PreviewKeyboardPickCandidate[];index:number;option:number}}
@@ -418,7 +418,7 @@ function claimPick(pick:ActivePick,output:SourceOutput,alternatives:readonly Sou
 }
 function confirmReferencePick(pick:ActivePick){
   const staged=pick.staged,item=staged&&pick.keyboard?.items?.[staged.index]
-  if(!staged||!item||pick.menu||pick.claimed||activePick!==pick||item.expressions[staged.option]!==staged.expression)return
+  if(!staged||!item||pick.menu||pick.cursor||pick.claimed||activePick!==pick||item.expressions[staged.option]!==staged.expression)return
   canvas.focus()
   claimPick(pick,item.selected,[],staged.expression)
 }
@@ -430,7 +430,7 @@ function cancelPick(pick:ActivePick){
 }
 function stageReference(pick:ActivePick,choice:PickChoice){
   if(activePick!==pick||pick.claimed||!pick.keyboard?.items)return
-  pick.menu=undefined;pick.hover=undefined;pick.staged=choice
+  pick.menu=undefined;pick.hover=undefined;pick.cursor=undefined;pick.staged=choice
   pick.keyboard.index=choice.index;pick.keyboard.option=choice.option
   const output=pick.keyboard.items[choice.index]!.selected
   status.textContent=output.path.join('.')+' · '+choice.expression
@@ -485,7 +485,7 @@ function renderReferencePick(pick:ActivePick){
   modeRoot.render(createElement(TypeScriptReferencePick,{
     target:pick.operation+' / '+pick.role,kind:pick.kind,presentation:ribbonPresentation,
     viewport:viewportElement,visibleTopInset:modeChrome.offsetHeight,size:bounds,shapes:frame.shapes,candidates:pick.candidates,
-    staged:pick.staged,hover:pick.hover,menu,busy:pick.claimed,
+    staged:pick.staged,cursor:pick.cursor,hover:pick.hover,menu,busy:pick.claimed,
     focus:()=>canvas.focus(),
     preview:index=>{if(current()&&menu&&menu.active!==index){menu.active=index;renderReferencePick(pick)}},
     stage:choice=>{if(current())stageReference(pick,choice)},
@@ -510,20 +510,26 @@ function requestKeyboardPick(action:KeyboardPickAction){
   if(!keyboard.items){keyboard.queue.push(action);return}
   const items=keyboard.items
   if(!items.length)return
+  if(action==='apply'&&!pick.baseCandidates&&!pick.cursor&&pick.hover){
+    const hovered=pick.candidates?.get(pick.hover)?.[0]
+    if(hovered)stageReference(pick,hovered)
+    return
+  }
   if(action==='next'||action==='previous'){
     keyboard.index=pickCandidateIndex(items.length,keyboard.index,action==='next'?1:-1)
     keyboard.option=Math.min(keyboard.option,items[keyboard.index]!.expressions.length-1)
   }else{
     if(keyboard.index<0)keyboard.index=0
     const item=items[keyboard.index]!
-    if(action==='apply'){if(pick.baseCandidates)claimPick(pick,item.selected,[],item.expressions[keyboard.option]);return}
-    keyboard.option=pickOptionIndex(item.expressions.length,keyboard.option,action==='nextOption'?1:-1)
+    if(action==='apply'&&pick.baseCandidates){claimPick(pick,item.selected,[],item.expressions[keyboard.option]);return}
+    if(action!=='apply')keyboard.option=pickOptionIndex(item.expressions.length,keyboard.option,action==='nextOption'?1:-1)
   }
   const chosen=items[keyboard.index]!
   if(!pick.baseCandidates){
     const choice=pick.candidates?.get(JSON.stringify(chosen.selected.path))?.[keyboard.option]
-    if(choice)stageReference(pick,choice)
-    return
+    if(!choice)return
+    if(action==='apply'){stageReference(pick,choice);return}
+    pick.cursor=choice;pick.hover=undefined
   }
   status.textContent=chosen.selected.path.join('.')+' · '+chosen.expressions[keyboard.option]
   paint()
@@ -1327,7 +1333,7 @@ function createNumericDragCandidates(d:ReturnType<typeof data>,s:ViewportSize,no
   return first&&candidates.every(candidate=>candidate&&sameReferenceOccurrence(candidate,first))?capture(first):undefined
   }
 }
-const spaceInput=new CanvasSpaceInput<ActivePick>()
+const spaceInput=new CanvasSpaceInput<{pick:ActivePick;menu?:PickMenu}>()
 const rectangleLayer=document.createElementNS('http://www.w3.org/2000/svg','svg')
 rectangleLayer.setAttribute('class','drawing-overlay')
 Object.assign(rectangleLayer.style,{position:'absolute',inset:'0',width:'100%',height:'100%',pointerEvents:'none'})
@@ -1570,7 +1576,12 @@ canvas.addEventListener('pointerdown',event=>{
     if(mode==='ordinary')canvas.focus()
     activePick.pendingClick=undefined
     if(activePick.keyboard&&!activePick.keyboard.items)activePick.keyboard.queue=[]
-    if(activePick.menu){activePick.menu=undefined;renderReferencePick(activePick)}
+    if(activePick.menu){
+      activePick.menu=undefined;renderReferencePick(activePick)
+      // Consume the whole dismissing click. A Space or middle drag can
+      // continue into pan, but never start a new reference hit underneath.
+      if(mode==='ordinary'){event.preventDefault();return}
+    }
   }
   if(mode!=='ordinary'){spaceInput.cancelTap();event.preventDefault()}
   const p=screen(event)
@@ -1794,7 +1805,9 @@ window.addEventListener('keyup',event=>{
   spaceInput.release()
   if(drag?.mode==='space-primary'){clearPendingPointer();reportInteraction()}
   const pending=spaceInput.takePending()
-  if(pending&&activePick===pending&&!pending.claimed&&document.activeElement===canvas)requestKeyboardPick('apply')
+  if(!pending||activePick!==pending.pick||activePick.claimed||document.activeElement!==canvas||activePick.menu!==pending.menu)return
+  if(pending.menu)stageReference(activePick,pending.menu.choices[pending.menu.active]!)
+  else requestKeyboardPick('apply')
 },{capture:true})
 const cancelFocusedGesture=()=>{
   cancelCreationPointer();hover.clear()
@@ -1825,18 +1838,18 @@ canvas.addEventListener('keydown',event=>{
   }
   if(overlap.key(event))return
   const pick=activePick,menu=pick?.menu
-  if(pick&&menu&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey){
-    if(event.key==='Escape'){pick.menu=undefined;renderReferencePick(pick)}
-    else if(event.key==='ArrowUp'||event.key==='ArrowDown')cycleReferenceMenu(pick,event.key==='ArrowDown'?1:-1)
-    else if(event.key==='Enter'||isCanvasSpaceKey(event)){if(!event.repeat)stageReference(pick,menu.choices[menu.active]!)}
-    else return
-    event.preventDefault();event.stopPropagation();return
-  }
   if(isCanvasSpaceKey(event)&&document.activeElement===canvas){
     event.preventDefault();event.stopPropagation()
     hover.clear()
-    spaceInput.press(event.repeat,!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey,activePick?.baseCandidates&&!activePick.claimed?activePick:null)
+    spaceInput.press(event.repeat,!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey,pick&&!pick.claimed?{pick,menu}:null)
     return
+  }
+  if(pick&&menu&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey){
+    if(event.key==='Escape'){pick.menu=undefined;renderReferencePick(pick)}
+    else if(event.key==='ArrowUp'||event.key==='ArrowDown')cycleReferenceMenu(pick,event.key==='ArrowDown'?1:-1)
+    else if(event.key==='Enter'){if(!event.repeat)stageReference(pick,menu.choices[menu.active]!)}
+    else return
+    event.preventDefault();event.stopPropagation();return
   }
   if(activePick&&!activePick.claimed&&document.activeElement===canvas&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey){
     const action=event.key==='ArrowDown'?'next':event.key==='ArrowUp'?'previous':event.key==='ArrowRight'?'nextOption':event.key==='ArrowLeft'?'previousOption':undefined

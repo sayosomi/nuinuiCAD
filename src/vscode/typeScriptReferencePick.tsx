@@ -16,6 +16,7 @@ type Props = {
   shapes: readonly PickShape[];
   candidates?: ReadonlyMap<string, PickChoice[]>;
   staged?: PickChoice;
+  cursor?: PickChoice;
   hover?: string;
   menu?: PickMenu;
   busy: boolean;
@@ -27,21 +28,22 @@ type Props = {
 };
 
 export function TypeScriptReferencePick({
-  target, kind, presentation, viewport, visibleTopInset, size, shapes, candidates, staged, hover,
+  target, kind, presentation, viewport, visibleTopInset, size, shapes, candidates, staged, cursor, hover,
   menu, busy, focus, preview, stage, confirm, cancel
 }: Props) {
   const { text } = webviewCanvasChromePresentationFor(presentation);
   const point = kind === "point";
   const highlighted = menu?.choices[menu.active];
-  const candidate = highlighted ?? (hover ? candidates?.get(hover)?.[0] : undefined);
+  const candidate = highlighted ?? cursor ?? (hover ? candidates?.get(hover)?.[0] : undefined);
   const instruction = candidates?.size === 0
     ? text("canvas.referencePick.empty", "No accessible references")
+    : cursor && !menu ? text("canvas.referencePick.stage", "Press Space to select the candidate")
     : point ? text("canvas.referencePick.clickPoint", "Select a point on the Canvas")
       : text("canvas.referencePick.clickPath", "Select a line on the Canvas");
   const draw = (shape: PickShape, i: number, previewOnly: boolean) => {
     if (!candidates?.has(shape.id) || (previewOnly && shape.id !== highlighted?.id)) return null;
     const draft = !previewOnly && staged?.id === shape.id;
-    const over = previewOnly || hover === shape.id;
+    const over = previewOnly || (cursor?.id ?? hover) === shape.id;
     const key = (previewOnly ? "preview" : "candidate") + i;
     if ("point" in shape) return previewOnly
       ? <CanvasPointCandidatePreview key={key} candidateId={shape.id} screen={shape.point} />
@@ -58,7 +60,7 @@ export function TypeScriptReferencePick({
       currentCandidate: candidate?.expression, currentSelection: staged?.expression,
       candidateLabel: text("canvas.referencePick.candidateLabel", "Candidate"),
       selectionLabel: text("canvas.referencePick.selectionLabel", "Selected reference"),
-      finishDisabled: !staged || busy || !!menu,
+      finishDisabled: !staged || busy || !!menu || !!cursor,
       finishLabel: text("canvas.referencePick.confirm", "Confirm"),
       finishHint: text("canvas.referencePick.confirmHint", "Press Enter to confirm"),
       onFinish: confirm,

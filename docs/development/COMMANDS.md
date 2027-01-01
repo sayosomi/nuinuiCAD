@@ -45,11 +45,13 @@ For TypeScript Canvas reference Pick (#3544), the active editor's exact SDK
 reference argument determines the expected kind and edit range. Option+Enter
 opens the Canvas Pick controls. Highlight accessible points or paths there.
 A direct click stages one reference. Overlapping hits or multiple expressions
-open the shared candidate menu at the click. Arrow keys preview menu rows,
-Enter stages the row, and Escape closes the menu. Outside the menu, Up/Down
-move among candidates and Left/Right among expressions. Only Enter or the
-Canvas confirmation button submits the staged reference. Escape or Cancel
-abandons the pick. Space-drag pans without confirming.
+open the shared candidate menu at the click. Arrow keys preview menu rows.
+An outside click or Escape dismisses the menu without picking through it.
+Outside the menu, Up/Down move among candidates and Left/Right among
+expressions. A Space tap stages the current candidate on release. Enter
+also stages a menu row. Space-drag pans without changing the staged
+reference. Only Enter outside the menu or the Canvas confirmation button
+submits the staged reference. Escape or Cancel abandons the pick.
 
 Candidate expressions are compiler-resolved lexical bindings of the actual selected
 Worker value, not names inferred from displayed paths or coordinates. Verify
