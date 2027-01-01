@@ -1769,7 +1769,7 @@ test('aggregate native sequence accounts for distinct path members before standa
   assert.equal(initial().checkTransforms('transform',[{key:key('bad'),kind:'segment',input:'missing:result'}],expected),false)
 })
 
-test('aggregate result Style and Layer target is held until a concrete presentation proof exists',async()=>{
+test('aggregate result Style and Layer share the ordinary named record occurrence proof',async()=>{
   const files=hand(`
 import {transform,style,layer,inLayer} from '@nuinuicad/sdk'
 const Hand=definePart({draw:()=>{
@@ -1778,8 +1778,60 @@ const Hand=definePart({draw:()=>{
  return {drawing:{moved:inLayer(style(moved,{color:'#123456'}),cut),layers:{cut}}}
 }})
 export const view=canvas({draw:()=>Hand({})})`)
-  await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective Canvas/)
+  const plan=await fixture('Hand.ts',true,files),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(result.demand?.presentation)
+  const value=JSON.parse(result.json)
+  assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value),true)
   const ordinary=await run(await fixture('Hand.ts',false,files))
-  assert.equal(ordinary.status,'error')
-  assert.match(ordinary.diagnostic??'',/Style requires a certified drawing occurrence/)
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(result.json,ordinary.json)
+  assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const tree=acceptReturnedParts(result.demand.presentation.returned,'test',plan.selective!.presentationSites!,value,result.canvasGeometry)
+  assert.ok(tree?.layers&&tree.styles)
+  assert.deepEqual(tree.styles.map(s=>s.path.join('.')),['moved'])
+  assert.deepEqual(tree.layers.applications.map(s=>s.path.join('.')),['moved'])
+  assert.deepEqual(tree.styles[0]!.members,tree.layers.applications[0]!.members)
+  assert.equal(tree.styles[0]!.members.length,4,'line, explicit endpoint and two named Point aliases')
+  const bad=structuredClone(result.demand)
+  const actual=bad.presentation!.returned as {style:{rows:{path:string[]}[]}}
+  actual.style.rows[0]!.path=['moved','line']
+  assert.equal(validDemand(plan.selective!,bad,'test',result.canvasGeometry,value),false)
+
+})
+
+test('transformed record presentation uses its exact occurrence and leaves unsupported aliases or factories held',async()=>{
+  const template=(setup:string,drawing:string)=>hand(`
+import {transform,mirrorMove,style} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(10,0),line=segment(a,b)
+ ${setup}
+ return {drawing:${drawing}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+  const same=template('const moved=mirrorMove({line},a,b)','{styled:style(moved,{widthPx:3}),plain:moved}')
+  const plan=await fixture('Hand.ts',true,same),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  const value=JSON.parse(result.json)
+  assert.ok(result.demand?.presentation)
+  assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value),true)
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const tree=acceptReturnedParts(result.demand.presentation.returned,'test',plan.selective!.presentationSites!,value,result.canvasGeometry)
+  assert.ok(tree?.styles)
+  assert.deepEqual(tree.styles.map(row=>[row.path.join('.'),row.members]),[['styled',[0]]])
+  const ordinary=await run(await fixture('Hand.ts',false,same))
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(ordinary.json,result.json)
+  for(const [setup,drawing] of [
+    ['const moved=transform([line],{from:a})','{moved:style(moved,{widthPx:3})}'],
+    ['const moved=transform({line},{from:a});style(moved,{widthPx:3})','{one:moved,two:moved}'],
+    ['const fake=(x:{line:typeof line})=>x;const moved=fake({line})','{moved:style(moved,{widthPx:3})}'],
+  ]){
+    const files=template(setup!,drawing!)
+    await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective Canvas/)
+    const rejected=await run(await fixture('Hand.ts',false,files))
+    assert.equal(rejected.status,'error',setup)
+    assert.match(rejected.diagnostic??'',/Style requires a certified drawing occurrence/)
+  }
 })

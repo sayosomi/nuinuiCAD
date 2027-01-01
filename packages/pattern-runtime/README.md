@@ -122,8 +122,10 @@ array index, or drawn; ordinary lazy local arrays similarly force only the
 selected element. Dynamic, optional and out-of-range indexes are not
 admitted as valid selective reads;
 this does not authorize ordinary Source edits or arbitrary aggregate inputs.
-Applying Style or Layer directly to an aggregate result remains outside the
-certified presentation target lane until its concrete target proof is added.
+Style and Layer can target a genuine transformed named record with a
+closed geometry-only shape, using the same certified returned occurrence
+and member resolver as ordinary drawing. Root arrays, Group/Part mixtures
+and unproved target shapes remain outside this aggregate target lane.
 A certified transparent Style on a named record, body
 or Part in an explicit drawing is projected only when that Part is
 actually drawn; style-only input expressions are not forced for an

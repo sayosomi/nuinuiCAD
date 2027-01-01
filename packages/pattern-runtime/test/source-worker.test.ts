@@ -4864,13 +4864,14 @@ export const view=canvas({draw:()=>Drawing({})})`}
 }))
 
 test('literal Style revision retains exact current Layer identities and does not recalculate geometry',()=>withSourceWorker(async page=>{
-  const text=`import {canvas,definePart,point,segment,layer,defaultLayer,inLayer,style} from '@nuinuicad/sdk'
+  const text=`import {canvas,definePart,point,segment,layer,defaultLayer,inLayer,style,transform} from '@nuinuicad/sdk'
 const paint={widthPx:1,color:'#110000'}
 const rootLayer=layer('outer')
 const Piece=definePart({draw:({n}:{n:number})=>{
  const cut=layer('cut')
  const edge=style(segment(point(n,0),point(n+4,0)),paint)
- return {drawing:{edge:inLayer(edge,rootLayer),local:inLayer(point(n,4),cut),layers:{cut,base:defaultLayer}}}
+ const guide=segment(point(n,8),point(n+4,8)),moved=transform({guide,alias:guide},{from:point(n,0),to:point(n,5)})
+ return {drawing:{edge:inLayer(edge,rootLayer),local:inLayer(point(n,4),cut),moved:inLayer(style(moved,paint),cut),layers:{cut,base:defaultLayer}}}
 }})
 const Drawing=definePart({draw:()=>({drawing:{left:Piece({n:0}),right:Piece({n:10}),rootLayer}})})
 export const view=canvas({draw:()=>Drawing({})})`

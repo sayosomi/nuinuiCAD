@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
 import { isEndpointChoice, isTransform } from './source-operation.ts'
+import { nameIsSafe } from './reuse-proof.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
 import type { SourceRecordShape } from '@nuinuicad/sdk/development'
@@ -265,6 +266,32 @@ function presentationTargetKind(checker:ts.TypeChecker,expression:ts.Expression)
   const brand=(name:string)=>checker.getPropertiesOfType(type).some(p=>p.declarations?.some(d=>ts.isPropertySignature(d)&&ts.isComputedPropertyName(d.name)&&d.name.expression.getText()===name&&d.getSourceFile().fileName===SDK_GEOMETRY))
   return brand('partKind')?'part':brand('groupKind')?'group':undefined
 }
+// A genuine SDK transform returns frozen containers; the existing
+// occurrence proof still requires a unique named drawing path. Restrict
+// this newly certified record target to bounded geometry-only shapes,
+// excluding root arrays, opaque indexes, Group, Part and arbitrary calls.
+function presentationRecordFactory(checker:ts.TypeChecker,expression:ts.Expression):boolean{
+  if(!ts.isCallExpression(expression)||expression.questionDotToken||
+    !sdkValue(checker,expression.expression,'transform')&&!sdkValue(checker,expression.expression,'mirrorMove'))return false
+  const root=checker.getTypeAtLocation(expression)
+  if(presentationTargetKind(checker,expression)||checker.isArrayType(root)||checker.isTupleType(root)||root.isUnion())return false
+  let count=0
+  function closed(type:ts.Type,depth:number):boolean{
+    if(depth>16||++count>256||type.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never))return false
+    if(referenceType(checker,type))return true
+    if(type.isUnion())return type.types.every(item=>closed(item,depth+1))
+    if(checker.isArrayType(type)||checker.isTupleType(type)){
+      const item=checker.getIndexTypeOfType(type,ts.IndexKind.Number)
+      return !!item&&closed(item,depth+1)
+    }
+    if(!(type.flags&ts.TypeFlags.Object)||checker.getSignaturesOfType(type,ts.SignatureKind.Call).length||
+      checker.getIndexTypeOfType(type,ts.IndexKind.String)||checker.getIndexTypeOfType(type,ts.IndexKind.Number))return false
+    const properties=checker.getPropertiesOfType(type)
+    return properties.length>0&&properties.every(prop=>nameIsSafe(prop.name)&&!(prop.flags&ts.SymbolFlags.Optional)&&
+      closed(checker.getTypeOfSymbolAtLocation(prop,expression),depth+1))
+  }
+  return closed(root,0)
+}
 function referenceContainer(checker:ts.TypeChecker,type:ts.Type,depth=0):boolean{
   if(depth>8||type.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never))return false
   if(referenceType(checker,type))return true
@@ -328,7 +355,7 @@ function stableLiteralRecordUses(checker:ts.TypeChecker,decl:ts.VariableDeclarat
       const parent=selection.parent
       if(ts.isCallExpression(parent)&&parent.arguments.some(a=>a===selection)&&ts.isIdentifier(parent.expression)&&sdkValue(checker,parent.expression,'group'))return true
       if(ts.isCallExpression(parent)&&parent.arguments[0]===selection&&(sdkValue(checker,parent.expression,'style')||sdkValue(checker,parent.expression,'inLayer'))
-        &&presentationTargetProof(checker,parent,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)))return true
+        &&presentationTargetProof(checker,parent,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e),e=>presentationRecordFactory(checker,e)))return true
       if(ts.isParenthesizedExpression(parent)&&parent.expression===selection
         ||ts.isArrayLiteralExpression(parent)&&parent.elements.some(element=>element===selection)&&parent.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element))
         ||ts.isShorthandPropertyAssignment(parent)&&parent.name===selection
@@ -554,7 +581,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
           const partOptions=part&&decl&&ts.isVariableDeclaration(decl)&&decl.initializer&&ts.isCallExpression(decl.initializer)?decl.initializer.arguments[0]:undefined
           const explicitPart=partOptions&&ts.isObjectLiteralExpression(partOptions)&&partOptions.properties.length===1
             &&ts.isPropertyAssignment(partOptions.properties[0]!)&&ts.isIdentifier(partOptions.properties[0]!.name)&&partOptions.properties[0]!.name.text==='draw'
-          const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)):undefined
+          const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e),e=>presentationRecordFactory(checker,e)):undefined
           const layerOperand=operation==='inLayer'&&node.arguments[1]?layerHandleProof(checker,node.arguments[1],proof?.part,path):undefined
           calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),...(presentation?{presentation:proof??null}:{}),...(operation==='layer'?{layerDeclaration:layerDeclarationProof(node,e=>!!sdkValue(checker,e,'definePart'))??null}:{}),...(layerOperand?{layerOperand}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
         }

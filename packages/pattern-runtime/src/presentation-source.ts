@@ -120,16 +120,16 @@ function safeOtherUse(node:ts.Identifier,fn:ts.ArrowFunction|ts.FunctionExpressi
 // binding. Certify the ORIGINAL container too; the forwarded result alone
 // would not detect mutation or an escape after the application.
 function stableRecordTarget(checker:ts.TypeChecker,target:ts.Expression,fn:ts.ArrowFunction|ts.FunctionExpression,root:ts.Expression,
-  immutableTarget:ImmutableTarget,immutableMember:ValuePredicate,isGroup:ValuePredicate,isStyle:ValuePredicate):boolean{
+  immutableTarget:ImmutableTarget,immutableMember:ValuePredicate,isGroup:ValuePredicate,isStyle:ValuePredicate,isRecordFactory:ValuePredicate):boolean{
   function literalTree(value:ts.Expression):boolean{
     while(ts.isParenthesizedExpression(value))value=value.expression
-    if(!ts.isObjectLiteralExpression(value))return !!immutableTarget(value)||immutableMember(value)
+    if(!ts.isObjectLiteralExpression(value))return isRecordFactory(value)||!!immutableTarget(value)||immutableMember(value)
     return safeRecord(value)&&value.properties.every(prop=>ts.isPropertyAssignment(prop)?literalTree(prop.initializer):ts.isShorthandPropertyAssignment(prop)&&literalTree(prop.name))
   }
-  if(ts.isObjectLiteralExpression(target))return literalTree(target)
+  if(ts.isObjectLiteralExpression(target)||isRecordFactory(target))return literalTree(target)
   if(!ts.isIdentifier(target))return false
   const symbol=checker.getSymbolAtLocation(target),decl=symbol?.valueDeclaration
-  if(!symbol||!localConst(decl,fn)||!ts.isObjectLiteralExpression(decl.initializer!)||!literalTree(decl.initializer!))return false
+  if(!symbol||!localConst(decl,fn)||(!ts.isObjectLiteralExpression(decl.initializer!)&&!isRecordFactory(decl.initializer!))||!literalTree(decl.initializer!))return false
   const name=decl.name
   let stable=true
   function visit(node:ts.Node){
@@ -174,7 +174,7 @@ function uniqueReturnPath(checker:ts.TypeChecker,fn:ts.ArrowFunction|ts.Function
 
 // Caller verifies the actual imported SDK value and TypeScript signature.
 // No text/name match for SDK functions is accepted by this source proof.
-export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpression,isPart:ValuePredicate,isStyle:ValuePredicate,immutableMember:ValuePredicate=()=>false,isGroup:ValuePredicate=()=>false,immutableTarget:ImmutableTarget=()=>undefined):PresentationTargetProof|undefined{
+export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpression,isPart:ValuePredicate,isStyle:ValuePredicate,immutableMember:ValuePredicate=()=>false,isGroup:ValuePredicate=()=>false,immutableTarget:ImmutableTarget=()=>undefined,isRecordFactory:ValuePredicate=()=>false):PresentationTargetProof|undefined{
   if(call.questionDotToken||call.arguments.length!==2||!isStyle(call.expression))return
   const owner=enclosingPart(call,isPart)
   if(!owner)return
@@ -182,7 +182,7 @@ export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpre
   let target=call.arguments[0]!
   while(ts.isCallExpression(target)&&!target.questionDotToken&&target.arguments.length===2&&isStyle(target.expression))target=target.arguments[0]!
   const kind=immutableTarget(target)??'record'
-  if(kind==='record'&&!stableRecordTarget(checker,target,fn,root,immutableTarget,immutableMember,isGroup,isStyle))return
+  if(kind==='record'&&!stableRecordTarget(checker,target,fn,root,immutableTarget,immutableMember,isGroup,isStyle,isRecordFactory))return
   let path=resultPath(call,root,isStyle),mode:PresentationTargetProof['mode']='inline'
   if(!path){
     const parent=call.parent
