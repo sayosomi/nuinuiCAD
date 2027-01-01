@@ -238,10 +238,11 @@ writeFileSync(join(workspace,'point-create-expression.ts'),`import * as CAD from
 const Drawing=CAD.definePart(()=>({anchor:CAD.point(-40,-30),edge:CAD.point(80,80)}))
 export const drawing=CAD.canvas({draw:()=>Drawing({})})
 `)
-writeFileSync(join(workspace,'curve-side-step.ts'),`import {canvas,definePart,point,bezier,tangentOffset} from '@nuinuicad/sdk'
+const projectedOperands=process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'
+writeFileSync(join(workspace,'curve-side-step.ts'),`import {canvas,definePart,point,bezier,tangentOffset${projectedOperands?',segment':''}} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const line=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
-  const base=point(5,7.5)
+  const base=${projectedOperands?'segment(point(5,7.5),point(5,20)).start':'point(5,7.5)'}
   const convex=tangentOffset({line,base,distance:/* keep */ +15,curveSide:'convex'})
   const concave=tangentOffset({line,base,distance:-15,curveSide:'concave'})
   const zero=tangentOffset({line,base,distance:-0,curveSide:'convex'})
@@ -251,30 +252,32 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
-writeFileSync(join(workspace,'tangent-drag.ts'),`import {canvas,definePart,point,segment,tangentOffset} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'tangent-drag.ts'),`import {canvas,definePart,point,segment,tangentOffset${projectedOperands?',split':''}} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
-  const rail=segment(point(0,-40),point(0,140))
+  const rail=${projectedOperands?'split(segment(point(0,-80),point(0,140)),point(0,-40)).far':'segment(point(0,-40),point(0,140))'}
   const left=point(-50,-45),right=point(100,150)
-  const free=tangentOffset(rail,point(0,0),20,0)
+  ${projectedOperands?'const freeBase=segment(point(0,0),point(50,0))':''}
+  const free=tangentOffset(rail,${projectedOperands?'freeBase.start':'point(0,0)'},20,0)
   const ray=tangentOffset(rail,point(0,50),{distance:-20,angle:90+0})
   const circle=tangentOffset({line:rail,base:point(0,90),distance:-20*2,angle:0})
   const defaultAngle=tangentOffset(rail,point(0,120),15)
-  const zero=tangentOffset(rail,point(0,105),{distance:0*2,angle:-0})
+  const zero=tangentOffset(rail,${projectedOperands?'split(rail,point(0,105)).far.start':'point(0,105)'},{distance:0*2,angle:-0})
   const fixed=tangentOffset(rail,point(0,-20),{distance:10+0,angle:45+0})
   return {left,right,free,ray,circle,defaultAngle,zero,fixed}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
-writeFileSync(join(workspace,'station-drag.ts'),`import {canvas,definePart,point,segment,onLine,between} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'station-drag.ts'),`import {canvas,definePart,point,segment,onLine,between${projectedOperands?',split':''}} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const a=point(0,0),b=point(160,0)
-  const hidden=segment(a,b)
+  const hidden=${projectedOperands?'split(segment(point(-80,0),b),a).far':'segment(a,b)'}
   const distance=onLine(hidden,/* keep */ 30)
   const c=point(0,70),d=point(160,70)
-  const other=segment(c,d)
+  const other=${projectedOperands?'split(segment(c,point(200,70)),d).near':'segment(c,d)'}
   const ratio=onLine({path:other,ratio:0.25,from:'end'})
   const e=point(0,-70),f=point(160,-70)
-  const division=between(e,f,{ratio:0.25})
+  ${projectedOperands?'const divisionPath=segment(e,f)':''}
+  const division=between(${projectedOperands?'divisionPath.start,divisionPath.end':'e,f'},{ratio:0.25})
   const short=segment(point(40,35),point(70,35))
   const fast=onLine(short,25)
   const fixed=onLine(hidden,{distance:20+45})

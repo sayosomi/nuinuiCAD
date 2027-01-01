@@ -234,3 +234,13 @@ expressions, repeated occurrences, cross-Part choices and multi-Part
 approximation remain outside this proof. The Node WASM fixtures above cover
 the package boundary only. Registered commands, search, visual picking and
 editor transactions require separate Host evidence.
+
+## Projected fixed-operand motion proof (#3634)
+
+Run the native-only explicit Node Worker fixture with the same locked geometry WASM used by the extension preview:
+
+```sh
+NUI_GEOMETRY_WASM=/path/to/geometry.wasm TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/projected-drag.node.ts
+```
+
+The eight fixtures exercise ordinary endpoint and split member/endpoint identities, native station/tangent/curvature-side transient geometry, fresh accepted source correspondence, coincident and swapped operands, duplicate or missing receipts, and repeated invocation refusal. The native fixture is intentionally not an ordinary Vitest file. The real Chromium Worker regression in `part-reuse.test.ts` and isolated actual VS Code projected Host scenarios separately exercise normal browser/Host transport.

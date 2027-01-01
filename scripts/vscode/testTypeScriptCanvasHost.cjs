@@ -2246,8 +2246,9 @@ const testTangentDrag=async()=>{
   await cmd('nuinuiCAD.toggleCanvasGridSnap')
   await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'tangent grid snap enabled')
   let zoom=view.viewport.zoom
+  const freeBase=process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?'freeBase.start':'point(0,0)'
   const states=[
-    {name:'free',base:{x:0,y:0},old:'free=tangentOffset(rail,point(0,0),20,0)',next:v=>'free=tangentOffset(rail,point(0,0),'+v.distance+','+v.angle+')',
+    {name:'free',base:{x:0,y:0},old:'free=tangentOffset(rail,'+freeBase+',20,0)',next:v=>'free=tangentOffset(rail,'+freeBase+','+v.distance+','+v.angle+')',
       expected:()=>{const x=Math.round(24/zoom/10)*10,y=20;return {angle:norm(Math.atan2(y,x)*180/Math.PI-90),distance:Math.hypot(x,y)}}},
     {name:'ray',base:{x:0,y:50},old:'distance:-20,angle:90+0',next:v=>'distance:'+v.distance+',angle:90+0',
       expected:()=>({angle:90,distance:-20-20/zoom})},
@@ -2306,10 +2307,11 @@ const testStationDrag=async()=>{
   await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS station rings hidden'})
   await cmd('nuinuiCAD.toggleCanvasGridSnap')
   await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'actual station grid snap enabled')
+  const divisionOperands=process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?'divisionPath.start,divisionPath.end':'e,f'
   const states=[
     {name:'distance',original:30,denominator:1,old:'onLine(hidden,/* keep */ 30)',next:v=>'onLine(hidden,/* keep */ '+v+')',x:v=>v,y:0},
     {name:'ratio',original:0.25,denominator:160,old:"ratio:0.25,from:'end'",next:v=>"ratio:"+v+",from:'end'",x:v=>160*(1-v),y:70},
-    {name:'division',original:0.25,denominator:160,old:'between(e,f,{ratio:0.25})',next:v=>'between(e,f,{ratio:'+v+'})',x:v=>160*v,y:-70}
+    {name:'division',original:0.25,denominator:160,old:'between('+divisionOperands+',{ratio:0.25})',next:v=>'between('+divisionOperands+',{ratio:'+v+'})',x:v=>160*v,y:-70}
   ]
   for(const state of states){
     const {name}=state,prior=text,version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
@@ -2366,7 +2368,7 @@ const testStationDrag=async()=>{
   }
   await stepStation(/onLine\(hidden,\/\* keep \*\/ ([-+0-9.eE]+)\)/,'/* keep */ ',1,3)
   await stepStation(/ratio:([-+0-9.eE]+),from:'end'/,'ratio:',-1,1)
-  const stepped=await stepStation(/between\(e,f,\{ratio:([-+0-9.eE]+)\}\)/,'ratio:',1,1)
+  const stepped=await stepStation(process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?/between\(divisionPath\.start,divisionPath\.end,\{ratio:([-+0-9.eE]+)\}\)/:/between\(e,f,\{ratio:([-+0-9.eE]+)\}\)/,'ratio:',1,1)
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepped.prior)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===stepped.next)
   write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation, native Step and Undo/Redo PASS'})
