@@ -490,3 +490,30 @@ test('non-Cartesian Step rejects dynamic arithmetic and nonfinite intermediate m
     await assert.rejects(evaluate(prepared.bundle,prepared.polarDragTarget!.original,{angle:0,distance:0}),/Step operand must be a finite number/)
   }
 })
+
+for(const [call,formula,token,role] of [
+  ['tangentOffset({line:L,base:A,angle:89 + 1,distance:10})','89 + 1','1','angle'],
+  ['tangentOffset({line:L,base:A,angle:90,distance:2 + 3})','2 + 3','3','distance'],
+  ['bezier(A,B,{startAngle:89 + 1,startLength:2,endAngle:270,endLength:3})','89 + 1','1','startAngle'],
+  ['bezier(A,B,{startAngle:90,startLength:2 + 3,endAngle:270,endLength:3})','2 + 3','3','startLength'],
+  ['bezier(A,B,{startAngle:90,startLength:2,endAngle:269 + 1,endLength:3})','269 + 1','1','endAngle'],
+  ['bezier(A,B,{startAngle:90,startLength:2,endAngle:270,endLength:2 + 3})','2 + 3','3','endLength'],
+] as const)test('tangent or Bezier expression Step selects exact leaf '+call,async()=>{
+  const text=`import {canvas,definePart,point,segment,tangentOffset,bezier} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(0,0), B=point(20,0), L=segment(A,B)
+  const tip=${call}
+  return {tip}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const {snapshot,authority}=expressionSnapshot(text)
+  const normal=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+  const accepted=await admit(normal,await evaluate(normal.bundle))
+  const sites=normal.sourceSites,selected=accepted.sourceOutputs?.find(o=>o.path[0]==='tip')
+  assert.ok(sites&&selected)
+  const start=text.indexOf(formula)+formula.lastIndexOf(token),end=start+token.length
+  const step=selectedExpressionStep(sites,entry.file,text,{start,end})
+  assert.ok(step)
+  assert.equal(step.literal.sourceRole,role)
+  assert.deepEqual(step.literal.range,{start,end})
+})
