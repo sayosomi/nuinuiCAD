@@ -1152,8 +1152,10 @@ export const view=canvas({draw:()=>Drawing({})})`))
   assert.notEqual(rows[0]!.instance,rows[0]!.authoredTransform![0]!.instance)
   assert.equal(result.demand.work.some(w=>result.plan.calls.find(c=>c.id===w.site)?.operation==='segment'),false)
   const forged=structuredClone(result.demand)
-  const target=forged.work.find(w=>w.site===rows[0]!.site)!
-  const source=rows[1]!.authoredTransform![0]!
+  // Substitute an earlier already-certified producer into the later call.
+  // A later producer would fail the topological work check for another reason.
+  const target=forged.work.find(w=>w.site===rows[1]!.site)!
+  const source=rows[0]!.authoredTransform![0]!
   const inputs=forged.inputs.map(use=>use.target.site===target.site&&use.role==='source'?{...use,input:source}:use)
   target.operands[0]=JSON.stringify(['source',source.instance,source.site,source.projection,source.splitId,undefined])
   assert.equal(validDemand(result.plan,{...forged,inputs},'test',result.canvasGeometry),false)
