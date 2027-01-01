@@ -950,8 +950,8 @@ export function selectiveUseCount(){
 // Pin the consumed range before serialization, including same-kind aliases
 // and the side of a single Point extraction boundary.
 export function selectiveOperands(first:number){
-  return transaction!.source!.uses.slice(first).map(({role,input})=>
-    JSON.stringify([role,input?.instance,input?.site,input?.projection]))
+  return transaction!.source!.uses.slice(first).map(({role,input,cornerArguments})=>
+    JSON.stringify([role,input?.instance,input?.site,input?.projection,input?.splitId,cornerArguments]))
 }
 export function selectiveOrigin(value:unknown,first:number){
   const source=transaction!.source!

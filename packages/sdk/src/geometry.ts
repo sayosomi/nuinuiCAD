@@ -2141,6 +2141,21 @@ export const demand=createDemand({
     }
   },
   geometry:value=>points.has(value)||paths.has(value),
+  pair(value){
+    const path=(p:Path)=>[p,p.start,p.end]
+    if(splitPairs.has(value)){
+      const {near,far}=value as SplitResult
+      return [...path(near),...path(far)]
+    }
+    if(edgePairs.has(value)){
+      const {first,second,intersection}=value as EdgeResult
+      return [...path(first),...path(second),intersection]
+    }
+    if(cornerResults.has(value)){
+      const {first,second,arc}=value as CornerResult
+      return [...path(first),...path(second),...path(arc),arc.center]
+    }
+  },
   drawing:privateDrawingRecord,
   trace:traceSourceCall,
 })

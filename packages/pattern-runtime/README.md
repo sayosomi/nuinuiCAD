@@ -61,7 +61,7 @@ scalar expressions and conditional or short-circuit branches. Supported
 geometry calls are `point`, `offset`, `polar`, `segment`, `polarLine`,
 `between`, `arc`, `through`, `bezier`, `polyline`, `join`, `reverse`,
 `onLine`, `tangentOffset`, `intersection`, `offsetLine`, `extract`,
-`commonTangent`, `extendTrim`, `bezierExtremePoint` and `bezierBulgePoint`,
+`commonTangent`, `extendTrim`, `split`, `edge`, `corner`, `bezierExtremePoint` and `bezierBulgePoint`,
 positional or named. The scalar measurements `distance`, `angle`, `lineDistance`,
 `lineAngle`, `pathDistance`, `tangentAngle` and `spreadAngle` use their separate actual
 invocation coordinates. A Part's callback returns a
@@ -82,7 +82,21 @@ offset, the first `extract` or `extendTrim` that needs custody records one
 native reverse and exact verification per missing reversal in its work row.
 Aliases share verified references. If the exact path differs from the
 published path, evaluation fails without publishing a receipt.
-Multi-output operations and transforms remain unsupported. Receipts are limited to
+
+A demanded `split`, `edge` or `corner` runs once per initializer and Part
+instance. Its work row covers both paths, their endpoints, and the edge
+intersection or corner arc (including its endpoints and center). The SDK
+allocates distinct object IDs even for coincident points. Each use and
+displayed path must match its actual member, producer and instance. IDs
+are local to the generation. Lazy ordinary split certification verifies
+both halves together. This may add native proof calls to a later consumer.
+Unused author calls stay deferred.
+
+Only SDK-recorded projections are supported. For example, the fresh centers
+of certified split arcs have no member receipt. Drawing such a half or
+consuming its unrecorded center fails closed. Its recorded endpoints and
+path consumers remain available. Transforms and groups remain outside this
+mode. Receipts are limited to
 one current request. Selective execution has no cross-generation reuse,
 Source/Pick or drag authority, returned-Part membership or Style/Layer
 update contract. Ordinary Canvas and reusable sessions keep their existing
