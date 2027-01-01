@@ -35,10 +35,10 @@ export type SourceInspection = Readonly<{curveSideInputs?:Readonly<{geometry:Sta
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
-export type ComputedBindingCandidate=Readonly<{binding:string;site:string;kind:'point'|'path'}>
+export type ComputedBindingCandidate=Readonly<{binding:string;kind:'point'|'path'} & ({site:string}|{alias:true})>
 export type ComputedBindingReveal=Readonly<{
   binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[]
-  bindingCount:1;callCount:1;origin:SourceOccurrence;valueJson:string;geometry:CanvasGeometry
+  bindingCount:1;callCount:1;origin:SourceOccurrence;valueJson:string;geometry:CanvasGeometry;producerGeometry:CanvasGeometry
 }>
 type ComputedBindingCapture=Readonly<{
   candidates:readonly ComputedBindingCandidate[]
@@ -50,7 +50,7 @@ type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin
 type PresentationKind='body'|'part'|'group'|'record'
 type PresentationApplication=Readonly<{site:string;owner:SourceFrame;path:readonly string[];kind:PresentationKind;properties:Readonly<Record<string,string|number|boolean>>;order:number;target:object}>
 type PresentationRecording={byInstance:Map<string,PresentationApplication[]>;targets:WeakSet<object>;snapshots:WeakMap<object,object>;count:number}
-type SourceRecording = { presentation?:PresentationRecording; station:MotionBudget; tangent:MotionBudget; curveSide:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type SourceRecording = { computedSites?:ReadonlySet<string>;computedWitnesses?:WeakMap<object,{origin:SourceOccurrence;geometry:(value:object,path:readonly string[],canonical:boolean)=>CanvasGeometry|undefined}>;presentation?:PresentationRecording; station:MotionBudget; tangent:MotionBudget; curveSide:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -502,9 +502,9 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
 
 // Source recording is an explicit fresh evaluation mode of the same part
 // transaction. It never keys, freezes, or replays author values for caching.
-export function beginSourceEvaluation(bindingMode=false) {
+export function beginSourceEvaluation(bindingMode=false,computedSites:readonly string[]=[]) {
   beginPartEvaluation()
-  transaction!.source={curveSide:{paths:new WeakSet(),chars:0},station:{paths:new WeakSet(),chars:0},tangent:{paths:new WeakSet(),chars:0},emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
+  transaction!.source={...(computedSites.length?{computedSites:new Set(computedSites),computedWitnesses:new WeakMap()}:{}),curveSide:{paths:new WeakSet(),chars:0},station:{paths:new WeakSet(),chars:0},tangent:{paths:new WeakSet(),chars:0},emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -600,6 +600,16 @@ export function recordSourceGeometry(site:string|SourceCoordinate, value:object,
     source.receipts.set(endpoints[1],{...coordinate,projection:'end',...kindEvidence})
   }
   if(generatedCenter)source.receipts.set(generatedCenter,{...coordinate,projection:'center',...kindEvidence})
+}
+
+// The actual constructor owns independent read-only shape custody. Defer
+// materializing its existing immutable native evidence until serialization
+// establishes that this bound object is not emitted (no extra native calls).
+export function recordComputedGeometryProducer(site:string,value:object,geometry:(value:object,path:readonly string[],canonical:boolean)=>CanvasGeometry|undefined){
+  const source=transaction?.source
+  if(!source?.computedSites?.has(site)||source.disabled)return
+  const origin=source.receipts.get(value)
+  if(origin?.site===site&&origin.projection==='result')source.computedWitnesses?.set(value,{origin,geometry})
 }
 
 // Allocate one coordinate and a contiguous object range for one call.
@@ -974,27 +984,40 @@ function computedBindingReveals(source:SourceRecording,emitted:WeakSet<object>,c
   if(source.disabled||source.bindingOverflow||!source.bindingMode||capture.candidates.length>10000)return
   const candidates=new Map(capture.candidates.map(c=>[c.binding,c])), counts=new Map<string,number>(), calls=new Map<string,number>()
   if(candidates.size!==capture.candidates.length)return
-  const sites=new Set(capture.candidates.map(c=>c.site))
-  for(const row of source.bindings)if(candidates.has(row.binding))counts.set(row.binding,(counts.get(row.binding)??0)+1)
+  const sites=new Set<string>()
+  for(const row of source.bindings){
+    const candidate=candidates.get(row.binding)
+    if(!candidate)continue
+    counts.set(row.binding,(counts.get(row.binding)??0)+1)
+    const origin=source.receipts.get(row.value)
+    if('site' in candidate)sites.add(candidate.site)
+    else if(origin)sites.add(origin.site)
+  }
   for(const [key,count] of source.calls){
     const colon=key.indexOf(':'),site=key.slice(colon+1+Number(key.slice(0,colon)))
     if(sites.has(site))calls.set(site,(calls.get(site)??0)+count)
   }
-  const rows:ComputedBindingReveal[]=[]
+  const rows:ComputedBindingReveal[]=[],shapeByIdentity=new WeakMap<object,{geometry:CanvasGeometry;producerGeometry:CanvasGeometry;valueJson:string}>()
   let chars=0,segments=0
   try{
     for(const captured of source.bindings){
       const candidate=candidates.get(captured.binding),origin=source.receipts.get(captured.value)
-      if(!candidate||counts.get(captured.binding)!==1||calls.get(candidate.site)!==1||captured.ordinal!==0
+      if(!candidate||!origin||counts.get(captured.binding)!==1||calls.get(origin.site)!==1||captured.ordinal!==0
         ||source.bindingCalls.get(captured.instance.length+':'+captured.instance+captured.binding)!==1
-        ||emitted.has(captured.value)||!origin||origin.site!==candidate.site||origin.projection!=='result'
+        ||emitted.has(captured.value)||'site' in candidate&&origin.site!==candidate.site||origin.projection!=='result'
         ||origin.instance!==captured.instance||origin.ordinal!==0||origin.member!==undefined||origin.splitId!==undefined
         ||stringify(origin.frames)!==stringify(captured.frames))continue
-      const geometry=capture.geometry(captured.value,[])
-      if(!geometry||(geometry.kind==='point')!==(candidate.kind==='point'))continue
-      const valueJson=stringify(captured.value)
-      if(typeof valueJson!=='string')continue
-      const row:ComputedBindingReveal={binding:captured.binding,instance:captured.instance,ordinal:captured.ordinal,frames:captured.frames,bindingCount:1,callCount:1,origin,valueJson,geometry}
+      let shape=shapeByIdentity.get(captured.value)
+      if(!shape){
+        const producer=source.computedWitnesses?.get(captured.value)
+        if(!producer||producer.origin!==origin)continue
+        const producerGeometry=producer.geometry(captured.value,[],false),geometry=capture.geometry(captured.value,[]),valueJson=stringify(captured.value)
+        if(!geometry||!producerGeometry||stringify(geometry)!==stringify(producerGeometry)||typeof valueJson!=='string')continue
+        shape={geometry,producerGeometry,valueJson};shapeByIdentity.set(captured.value,shape)
+      }
+      const {geometry,producerGeometry,valueJson}=shape
+      if((geometry.kind==='point')!==(candidate.kind==='point'))continue
+      const row:ComputedBindingReveal={binding:captured.binding,instance:captured.instance,ordinal:captured.ordinal,frames:captured.frames,bindingCount:1,callCount:1,origin,valueJson,geometry,producerGeometry}
       chars+=stringify(row).length
       segments+='segments' in geometry?geometry.segments.length:1
       if(rows.length>=10000||chars>2*1024*1024||segments>10000)return

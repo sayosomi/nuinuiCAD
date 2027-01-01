@@ -4255,6 +4255,7 @@ const Drawing=definePart(()=>{
  const hiddenLine=segment(a,hidden)
  const hiddenArc=arc(a,10,{startAngle:0,endAngle:90,direction:'counterclockwise'})
  const hiddenCurve=bezier(a,hidden,{startAngle:0,startLength:5,endAngle:90,endLength:7})
+ const alias=hidden,aliasCurve=hiddenCurve
  return {a,shown}
 })
 export const view=canvas({draw:()=>Drawing({})})`
@@ -4270,7 +4271,7 @@ test('real private Worker computed Reveal keeps unreturned geometry separate fro
   assert.deepEqual(result.sourceOutputs?.map(g=>g.path),[['a'],['shown']])
   const reveals=await page.evaluate(()=>window.patternTest.computedReveals())
   assert.ok(reveals,JSON.stringify({sites:pattern.sourceSites?.bindings,inspections:result.sourceInspections}))
-  assert.deepEqual(reveals.map(r=>[r.name,r.geometry.kind]),[['hidden','point'],['hiddenLine','segment'],['hiddenArc','arc'],['hiddenCurve','bezier']])
+  assert.deepEqual(reveals.map(r=>[r.name,r.geometry.kind]),[['hidden','point'],['hiddenLine','segment'],['hiddenArc','arc'],['hiddenCurve','bezier'],['alias','point'],['aliasCurve','bezier']])
   assert.deepEqual(reveals[0]!.geometry,{path:[],kind:'point',point:{x:15,y:25}})
   const nameOffset=text.indexOf('hidden=offset')
   const {computedRevealAt}=await import('../src/computed-reveal.ts')
@@ -4279,7 +4280,7 @@ test('real private Worker computed Reveal keeps unreturned geometry separate fro
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['hidden'])),undefined)
   // Actual result geometry is identical to an independent preview explicitly
   // returning the same authored values. Only membership has changed.
-  const all={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('return {a,shown}','return {a,shown,hidden,hiddenLine,hiddenArc,hiddenCurve}')}]}
+  const all={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('return {a,shown}','return {a,shown,hidden,hiddenLine,hiddenArc,hiddenCurve,alias,aliasCurve}')}]}
   const full=await preparePattern(all,entry,auth(all),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(all))
   assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
@@ -4334,11 +4335,19 @@ test('calculation-only Reveal captures actual hidden SDK values with no extra na
   assert.deepEqual(actual.sourceOutputs,baseline.sourceOutputs)
   assert.equal(baseline.computedBindings,undefined)
   const raw=actual.computedBindings!
-  assert.equal(raw.length,4)
+  assert.equal(raw.length,6)
   const {acceptComputedReveals}=await import('../src/computed-reveal.ts')
-  const accept=(rows:unknown,inspections=actual.sourceInspections,outputs=actual.sourceOutputs)=>acceptComputedReveals(rows,pattern.sourceSites!,inspections,outputs)
-  assert.equal(accept(raw)?.length,4)
+  const accept=(rows:unknown,inspections=actual.sourceInspections,outputs=actual.sourceOutputs)=>acceptComputedReveals(rows,pattern.sourceSites!,inspections,outputs,actual.bindingInspections)
+  assert.equal(accept(raw)?.length,6)
+  assert.equal(acceptComputedReveals(raw,pattern.sourceSites!,actual.sourceInspections,actual.sourceOutputs,[]),undefined,'alias receipt must match independent binding inspection')
   for(const bad of [[...raw,raw[0]],raw.map((row,i)=>i?row:{...row,callCount:2}),raw.map((row,i)=>i?row:{...row,bindingCount:2}),raw.map((row,i)=>i?row:{...row,valueJson:'{"x":123,"y":456}'})])assert.equal(accept(bad),undefined)
+  const arc=raw.find(r=>r.geometry.kind==='arc')!,curve=raw.find(r=>r.geometry.kind==='bezier')!
+  assert.ok(arc.geometry.kind==='arc'&&curve.geometry.kind==='bezier')
+  const center={x:100,y:100}
+  const forgedArc={...arc,geometry:{...arc.geometry,center},producerGeometry:{...arc.geometry,center},valueJson:JSON.stringify({...JSON.parse(arc.valueJson),center})}
+  assert.equal(accept(raw.map(row=>row===arc?forgedArc:row)),undefined,'independent source inspection rejects altered Arc center')
+  const forgedCurve={...curve,geometry:{...curve.geometry,segments:curve.geometry.segments.map((s,i)=>i?s:{...s,control1:{x:100,y:100}})}}
+  assert.equal(accept(raw.map(row=>row===curve?forgedCurve:row)),undefined,'independent actual producer geometry rejects altered Bezier control')
   assert.equal(accept(raw,actual.sourceInspections!.filter(row=>row.target.site!==raw[0]!.origin.site)),undefined)
   assert.equal(accept(raw,actual.sourceInspections,[...actual.sourceOutputs!,{...raw[0]!.origin,path:['forged']}]),undefined)
   const replay=new PatternSession(()=>auth(snapshot),()=>({run:async()=>({...actual,value:JSON.parse((actual as unknown as {json:string}).json)}),dispose(){}}),5000)

@@ -644,6 +644,7 @@ const Drawing=definePart(()=>{
  const hiddenLine=segment(anchor,hidden)
  const hiddenArc=arc(anchor,10,{startAngle:0,endAngle:90,direction:'counterclockwise'})
  const hiddenCurve=bezier(anchor,hidden,{startAngle:0,startLength:5,endAngle:90,endLength:7})
+ const alias=hidden,aliasCurve=hiddenCurve
  const a=point(5,15),b=point(10,15),consumer=segment(a,b)
  return {anchor,shown,target,consumer}
 })
@@ -1889,7 +1890,7 @@ try{
     const overlay=frame.locator('canvas[data-immutable-geometry-reveal]')
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])').first()
     const barrier=name=>writeFileSync(join(workspace,'computed-'+name),'ok')
-    for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','spare']){
+    for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','alias','aliasCurve','spare']){
       await waitCommandStep('computed reveal '+name)
       await overlay.waitFor({state:'visible'})
       await frame.locator('text[data-immutable-geometry-reveal-name]').getByText(name,{exact:true}).waitFor()

@@ -725,7 +725,15 @@ actual SDK identity-tagged emitted coordinates/cubic controls recorded in the
 same serialization. Effective Style visibility filters normal rendering and
 interaction without changing structural body membership; exact hidden emitted
 geometry can use the shared immutable temporary Reveal overlay without gaining
-selection or edit authority. It shares the Canvas painter, viewport and hit-testing
+selection or edit authority. A calculation-only direct immutable geometry
+binding (or independently verified same-frame immutable alias) can use that
+overlay only when the actual SDK constructor and binding each ran once, the
+producer's independent native-shape custody and result inspection agree with
+the genuine non-emitted bound value, and the current private Worker
+publication is accepted. The optional bounded geometry receipt is not an
+ordinary SourceOutput, Part membership, Canvas hit region or drawing output;
+ambiguous and unsupported scopes remain unavailable, and no geometry is
+recomputed to obtain it. It shares the Canvas painter, viewport and hit-testing
 without synthesizing a legacy document or enabling legacy edit commands.
 Unapproved external imports are refused by this initial UI; output, writes
 and other execution entries are not enabled. The actual isolated automated

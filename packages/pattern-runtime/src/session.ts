@@ -289,7 +289,7 @@ export class PatternSession {
         const membership=id&&result.canvasGeometry
           ?acceptReturnedParts(receipt,id,sites,result.value,result.canvasGeometry):undefined
         if(styled&&!membership)throw Error('Style occurrence proof unavailable')
-        const computed=preview&&!transientCanvas?acceptComputedReveals(computedReceipt,sites,result.sourceInspections,result.sourceOutputs):undefined
+        const computed=preview&&!transientCanvas?acceptComputedReveals(computedReceipt,sites,result.sourceInspections,result.sourceOutputs,result.bindingInspections):undefined
         this.latest={identity,result,sourceSites:sites,...(membership?{membership}:{}),...(computed?.length?{computed}:{})}
       }else if(result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
         const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const

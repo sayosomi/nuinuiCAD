@@ -21,7 +21,7 @@ export type CallSite = Readonly<{
   calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null
   arguments: readonly ArgumentSite[]
 }>
-export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}>}>
+export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
 export type SourceSites = Readonly<{
   hasAuthorDiagnostics?:true
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
@@ -451,12 +451,12 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         // scalar consts and non-direct geometry aliases need this lane.
         const directGeometry=!!directOperation&&ts.isCallExpression(init)&&sdkValue(checker,init.expression,directOperation)
         const inspection=clean?(numberOnly(type)?'number':directGeometry?undefined:referenceType(checker,type)):undefined
+        const directReference=(inspection==='point'||inspection==='path')&&reference(init)&&!!definitionOf(checker,init)
         // This is a read-only reveal candidate, not ordinary binding or
         // reference authority. Restrict to a single direct SDK geometry call.
         const computedKind=clean&&directGeometry&&!isTransform(directOperation!)?referenceType(checker,type):undefined
-        const computed=computedKind==='point'||computedKind==='path'?{site:path+':'+range(init).start,kind:computedKind,name:node.name.text}:undefined
+        const computed=computedKind==='point'||computedKind==='path'?{site:path+':'+range(init).start,kind:computedKind,name:node.name.text}:directReference&&(inspection==='point'||inspection==='path')?{alias:true as const,kind:inspection,name:node.name.text}:undefined
 
-        const directReference=(inspection==='point'||inspection==='path')&&reference(init)&&!!definitionOf(checker,init)
         const aggregateTransform=clean&&directGeometry&&isTransform(directOperation!)
         const candidateRecord=clean&&ts.isObjectLiteralExpression(init)?literalRecordShape(checker,init):undefined
         const recordLiteral=candidateRecord&&stableLiteralRecordUses(checker,node,literalRecordUses)?candidateRecord:undefined

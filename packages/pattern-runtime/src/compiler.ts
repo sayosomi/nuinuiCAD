@@ -112,7 +112,7 @@ self.addEventListener('message', async (event) => {
   try {
     if (self.origin !== 'null') throw new Error('Isolated Worker requires an opaque origin');
     initializeGeometryWasm(await WebAssembly.compile(wasm));
-    if(recording||canvasPreview)beginSourceEvaluation(canvasPreview);
+    if(recording||canvasPreview)beginSourceEvaluation(canvasPreview,computedBindings.flatMap(c=>'site' in c?[c.site]:[]));
     if(selective)demand.begin();
     const author = await import('nui:entry');
     entry = author[exportName];
@@ -306,7 +306,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
     .replace('__NUI_REUSABLE__',String(certified!==undefined))
     .replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined))
     .replace('__NUI_CANVAS_PREVIEW__',String(options.canvasPreview===true))
-    .replace('__NUI_COMPUTED_BINDINGS__',JSON.stringify(sites&&!dragTarget?sites.bindings?.flatMap(b=>b.computed?[{binding:b.id,site:b.computed.site,kind:b.computed.kind}]:[])??[]:[]))
+    .replace('__NUI_COMPUTED_BINDINGS__',JSON.stringify(sites&&!dragTarget?sites.bindings?.flatMap(b=>b.computed?[{binding:b.id,...('site' in b.computed?{site:b.computed.site}:{alias:true}),kind:b.computed.kind}]:[])??[]:[]))
     .replace(/__NUI_DRAG_TARGET__|__NUI_DEMAND_ID__/g,key=>key==='__NUI_DRAG_TARGET__'?embeddedDrag:JSON.stringify(demandPlan?JSON.stringify(identity):''))
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',
