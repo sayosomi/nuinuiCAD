@@ -1278,3 +1278,18 @@ test('qualified public point names start end and center are not path projections
     assert.ok(verifyPointConversion(reverse,roundtrip.sites,roundtrip.evidence))
   }
 })
+
+test('qualified public Path named start retains its end projection',async()=>{
+  const snapshot=qualifiedSnapshot('offset(second.start.end, 3, 0)',true)
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('return {Anchor,edge}','return {Anchor,start:edge}')
+  const {old,plan}=await qualified(snapshot)
+  const proposal=plan('point');assert.ok(proposal)
+  assert.ok(proposal.snapshot.files[0]!.text.includes('point(second.start.end.x + 3, second.start.end.y + 0)'))
+  const fresh=await qualified(proposal.snapshot)
+  assert.deepEqual(fresh.old.evidence.geometry,old.evidence.geometry)
+  assert.ok(verifyPointConversion(proposal,fresh.old.sites,fresh.old.evidence))
+  const reverse=fresh.plan('offset');assert.ok(reverse)
+  const next=await publication(reverse.snapshot)
+  assert.ok(verifyPointConversion(reverse,next.sites,next.evidence))
+  assert.deepEqual(reverse.snapshot.files,snapshot.files)
+})
