@@ -102,6 +102,8 @@ export type DogfoodDependencies = {
   getHeadSha: (repositoryPath: string) => string;
   getOriginMainSha: (repositoryPath: string) => string;
   readProcessList: () => string;
+  readMacExecutables: () => string;
+  readMacArguments: (pid: number) => string[];
   buildVscode: (repositoryPath: string) => void;
   buildEvaluator: (repositoryPath: string) => void;
   spawn: (command: string, args: string[], options: DogfoodSpawnOptions) => Pick<ChildProcess, "once">;
@@ -152,6 +154,20 @@ const defaultDependencies = (): DogfoodDependencies => ({
   readProcessList: () => {
     if (process.platform !== "darwin") throw new Error(`Process inspection is unsupported on ${process.platform}`);
     return execFileSync("/bin/ps", ["-axww", "-o", "pid=", "-o", "ppid=", "-o", "command="], { encoding: "utf8" });
+  },
+  readMacExecutables: () => {
+    const uid = currentUserId();
+    if (uid === undefined) throw new Error("Cannot determine current user");
+    return execFileSync("/bin/ps", ["-U", String(uid), "-ww", "-o", "pid=", "-o", "ppid=", "-o", "comm="], { encoding: "utf8" });
+  },
+  readMacArguments: (pid) => {
+    const helper = join(sourceRepositoryRoot, "scripts", "dogfood", "macProcessArguments.py");
+    try {
+      const output = execFileSync("/usr/bin/python3", ["-I", "-S", helper, String(pid)], { encoding: "utf8", stdio: "pipe" });
+      return JSON.parse(output) as string[];
+    } catch (error) {
+      throw new Error(`VS Code (PID ${pid}) の起動引数を取得できません。作業を保存し、VS Code を ⌘Q で完全に終了してから再実行してください。`, { cause: error });
+    }
   },
   buildVscode: (repositoryPath) => {
     const npm = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -858,11 +874,7 @@ const dogfoodOperationFromCommand = (command: string): DogfoodProcessOperation =
   return undefined;
 };
 
-const inspectProcessEvidence = (
-  rawProcessList: string,
-  candidates: readonly SnapshotGarbageCandidate[],
-  currentOperation: Exclude<DogfoodProcessOperation, "ambiguous" | undefined>
-): ProcessEvidence => {
+const parseProcessList = (rawProcessList: string): ProcessListRow[] => {
   if (typeof rawProcessList !== "string" || rawProcessList.trim() === "") {
     throw new Error("process list was empty");
   }
@@ -884,7 +896,15 @@ const inspectProcessEvidence = (
     records.push({ pid, ppid, command });
   }
   if (records.length === 0) throw new Error("process list contained no process rows");
+  return records;
+};
 
+const inspectProcessEvidence = (
+  rawProcessList: string,
+  candidates: readonly SnapshotGarbageCandidate[],
+  currentOperation: Exclude<DogfoodProcessOperation, "ambiguous" | undefined>
+): ProcessEvidence => {
+  const records = parseProcessList(rawProcessList);
   const recordsByPid = new Map(records.map((record) => [record.pid, record]));
   if (records.some((record) => record.ppid !== 0 && !recordsByPid.has(record.ppid))) {
     throw new Error("process list contained an unresolved parent process");
@@ -1673,6 +1693,42 @@ type DogfoodHostExit = {
   signal: NodeJS.Signals | null;
 };
 
+// --new-window can forward to a running Code process. Open Folder then
+// inherits that process's original extensionDevelopmentPath, even if the
+// new window initially loaded the requested snapshot and evaluator.
+const checkMacDogfoodHost = (extensionPath: string, dependencies: DogfoodDependencies): void => {
+  const dailyData = resolve(dependencies.homeDirectory(), "Library", "Application Support", "Code");
+  let conflict: ProcessListRow | undefined;
+  try {
+    const processes = parseProcessList(dependencies.readMacExecutables());
+    conflict = processes.find(({ pid, command }) => {
+      if (!/\/Visual Studio Code\.app\/Contents\/MacOS\/(?:Code|Electron)$/.test(command)) return false;
+      const args = dependencies.readMacArguments(pid);
+      const extensions: string[] = [];
+      let userData: string | undefined;
+      for (let i = 0; i < args.length && args[i] !== "--"; i++) {
+        const flag = args[i].split("=", 1)[0];
+        if (flag !== "--user-data-dir" && flag !== "--extensionDevelopmentPath") continue;
+        const value = args[i] === flag ? args[++i] : args[i].slice(flag.length + 1);
+        if (!value || value.startsWith("--")) throw new Error(`Missing value for ${flag}`);
+        if (flag === "--user-data-dir") userData = value;
+        else extensions.push(value);
+      }
+      if (userData && isAbsolute(userData) && resolve(userData) !== dailyData) return false;
+      return extensions.some((path) => !isAbsolute(path) || resolve(path) !== extensionPath);
+    });
+  } catch (error) {
+    throw new Error(`VS Code の起動状態を確認できないため起動を中止しました: ${errorMessage(error)}`, { cause: error });
+  }
+  if (conflict) {
+    throw new Error(
+      `異なる拡張機能パスで起動した VS Code (PID ${conflict.pid}) が残っています。` +
+      "フォルダーを開き直すと別の版に切り替わるため、起動を中止しました。" +
+      "作業を保存し、VS Code を ⌘Q で完全に終了してから npm run dogfood:launch を再実行してください。"
+    );
+  }
+};
+
 const launchDogfoodHost = (
   command: string,
   args: string[],
@@ -1697,6 +1753,7 @@ export const launchDogfood = async (
   }
   const root = resolveDogfoodRoot(parsed.root, dependencies);
   const selected = selectedSnapshot(root, dependencies, parsed.testedSha);
+  if (!parsed.isolated && dependencies.platform === "darwin") checkMacDogfoodHost(selected.extensionPath, dependencies);
   let target = parsed.target;
   let application: ValidatedMacApplication | undefined;
   let profile: { isolatedRoot: string; userDataPath: string; extensionsPath: string; temporaryPath: string } | undefined;
