@@ -58,7 +58,7 @@ console.log('Native Source Step Host:',scratch)
 let app,passed=false
 try{
  const log=join(workspace,'native-log.jsonl')
- app=await _electron.launch({executablePath:executable,args:['--new-window','--locale=ja','--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testNativeSourceStepHost.cjs'),'--disable-workspace-trust',workspace],timeout:30000,env:{...process.env,NUI_NATIVE_STEP_ROOT:workspace}})
+ app=await _electron.launch({executablePath:executable,args:['--new-window','--locale=ja','--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testNativeSourceStepHost.cjs'),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace],timeout:30000,env:{...process.env,NUI_NATIVE_STEP_ROOT:workspace}})
  const window=await app.firstWindow({timeout:30000})
  const session=await window.context().newCDPSession(window);await session.send('Emulation.setFocusEmulationEnabled',{enabled:true})
  for(const phase of ['before-canvas','ordinary-switch','with-canvas']){
@@ -68,11 +68,20 @@ try{
    if(phase==='ordinary-switch'){
      // Click the native workbench tab, then immediately issue the same key.
      // The old extension-host active-editor context may still be projected.
-     await window.getByRole('tab',{name:/plain\.ts/}).click()
+     const tabs=await window.evaluate(()=>Array.from(document.querySelectorAll('.tab,[role="tab"]')).map(t=>({text:t.textContent,aria:t.getAttribute('aria-label'),title:t.getAttribute('title')})))
+     console.log('native switch tabs',JSON.stringify(tabs))
+     const ordinary=window.locator('.tab').filter({hasText:'plain.ts'})
+     await ordinary.click({timeout:5000})
      await window.keyboard.press('Meta+Shift+.')
      writeFileSync(join(workspace,'keys-'+phase+'.done'),'ok')
      continue
    }
+   // Verify the key will actually reach the editor, not an Electron/QuickPick
+   // focus transition. VS Code's window.state.focused alone is insufficient.
+   await window.bringToFront()
+   const focused=await window.evaluate(()=>({tag:document.activeElement?.tagName,className:String(document.activeElement?.className),inEditor:!!document.activeElement?.closest('.monaco-editor')}))
+   console.log('native key focus',phase,JSON.stringify(focused))
+   assert(focused.inEditor,'native Source editor must own focus before physical keys')
    const start=Date.now()
    await window.keyboard.press('Meta+Shift+.')
    await new Promise(r=>setTimeout(r,500))
