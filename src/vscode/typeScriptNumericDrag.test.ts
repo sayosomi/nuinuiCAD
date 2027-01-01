@@ -106,3 +106,19 @@ it('curve-side Step coalesces signed distance-only values and commits once',asyn
   expect(calls.map(c=>c.values)).toEqual([original,{distance:-2}])
   expect(completed).toEqual([{distance:-2}]);expect(stops).toBe(1);expect(failures).toEqual([])
 })
+
+it('runs a changed choice even at identical distance and drops cancelled choice frames',async()=>{
+  const original={distance:0,curveSide:'convex'} as const,next={distance:0,curveSide:'concave'} as const
+  const pattern={curveSideStepTarget:{original}} as PreparedPattern
+  for(const cancel of [false,true]){
+    const calls:{values:unknown;resolve:(result:ExecutionResult)=>void}[]=[],completed:CurveSideStepValues[]=[]
+    const runner=new TypeScriptCurveSideStep({run:(_p,_w,values)=>new Promise(resolve=>calls.push({values,resolve})),stop(){}},
+      pattern,new Uint8Array(),geometry(1,2),{frame:()=>{},complete:f=>completed.push(f.values),failed:d=>{throw Error(d)}})
+    runner.start();runner.update(next);runner.update(original);runner.update(next);runner.release()
+    calls[0]!.resolve(frame(1,2));await Promise.resolve()
+    expect(calls.map(c=>c.values)).toEqual([original,next])
+    if(cancel)runner.cancel()
+    calls[1]!.resolve(frame(1,2));await Promise.resolve()
+    expect(completed).toEqual(cancel?[]:[next])
+  }
+})

@@ -1,5 +1,7 @@
 import type { InspectionValue, SourceInspection, SourceOccurrence, StationGeometry } from '@nuinuicad/sdk/development'
-import { sameSummary } from './scalar-invocation.ts'
+import { matchesPairObject } from './split-invocation.ts'
+import { resultProjection } from './source-operation.ts'
+import { projectedSummary, resultReceiptKey, sameSummary } from './scalar-invocation.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
 
@@ -23,7 +25,43 @@ export function validStationPath(raw:unknown):raw is StationGeometry{
   return validCanvasGeometry(selected,[presentation])
 }
 
-export function consumedStation(rows:readonly SourceInspection[],operation:'onLine'|'between',mode:'distance'|'ratio',checkedPaths=new WeakSet<object>()){
+type ProducerRows=(site:string)=>readonly SourceInspection[]
+
+// One unique call produces either one result or both split members. Resolve
+// the enclosing receipt first, then the exact object used in this role.
+function fixedOperand(origin:SourceOccurrence,value:InspectionValue|undefined,rows:ProducerRows){
+  const {projection,site}=origin
+  let parent='entry'
+  for(const frame of origin.frames){
+    const component=frame.definition+':'+frame.site
+    if(frame.ordinal!==0||frame.instance!==parent+'/'+component.length+':'+component+'#0')return false
+    parent=frame.instance
+  }
+  if(origin.ordinal!==0||origin.member!==undefined||origin.instance!==parent
+    ||!['result','start','end','near','far','near.start','near.end','far.start','far.end'].includes(projection))return false
+  const results=rows(site).filter(row=>row.role==='result'&&row.target.site===site)
+  const member=resultProjection(projection)
+  const producer=results.find(row=>row.target.projection===member)
+  if(!producer||resultReceiptKey(producer.target)!==resultReceiptKey(origin)
+    ||producer.target.pathKind!==origin.pathKind||producer.target.resultKind!==origin.resultKind)return false
+  if(member==='result'){
+    if(results.length!==1||origin.splitId!==undefined||producer.target.splitId!==undefined)return false
+  }else{
+    const near=results.find(row=>row.target.projection==='near'),far=results.find(row=>row.target.projection==='far')
+    // The SDK allocates the path, start and end consecutively for near,
+    // then far. Both triples must belong to the same invocation.
+    if(results.length!==2||!near||!far||!matchesPairObject(origin,producer)
+      ||near.target.splitId===undefined||!Number.isSafeInteger(near.target.splitId)||near.target.splitId<0
+      ||far.target.splitId!==near.target.splitId+3
+      ||!sameReferenceOccurrence({...near.target,projection:'far',splitId:far.target.splitId},far.target)
+      ||results.some(r=>r.target.splitId===undefined||r.splitEndpoints?.start!==r.target.splitId+1
+        ||r.splitEndpoints.end!==r.target.splitId+2||r.value.kind!=='path'||r.value.pathKind!==origin.pathKind))return false
+  }
+  const expected=projectedSummary(producer.value,projection)
+  return !!expected&&sameSummary(expected,value)
+}
+
+export function consumedStation(rows:readonly SourceInspection[],operation:'onLine'|'between',mode:'distance'|'ratio',producerRows:ProducerRows,checkedPaths=new WeakSet<object>()){
   const occurrence=rows[0]?.target
   if(rows.length!==4||!occurrence||occurrence.projection!=='result'||occurrence.ordinal!==0
     ||rows.some(row=>!sameReferenceOccurrence(row.target,occurrence)))return
@@ -33,13 +71,14 @@ export function consumedStation(rows:readonly SourceInspection[],operation:'onLi
   const original={station:amount.value}
   if(operation==='between'){
     const a=get('start'),b=get('end'),origins=result.betweenSources
-    if(a?.kind!=='point'||b?.kind!=='point'||origins?.length!==2||!origins[0]||!origins[1])return
+    if(a?.kind!=='point'||b?.kind!=='point'||origins?.length!==2||!origins[0]||!origins[1]
+      ||!fixedOperand(origins[0],a,producerRows)||!fixedOperand(origins[1],b,producerRows))return
     const start=a.point,end=b.point,length=Math.hypot(end.x-start.x,end.y-start.y)
     if(!Number.isFinite(length)||length<=0)return
     return {occurrence,original,mode,from:'start' as const,length,geometry:{kind:'segment' as const,path:[],start,end},origins:[origins[0],origins[1]]}
   }
   const path=get('path'),from=get('from'),geometry=result.onLinePath,origin=result.onLineSource
-  if(!origin||!geometry||from?.kind!=='choice'||from.value!=='start'&&from.value!=='end'||!matchesPath(path,geometry,checkedPaths))return
+  if(!origin||!geometry||from?.kind!=='choice'||from.value!=='start'&&from.value!=='end'||!matchesPath(path,geometry,checkedPaths)||!fixedOperand(origin,path,producerRows))return
   return {occurrence,original,mode,from:from.value,length:path.length,geometry,origins:[origin] as SourceOccurrence[]}
 }
 
@@ -57,7 +96,7 @@ function matchesPath(path:InspectionValue|undefined,geometry:StationGeometry,che
   return true
 }
 
-function tangentOperands(rows:readonly SourceInspection[],producerRows:(site:string)=>readonly SourceInspection[],checkedPaths=new WeakSet<object>()){
+function tangentOperands(rows:readonly SourceInspection[],producerRows:ProducerRows,checkedPaths=new WeakSet<object>()){
   const result=rows.find(row=>row.role==='result'),motion=result?.tangentMotion??result?.curveSideInputs,occurrence=result?.target
   if(rows.length!==5||!motion||!occurrence||occurrence.projection!=='result'||occurrence.ordinal!==0||result.value.kind!=='point'
     ||rows.some(row=>!sameReferenceOccurrence(row.target,occurrence))||result.tangentMotion&&result.curveSideInputs)return
@@ -68,9 +107,7 @@ function tangentOperands(rows:readonly SourceInspection[],producerRows:(site:str
     ||!matchesPath(get('line'),motion.geometry,checkedPaths))return
   for(const role of ['line','base'] as const){
     const origin=motion[role]
-    if(!origin)return
-    const producers=producerRows(origin.site).filter(row=>row.role==='result'&&sameReferenceOccurrence(row.target,origin))
-    if(producers.length!==1||!sameSummary(producers[0]!.value,get(role)))return
+    if(!origin||!fixedOperand(origin,get(role),producerRows))return
   }
   return {occurrence,distance:distance.value,base:base.point,geometry:motion.geometry,origins:[motion.line,motion.base]}
 }

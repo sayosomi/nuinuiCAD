@@ -1057,7 +1057,7 @@ test('actual certified Canvas Bezier handles bind indexed controls and preserve 
 }))
 
 test('actual certified Canvas station drag retains hidden ordered paths, fixed operands and exact visits',()=>withCertifiedDragWorker(async({text,snapshot,page,oracle,onPage})=>{
-  const template=text.replace('point,offset','point,onLine,between,polyline,arc,bezier,reverse,join,offsetLine,extract,offset')
+  const template=text.replace('point,offset','point,onLine,between,split,polyline,arc,bezier,reverse,join,offsetLine,extract,offset')
   for(const [kind,call,expectedFrom,expectedMode] of [
     ['segment',"onLine(segment(base,point(50,0)),+12,'end')",'end','distance'],
     ['arc',"onLine(arc(base,50,0,90),{distance:-12})",'start','distance'],
@@ -1067,10 +1067,13 @@ test('actual certified Canvas station drag retains hidden ordered paths, fixed o
     ['offsetLine',"onLine(offsetLine([segment(base,point(50,0))],3),{ratio:0.25})",'start','ratio'],
     ['joinedPath',"onLine(extract(offsetLine([arc(point(0,0),10,350,400,'counterclockwise')],3),'end','start'),{ratio:0.25})",'start','ratio'],
     ['joinedPath',"onLine(extract(offsetLine([arc(point(0,0),10,10,-40,'clockwise')],3),'end','start'),{ratio:0.25})",'start','ratio'],
+    ['segment',"between(hidden.end,hidden.start,{ratio:0.25})",'start','ratio'],
+    ['segment',"onLine(split(hidden,point(20,0)).far,{distance:12,from:'end'})",'end','distance'],
     ['segment',"between(base,point(50,0),{ratio:0.25})",'start','ratio'],
     ['segment',"between({start:base,end:point(50,0),distance:12})",'start','distance'],
   ] as const){
     const source=template.replace('offset({from:base,dx:-18,dy:2})',call)
+      .replace('const tip=',call.includes('hidden')?'const hidden=segment(base,point(50,0))\n  const tip=':'const tip=')
     const current={...snapshot,files:[{path:'entry.ts',text:source}]}
     const ordinary=await preparePattern(current,entry,auth(current),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(current))
@@ -1206,7 +1209,7 @@ export const view=canvas({draw:()=>Drawing({})})`
     const prepare=(rows=inspections)=>preparePattern(current,entry,auth(current),{numericDrag:{...request,inspections:rows,curveSideStep:true}})
     const start=source.indexOf('/*keep*/')+8,end=start+raw.length
     const select=(a:number,b=a)=>selectedCurveSideStepLiteral(sites,'entry.ts',source,{start:a,end:b})
-    assert.equal(select(source.indexOf(side)),undefined)
+    assert.equal(select(source.indexOf(side))?.literal.value,side)
     assert.equal(select(end+1),undefined)
     if(!next){
       assert.equal(select(start),undefined)
@@ -1214,7 +1217,7 @@ export const view=canvas({draw:()=>Drawing({})})`
       continue
     }
     const prepared=await prepare(),target=prepared.curveSideStepTarget
-    assert.ok(target&&!prepared.tangentDragTarget)
+    assert.ok(target&&'distance' in target&&!prepared.tangentDragTarget)
     assert.deepEqual(target.original,{distance:Number(raw)})
     assert.deepEqual(target.writable,['distance'])
     assert.equal(target.curveSide,side)
@@ -1259,9 +1262,11 @@ export const view=canvas({draw:()=>Drawing({})})`
 }))
 
 test('actual tangentOffset drag proves the native tangent, fixed operands and literal Step across overloads',()=>withCertifiedDragWorker(async({text,snapshot,page,oracle,onPage})=>{
-  const template=text.replace('point,offset','point,tangentOffset,reverse,offset').replace('const tip=offset({from:base,dx:-18,dy:2})',
+  const template=text.replace('point,offset','point,tangentOffset,split,reverse,offset').replace('const tip=offset({from:base,dx:-18,dy:2})',
     'const line=segment(base,point(0,50))\n  const tip=CALL').replace('return {tip,line:segment(base,tip)}','return {tip}')
   for(const [args,nextArgs,writable,tangent] of [
+    ['line,line.end,-12,+30','line,line.end,17,+45',['angle','distance'],90],
+    ['pair.near,pair.near.end,-12,+30','pair.near,pair.near.end,17,+45',['angle','distance'],90],
     ['line,base,-12,+30','line,base,17,+45',['angle','distance'],90],
     ['reverse(line),base,-12','reverse(line),base,17',['distance'],-90],
     ['line,base,{distance:-12,angle:2*15}','line,base,{distance:17,angle:2*15}',['distance'],90],
@@ -1269,6 +1274,7 @@ test('actual tangentOffset drag proves the native tangent, fixed operands and li
     ['line,base,-1*0,+30','line,base,-1*0,+45',['angle'],90],
   ] as const){
     const source=template.replace('CALL','tangentOffset('+args+')')
+      .replace('const tip=',args.includes('pair')?'const pair=split(line,point(0,20))\n  const tip=':'const tip=')
     const current={...snapshot,files:[{path:'entry.ts',text:source}]}
     const ordinary=await preparePattern(current,entry,auth(current),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(current))

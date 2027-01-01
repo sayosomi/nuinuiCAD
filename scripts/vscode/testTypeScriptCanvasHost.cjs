@@ -1916,6 +1916,46 @@ const testBezierDrag=async()=>{
   write({step:'TS Bezier signed Shift handle motion, fixed angle, shared knot, exact overlap selection, cancel/blur and source Step Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testEndpointConvert=async()=>{
+  const doc=await open('endpoint-convert.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);await until(canvasActive,'endpoint CAD active')
+  const geometry=view.geometry,states=[initial]
+  for(const [name,command,old,next,stage] of [
+    ['p','convertPointToXYOffset','point(0,-10)','offset(hidden.end, 10,0)','hidden search'],
+    ['q','convertPointToAngleDistanceOffset','point(45,20)','polar(edge.end, 0,35)','visible pick'],
+    ['q','convertPointToCoordinate','polar(edge.end, 0,35)','point(edge.end.x + 35,edge.end.y + 0)','polar to coordinate'],
+    ['q','convertPointToXYOffset','point(edge.end.x + 35,edge.end.y + 0)','offset(edge.end, 35,0)','coordinate to offset'],
+    ['q','convertPointToAngleDistanceOffset','offset(edge.end, 35,0)','polar(edge.end, 0,35)','offset to polar'],
+    ['p','convertPointToCoordinate','offset(hidden.end, 10,0)','point(hidden.end.x + 10,hidden.end.y + 0)','hidden offset to coordinate'],
+    ['p','convertPointToXYOffset','point(hidden.end.x + 10,hidden.end.y + 0)','offset(hidden.end, 10,0)','hidden coordinate to offset'],
+  ]){
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=doc.getText().indexOf('const '+name+'=')+'const '.length
+    const selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+name.length))
+    let seen=editor.selection.isEqual(selection)
+    const sub=vscode.window.onDidChangeTextEditorSelection(e=>{if(e.textEditor===editor&&e.selections[0]?.isEqual(selection))seen=true})
+    try{editor.selection=selection;await until(async()=>seen&&vscode.window.activeTextEditor===editor&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'actual endpoint source selection')}finally{sub.dispose()}
+    const version=doc.version,before=text,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    if(stage==='visible pick'){
+      const endpoint=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='edge.end')
+      assert.ok(endpoint&&endpoint.kind==='point')
+      fs.writeFileSync(path.join(root,'ts-endpoint-convert-position.json'),JSON.stringify({x:view.size.width/2+view.viewport.panX+endpoint.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-endpoint.point.y*view.viewport.zoom}))
+    }
+    write({step:'TS endpoint '+stage})
+    await cmd('nuinuiCAD.'+command)
+    text=before.replace(old,next);assert.notEqual(text,before);states.push(text)
+    await until(()=>doc.getText()===text,'exact direct endpoint reference '+name)
+    assert.equal(doc.version,version+1)
+    view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,geometry)
+    assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state==='confirming'))
+  }
+  for(const expected of states.slice(0,-1).reverse())await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+  for(const expected of states.slice(1))await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+  write({step:'TS hidden endpoint search, actual visible path-end pick, exact direct endpoint roundtrip, one edit per conversion and native Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testSourceConvert=async()=>{
   const doc=await open('source-convert.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -2067,6 +2107,29 @@ const testSourceConvert=async()=>{
   }
   write({step:'TS absolute point base search, Canvas Escape, overlapping bases, atomic multi selection, cancel, stale caret, hidden XY, visible polar decline/accept and Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
+  const polarDoc=await open('polar-multi.ts'),polarOriginal=polarDoc.getText()
+  await cmd('nuinuiCAD.openCanvas');const polarView=await renderedAfter(0)
+  for(const action of ['declineSecond','acceptBoth']){
+    const before=polarDoc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    await cmd('nuinuiCAD.testTsPointConversionDecision',[true,action==='acceptBoth'])
+    write({step:'TS multi polar select '+action})
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&JSON.stringify(o.paths?.map(p=>p.join('.')).sort())===JSON.stringify(action==='acceptBoth'?['computed','p','q']:['p','q'])&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion===true},'two polar conversion targets selected')
+    write({step:'TS multi polar menu '+action})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='pointConversionStatus'&&o.state==='confirming').length===2,'two independent approximation confirmations')
+    if(action==='declineSecond'){
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state==='finished'),'declined second approximation finishes')
+      assert.equal(polarDoc.getText(),polarOriginal);assert.equal(polarDoc.version,before)
+      continue
+    }
+    const next=polarOriginal.replace('point(10,24)','polar(base, 90,4)').replace('point(10,28)','polar(base, 90,8)')
+    await until(()=>polarDoc.getText()===next,'both polar approximations explicitly accepted')
+    assert.equal(polarDoc.version,before+1)
+    const accepted=await renderedAfter(polarView.generation);assert.deepEqual(accepted.geometry,polarView.geometry);assert.deepEqual(accepted.selectedPaths.map(p=>p.join('.')).sort(),['computed','p','q'])
+    await sourceUndoOrRedo(polarDoc,'undo',()=>polarDoc.getText()===polarOriginal)
+    await sourceUndoOrRedo(polarDoc,'redo',()=>polarDoc.getText()===next)
+  }
+  write({step:'Actual Canvas Angle-Distance submenu multi conversion: separate approximate approvals, decline second atomic refusal, accept both one edit and Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
 }
 
 const testPointCreate=async()=>{
@@ -2188,14 +2251,108 @@ const testCurveSideStep=async()=>{
     const frames=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='numericDragFrame')
     assert.ok(frames.some(o=>Object.keys(o.values).join(',')==='distance'&&Object.is(o.values.distance,Number(next))))
   }
-  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
-  const formula=text.indexOf('3*5');editor.selection=new vscode.Selection(doc.positionAt(formula),doc.positionAt(formula+3))
-  const version=doc.version
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
-  assert.equal(doc.getText(),text);assert.equal(doc.version,version)
-  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:-1,curveSide:', 'distance:-0,curveSide:'))
-  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
-  write({step:'TS curve-side signed distance-only Step, pointer marker/no write, fixed formula, exact native edit and Undo/Redo PASS'})
+  if(process.env.NUI_TS_CURVE_CHOICE_TEST!=='1'){
+    for(const [surface,direction,raw,next] of [['palette','Forward','+18','+19'],['palette','Backward','+19','+18'],['context','Forward','-14','-13'],['context','Backward','-13','-14']]){
+      const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+      await cmd('workbench.action.focusActiveEditorGroup')
+      const start=text.indexOf(raw);assert.ok(start>=0)
+      editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+raw.length))
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===true,'current numeric Step target')
+      const before=doc.version,expected=text.slice(0,start)+next+text.slice(start+raw.length)
+      write({step:'TS Step '+surface+' '+direction})
+      if(surface==='context')await cmd('editor.action.showContextMenu')
+      await until(()=>doc.getText()===expected,'native Step '+surface+' '+direction)
+      assert.equal(doc.version,before+1);view=await renderedAfter(view.generation);text=doc.getText()
+    }
+    write({step:'Actual native Step forward/backward Palette and Source context menu, exact one native edit each PASS'})
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const formula=text.indexOf('3*5');editor.selection=new vscode.Selection(doc.positionAt(formula),doc.positionAt(formula+3))
+    const version=doc.version
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===false,'formula has no writable Step offer')
+    write({step:'TS Step formula native menu'})
+    await cmd('editor.action.showContextMenu')
+    await until(()=>fs.existsSync(path.join(root,'ts-curve-side-formula-menu')),'native formula menu absence checked')
+    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:-14,curveSide:', 'distance:-13,curveSide:'))
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
+    write({step:'TS curve-side signed distance-only Step, pointer marker/no write, fixed formula, exact native edit and Undo/Redo PASS'})
+  }else{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const version=doc.version
+    const key=direction=>cmd('nuinuiCAD.stepSourceValue'+direction+'.keybinding')
+    const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+    const select=async(name,token)=>{
+      await cmd('workbench.action.focusActiveEditorGroup')
+      const at=text.indexOf(token,text.indexOf('const '+name+'='))
+      assert.ok(at>=0)
+      const next=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+token.length))
+      let received=editor.selection.isEqual(next)
+      const listener=vscode.window.onDidChangeTextEditorSelection(event=>{
+        if(event.textEditor===editor&&event.selections.length===1&&event.selections[0].isEqual(next))received=true
+      })
+      try{
+        editor.selection=next
+        await until(async()=>received&&vscode.window.activeTextEditor===editor&&editor.selection.isEqual(next)
+          &&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).settled===true
+          &&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===(token!=='3*5'),'current choice Source selection')
+      }finally{listener.dispose()}
+      return at
+    }
+    await select('fixed','3*5')
+    const formulaCount=(await history()).length
+    await key('Forward')
+    assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    assert.ok(!(await history()).slice(formulaCount).some(o=>o.type==='numericStepStatus'&&o.state==='requested'))
+    const noWrite=async count=>{
+      await until(async()=>(await history()).slice(count).some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'choice Step retired')
+      assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    }
+    await select('fixed','"concave"')
+    const count=(await history()).length
+    await key('Backward');await key('Backward')
+    await noWrite(count)
+    const even=(await history()).slice(count),evenRequest=even.find(o=>o.type==='numericStepStatus'&&o.state==='requested')?.request
+    assert.ok(evenRequest!==undefined)
+    assert.ok(even.some(o=>o.type==='numericStepStatus'&&o.state==='matched'&&o.request===evenRequest))
+    assert.ok(even.some(o=>o.type==='numericDragPrepared'&&o.request===evenRequest))
+    assert.ok(even.some(o=>o.type==='numericDragCommit'&&o.request===evenRequest&&o.values.curveSide==='concave'))
+    for(const cancel of [false,true]){
+      await select('fixed','"concave"')
+      const prior=(await history()).length
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+      await key('Forward')
+      await until(async()=>(await history()).slice(prior).some(o=>o.type==='numericDragVerified'&&o.outputs),'held choice proof')
+      if(cancel){
+        editor.selection=new vscode.Selection(doc.positionAt(0),doc.positionAt(0))
+        await noWrite(prior)
+      }else await key('Backward')
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+      if(cancel)view=await renderedAfter(view.generation)
+      else await noWrite(prior)
+    }
+    const states=[text.replace('distance:-1,curveSide:', 'distance:-0,curveSide:'),text]
+    for(const [name,token,next,direction,n,y] of [
+      ['convex',"'convex'","'concave'",'Forward',1,-10.5],
+      ['convex',"'concave'","'convex'",'Backward',1,25.5],
+      ['fixed','"concave"','"convex"','Forward',3,22.5],
+      ['fixed','"convex"','"concave"','Backward',3,-7.5],
+    ]){
+      const at=await select(name,token),before=doc.version
+      text=text.slice(0,at)+next+text.slice(at+token.length)
+      states.push(text)
+      for(let i=0;i<n;i++)await key(direction)
+      await until(()=>doc.getText()===text,'exact choice Step '+name)
+      view=await renderedAfter(view.generation)
+      assert.equal(doc.version,before+1)
+      assert.equal(doc.getText(editor.selection),next)
+      const point=view.geometry.find(g=>g.path.join('.')===name).point
+      assert.ok(Math.abs(point.x-5)<1e-8&&Math.abs(point.y-y)<1e-8)
+    }
+    for(const expected of states.slice(0,-1).reverse())await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+    for(const expected of states.slice(1))await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+    write({step:'TS curve-side distance and choice Step, pointer no-op, burst parity, stale selection and Undo/Redo PASS'})
+  }
   await cmd('workbench.action.closeAllEditors')
 }
 
@@ -2211,8 +2368,9 @@ const testTangentDrag=async()=>{
   await cmd('nuinuiCAD.toggleCanvasGridSnap')
   await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'tangent grid snap enabled')
   let zoom=view.viewport.zoom
+  const freeBase=process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?'freeBase.start':'point(0,0)'
   const states=[
-    {name:'free',base:{x:0,y:0},old:'free=tangentOffset(rail,point(0,0),20,0)',next:v=>'free=tangentOffset(rail,point(0,0),'+v.distance+','+v.angle+')',
+    {name:'free',base:{x:0,y:0},old:'free=tangentOffset(rail,'+freeBase+',20,0)',next:v=>'free=tangentOffset(rail,'+freeBase+','+v.distance+','+v.angle+')',
       expected:()=>{const x=Math.round(24/zoom/10)*10,y=20;return {angle:norm(Math.atan2(y,x)*180/Math.PI-90),distance:Math.hypot(x,y)}}},
     {name:'ray',base:{x:0,y:50},old:'distance:-20,angle:90+0',next:v=>'distance:'+v.distance+',angle:90+0',
       expected:()=>({angle:90,distance:-20-20/zoom})},
@@ -2271,10 +2429,11 @@ const testStationDrag=async()=>{
   await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS station rings hidden'})
   await cmd('nuinuiCAD.toggleCanvasGridSnap')
   await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'actual station grid snap enabled')
+  const divisionOperands=process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?'divisionPath.start,divisionPath.end':'e,f'
   const states=[
     {name:'distance',original:30,denominator:1,old:'onLine(hidden,/* keep */ 30)',next:v=>'onLine(hidden,/* keep */ '+v+')',x:v=>v,y:0},
     {name:'ratio',original:0.25,denominator:160,old:"ratio:0.25,from:'end'",next:v=>"ratio:"+v+",from:'end'",x:v=>160*(1-v),y:70},
-    {name:'division',original:0.25,denominator:160,old:'between(e,f,{ratio:0.25})',next:v=>'between(e,f,{ratio:'+v+'})',x:v=>160*v,y:-70}
+    {name:'division',original:0.25,denominator:160,old:'between('+divisionOperands+',{ratio:0.25})',next:v=>'between('+divisionOperands+',{ratio:'+v+'})',x:v=>160*v,y:-70}
   ]
   for(const state of states){
     const {name}=state,prior=text,version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
@@ -2331,7 +2490,7 @@ const testStationDrag=async()=>{
   }
   await stepStation(/onLine\(hidden,\/\* keep \*\/ ([-+0-9.eE]+)\)/,'/* keep */ ',1,3)
   await stepStation(/ratio:([-+0-9.eE]+),from:'end'/,'ratio:',-1,1)
-  const stepped=await stepStation(/between\(e,f,\{ratio:([-+0-9.eE]+)\}\)/,'ratio:',1,1)
+  const stepped=await stepStation(process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?/between\(divisionPath\.start,divisionPath\.end,\{ratio:([-+0-9.eE]+)\}\)/:/between\(e,f,\{ratio:([-+0-9.eE]+)\}\)/,'ratio:',1,1)
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepped.prior)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===stepped.next)
   write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation, native Step and Undo/Redo PASS'})
@@ -3100,6 +3259,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceConvert'){await testSourceConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateMenu'){await testPointCreateMenu();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreate'){await testPointCreate();write({pass:true});return}

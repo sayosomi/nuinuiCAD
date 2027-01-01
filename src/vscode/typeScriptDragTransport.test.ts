@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SourceInspection } from '@nuinuicad/sdk/development'
 import type { CertifiedPolarDragTarget, CertifiedBezierDragTarget, CertifiedStationDragTarget, CertifiedTangentDragTarget, CertifiedCurveSideStepTarget } from '../../packages/pattern-runtime/src/drag-target'
-import { dragInspectionRows, decodePolarInspections, encodePolarInspections, motionZeros, restoreMotionZeros, restoreTargetZeros, targetZeros, bezierTargetZeros, bezierMotionZeros, restoreBezierMotionZeros, restoreBezierTargetZeros, stationTargetReceipt, restoreStationTarget, restoreStationMotion,tangentTargetReceipt,restoreTangentTarget,curveSideStepReceipt,restoreCurveSideStepTarget,restoreCurveSideStepMotion } from './typeScriptDragTransport'
+import { steppedCurveSide, dragInspectionRows, decodePolarInspections, encodePolarInspections, motionZeros, restoreMotionZeros, restoreTargetZeros, targetZeros, bezierTargetZeros, bezierMotionZeros, restoreBezierMotionZeros, restoreBezierTargetZeros, stationTargetReceipt, restoreStationTarget, restoreStationMotion,tangentTargetReceipt,restoreTangentTarget,curveSideStepReceipt,restoreCurveSideStepTarget,restoreCurveSideStepMotion } from './typeScriptDragTransport'
 const roundTrip=<T>(value:T):T=>JSON.parse(JSON.stringify(value)) as T
 describe('polar authored signed zero through VS Code message bridge',()=>{
   const rows=[
@@ -102,4 +102,16 @@ it('shares curve-side operands with angle-mode geometry while preserving the sep
   expect(restoreCurveSideStepTarget({...roundTrip(target),original:{distance:1}},curveSideStepReceipt(target))).toBeUndefined()
   expect(restoreCurveSideStepMotion({distance:0},true)).toEqual({distance:-0})
   expect(restoreCurveSideStepMotion({distance:1},true)).toBeUndefined()
+})
+
+it('cycles the actual curve-side choice by signed burst parity with fixed signed zero',()=>{
+  for(const curveSide of ['convex','concave'] as const){
+    const original={distance:-0,curveSide}
+    for(const delta of [-4,-3,-2,-1,0,1,2,3,4]){
+      const motion=steppedCurveSide(original,delta)
+      expect(motion).toEqual({distance:-0,curveSide:delta%2===0?curveSide:curveSide==='convex'?'concave':'convex'})
+      expect(restoreCurveSideStepMotion(roundTrip(motion),true)).toEqual(motion)
+    }
+    expect(steppedCurveSide({distance:3},-2)).toEqual({distance:1})
+  }
 })

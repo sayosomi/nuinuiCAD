@@ -57,7 +57,7 @@ export type TangentDragTarget=Target<PolarDragValues> & {
   operation:'tangentOffset';base:InspectionPoint;tangentAngleDeg:number
   geometry:StationGeometry;origins:readonly SourceOccurrence[]
 }
-export type CurveSideStepValues=Readonly<{distance:number}>
+export type CurveSideStepValues=Readonly<{distance:number;curveSide?:'convex'|'concave'}>
 export type CurveSideStepTarget=Target<CurveSideStepValues> & Pick<TangentDragTarget,'operation'|'base'|'geometry'|'origins'> & {
   curveSide:'convex'|'concave'
 }
@@ -86,7 +86,7 @@ export function rememberStationGeometry(geometry:StationGeometry):void{
 const ownedStationGeometryKey=(geometry:StationGeometry)=>ownedStationKeys.get(geometry)??stationGeometryKey(geometry)
 type PathTransaction<T>=Omit<T,'geometry'|'origins'> & {geometryKey:string;producerSites:readonly string[]}
 type DragTarget = PathTransaction<CurveSideStepTarget> | PathTransaction<StationDragTarget> | PathTransaction<TangentDragTarget> | NumericDragTarget | PolarDragTarget | BezierDragTarget
-type Role = keyof StationDragValues | keyof NumericDragValues | keyof PolarDragValues | keyof BezierDragValues
+type Role = 'curveSide' | keyof StationDragValues | keyof NumericDragValues | keyof PolarDragValues | keyof BezierDragValues
 export function polarDragActive(){return transaction?.drag?.target.operation==='polar'}
 export type NumericDragValues = Readonly<{dx:number;dy:number}>
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
@@ -96,7 +96,7 @@ type Frame = { returnedCall?:ReturnedCall; dragFrame?:Readonly<{site:string;ordi
 const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
 let saved = new Map<string, CacheEntry>()
-type DragTransaction = {target:DragTarget;values:Partial<Record<Role,number>>;hits:Set<Role>;result?:object;polar?:PolarEvidence;bezier?:BezierEvidence}
+type DragTransaction = {target:DragTarget;values:Partial<Record<Exclude<Role,'curveSide'>,number>> & {curveSide?:NonNullable<CurveSideStepValues['curveSide']>};hits:Set<Role>;result?:object;polar?:PolarEvidence;bezier?:BezierEvidence}
 let transaction: { drag?:DragTransaction; next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording } | undefined
 let definitionCounter = 0
 let receiptCounter = 0
@@ -316,10 +316,10 @@ export function runReusableEvaluation<T>(draw:()=>T): {value:T;trace:readonly Pa
 // certified drag artifact. The actual call chain, original value, role
 // and exactly-once execution must all agree; no normal source receipt
 // can be fabricated by this geometry-only session.
-export function readNumericDragLiteral(site:string,role:Role,original:number):number{
+export function readNumericDragLiteral(site:string,role:Role,original:number|string):number|string{
   const pending=transaction,drag=pending?.drag
   if(!pending||!drag||site!==drag.target.site||!drag.target.writable.some(key=>key===role)||drag.hits.has(role)
-    ||!Object.is(original,(drag.target.original as Partial<Record<Role,number>>)[role])||pending.stack.length!==drag.target.path.length
+    ||!Object.is(original,(drag.target.original as DragTransaction['values'])[role])||pending.stack.length!==drag.target.path.length
     ||!pending.stack.every((frame,i)=>frame.dragFrame?.site===drag.target.path[i]&&frame.dragFrame?.ordinal===0)){
     throw new Error('Numeric drag target could not be proved')
   }
@@ -338,7 +338,7 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
       ||!Object.is(base.x,target.base.x)||!Object.is(base.y,target.base.y)
       ||!Object.is(get('distance'),drag.values.distance)||ownedStationGeometryKey(geometry)!==target.geometryKey
       ||('curveSide' in target
-        ?get('curveSide')!==target.curveSide||tangentAngleDeg!==undefined
+        ?get('curveSide')!==(drag.values.curveSide??target.curveSide)||tangentAngleDeg!==undefined
         :!Object.is(get('angle'),drag.values.angle)||!Object.is(tangentAngleDeg,target.tangentAngleDeg)))
       throw Error('Tangent construction changed')
   }
@@ -372,13 +372,21 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
 }
 export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw:()=>T){
   const value=input&&typeof input==='object'&&!Array.isArray(input)?input as Record<string,unknown>:undefined
-  const roles:readonly Role[]='curveSide' in target?['distance']:'mode' in target?['station']:target.operation==='bezier'?['angle','length']:target.operation==='polar'||target.operation==='tangentOffset'?['angle','distance']:['dx','dy']
+  const roles:readonly Role[]='curveSide' in target?target.original.curveSide?['distance','curveSide']:['distance']:'mode' in target?['station']:target.operation==='bezier'?['angle','length']:target.operation==='polar'||target.operation==='tangentOffset'?['angle','distance']:['dx','dy']
   if(!value||Object.keys(value).length!==roles.length||!target.path.length||target.path.length>128
     ||!target.writable.length||target.writable.length>2||new Set<Role>(target.writable).size!==target.writable.length
     ||target.writable.some(role=>!roles.includes(role)))throw Error('Invalid numeric drag input')
-  const values:Partial<Record<Role,number>>={}
+  const values:DragTransaction['values']={}
   for(const role of roles){
-    const next=value[role],original=(target.original as Partial<Record<Role,number>>)[role]
+    if(role==='curveSide'){
+      const next=value.curveSide
+      if(!('curveSide' in target)||target.original.curveSide!==target.curveSide||target.writable.length!==1||target.writable[0]!=='curveSide'
+        ||!Object.hasOwn(value,role)||(next!=='convex'&&next!=='concave')||!saved.size&&next!==target.curveSide)
+        throw Error('Invalid curve-side Step')
+      values.curveSide=next
+      continue
+    }
+    const next=value[role],original=(target.original as DragTransaction['values'])[role]
     if(!Object.hasOwn(value,role)||typeof next!=='number'||!Number.isFinite(next)||original===undefined||!Number.isFinite(original)
       ||!target.writable.some(key=>key===role)&&(original!==next||(target.operation==='point'||target.operation==='offset')&&original!==0))throw Error('Invalid numeric drag input')
     if((target.operation==='bezier'||'geometryKey' in target)&&(!saved.size||!target.writable.some(key=>key===role))&&!Object.is(original,next))

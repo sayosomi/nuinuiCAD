@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { Worker } from 'node:worker_threads'
+import { inspectPatternIdentity, inspectNumericDragRoster, planNumericDragEdits, preparePattern, verifyNumericDragProposal } from '../src/compiler.ts'
+import { PatternSession } from '../src/session.ts'
+import type { PreparedPattern, WorkerReply } from '../src/contracts.ts'
+
+const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
+const entry={file:'entry.ts',exportName:'view'}
+// Run only these fixed fixtures in a Node Worker with the browser message
+// interface. Exercise the compiler's actual bundled bootstrap and native SDK.
+async function evaluate(bundle:string,input:object={},motion?:object){
+  const worker=new Worker(`
+    const {parentPort,workerData}=require('node:worker_threads')
+    globalThis.self={origin:'null',addEventListener(_,receive){
+      receive({ports:[parentPort],data:workerData})
+    }};
+    ${bundle}`,{eval:true,workerData:{wasm,input,exportName:'view',maxResultChars:1000000}})
+  const deadline=setTimeout(()=>void worker.terminate(),10000)
+  try{
+    const receive=()=>new Promise<WorkerReply & {json:string}>((resolve,reject)=>{
+      worker.once('message',resolve)
+      worker.once('error',reject)
+      worker.once('exit',code=>reject(Error('Worker exited before reply '+code)))
+    })
+    let reply=await receive()
+    if(motion&&reply.status==='success'){
+      const moved=receive()
+      worker.postMessage({input:motion,maxResultChars:1000000})
+      reply=await moved
+    }
+    if(reply.status!=='success')assert.fail(reply.diagnostic)
+    return {...reply,value:JSON.parse(reply.json) as unknown}
+  }finally{clearTimeout(deadline);await worker.terminate()}
+}
+
+async function admit(pattern:PreparedPattern,reply:WorkerReply){
+  const session=new PatternSession(()=>({...pattern,trusted:true}),()=>({run:async()=>reply,dispose(){}}),5000)
+  try{
+    const result=await session.run(pattern,wasm,{})
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    return result
+  }finally{session.stop()}
+}
+
+for(const [call,x] of [
+  ['between(line.end,line.start,{ratio:0.25})',5],
+  ['between(halves.far.end,halves.near.start,{ratio:0.25})',5],
+  ["onLine(halves.near,{ratio:0.25,from:'end'})",2],
+  ['onLine(halves.far,{ratio:0.25})',17],
+  ['tangentOffset(line,line.start,3)',5],
+  ['tangentOffset(halves.far,halves.far.start,3)',13],
+  ["tangentOffset({line:pieces.near,base:pieces.near.end,distance:3,curveSide:'convex'})",undefined],
+  ["tangentOffset({line:curve,base:curve.start,distance:3,curveSide:'convex'})",undefined],
+] as const)test(call,{timeout:30000},async()=>{
+  const split=call.includes('halves')||call.includes('pieces')
+  const text=`import {canvas,definePart,point,segment,${split?'split,':''}between,onLine,tangentOffset,bezier} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const line=segment(point(0,0),point(20,0))
+  ${call.includes('halves')?'const halves=split(line,point(8,0))':''}
+  const curve=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  ${call.includes('pieces')?'const pieces=split(curve,point(5,7.5))':''}
+  const tip=${call}
+  return {tip}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot=(text:string,revision:string)=>({projectId:'3634',revision,dependencies:[],files:[{path:entry.file,text}]})
+  const current=snapshot(text,'1'),auth={...inspectPatternIdentity(current,entry),trusted:true}
+  const ordinary=await preparePattern(current,entry,auth,{canvasPreview:true})
+  const raw=await evaluate(ordinary.bundle)
+  const before=await admit(ordinary,raw)
+  const sites=ordinary.sourceSites,inspections=before.sourceInspections,selected=before.sourceOutputs?.[0]
+  assert.ok(sites&&inspections&&selected)
+  assert.deepEqual(selected.path,['tip'])
+  const curveSideStep=call.includes('curveSide')
+  const eligible=(rows:typeof inspections)=>inspectNumericDragRoster(sites,current,entry,auth,before.sourceOutputs!,rows).length
+  assert.equal(eligible(inspections),curveSideStep?0:1)
+  const prepared=await preparePattern(current,entry,auth,{numericDrag:{sites,selected,inspections,...(curveSideStep?{curveSideStep:true}:{})}})
+  const target=prepared.stationDragTarget??prepared.tangentDragTarget??prepared.curveSideStepTarget
+  assert.ok(target)
+  assert.equal(target.producers.length,1)
+  const motion='station' in target?{station:0.75}:'curveSide' in target?{distance:5}:{distance:5,angle:0}
+  const moved=await evaluate(prepared.bundle,target.original,motion)
+  const edits=planNumericDragEdits(target,text,motion)
+  assert.ok(edits&&edits.length===1)
+  const next=text.replace(call,call.replace(/0\.25|3/u,'station' in target?'0.75':'5'))
+  const proposal=snapshot(next,'2')
+  const fresh=await preparePattern(proposal,entry,{...inspectPatternIdentity(proposal,entry),trusted:true},{canvasPreview:true})
+  const after=await admit(fresh,await evaluate(fresh.bundle))
+  assert.ok(after.sourceInspections&&after.sourceOutputs&&fresh.sourceSites)
+  assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
+  const tip=moved.canvasGeometry?.[0]
+  assert.ok(tip?.kind==='point')
+  if(x!==undefined)assert.deepEqual(tip.point,{x,y:0})
+  else{
+    const expected=call.includes('pieces')?{x:5,y:12.5}:{x:-5,y:0}
+    assert.ok(Math.hypot(tip.point.x-expected.x,tip.point.y-expected.y)<1e-9)
+  }
+  const verify=(rows:typeof inspections)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,next,motion,after.sourceOutputs!,rows)
+  assert.ok(verify(after.sourceInspections))
+  assert.ok(!verify(inspections))
+  assert.equal(planNumericDragEdits(target,text.replace('20,0','21,0'),motion),undefined)
+
+  const producer=target.producers[0]!.id
+  const corrupt=(rows:typeof inspections)=>rows.map(row=>row.target.site===producer&&row.role==='result'
+    ?{...row,target:{...row.target,frames:row.target.frames.map(f=>({...f,definition:f.definition+1}))}}:row)
+  assert.ok(!verify(corrupt(after.sourceInspections)))
+  if(curveSideStep){
+    await assert.rejects(preparePattern(current,entry,auth,{numericDrag:{sites,selected,inspections:corrupt(inspections),curveSideStep:true}}),/not certified/)
+  }else{
+    assert.equal(eligible(corrupt(inspections)),0)
+    assert.equal(eligible([...inspections,...inspections.filter(row=>row.target.site===producer)]),0)
+    assert.equal(eligible(inspections.filter(row=>row.target.site!==producer)),0)
+  }
+  if(call.startsWith('between(line')){
+    const changed=(rows:typeof inspections)=>rows.map(row=>row.target.site===producer&&row.role==='result'&&row.value.kind==='path'
+      ?{...row,value:{...row.value,end:{x:21,y:0}}}:row)
+    assert.equal(eligible(changed(inspections)),0)
+    assert.ok(!verify(changed(after.sourceInspections)))
+    const repeated=snapshot(text.replace('const Root=', 'const Edge=definePart(()=>({line:segment(point(0,0),point(20,0))}))\nconst Root=')
+      .replace('const line=segment(point(0,0),point(20,0))','const line=Edge({}).line, other=Edge({}).line'),'3')
+    const authority={...inspectPatternIdentity(repeated,entry),trusted:true}
+    const pattern=await preparePattern(repeated,entry,authority,{canvasPreview:true})
+    const result=await admit(pattern,await evaluate(pattern.bundle))
+    assert.ok(pattern.sourceSites&&result.sourceInspections&&result.sourceOutputs?.length===1)
+    assert.deepEqual(inspectNumericDragRoster(pattern.sourceSites,repeated,entry,authority,result.sourceOutputs,result.sourceInspections),[])
+    const swap=(rows:typeof inspections)=>rows.map(row=>row.betweenSources?{...row,betweenSources:[...row.betweenSources].reverse()}:row)
+    assert.equal(eligible(swap(inspections)),0)
+    assert.ok(!verify(swap(after.sourceInspections)))
+  }
+  if(call.startsWith('onLine')){
+    const incomplete=(rows:typeof inspections)=>rows.filter(row=>row.target.projection===target.origins[0]!.projection||row.target.site!==producer)
+    assert.equal(eligible(incomplete(inspections)),0)
+    assert.ok(!verify(incomplete(after.sourceInspections)))
+    const wrong=(rows:typeof inspections)=>rows.map(row=>row.onLineSource?{...row,onLineSource:{...row.onLineSource,
+      projection:row.onLineSource.projection==='near'?'far' as const:'near' as const}}:row)
+    assert.equal(eligible(wrong(inspections)),0)
+    assert.ok(!verify(wrong(after.sourceInspections)))
+  }
+  if(call.startsWith('tangentOffset(halves')){
+    // The cut points have equal coordinates but different SDK identities.
+    const substitute=(rows:typeof inspections,replaceId:boolean)=>{
+      const near=rows.find(r=>r.target.projection==='near'&&r.role==='result')!
+      return rows.map(row=>row.tangentMotion?{...row,tangentMotion:{...row.tangentMotion,base:{
+        ...row.tangentMotion.base,projection:'near.end' as const,...(replaceId?{splitId:near.splitEndpoints!.end}:{})
+      }}}:row)
+    }
+    assert.equal(eligible(substitute(inspections,false)),0)
+    assert.ok(!verify(substitute(after.sourceInspections,false)))
+    assert.ok(!verify(substitute(after.sourceInspections,true)))
+    const forged=substitute(inspections,true)
+    const refused=await admit(ordinary,{...raw,sourceInspections:forged})
+    assert.equal(refused.sourceInspections,undefined)
+    // Even bypassing the session's independent use ledger, the actual
+    // transient evaluation must reject capture of the other cut point.
+    const changed=await preparePattern(current,entry,auth,{numericDrag:{sites,selected,inspections:forged}})
+    await assert.rejects(evaluate(changed.bundle,target.original),/Tangent construction changed/)
+  }
+})
+
+for(const [call,side,next] of [
+  ["tangentOffset({line,base:line.start,distance:3*5,curveSide:/* keep */'convex'})",'convex','concave'],
+  ['tangentOffset(line,line.start,{curveSide:/* keep */"concave",distance:3*5})','concave','convex'],
+] as const)test('choice Step '+call,{timeout:30000},async()=>{
+  const text=`import {canvas,definePart,point,bezier,tangentOffset} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const line=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  const tip=${call}
+  return {tip}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot=(text:string,revision:string)=>({projectId:'3634',revision,dependencies:[],files:[{path:entry.file,text}]})
+  const current=snapshot(text,'1'),auth={...inspectPatternIdentity(current,entry),trusted:true}
+  const ordinary=await preparePattern(current,entry,auth,{canvasPreview:true})
+  const before=await admit(ordinary,await evaluate(ordinary.bundle))
+  const sites=ordinary.sourceSites,inspections=before.sourceInspections,selected=before.sourceOutputs?.[0]
+  assert.ok(sites&&inspections&&selected)
+  assert.deepEqual(inspectNumericDragRoster(sites,current,entry,auth,before.sourceOutputs!,inspections),[])
+  const request={sites,selected,inspections,curveSideStep:'choice' as const}
+  const prepared=await preparePattern(current,entry,auth,{numericDrag:request})
+  const target=prepared.curveSideStepTarget
+  assert.ok(target&&'choice' in target)
+  assert.deepEqual(target.original,{distance:15,curveSide:side})
+  const motion={distance:15,curveSide:next}
+  assert.deepEqual(planNumericDragEdits(target,text,target.original),[])
+  assert.equal(planNumericDragEdits(target,text+' ',motion),undefined)
+  assert.equal(planNumericDragEdits(target,text,{...motion,distance:16}),undefined)
+  await assert.rejects(evaluate(prepared.bundle,target.original,{...motion,distance:16}),/Invalid numeric drag input|fixed operand changed/)
+  await assert.rejects(evaluate(prepared.bundle,target.original,{...motion,curveSide:'other'}),/Invalid curve-side Step/)
+  const moved=await evaluate(prepared.bundle,target.original,motion)
+  const edits=planNumericDragEdits(target,text,motion),start=text.indexOf(side)-1,end=start+side.length+2
+  assert.ok(edits)
+  assert.deepEqual(edits,[{file:entry.file,range:{start,end},oldText:text.slice(start,end),newText:text.slice(start,end).replace(side,next)}])
+  const changed=text.replace(side,next),proposal=snapshot(changed,'2')
+  const fresh=await preparePattern(proposal,entry,{...inspectPatternIdentity(proposal,entry),trusted:true},{canvasPreview:true})
+  const after=await admit(fresh,await evaluate(fresh.bundle))
+  assert.ok(after.sourceInspections&&after.sourceOutputs&&fresh.sourceSites)
+  assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
+  const tip=moved.canvasGeometry?.[0]
+  assert.ok(tip?.kind==='point'&&Math.abs(tip.point.x-(next==='convex'?-15:15))<1e-9)
+  const verify=(rows:typeof inspections)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,changed,motion,after.sourceOutputs!,rows)
+  assert.ok(verify(after.sourceInspections))
+  assert.ok(!verify(inspections))
+  assert.ok(!verify(after.sourceInspections.map(r=>r.role==='curveSide'?{...r,value:{kind:'choice',value:side}}:r)))
+  assert.ok(!verify(after.sourceInspections.map(r=>r.curveSideInputs?{...r,curveSideInputs:{...r.curveSideInputs,base:r.curveSideInputs.line}}:r)))
+})

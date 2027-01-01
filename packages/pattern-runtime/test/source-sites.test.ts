@@ -792,10 +792,10 @@ const z=tangentOffset(line,a,{distance:4*2,angle:+45})`
   assert.equal(select('3'),undefined)
 })
 
-test('curveSide Step selection requires the named call and a literal distance and side',()=>{
+test('curveSide choice supports both forms while numeric Step requires named literals',()=>{
   const text=`import {point,bezier,tangentOffset} from '@nuinuicad/sdk'
 const base=point(5,7.5),line=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
-const side='convex',distance=11
+const side="convex",distance=11
 const a=tangentOffset({line,base,distance:-0,curveSide:"concave"})
 const b=tangentOffset(line,base,{distance:12,curveSide:'convex'})
 const c=tangentOffset({line,base,distance:13,curveSide:side})
@@ -808,6 +808,8 @@ const e=tangentOffset({line,base,distance:14,angle:0})`
     return selectedCurveSideStepLiteral(table,'entry.ts',source,{start,end:start+token.length})
   }
   assert.equal(select('-0')?.literal.value,-0)
-  for(const token of ['12','13','14','"concave"','distance'])assert.equal(select(token),undefined)
+  assert.equal(select('"concave"')?.literal.value,'concave')
+  assert.equal(select("'convex'")?.literal.role,'curveSide')
+  for(const token of ['12','13','14','concave','distance'])assert.equal(select(token),undefined)
   assert.equal(select('-0',text+' '),undefined)
 })

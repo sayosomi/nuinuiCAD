@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import { polarConversionWitness } from '@nuinuicad/sdk/development'
-import { sdkValue } from './source-sites.ts'
+import { programReferenceExpressions, sdkValue } from './source-sites.ts'
 import type { CallSite, SourceSites, ArgumentEdit } from './source-sites.ts'
 
 export type PointOperation='point'|'offset'|'polar'
@@ -40,12 +40,21 @@ function literal(node:ts.Expression):number|undefined{
   }
 }
 
+function baseReference(node:ts.Expression){
+  if(ts.isIdentifier(node))return {root:node,projection:'result' as const}
+  if(!ts.isPropertyAccessExpression(node)||node.questionDotToken||!ts.isIdentifier(node.expression))return
+  const projection=node.name.text
+  if(projection==='start'||projection==='end')return {root:node.expression,projection} as const
+}
+
 function relative(node:ts.Expression,axis:string){
   if(!ts.isBinaryExpression(node)||!ts.isPropertyAccessExpression(node.left)||node.left.questionDotToken
-    ||node.left.name.text!==axis||!ts.isIdentifier(node.left.expression))return
+    ||node.left.name.text!==axis)return
+  const base=baseReference(node.left.expression)
+  if(!base)return
   const sign=node.operatorToken.kind
   if(sign!==ts.SyntaxKind.PlusToken&&sign!==ts.SyntaxKind.MinusToken)return
-  return {base:node.left.expression,term:node.right,negative:sign===ts.SyntaxKind.MinusToken,operator:node.operatorToken}
+  return {base,term:node.right,negative:sign===ts.SyntaxKind.MinusToken,operator:node.operatorToken}
 }
 
 export function destinationName(source:ts.SourceFile,checker:ts.TypeChecker,call:ts.CallExpression,to:PointOperation){
@@ -81,8 +90,9 @@ export function expressionAt(call:ts.CallExpression,start:number){
   return call.arguments.find(arg=>arg.getStart()===start)
 }
 
-export function conversionSource(source:ts.SourceFile,checker:ts.TypeChecker,table:SourceSites,site:CallSite,
+export function conversionSource(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
   to:PointOperation,module?:WebAssembly.Module){
+  const checker=program.getTypeChecker()
   const from=site.operation as PointOperation,file=site.file
   if(from===to||!Object.hasOwn(roles,to)||!Object.hasOwn(roles,from)||site.arguments.length!==(from==='point'?2:3))return
   function locate(node:ts.Node):ts.CallExpression|undefined{
@@ -101,8 +111,10 @@ export function conversionSource(source:ts.SourceFile,checker:ts.TypeChecker,tab
   if(!x||!y)return
   const axes=[relative(x,'x'),relative(y,'y')]
   const origin=site.arguments.find(a=>a.role==='from')
-  const base=origin?expressionAt(call,origin.value.start):axes[0]?.base
-  if(!base||!ts.isIdentifier(base))return
+  const operand=origin&&expressionAt(call,origin.value.start)
+  const reference=from==='point'?axes[0]?.base:operand&&baseReference(operand)
+  if(!reference)return
+  const {root:base,projection}=reference
   const symbol=ts.isShorthandPropertyAssignment(base.parent)?checker.getShorthandAssignmentValueSymbol(base.parent):checker.getSymbolAtLocation(base)
   const declaration=symbol?.valueDeclaration
   if(!declaration||!ts.isVariableDeclaration(declaration)||!declaration.initializer||!ts.isCallExpression(declaration.initializer)
@@ -110,7 +122,14 @@ export function conversionSource(source:ts.SourceFile,checker:ts.TypeChecker,tab
     ||declaration.getSourceFile()!==source||declaration.end>call.getStart())return
   const start=declaration.initializer.getStart()
   const baseSite=table.calls.find(c=>c.file===file&&c.call.start===start&&c.call.end===declaration.initializer!.end)
-  if(!baseSite||from==='point'&&axes.some(a=>!a||checker.getSymbolAtLocation(a.base)!==symbol))return
+  if(!baseSite||from==='point'&&axes.some(a=>!a||a.base.projection!==projection||checker.getSymbolAtLocation(a.base.root)!==symbol))return
+  if(projection!=='result'){
+    if(!ts.isIdentifier(declaration.name)||!ts.isBlock(declaration.parent.parent.parent)
+      ||!sdkValue(checker,declaration.initializer.expression,baseSite.operation))return
+    const binding=table.bindings?.find(b=>b.file===file&&b.name.start===declaration.name.getStart())
+    const resolve=programReferenceExpressions(table,program,file,site.call.start)
+    if(!binding||!resolve?.([{binding:binding.id,members:[projection]}]).some(r=>r.sequentialInitialization))return
+  }
   const numeric=[x,y].map((n,i)=>{
     const axis=from==='point'?axes[i]:undefined
     const value=literal(axis?.term??n)
@@ -122,10 +141,11 @@ export function conversionSource(source:ts.SourceFile,checker:ts.TypeChecker,tab
     polar=polarChange([numeric[0],numeric[1]],from==='polar',module)
     if(!polar)return
   }
-  const name=base.getText()
+  // Removed ranges retain their comments separately. Copy only the tokens.
+  const name=base.getText()+(projection==='result'?'':'.'+projection)
   const edits=rewritePointCall(source,site,to,callee,first,second,x,y,name,polar,axes)
   if(!edits)return
-  return {edits,next:applyConversionEdits(source.text,edits),baseSite,polar}
+  return {edits,next:applyConversionEdits(source.text,edits),baseSite,projection,polar}
 }
 
 export function applyConversionEdits(text:string,edits:readonly ArgumentEdit[]){

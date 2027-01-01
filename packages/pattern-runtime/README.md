@@ -187,7 +187,7 @@ array generation, cross-file navigation and repeated/deleted/stale cases
 through the actual registered commands, plus the built-in TS definition
 provider.
 
-### Absolute point conversion (#3634, package only)
+### Point conversion (#3634, package only)
 
 Call `pointConversionBaseCandidates(table, snapshot, entry, authority, accepted,
 selection, to, wasm)` on invocation using one current accepted ordinary Canvas
@@ -229,8 +229,31 @@ Subtraction must round-trip including zero signs. Polar uses Y-up degrees,
 zero angle at coincidence and the direct conversion's native tolerance and sign
 checks. Approximation additionally requires a private exclusive root Part
 returned directly by draw and no target reads outside its direct returned
-member. Computed references, aliases as bases, projected or nested member
+member. Computed references, aliases as bases, nested member
 expressions, repeated occurrences, cross-Part choices and multi-Part
 approximation remain outside this proof. The Node WASM fixtures above cover
 the package boundary only. Registered commands, search, visual picking and
 editor transactions require separate Host evidence.
+
+Absolute base choice and direct conversion both accept a prior local `const`
+initialized by an ordinary SDK path call in the same private Part execution.
+The `--endpoint-convert` Host runner covers absolute base choice.
+For direct conversion, `planPointConversion` accepts `offset(edge.end, dx, dy)`,
+`polar(edge.end, angle, distance)` and `point(edge.end.x + dx, edge.end.y + dy)`.
+Both axes must use the same binding and the same endpoint (`.start` or `.end`),
+even when the endpoints coincide. Imported, computed, nested and split-pair
+references are excluded. Existing literal and confirmation rules for polar
+conversion apply. Reevaluate the proposed snapshot and pass the fresh sites
+and evidence to `verifyPointConversion` before applying the edits.
+
+## Projected fixed-operand motion proof (#3634)
+
+Run the native-only explicit Node Worker fixture with the same locked geometry WASM used by the extension preview:
+
+```sh
+NUI_GEOMETRY_WASM=/path/to/geometry.wasm TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/projected-drag.node.ts
+```
+
+The ten fixtures exercise ordinary endpoint and split member/endpoint identities, native station/tangent/curvature-side transient geometry, both curve-side choice overloads with fixed expression distances, fresh accepted source correspondence, coincident and swapped operands, duplicate or missing receipts, and repeated invocation refusal. The native fixture is intentionally not an ordinary Vitest file. The real Chromium Worker regression in `part-reuse.test.ts` and isolated actual VS Code projected Host scenarios separately exercise normal browser/Host transport.
+
+Run the isolated actual VS Code `--curve-side-step` scenario with `NUI_TS_PROJECTED_OPERANDS_TEST=1` for projected operands; add `NUI_TS_CURVE_CHOICE_TEST=1` to exercise discrete choice bursts, otherwise it exercises the actual numeric Palette and Source menu. Run both variants in Dark and Light.

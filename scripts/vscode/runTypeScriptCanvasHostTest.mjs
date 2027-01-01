@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--source-convert','--curve-side-step','--point-create-menu','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--source-convert|--curve-side-step|--point-create-menu|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--source-convert','--endpoint-convert','--curve-side-step','--point-create-menu','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--source-convert|--endpoint-convert|--curve-side-step|--point-create-menu|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -20,13 +20,13 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
-if(testScenario==='sourceConvert'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
+if(testScenario==='sourceConvert'||testScenario==='endpointConvert'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='sourceConvert'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':false,
@@ -213,6 +213,27 @@ const Drawing=CAD.definePart(()=>{
 })
 export const drawing=CAD.canvas({draw:()=>Drawing({})})
 `)
+writeFileSync(join(workspace,'polar-multi.ts'),`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const base=point(10,20)
+  const p=point(10,24)
+  const q=point(10,28)
+  const computed=point(25,base.y)
+  const corner1=point(-20,0), corner2=point(40,50)
+  return {base,p,q,computed,corner1,corner2}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+writeFileSync(join(workspace,'endpoint-convert.ts'),`import {canvas,definePart,point,segment,offset,polar} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const hidden=segment(point(-40,-10),point(-10,-10))
+  const edge=segment(point(-20,20),point(10,20))
+  const p=point(0,-10)
+  const q=point(45,20)
+  return {edge,p,q}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'point-create.ts'),`import {canvas,definePart,point as dotPoint} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const anchor=dotPoint(-40,-30)
@@ -227,43 +248,46 @@ writeFileSync(join(workspace,'point-create-expression.ts'),`import * as CAD from
 const Drawing=CAD.definePart(()=>({anchor:CAD.point(-40,-30),edge:CAD.point(80,80)}))
 export const drawing=CAD.canvas({draw:()=>Drawing({})})
 `)
-writeFileSync(join(workspace,'curve-side-step.ts'),`import {canvas,definePart,point,bezier,tangentOffset} from '@nuinuicad/sdk'
+const projectedOperands=process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'
+writeFileSync(join(workspace,'curve-side-step.ts'),`import {canvas,definePart,point,bezier,tangentOffset${projectedOperands?',segment':''}} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const line=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
-  const base=point(5,7.5)
+  const base=${projectedOperands?'segment(point(5,7.5),point(5,20)).start':'point(5,7.5)'}
   const convex=tangentOffset({line,base,distance:/* keep */ +15,curveSide:'convex'})
   const concave=tangentOffset({line,base,distance:-15,curveSide:'concave'})
   const zero=tangentOffset({line,base,distance:-0,curveSide:'convex'})
-  const fixed=tangentOffset({line,base,distance:3*5,curveSide:'concave'})
+  const fixed=tangentOffset(line,base,{distance:3*5,curveSide:/* keep side */"concave"})
   const normal=point(80,20)
   return {convex,concave,zero,fixed,normal}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
-writeFileSync(join(workspace,'tangent-drag.ts'),`import {canvas,definePart,point,segment,tangentOffset} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'tangent-drag.ts'),`import {canvas,definePart,point,segment,tangentOffset${projectedOperands?',split':''}} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
-  const rail=segment(point(0,-40),point(0,140))
+  const rail=${projectedOperands?'split(segment(point(0,-80),point(0,140)),point(0,-40)).far':'segment(point(0,-40),point(0,140))'}
   const left=point(-50,-45),right=point(100,150)
-  const free=tangentOffset(rail,point(0,0),20,0)
+  ${projectedOperands?'const freeBase=segment(point(0,0),point(50,0))':''}
+  const free=tangentOffset(rail,${projectedOperands?'freeBase.start':'point(0,0)'},20,0)
   const ray=tangentOffset(rail,point(0,50),{distance:-20,angle:90+0})
   const circle=tangentOffset({line:rail,base:point(0,90),distance:-20*2,angle:0})
   const defaultAngle=tangentOffset(rail,point(0,120),15)
-  const zero=tangentOffset(rail,point(0,105),{distance:0*2,angle:-0})
+  const zero=tangentOffset(rail,${projectedOperands?'split(rail,point(0,105)).far.start':'point(0,105)'},{distance:0*2,angle:-0})
   const fixed=tangentOffset(rail,point(0,-20),{distance:10+0,angle:45+0})
   return {left,right,free,ray,circle,defaultAngle,zero,fixed}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
-writeFileSync(join(workspace,'station-drag.ts'),`import {canvas,definePart,point,segment,onLine,between} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'station-drag.ts'),`import {canvas,definePart,point,segment,onLine,between${projectedOperands?',split':''}} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const a=point(0,0),b=point(160,0)
-  const hidden=segment(a,b)
+  const hidden=${projectedOperands?'split(segment(point(-80,0),b),a).far':'segment(a,b)'}
   const distance=onLine(hidden,/* keep */ 30)
   const c=point(0,70),d=point(160,70)
-  const other=segment(c,d)
+  const other=${projectedOperands?'split(segment(c,point(200,70)),d).near':'segment(c,d)'}
   const ratio=onLine({path:other,ratio:0.25,from:'end'})
   const e=point(0,-70),f=point(160,-70)
-  const division=between(e,f,{ratio:0.25})
+  ${projectedOperands?'const divisionPath=segment(e,f)':''}
+  const division=between(${projectedOperands?'divisionPath.start,divisionPath.end':'e,f'},{ratio:0.25})
   const short=segment(point(40,35),point(70,35))
   const fast=onLine(short,25)
   const fixed=onLine(hidden,{distance:20+45})
@@ -842,6 +866,23 @@ try{
       await canvas.evaluate(el=>{el.ownerDocument.defaultView.__bezierPointerEvents=[]})
     }
   }
+  if(testScenario==='endpointConvert'){
+    const palette=window.locator('.quick-input-widget:visible')
+    const input=palette.locator('.quick-input-box input').first()
+    await waitCommandStep('TS endpoint hidden search')
+    await input.waitFor({state:'visible',timeout:5000})
+    await input.fill('hidden.end')
+    await palette.getByText('hidden.end',{exact:true}).first().waitFor({state:'visible',timeout:5000})
+    await palette.getByText('Hidden',{exact:true}).first().waitFor({state:'visible',timeout:5000})
+    await input.press('Enter');await palette.waitFor({state:'hidden',timeout:5000})
+    await waitCommandStep('TS endpoint visible pick')
+    await palette.getByText('Select base point in Canvas',{exact:true}).first().waitFor({state:'visible',timeout:5000})
+    await palette.getByText('Select base point in Canvas',{exact:true}).first().click()
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
+    await frame.locator('[role=status]').filter({hasText:'Select conversion base point'}).waitFor({state:'attached',timeout:5000})
+    const pos=JSON.parse(readFileSync(join(workspace,'ts-endpoint-convert-position.json'),'utf8'))
+    await canvas.click({position:pos,timeout:5000})
+  }
   if(testScenario==='sourceConvert'){
     await waitCommandStep('TS conversion a palette')
     await window.keyboard.press('F1')
@@ -912,6 +953,26 @@ try{
         await waitCommandStep('TS replace selection during actual proof')
         await clickPoint('absolute')
       }
+    }
+    for(const action of ['declineSecond','acceptBoth']){
+      await waitCommandStep('TS multi polar select '+action)
+      await clickPoint('p');await clickPoint('q',['Shift'])
+      if(action==='acceptBoth')await clickPoint('computed',['Shift'])
+      await waitCommandStep('TS multi polar menu '+action)
+      await clickPoint('p',[],'right')
+      const menu=window.locator('.monaco-menu:visible')
+      const group=menu.getByText('Convert',{exact:true}).first()
+      await group.waitFor({state:'visible',timeout:10000})
+      const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      await row.hover();await row.click({delay:150})
+      const item=menu.getByText('Angle-Distance Offset…',{exact:true}).first()
+      await item.waitFor({state:'visible',timeout:10000})
+      await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150})
+      const input=palette.locator('.quick-input-box input').first()
+      await input.waitFor({state:'visible',timeout:5000})
+      if(action==='acceptBoth')await window.getByText('Skipped unsupported targets: computed',{exact:true}).first().waitFor({state:'visible',timeout:5000})
+      await input.fill('base');await palette.getByText('base',{exact:true}).first().waitFor({state:'visible',timeout:5000})
+      await input.press('Enter');await palette.waitFor({state:'hidden',timeout:5000})
     }
   }
   if(testScenario==='pointCreate'){
@@ -1006,6 +1067,42 @@ try{
     await window.mouse.move(box.x+p.x,box.y+p.y);await window.mouse.down()
     await window.mouse.move(box.x+p.x+20,box.y+p.y+15,{steps:4});await window.mouse.up()
     writeFileSync(join(workspace,'ts-curve-side-pointer'),'ok')
+    if(process.env.NUI_TS_CURVE_CHOICE_TEST!=='1')for(const [surface,direction] of [['palette','Forward'],['palette','Backward'],['context','Forward'],['context','Backward']]){
+      await waitCommandStep('TS Step '+surface+' '+direction)
+      const label='Step Source Value '+direction
+      if(surface==='palette'){
+        await window.keyboard.press('F1')
+        const palette=window.locator('.quick-input-widget:visible')
+        await palette.locator('input').fill('>nuinuiCAD: '+label)
+        await palette.getByText('nuinuiCAD: '+label,{exact:true}).first().waitFor({state:'visible',timeout:5000})
+        await window.keyboard.press('Enter')
+      }else{
+        const menu=window.locator('.monaco-menu:visible')
+        const group=menu.getByText('nuinuiCAD',{exact:true}).first()
+        await group.waitFor({state:'visible',timeout:10000})
+        const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]')
+        await row.hover();await row.click({delay:150})
+        const item=menu.getByText(label,{exact:true}).first()
+        await item.waitFor({state:'visible',timeout:10000})
+        await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150})
+        await menu.first().waitFor({state:'hidden',timeout:10000})
+      }
+    }
+    if(process.env.NUI_TS_CURVE_CHOICE_TEST!=='1'){
+      await waitCommandStep('TS Step formula native menu')
+      const menu=window.locator('.monaco-menu:visible')
+      const group=menu.getByText('nuinuiCAD',{exact:true}).first()
+      await group.waitFor({state:'visible',timeout:10000})
+      const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      await row.hover();await row.click({delay:150})
+      // The submenu itself must be open, not just a missing text search.
+      await menu.getByText('Reveal in Canvas',{exact:true}).first().waitFor({state:'visible',timeout:10000})
+      assert.equal(await menu.getByText('Step Source Value Forward',{exact:true}).count(),0)
+      assert.equal(await menu.getByText('Step Source Value Backward',{exact:true}).count(),0)
+      await window.keyboard.press('Escape');await window.keyboard.press('Escape')
+      await menu.first().waitFor({state:'hidden',timeout:10000})
+      writeFileSync(join(workspace,'ts-curve-side-formula-menu'),'ok')
+    }
   }
   if(testScenario==='tangentDrag'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
