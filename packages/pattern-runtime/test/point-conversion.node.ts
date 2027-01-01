@@ -890,3 +890,406 @@ test('eligible shared and singleton cannot be combined into a multi-authored rew
     for(const outputs of [[single,sharedPoint],[sharedPoint,single]])assert.equal(search(to,{outputs}),undefined)
   }
 })
+
+
+for(const [call,to,expected] of [
+  ['pt(A.x, A.y + 4)','offset','xy(A, 0, 4)'],
+  ['pt({y: A.y, x: A.x + 3})','offset','xy({from: A, dy: 0, dx: 3})'],
+  ['pt(A.x + 3, A.y)','polar','ray(A, 0, 3)'],
+  ['pt(A.x, A.y)','offset','xy(A, 0, 0)'],
+  ['pt(A /*base*/ .x, A.y + 4)','offset','xy(/*base*/ A, 0, 4)'],
+] as const)test('bare finite literal point axis '+call,async()=>{
+  const {text,old,plan}=await fixture(call)
+  const proposal=plan(to);assert.ok(proposal)
+  const next=await evaluate(proposal.snapshot)
+  assert.deepEqual(next.evidence.geometry,old.evidence.geometry)
+  assert.ok(verifyPointConversion(proposal,next.sites,next.evidence))
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
+})
+
+test('bare coordinate axis refuses changing, projected, imported and mismatched base identities',async()=>{
+  const call='point(A.x, A.y + 4)'
+  const {plan}=await shared(call)
+  assert.equal(plan('offset'),undefined)
+  assert.equal((await endpoint('point(L.start.x, L.start.y + 4)')).plan('offset'),undefined)
+  assert.equal((await fixture('pt(A.x, C.y + 4)')).plan('offset'),undefined)
+  assert.equal((await imported('pt(A.x, A.y + 4)')).plan('offset'),undefined)
+  const text=`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const width=10, A=point(width*2,20), B=${call}
+  return {A,B}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call)
+  assert.equal(planPointConversion(old.sites,snapshot,entry,old.authority,old.evidence,entry.file,{start,end:start+call.length},'offset',wasm),undefined)
+})
+
+async function aliasPoint(call:string,alias='const Base=A, Relay=Base'){
+  const text=`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(10,20), twin=point(10,20)
+  ${alias}
+  const tip=${call}, dependent=offset(tip,1,2)
+  return {Base,tip,twin,dependent}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call)
+  const plan=(to:PointOperation)=>planPointConversion(old.sites,snapshot,entry,old.authority,old.evidence,entry.file,{start,end:start+call.length},to,wasm)
+  return {text,old,plan}
+}
+for(const [call,to,expected] of [
+  ['point(Relay.x + 3, Relay.y + 0)','offset','offset(Relay, 3, 0)'],
+  ['point(Relay.x + 3, Relay.y + 0)','polar','polar(Relay, 0, 3)'],
+  ['offset(Relay, 3, 0)','point','point(Relay.x + 3, Relay.y + 0)'],
+  ['offset(Relay, 3, 0)','polar','polar(Relay, 0, 3)'],
+  ['polar(Relay, 0, 3)','point','point(Relay.x + 3, Relay.y + 0)'],
+  ['polar(Relay, 0, 3)','offset','offset(Relay, 3, 0)'],
+] as const)test('local immutable alias '+call+' to '+to,async()=>{
+  const {text,old,plan}=await aliasPoint(call)
+  const proposal=plan(to);assert.ok(proposal)
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.deepEqual(evidence.geometry,old.evidence.geometry)
+  assert.deepEqual(verifyPointConversion(proposal,sites,evidence)?.path,['tip'])
+  const wrong=await publication({...proposal.snapshot,files:proposal.snapshot.files.map(f=>({...f,text:f.text.replace('Relay=Base','Relay=twin')}))})
+  assert.deepEqual(wrong.evidence.geometry,evidence.geometry)
+  assert.equal(verifyPointConversion(proposal,wrong.sites,wrong.evidence),undefined)
+})
+
+test('local immutable alias refuses mutable, computed, mismatched and bare-axis routes',async()=>{
+  assert.equal((await aliasPoint('offset(Relay, 3, 0)','const Base=A; let Relay=Base')).plan('point'),undefined)
+  assert.equal((await aliasPoint('offset(Relay, 3, 0)','const Base=A, Relay=true?Base:twin')).plan('point'),undefined)
+  assert.equal((await aliasPoint('point(Relay.x + 3, Base.y + 0)')).plan('offset'),undefined)
+  assert.equal((await aliasPoint('point(Relay.x, Relay.y + 4)')).plan('offset'),undefined)
+})
+
+test('shared alias binding roster remains outside ordinary local alias proof',async()=>{
+  const {old,plan}=await shared('offset(Relay, dx, 4)',s=>s.replace('const B=','const Base=A, Relay=Base\n  const B='))
+  const second=old.evidence.outputs.find(o=>o.path.join('.')==='second.B')!
+  assert.equal(plan('point',old.evidence,second),undefined)
+})
+
+test('bare-axis rewrite refuses sign-changing zero in fresh native result',async()=>{
+  const call='point(A.x, A.y + 4)'
+  const text=`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(-0,20), B=${call}
+  return {A,B}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call)
+  const proposal=planPointConversion(old.sites,snapshot,entry,old.authority,old.evidence,entry.file,{start,end:start+call.length},'offset',wasm)
+  assert.ok(proposal)
+  const next=await publication(proposal.snapshot)
+  assert.equal(verifyPointConversion(proposal,next.sites,next.evidence),undefined)
+})
+
+test('immutable alias rejects fresh from receipt redirected to a coincident twin',async()=>{
+  const {plan}=await aliasPoint('point(Relay.x + 3, Relay.y + 0)')
+  const proposal=plan('offset');assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const tip=evidence.outputs.find(o=>o.path.join('.')==='tip')!,twin=evidence.outputs.find(o=>o.path.join('.')==='twin')!
+  const u=evidence.uses.find(u=>u.target.site===tip.site&&u.role==='from')!
+  assert.ok(u.input&&twin)
+  const changed={...evidence,uses:evidence.uses.map(x=>x===u?{...x,input:{...u.input!,site:twin.site,frames:twin.frames,instance:twin.instance,ordinal:twin.ordinal}}:x)}
+  assert.equal(verifyPointConversion(proposal,sites,changed),undefined)
+})
+
+async function arcCenter(call:string,arcDeclaration='const A=arc(point(10,20),10,0,90)',returned='A,B,Center,twin,dependent'){
+  const text=`import {canvas,definePart,point,offset,polar,arc,through} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const Center=point(10,20), twin=point(10,20)
+  ${arcDeclaration}
+  const B=${call}, dependent=offset(B,1,2)
+  return {${returned}}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call)
+  const plan=(to:PointOperation,evidence=old.evidence)=>planPointConversion(old.sites,snapshot,entry,old.authority,evidence,entry.file,{start,end:start+call.length},to,wasm)
+  return {text,old,plan}
+}
+for(const [call,to,expected] of [
+  ['point(A.center.x + 3, A.center.y + 4)','offset','offset(A.center, 3, 4)'],
+  ['point(A.center.x + 3, A.center.y + 0)','polar','polar(A.center, 0, 3)'],
+  ['offset(A.center, 3, 4)','point','point(A.center.x + 3, A.center.y + 4)'],
+  ['offset(A.center, 3, 0)','polar','polar(A.center, 0, 3)'],
+  ['polar(A.center, 0, 3)','point','point(A.center.x + 3, A.center.y + 0)'],
+  ['polar(A.center, 0, 3)','offset','offset(A.center, 3, 0)'],
+] as const)test('direct authored arc center '+call+' to '+to,async()=>{
+  for(const declaration of ['const A=arc(point(10,20),10,0,90)','const A=arc(Center,10,0,90)','const center=point(10,20), A=arc({center,radius:10,startAngle:0,endAngle:90})','const A=through(point(20,20),point(10,30),point(0,20))']){
+    const {text,old,plan}=await arcCenter(call,declaration)
+    const proposal=plan(to);assert.ok(proposal,declaration)
+    assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
+    const {sites,evidence}=await publication(proposal.snapshot)
+    assert.deepEqual(evidence.geometry,old.evidence.geometry)
+    assert.deepEqual(verifyPointConversion(proposal,sites,evidence)?.path,['B'])
+  }
+})
+
+
+test('direct arc center refuses coincident forged center/source receipt and supports hidden authored arc',async()=>{
+  const {old,plan}=await arcCenter('offset(A.center, 3, 4)','const A=arc(Center,10,0,90)')
+  const proposal=plan('point');assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const forged=(e:typeof old.evidence)=>{
+    const twin=e.outputs.find(o=>o.path.join('.')==='twin')!
+    const center=e.outputs.find(o=>o.path.join('.')==='A.center')!
+    assert.ok(twin&&center)
+    return {...e,uses:e.uses.map(u=>u.input?.site===center.site?{...u,input:{...u.input,site:twin.site,frames:twin.frames,instance:twin.instance,ordinal:twin.ordinal}}:u)}
+  }
+  assert.equal(plan('point',forged(old.evidence)),undefined)
+  assert.equal(verifyPointConversion(proposal,sites,forged(evidence)),undefined)
+  const hidden=await arcCenter('point(A.center.x + 3, A.center.y + 4)','const A=arc(point(10,20),10,0,90)','B,Center,twin,dependent')
+  const hiddenPlan=hidden.plan('offset');assert.ok(hiddenPlan)
+  const next=await publication(hiddenPlan.snapshot)
+  assert.deepEqual(next.evidence.geometry,hidden.old.evidence.geometry)
+  assert.ok(verifyPointConversion(hiddenPlan,next.sites,next.evidence))
+  assert.equal((await arcCenter('point(A.center.x + 3, twin.y + 4)')).plan('offset'),undefined)
+  assert.equal((await arcCenter('point(A.center.x, A.center.y + 4)')).plan('offset'),undefined)
+  assert.equal((await arcCenter('offset(A.center, 3, 4)','const alias=Center, A=arc(alias,10,0,90)')).plan('point'),undefined)
+})
+
+function qualifiedSnapshot(call:string,local=false){
+  const child=`const Child=definePart(({x,y}:{x:number,y:number})=>{
+  const Anchor=point(x,y), edge=segment(Anchor,point(x+5,y))
+  return {Anchor,edge}
+})`
+  const text=`import {canvas,definePart,point,offset,polar,segment} from '@nuinuicad/sdk'
+${local?child:'import {Child} from "./child.ts"'}
+const Root=definePart(()=>{
+  const first=Child({x:10,y:20}), second=Child({x:30,y:40})
+  const T=${call}
+  return {second,first,T}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const files=[{path:entry.file,text}]
+  if(!local)files.push({path:'child.ts',text:"import {definePart,point,segment} from '@nuinuicad/sdk'\nexport "+child})
+  return {projectId:'3634',revision:'1',dependencies:[],files}
+}
+
+async function qualified(snapshot:PatternSnapshot){
+  const old=await publication(snapshot),start=snapshot.files[0]!.text.indexOf('const T=')+8
+  const plan=(to:PointOperation,evidence=old.evidence)=>planPointConversion(old.sites,snapshot,entry,old.authority,
+    evidence,entry.file,{start,end:start},to,wasm)
+  return {old,plan}
+}
+
+for(const [base,local] of [['second.Anchor',false],['second.edge.start',true],['second.edge.end',false]] as const)
+  test('qualified Part '+base+' keeps the second input in six directions',async()=>{
+    const calls={point:`point(${base}.x + 3, ${base}.y + 0)`,offset:`offset(${base}, 3, 0)`,polar:`polar(${base}, 0, 3)`}
+    const snapshot=qualifiedSnapshot(calls.point,local)
+    let current:PatternSnapshot=snapshot
+    let result=await qualified(current)
+    for(const to of ['offset','polar','point','polar','offset','point'] as const){
+      const proposal=result.plan(to)
+      assert.ok(proposal&&!proposal.requiresConfirmation,to)
+      assert.deepEqual(proposal.snapshot.files,qualifiedSnapshot(calls[to],local).files)
+      current=proposal.snapshot
+      result=await qualified(current)
+      const {sites,evidence}=result.old
+      const selected=verifyPointConversion(proposal,sites,evidence)
+      assert.deepEqual(selected?.path,['T'])
+      assert.deepEqual(evidence.geometry.find(g=>g.path[0]==='T'),{kind:'point',path:['T'],point:{x:base.endsWith('.end')?38:33,y:40}})
+      if(to!=='point'){
+        const input=evidence.uses.find(u=>u.target.site===selected?.site)?.input
+        const expected=evidence.outputs.find(o=>o.path.join('.')===base)
+        assert.ok(input&&expected)
+        assert.equal(input.site,expected.site)
+        assert.deepEqual(input.frames,expected.frames)
+        assert.equal(input.projection,expected.projection)
+      }
+    }
+    const moved=await publication({...current,files:current.files.map(f=>({...f,text:f.text.replace('x:30,y:40','x:50,y:60')}))})
+    assert.deepEqual(moved.evidence.geometry.find(g=>g.path[0]==='T'),{kind:'point',path:['T'],point:{x:base.endsWith('.end')?58:53,y:60}})
+  })
+
+test('qualified Part refuses coincident sibling substitution and incomplete receipts on both sides',async()=>{
+  const snapshot=qualifiedSnapshot('offset(second.edge.end, 3, 0)')
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('x:30,y:40','x:10,y:20')
+  const {old,plan}=await qualified(snapshot)
+  const proposal=plan('polar')
+  assert.ok(proposal)
+  const fresh=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,fresh.sites,fresh.evidence))
+  function corrupt(e:typeof old.evidence){
+    const {outputs,geometry,inspections,uses}=e
+    const end=outputs.find(o=>o.path.join('.')==='second.edge.end')!
+    const first=outputs.find(o=>o.path.join('.')==='first.edge.end')!
+    const from=uses.find(u=>u.role==='from')!
+    const wrong={...from.input!,frames:first.frames,instance:first.instance}
+    const bindings=end.bindings!
+    return [
+      {uses:uses.map(u=>u===from?{...u,input:wrong}:u)},
+      {uses:uses.map(u=>u===from?{...u,input:{...u.input!,projection:'start' as const}}:u)},
+      {uses:uses.slice(1)},{uses:[...uses,from]},
+      {uses:uses.map(u=>u.role==='end'?{...u,input:uses[1]!.input!}:u)},
+      {outputs:outputs.filter(o=>o!==first)},{outputs:[...outputs,{...end,path:['extra']}]},
+      ...[bindings.slice(0,1),[bindings[0]!,first.bindings![1]!],[...bindings,bindings[1]!],
+        [{...bindings[0]!,totalCount:1},bindings[1]!],
+        [bindings[0]!,{...bindings[1]!,members:['edge','start']}]].map(b=>({
+          outputs:outputs.map(o=>o===end?{...o,bindings:b}:o)
+        })),
+      {inspections:inspections.slice(1)},{inspections:[...inspections,inspections[0]!]},
+      {inspections:inspections.map(r=>r.target.instance===end.instance?{...r,target:{...r.target,instance:first.instance,frames:first.frames}}:r)},
+      {geometry:geometry.slice(1)},{geometry:geometry.map(g=>g.path.join('.')==='first.Anchor'?{...g,point:{x:99,y:20}}:g)}
+    ].map(change=>({...e,...change}))
+  }
+  for(const wrong of corrupt(old.evidence))assert.equal(plan('polar',wrong),undefined)
+  for(const wrong of corrupt(fresh.evidence))assert.equal(verifyPointConversion(proposal,fresh.sites,wrong),undefined)
+  const changed=await publication({...proposal.snapshot,files:proposal.snapshot.files.map(f=>({...f,text:f.text.replace('second=Child','second= Child')}))})
+  assert.equal(verifyPointConversion(proposal,changed.sites,changed.evidence),undefined)
+  assert.equal(verifyPointConversion(proposal,fresh.sites,changed.evidence),undefined)
+  const edited=await publication({...proposal.snapshot,files:proposal.snapshot.files.map(f=>f.path===entry.file?f:{...f,text:f.text+'\n'})})
+  assert.equal(verifyPointConversion(proposal,edited.sites,fresh.evidence),undefined)
+})
+
+test('qualified Part rejects indirect, hidden, mixed and non-exclusive references',async()=>{
+  for(const [call,before,after] of [
+    ['point(second.Anchor.x + 3, first.Anchor.y + 0)'],
+    ['point(second.edge.start.x + 3, second.edge.end.y + 0)'],
+    ['point(second.Anchor.x, second.Anchor.y + 3)'],
+    ['offset(second["Anchor"], 3, 0)'],
+    ['offset(second?.Anchor, 3, 0)'],
+    ['offset([second][0]!.Anchor, 3, 0)'],
+    ['offset(second.Anchor, 3, 0)','second,first,T','first,T'],
+    ['offset(second.Anchor, 3, 0)','const Root','export const Root'],
+    ['offset(second.Anchor, 3, 0)','second=Child({x:30,y:40})','other=Child({x:30,y:40}), second=other'],
+    ['offset(second.Anchor, 3, 0)','second=Child({x:30,y:40})','second=true?Child({x:30,y:40}):first'],
+    ['offset(second.Anchor, 3, 0)','const first','let first'],
+    ['offset(second.Anchor, 3, 0)','return {Anchor,edge}','const alias=Anchor;return {Anchor:alias,edge}'],
+    ['offset(second.Anchor, 3, 0)','export const Child','import "./entry.ts"\nexport const Child'],
+  ] as const){
+    const snapshot=qualifiedSnapshot(call)
+    if(before)for(const file of snapshot.files)file.text=file.text.replace(before,after)
+    assert.equal((await qualified(snapshot)).plan(call.startsWith('point')?'offset':'point'),undefined,call+' '+after)
+  }
+})
+
+test('qualified Part approximation needs confirmation and unchanged siblings',async()=>{
+  const {plan}=await qualified(qualifiedSnapshot('offset(second.Anchor, 0, 4)',true))
+  const proposal=plan('polar')
+  assert.ok(proposal?.requiresConfirmation)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.equal(verifyPointConversion(proposal,sites,evidence),undefined)
+  assert.ok(verifyPointConversion(proposal,sites,evidence,true))
+  assert.equal(verifyPointConversion(proposal,sites,{...evidence,geometry:evidence.geometry.slice(1)},true),undefined)
+  const observed=qualifiedSnapshot('offset(second.Anchor, 0, 4)')
+  observed.files[0]!.text=observed.files[0]!.text.replace('first,T}', 'first,T,read:T.x}')
+  assert.equal((await qualified(observed)).plan('polar'),undefined)
+})
+
+test('qualified Part binds the inline public point of a saved provider with Point inputs',async()=>{
+  const snapshot=qualifiedSnapshot('point(second.Anchor.x + 3, second.Anchor.y + 4)')
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('Child({x:10,y:20})','Child({Base:point(10,20)})')
+    .replace('Child({x:30,y:40})','Child({Base:point(30,40)})')
+  snapshot.files[1]!.text=`import {definePart,point,type Point} from '@nuinuicad/sdk'
+export const Child=definePart(({Base}:{Base:Point})=>({Anchor:point(Base.x,Base.y)}))`
+  const {plan}=await qualified(snapshot)
+  const proposal=plan('offset')
+  assert.ok(proposal)
+  assert.ok(proposal.snapshot.files[0]!.text.includes('offset(second.Anchor, 3, 4)'))
+  const {old:{sites,evidence},plan:reverse}=await qualified(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  assert.deepEqual(evidence.geometry.find(g=>g.path[0]==='T'),{kind:'point',path:['T'],point:{x:33,y:44}})
+  const restored=reverse('point')
+  assert.ok(restored)
+  assert.deepEqual(restored.snapshot.files,snapshot.files)
+  const next=await publication(restored.snapshot)
+  assert.ok(verifyPointConversion(restored,next.sites,next.evidence))
+  const moved=await publication({...restored.snapshot,files:restored.snapshot.files.map(f=>({...f,text:f.text.replace('point(30,40)','point(50,60)')}))})
+  assert.deepEqual(moved.evidence.geometry.find(g=>g.path[0]==='T'),{kind:'point',path:['T'],point:{x:53,y:64}})
+})
+
+test('qualified Part verifies an ordinary curve endpoint and retains all controls',async()=>{
+  const snapshot=qualifiedSnapshot('offset(second.edge.end, 3, 0)')
+  snapshot.files[1]!.text=snapshot.files[1]!.text.replace('segment}', 'bezier}').replace('segment(Anchor,point(x+5,y))',
+    'bezier(Anchor,point(x+5,y),{startAngle:90,startLength:10,endAngle:270,endLength:10})')
+  const {plan}=await qualified(snapshot)
+  const proposal=plan('point')
+  assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const geometry=evidence.geometry.map(g=>g.kind==='bezier'?{...g,segments:g.segments.map(s=>({...s,control1:s.control2}))}:g)
+  assert.equal(verifyPointConversion(proposal,sites,{...evidence,geometry}),undefined)
+})
+
+test('qualified Part coordinate axes cannot rebind to an equal point in the first caller',async()=>{
+  const snapshot=qualifiedSnapshot('point(second.Anchor.x + 3, second.Anchor.y + 4)',true)
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('x:30,y:40','x:10,y:20')
+  const {old,plan}=await qualified(snapshot)
+  const proposal=plan('offset')
+  assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const first=evidence.outputs.find(o=>o.path.join('.')==='first.Anchor')!
+  const from=evidence.uses.find(u=>u.role==='from')!
+  const input={...from.input!,frames:first.frames,instance:first.instance}
+  assert.equal(verifyPointConversion(proposal,sites,{...evidence,uses:evidence.uses.map(u=>u===from?{...u,input}:u)}),undefined)
+  const {outputs,geometry,inspections,uses}=old.evidence
+  const removed=outputs.find(o=>o.path.join('.')==='first.Anchor')!.instance
+  assert.equal(plan('offset',{
+    outputs:outputs.filter(o=>o.instance!==removed).map(o=>({...o,bindings:o.bindings!.map(b=>({...b,totalCount:1}))})),
+    geometry:geometry.filter(g=>g.path[0]!=='first'),
+    inspections:inspections.filter(r=>r.target.instance!==removed),
+    uses:uses.filter(u=>u.target.instance!==removed)
+  }),undefined)
+})
+
+
+test('qualified source conversion preserves direct downstream root point and line uses',async()=>{
+  const snapshot=qualifiedSnapshot('point(second.Anchor.x + 3, second.Anchor.y + 0)')
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('return {second,first,T}',
+    'const same=point(33,40), dependent=offset(T,1,0), line=segment(T,point(90,90))\n  return {second,first,T,same,dependent,line}')
+  const {old,plan}=await qualified(snapshot)
+  const proposal=plan('offset');assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.deepEqual(evidence.geometry,old.evidence.geometry)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const same=evidence.outputs.find(o=>o.path.join('.')==='same')!,dependent=evidence.outputs.find(o=>o.path.join('.')==='dependent')!
+  const u=evidence.uses.find(u=>u.target.site===dependent.site&&u.role==='from')!
+  assert.ok(u.input)
+  const forged={...evidence,uses:evidence.uses.map(x=>x===u?{...x,input:{...u.input!,site:same.site,frames:same.frames,instance:same.instance,ordinal:same.ordinal}}:x)}
+  assert.equal(verifyPointConversion(proposal,sites,forged),undefined)
+  const approximate=qualifiedSnapshot('offset(second.Anchor, 0, 4)',true)
+  approximate.files[0]!.text=approximate.files[0]!.text.replace('return {second,first,T}','const dependent=offset(T,1,0)\n  return {second,first,T,dependent}')
+  assert.equal((await qualified(approximate)).plan('polar'),undefined)
+})
+
+
+test('qualified public point names start end and center are not path projections',async()=>{
+  for(const member of ['start','end','center']){
+    const snapshot=qualifiedSnapshot(`offset(second.${member}, 3, 0)`)
+    snapshot.files[1]!.text=snapshot.files[1]!.text.replace('return {Anchor,edge}',`return {${member}:Anchor,edge}`)
+    const {old,plan}=await qualified(snapshot)
+    const proposal=plan('point');assert.ok(proposal,member)
+    assert.ok(proposal.snapshot.files[0]!.text.includes(`point(second.${member}.x + 3, second.${member}.y + 0)`))
+    const fresh=await qualified(proposal.snapshot)
+    assert.deepEqual(fresh.old.evidence.geometry,old.evidence.geometry)
+    assert.ok(verifyPointConversion(proposal,fresh.old.sites,fresh.old.evidence))
+    const reverse=fresh.plan('offset');assert.ok(reverse)
+    assert.deepEqual(reverse.snapshot.files,snapshot.files)
+    const roundtrip=await publication(reverse.snapshot)
+    assert.ok(verifyPointConversion(reverse,roundtrip.sites,roundtrip.evidence))
+  }
+})
+
+test('qualified public Path named start retains its end projection',async()=>{
+  const snapshot=qualifiedSnapshot('offset(second.start.end, 3, 0)',true)
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('return {Anchor,edge}','return {Anchor,start:edge}')
+  const {old,plan}=await qualified(snapshot)
+  const proposal=plan('point');assert.ok(proposal)
+  assert.ok(proposal.snapshot.files[0]!.text.includes('point(second.start.end.x + 3, second.start.end.y + 0)'))
+  const fresh=await qualified(proposal.snapshot)
+  assert.deepEqual(fresh.old.evidence.geometry,old.evidence.geometry)
+  assert.ok(verifyPointConversion(proposal,fresh.old.sites,fresh.old.evidence))
+  const reverse=fresh.plan('offset');assert.ok(reverse)
+  const next=await publication(reverse.snapshot)
+  assert.ok(verifyPointConversion(reverse,next.sites,next.evidence))
+  assert.deepEqual(reverse.snapshot.files,snapshot.files)
+})

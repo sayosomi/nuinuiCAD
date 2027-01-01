@@ -2123,6 +2123,74 @@ const testEndpointConvert=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 
+const testSourceResidual=async()=>{
+  const doc=await open('source-residual.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);const geometry=view.geometry,states=[initial]
+  for(const [name,command,old,next] of [
+    ['bare','convertPointToXYOffset','point(A.x, A.y + 4)','offset(A, 0, 4)'],
+    ['alias','convertPointToCoordinate','offset(Relay, 3, 0)','point(Relay.x + 3, Relay.y + 0)'],
+    ['alias','convertPointToAngleDistanceOffset','point(Relay.x + 3, Relay.y + 0)','polar(Relay, 0, 3)'],
+    ['alias','convertPointToXYOffset','polar(Relay, 0, 3)','offset(Relay, 3, 0)'],
+    ['authored','convertPointToCoordinate','offset(edge.center, 3, 4)','point(edge.center.x + 3, edge.center.y + 4)'],
+    ['authored','convertPointToXYOffset','point(edge.center.x + 3, edge.center.y + 4)','offset(edge.center, 3, 4)'],
+    ['projected','convertPointToAngleDistanceOffset','offset(derived.center, 3, 0)','polar(derived.center, 0, 3)'],
+    ['projected','convertPointToCoordinate','polar(derived.center, 0, 3)','point(derived.center.x + 3, derived.center.y + 0)'],
+  ]){
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await cmd('workbench.action.focusActiveEditorGroup')
+    const at=doc.getText().indexOf('const '+name+'=')+6
+    editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+name.length))
+    await until(async()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===name&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'current residual source '+name)
+    const version=doc.version,expected=text.replace(old,next);assert.notEqual(expected,text)
+    await cmd('nuinuiCAD.'+command)
+    await until(()=>doc.getText()===expected,'registered residual conversion '+name)
+    assert.equal(doc.version,version+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,geometry);text=expected;states.push(text)
+  }
+  for(const expected of states.slice(0,-1).reverse())await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+  for(const expected of states.slice(1))await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+  write({step:'TS registered Source bare literal axis, immutable alias, authored/derived arc center exact geometry and native Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+  const provider=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'source-member-part.ts'))),providerText=provider.getText(),providerVersion=provider.version
+  for(const [file,name,edits] of [
+    ['source-member.ts','member',[
+      ['convertPointToXYOffset','point(second.Anchor.x + 3, second.Anchor.y + 0)','offset(second.Anchor, 3, 0)'],
+      ['convertPointToAngleDistanceOffset','offset(second.Anchor, 3, 0)','polar(second.Anchor, 0, 3)'],
+      ['convertPointToCoordinate','polar(second.Anchor, 0, 3)','point(second.Anchor.x + 3, second.Anchor.y + 0)'],
+    ]],
+    ['source-member-local.ts','endpoint',[
+      ['convertPointToCoordinate','offset(second.Out.end, 3, 0)','point(second.Out.end.x + 3, second.Out.end.y + 0)'],
+      ['convertPointToAngleDistanceOffset','point(second.Out.end.x + 3, second.Out.end.y + 0)','polar(second.Out.end, 0, 3)'],
+      ['convertPointToXYOffset','polar(second.Out.end, 0, 3)','offset(second.Out.end, 3, 0)'],
+    ]],
+    ['source-member-reserved.ts','member',[
+      ['convertPointToCoordinate','offset(second.start, 3, 0)','point(second.start.x + 3, second.start.y + 0)'],
+      ['convertPointToXYOffset','point(second.start.x + 3, second.start.y + 0)','offset(second.start, 3, 0)'],
+    ]],
+  ]){
+    const memberDoc=await open(file),memberText=memberDoc.getText()
+    await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic)
+    const memberGeometry=view.geometry,memberStates=[memberText];let memberSource=memberText
+    for(const [command,old,next] of edits){
+      const editor=await vscode.window.showTextDocument(memberDoc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+      await cmd('workbench.action.focusActiveEditorGroup')
+      const at=memberDoc.getText().indexOf('const '+name+'=')+6
+      editor.selection=new vscode.Selection(memberDoc.positionAt(at),memberDoc.positionAt(at+name.length))
+      await until(async()=>vscode.window.activeTextEditor===editor&&memberDoc.getText(editor.selection)===name&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'current qualified Source '+name)
+      const before=memberDoc.version,expected=memberSource.replace(old,next);assert.notEqual(expected,memberSource)
+      await cmd('nuinuiCAD.'+command)
+      await until(()=>memberDoc.getText()===expected,'registered qualified member conversion '+name)
+      assert.equal(memberDoc.version,before+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,memberGeometry);memberSource=expected;memberStates.push(memberSource)
+      assert.equal(provider.getText(),providerText);assert.equal(provider.version,providerVersion)
+    }
+    for(const expected of memberStates.slice(0,-1).reverse())await sourceUndoOrRedo(memberDoc,'undo',()=>memberDoc.getText()===expected)
+    for(const expected of memberStates.slice(1))await sourceUndoOrRedo(memberDoc,'redo',()=>memberDoc.getText()===expected)
+    await cmd('workbench.action.closeAllEditors')
+  }
+  write({step:'TS exact second saved imported Part point and local Part endpoint Source routes, provider unchanged, native Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testSharedAbsolute=async()=>{
   const doc=await open('shared-absolute.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0)
@@ -3637,6 +3705,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedAbsolute'){await testSharedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedRelative'){await testSharedRelative();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='importedConvert'){await testImportedConvert();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceResidual'){await testSourceResidual();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceConvert'){await testSourceConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateMenu'){await testPointCreateMenu();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateAnchor'){await testPointCreateAnchor();write({pass:true});return}
