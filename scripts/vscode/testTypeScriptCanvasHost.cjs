@@ -3682,31 +3682,41 @@ const testNumericMetadataSource=async()=>{
     const version=doc.version,prior=await counts(),times=[]
     const listener=vscode.workspace.onDidChangeTextDocument(event=>{if(event.document===doc&&event.contentChanges.length){times.push(Date.now());write({step:'numeric observed source',stage,name,value:value(name),version:doc.version,changes:event.contentChanges.map(c=>({start:c.rangeOffset,length:c.rangeLength,text:c.text}))})}})
     const start=Date.now();write({step:'numeric '+stage})
-    try{await until(()=>value(name)===expected&&doc.version===version+n,'actual repeated native source '+stage)}finally{listener.dispose()}
-    const after=await counts()
-    assert.equal(after[kind]-prior[kind],n)
-    assert.equal(times.length,n)
+    try{await until(async()=>{
+      const next=await counts()
+      const accepted=next[kind]-prior[kind],rejected=next.busyRejected-prior.busyRejected
+      return accepted+rejected===n&&doc.version===version+accepted&&!(await context()).nativeSourcePending
+    },'actual repeated native commands accounted '+stage)}finally{listener.dispose()}
+    const after=await counts(),accepted=after[kind]-prior[kind],rejected=after.busyRejected-prior.busyRejected
+    assert.equal(accepted+rejected,n)
+    assert.equal(times.length,accepted)
+    assert.equal(value(name),kind==='native'?String(Number(token)+accepted):expected)
+    if(kind!=='native')assert.equal(rejected,0,'bounded keys must all apply')
     assert.equal(after.compile,prior.compile,'no metadata Program per step burst')
     assert.equal(after.entryPrograms,prior.entryPrograms,'no availability Program during burst')
-    write({step:'numeric '+stage+' PASS',elapsed:Date.now()-start,changes:times.map(t=>t-start),prior,after})
+    write({step:'numeric '+stage+' accounted',accepted,rejected,lossless:rejected===0,elapsed:Date.now()-start,changes:times.map(t=>t-start),prior,after})
+    return Number(value(name))
   }
   // Cold source only: first settle the canonical graph, then run the
   // ordinary and bounded physical-key controls without opening Canvas.
   await select('bounded','10')
-  await burst('ordinary burst','ordinary','0','12',12)
-  await select('ordinary','12',true,true,true)
+  const ordinaryFinal=await burst('ordinary burst','ordinary','0','12',12)
+  await select('ordinary',String(ordinaryFinal),true,true,true)
   const reversal=await counts(),reverseVersion=doc.version
   await cmd('nuinuiCAD.testTsSourceStepHold',true)
   try{
     write({step:'numeric direction first'})
     await until(async()=>(await context()).nativeSourceHeld,'actual first native result held, source committed')
-    assert.equal(value('ordinary'),'13','native whole-literal selection control')
+    assert.equal(value('ordinary'),String(ordinaryFinal+1),'native whole-literal selection control')
     write({step:'numeric direction queued'})
-    await until(async()=>(await counts()).queued===reversal.queued+3,'three actual reversal keys queued on exact target')
+    await until(async()=>(await counts()).busyRejected===reversal.busyRejected+3,'three busy keys refused without retention')
   }finally{await cmd('nuinuiCAD.testTsSourceStepHold',false)}
-  await until(async()=>value('ordinary')==='12'&&doc.version===reverseVersion+4&&!(await context()).nativeSourcePending,'all actual queued reversal keys applied in order')
-  assert.equal((await counts()).native,reversal.native+4)
-  write({step:'numeric queued direction reversal PASS'})
+  await until(async()=>value('ordinary')===String(ordinaryFinal+1)&&doc.version===reverseVersion+1&&!(await context()).nativeSourcePending,'only the first accepted key applied')
+  assert.equal((await counts()).native,reversal.native+1)
+  write({step:'numeric direction accepted reverse'})
+  await until(async()=>value('ordinary')===String(ordinaryFinal)&&doc.version===reverseVersion+2&&!(await context()).nativeSourcePending,'new genuine reverse key applies once after busy')
+  assert.equal((await counts()).native,reversal.native+2)
+  write({step:'numeric busy direction refusal and new reversal PASS'})
   await burst('bounded burst','bounded','10','16',12,'bounded')
   const boundary=await counts(),version=doc.version
   write({step:'numeric boundary'})
@@ -3755,27 +3765,130 @@ const testNumericMetadataSource=async()=>{
   write({step:'numeric canvas bounded'})
   await until(()=>value('bounded')==='16.5','actual Canvas-open bounded key')
   const final=await renderedAfter(view.generation)
-  assert.deepEqual(final.geometry.find(g=>g.path.join('.')==='tip').point,{x:16.5,y:12})
+  assert.deepEqual(final.geometry.find(g=>g.path.join('.')==='tip').point,{x:16.5,y:ordinaryFinal})
   assert.equal(doc.version,canvasVersion+1)
   const plain=await open('numeric-ordinary.ts'),plainVersion=plain.version,plainText=plain.getText()
-  await select('ordinary','12',true,true,true)
+  await select('ordinary',String(ordinaryFinal),true,true,true)
   const cancellation=await counts(),cancelVersion=doc.version
   await cmd('nuinuiCAD.testTsSourceStepHold',true)
   try{
     write({step:'numeric focus first'})
     await until(async()=>(await context()).nativeSourceHeld,'native first result held before focus switch')
-    assert.equal(value('ordinary'),'13','native whole-literal selection control')
+    assert.equal(value('ordinary'),String(ordinaryFinal+1),'native whole-literal selection control')
     write({step:'numeric focus queued'})
-    await until(async()=>(await counts()).queued===cancellation.queued+2,'actual same-target keys waiting')
+    await until(async()=>(await counts()).busyRejected===cancellation.busyRejected+2,'actual busy keys refused')
     write({step:'numeric focus switch'})
     await until(()=>vscode.window.activeTextEditor?.document===plain,'actual native switch to other source')
   }finally{await cmd('nuinuiCAD.testTsSourceStepHold',false)}
   await until(async()=>!(await context()).nativeSourcePending,'held native action retired')
   assert.equal((await counts()).native,cancellation.native+1)
-  assert.equal(doc.version,cancelVersion+1);assert.equal(value('ordinary'),'13')
+  assert.equal(doc.version,cancelVersion+1);assert.equal(value('ordinary'),String(ordinaryFinal+1))
   assert.equal(plain.version,plainVersion);assert.equal(plain.getText(),plainText)
   write({step:'numeric queued focus cancellation PASS'})
-  write({step:'numeric metadata Source-only physical 12+12, zero-boundary edit, palette/menu, Undo/Redo, invalid/dependency rejection, option and Canvas PASS'})
+  await select('ordinary',String(ordinaryFinal+1),true,true,true)
+  const sameTab=await counts(),sameTabVersion=doc.version
+  await cmd('nuinuiCAD.testTsSourceStepHold',true)
+  try{
+    write({step:'numeric same-tab first'})
+    await until(async()=>(await context()).nativeSourceHeld,'native first result held before in-tab focus loss')
+    assert.equal(value('ordinary'),String(ordinaryFinal+2))
+    write({step:'numeric same-tab queued'})
+    await until(async()=>(await counts()).busyRejected===sameTab.busyRejected+2,'actual same-tab keys refused')
+    write({step:'numeric same-tab quickpick'})
+    await until(()=>fs.existsSync(path.join(root,'numeric-same-tab-focus')),'actual Quick Input focus')
+    assert.equal(vscode.window.activeTextEditor?.document,doc,'same source remains active during Quick Input')
+  }finally{await cmd('nuinuiCAD.testTsSourceStepHold',false)}
+  await until(async()=>!(await context()).nativeSourcePending,'same-tab held native action retired')
+  write({step:'numeric same-tab focus witness',native:(await counts()).native-sameTab.native,version:doc.version-sameTabVersion,value:value('ordinary')})
+  assert.equal(doc.version,sameTabVersion+1,'same-tab focus loss must not replay queued native action')
+  assert.equal(value('ordinary'),String(ordinaryFinal+2))
+  assert.equal((await counts()).native,sameTab.native+1)
+  write({step:'numeric same-tab focus refusal PASS'})
+  await until(()=>fs.existsSync(path.join(root,'numeric-same-tab-dismissed')),'actual Quick Input dismissal')
+  // Same-tab caret change while one genuine stock action is held.
+  const caretEditor=await select('ordinary',String(ordinaryFinal+2),true,true,true)
+  const caretCount=await counts(),caretVersion=doc.version
+  await cmd('nuinuiCAD.testTsSourceStepHold',true)
+  try{
+    write({step:'numeric caret first'})
+    await until(async()=>(await context()).nativeSourceHeld,'actual held native result before caret move')
+    assert.equal(value('ordinary'),String(ordinaryFinal+3))
+    write({step:'numeric caret busy'})
+    await until(async()=>(await counts()).busyRejected===caretCount.busyRejected+2,'two actual busy key refusals')
+    write({step:'numeric caret move'})
+    await until(()=>fs.existsSync(path.join(root,'numeric-caret-moved')),'actual editor keyboard caret move')
+    assert.notEqual(doc.getText(caretEditor.selection),String(ordinaryFinal+3))
+  }finally{await cmd('nuinuiCAD.testTsSourceStepHold',false)}
+  await until(async()=>!(await context()).nativeSourcePending,'caret transition held action retired')
+  assert.equal(doc.version,caretVersion+1);assert.equal(value('ordinary'),String(ordinaryFinal+3))
+  // Read-only session is native workbench authority, not only FS metadata.
+  await select('bounded','16.5',true,true,true)
+  const readonlyVersion=doc.version,readonlyText=doc.getText()
+  await cmd('workbench.action.files.setActiveEditorReadonlyInSession')
+  await cmd('type',{text:'X'})
+  assert.equal(doc.getText(),readonlyText)
+  await cmd('nuinuiCAD.stepSourceValueBackward')
+  assert.equal(doc.version,readonlyVersion);assert.equal(doc.getText(),readonlyText)
+  write({step:'numeric readonly physical'})
+  await until(()=>fs.existsSync(path.join(root,'numeric-readonly-physical')),'actual readonly source chord')
+  assert.equal(doc.version,readonlyVersion);assert.equal(doc.getText(),readonlyText)
+  await cmd('workbench.action.files.setActiveEditorWriteableInSession')
+  write({step:'numeric readonly physical and direct refusal PASS'})
+  // Capture immediate revocation on structural replacement with Canvas
+  // still open; a stale Pick roster is not Source Step authority.
+  await select('ordinary',String(ordinaryFinal+3),true,true,true)
+  const ordinaryText='const noLongerCad=7\n'
+  const replace=async(text)=>{
+    const edit=new vscode.WorkspaceEdit();edit.replace(doc.uri,new vscode.Range(doc.positionAt(0),doc.positionAt(doc.getText().length)),text)
+    assert.equal(await vscode.workspace.applyEdit(edit),true)
+    const editor=vscode.window.activeTextEditor
+    assert.equal(editor.document,doc)
+    const digit=text.lastIndexOf('7');editor.selection=new vscode.Selection(doc.positionAt(digit),doc.positionAt(digit+1))
+  }
+  await replace(ordinaryText)
+  let retiredVersion=doc.version,retiredCounts=await counts()
+  await cmd('nuinuiCAD.stepSourceValueForward')
+  assert.equal(doc.version,retiredVersion,'direct command cannot write structurally replaced ordinary TS')
+  assert.equal(doc.getText(),ordinaryText)
+  write({step:'numeric retired physical'})
+  await until(()=>fs.existsSync(path.join(root,'numeric-retired-physical')),'actual former CAD chord')
+  assert.equal(doc.version,retiredVersion);assert.equal(doc.getText(),ordinaryText)
+  assert.equal((await counts()).native,retiredCounts.native)
+  await until(async()=>!(await context()).stepSources.includes(doc.uri.toString()),'successful ordinary inspection releases quarantine')
+  // Re-enter recognized CAD, then make a dependency unreadable with no
+  // SDK value import left. Retain routing quarantine, not write authority.
+  const cadText="import {numeric} from '@nuinuicad/sdk'\nconst value=numeric(7,{step:2})\n"
+  await replace(cadText)
+  await until(async()=>(await context()).stepSources.includes(doc.uri.toString())&&(await context()).step,'actual CAD readmission')
+  const brokenText="import {missing} from './unavailable-custody.ts'\nconst noLongerCad=7\n"
+  await replace(brokenText)
+  retiredVersion=doc.version;retiredCounts=await counts()
+  await cmd('nuinuiCAD.stepSourceValueForward')
+  await until(async()=>(await context()).settled,'failed discovery settled')
+  assert.equal((await context()).step,false)
+  assert.ok((await context()).stepSources.includes(doc.uri.toString()),'unresolved former CAD stays quarantined')
+  write({step:'numeric unresolved physical'})
+  await until(()=>fs.existsSync(path.join(root,'numeric-unresolved-physical')),'actual unresolved former CAD chord')
+  assert.equal(doc.version,retiredVersion);assert.equal(doc.getText(),brokenText)
+  assert.equal((await counts()).native,retiredCounts.native)
+  write({step:'numeric revoked resource authority PASS'})
+  const fastText="import {point} from '@nuinuicad/sdk'\nconst noLongerCad=0\n"
+  const edit=new vscode.WorkspaceEdit();edit.replace(doc.uri,new vscode.Range(doc.positionAt(0),doc.positionAt(doc.getText().length)),fastText)
+  assert.equal(await vscode.workspace.applyEdit(edit),true)
+  const fastEditor=vscode.window.activeTextEditor,at=fastText.lastIndexOf('0')
+  fastEditor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+1))
+  await until(async()=>(await context()).step,'actual fast ordinary numeric ready')
+  const fast=await counts(),fastVersion=doc.version,start=Date.now()
+  write({step:'numeric faster burst'})
+  await until(async()=>{
+    const next=await counts()
+    return next.native-fast.native+next.busyRejected-fast.busyRejected===12&&!(await context()).nativeSourcePending
+  },'12 genuine fast physical keys accounted')
+  const end=await counts(),accepted=end.native-fast.native,rejected=end.busyRejected-fast.busyRejected
+  assert.equal(doc.version-fastVersion,accepted,'each actual admitted fast command writes once')
+  assert.equal(doc.getText(),fastText.replace('=0','='+String(accepted)))
+  write({step:'numeric faster burst PASS',accepted,rejected,elapsed:Date.now()-start})
+  write({step:'numeric metadata Source-only physical 12+12 accounted (lossless only if zero busy rejects), boundary, palette/menu, Undo/Redo, invalid/dependency rejection, option and Canvas PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
 const testCurveSideStep=async()=>{
