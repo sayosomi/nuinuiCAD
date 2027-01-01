@@ -79,7 +79,7 @@ function localConst(declaration:ts.Declaration|undefined,fn:ts.ArrowFunction|ts.
 // hold escaping aliases, arbitrary computed access and writes rather than
 // guess a presentation target from the runtime object alone.
 function uniqueReturnPath(checker:ts.TypeChecker,fn:ts.ArrowFunction|ts.FunctionExpression,root:ts.Expression,
-  binding:ts.Symbol,decl:ts.VariableDeclaration,isStyle:ValuePredicate):string[]|undefined{
+  binding:ts.Symbol,decl:ts.VariableDeclaration,isStyle:ValuePredicate,explicit:boolean,immutableMember:ValuePredicate):string[]|undefined{
   let result:string[]|undefined,invalid=false
   function visit(node:ts.Node){
     if(invalid)return
@@ -88,9 +88,30 @@ function uniqueReturnPath(checker:ts.TypeChecker,fn:ts.ArrowFunction|ts.Function
       const symbol=ts.isShorthandPropertyAssignment(parent)&&parent.name===node?checker.getShorthandAssignmentValueSymbol(parent):checker.getSymbolAtLocation(node)
       if(symbol===binding){
         const path=resultPath(node,root)
-        if(path){if(result)invalid=true;else result=path}
+        if(path){
+          // Explicit refs are a separate immutable snapshot, not another
+          // drawn occurrence. Do not confuse a necessary public reference
+          // with an alias in the private drawing root.
+          if(!explicit||path[0]!=='refs'){if(result)invalid=true;else result=path}
+        }
         else if(!(ts.isCallExpression(parent)&&parent.arguments[0]===node&&isStyle(parent.expression)
-          &&ts.isExpressionStatement(parent.parent)&&parent.parent.parent===fn.body))invalid=true
+          &&ts.isExpressionStatement(parent.parent)&&parent.parent.parent===fn.body)){
+          // Reading a genuine immutable geometric/scalar leaf does not
+          // forward or mutate the containing record itself. This permits
+          // subsequent geometric references (including an exact Pick edit).
+          let member:ts.Expression=node
+          while(ts.isPropertyAccessExpression(member.parent)&&member.parent.expression===member&&!member.parent.questionDotToken)member=member.parent
+          let enclosing:ts.Node=member.parent
+          while(!ts.isFunctionLike(enclosing)&&!ts.isSourceFile(enclosing))enclosing=enclosing.parent
+          let child:ts.Node=member,written=false
+          for(let outer=member.parent;outer&&outer!==fn;child=outer,outer=outer.parent){
+            if((ts.isForOfStatement(outer)||ts.isForInStatement(outer))&&outer.initializer===child
+              ||ts.isBinaryExpression(outer)&&outer.left===child&&outer.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&outer.operatorToken.kind<=ts.SyntaxKind.LastAssignment
+              ||ts.isDeleteExpression(outer)||ts.isPrefixUnaryExpression(outer)&&(outer.operator===ts.SyntaxKind.PlusPlusToken||outer.operator===ts.SyntaxKind.MinusMinusToken)||ts.isPostfixUnaryExpression(outer)){written=true;break}
+            if(ts.isStatement(outer))break
+          }
+          if(enclosing!==fn||written||!immutableMember(member))invalid=true
+        }
       }
     }
     ts.forEachChild(node,visit)
@@ -101,7 +122,7 @@ function uniqueReturnPath(checker:ts.TypeChecker,fn:ts.ArrowFunction|ts.Function
 
 // Caller verifies the actual imported SDK value and TypeScript signature.
 // No text/name match for SDK functions is accepted by this source proof.
-export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpression,isPart:ValuePredicate,isStyle:ValuePredicate):PresentationTargetProof|undefined{
+export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpression,isPart:ValuePredicate,isStyle:ValuePredicate,immutableMember:ValuePredicate=()=>false):PresentationTargetProof|undefined{
   if(call.questionDotToken||call.arguments.length!==2||!isStyle(call.expression))return
   const owner=enclosingPart(call,isPart)
   if(!owner)return
@@ -111,11 +132,11 @@ export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpre
     const parent=call.parent
     if(ts.isVariableDeclaration(parent)&&parent.initializer===call&&localConst(parent,fn)){
       const binding=checker.getSymbolAtLocation(parent.name)
-      if(binding){path=uniqueReturnPath(checker,fn,root,binding,parent,isStyle);mode='forwarded'}
+      if(binding){path=uniqueReturnPath(checker,fn,root,binding,parent,isStyle,explicit,immutableMember);mode='forwarded'}
     }else if(ts.isExpressionStatement(parent)&&parent.parent===fn.body&&ts.isIdentifier(call.arguments[0]!)){
       const binding=checker.getSymbolAtLocation(call.arguments[0]!)
       const decl=binding?.valueDeclaration
-      if(binding&&localConst(decl,fn)){path=uniqueReturnPath(checker,fn,root,binding,decl,isStyle);mode='statement'}
+      if(binding&&localConst(decl,fn)){path=uniqueReturnPath(checker,fn,root,binding,decl,isStyle,explicit,immutableMember);mode='statement'}
     }
   }
   if(!path||explicit&&path[0]!=='drawing')return

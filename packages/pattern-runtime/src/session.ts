@@ -218,7 +218,9 @@ export class PatternSession {
         const safe={...result};delete safe.bindingInspections;result=safe
       }
       if(result.status==='success'&&sites){
+        const styled=preview&&sites.calls.some(call=>call.operation==='style')
         if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview,result.pairPaths,result.canvasGeometry)||preview&&(!matchingConstructionLedgers(sites,result.endpointInvocations,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)||(result.offsetInvocations!==undefined&&!validOffsetInvocationCensus(result.offsetInvocations))||!matchingOffsetLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.offsetInvocations)||(result.betweenInvocations!==undefined&&!validOffsetInvocationCensus(result.betweenInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.betweenInvocations,'between')||(result.polarLineInvocations!==undefined&&!validOffsetInvocationCensus(result.polarLineInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.polarLineInvocations,'polarLine'))){
+          if(styled)throw Error('Style occurrence proof unavailable')
           // The geometry result is still useful, but it carries no edit authority.
           const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
           this.latest={identity,result:ordinary}
@@ -232,6 +234,7 @@ export class PatternSession {
         }
         const membership=id&&result.canvasGeometry
           ?acceptReturnedParts(receipt,id,sites,result.value,result.canvasGeometry):undefined
+        if(styled&&!membership)throw Error('Style occurrence proof unavailable')
         this.latest={identity,result,sourceSites:sites,...(membership?{membership}:{})}
       }else if(result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
         const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const

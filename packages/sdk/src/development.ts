@@ -1,6 +1,6 @@
 // Explicit test/host initialization; never imported by authored drafting modules.
 export { polarConversionWitness, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, nativePathReferenceStats, ordinaryPathCertificateStats } from './binding.ts'
-export { ensureOrdinaryPathCertificate, inspectBezierEvidence, inspectArcEvidence, traceSourceCall, traceSourceBinding, traceSourceArrayMap, captureNumericDragPoint, sourceBindingLeaves, runCanvas, canvasGeometry, canvasBodyKeys, compactGroupIndex, canvasGroupCapture } from './geometry.ts'
+export { ensureOrdinaryPathCertificate, inspectBezierEvidence, inspectArcEvidence, traceSourceCall, tracePresentationCall, traceSourceBinding, traceSourceArrayMap, captureNumericDragPoint, sourceBindingLeaves, runCanvas, canvasGeometry, canvasBodyKeys, compactGroupIndex, canvasGroupCapture } from './geometry.ts'
 
 import { finite } from './binding.ts'
 export function finiteStepOperand(value:number){return finite(value,'Step operand')}

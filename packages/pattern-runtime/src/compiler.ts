@@ -251,6 +251,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   // Derive both variants from the same compiler-owned source site analysis.
   // The drag variant never exports that table or authorizes source actions.
   const dragSites=dragProof?analyzeCanvasSourceSites(identity,sources,sdk):undefined
+  if(dragSites?.calls.some(call=>call.operation==='style'&&!call.presentation))throw Error('Numeric drag requires a certified Style occurrence')
   const request=options.numericDrag,bezier=request?.bezier
   if(request?.expressionStep&&(!isDeepStrictEqual(request.sites,dragSites)
     ||request.stepFrame&&!request.stepFrame.outputs.some(output=>isDeepStrictEqual(output,request.selected))))

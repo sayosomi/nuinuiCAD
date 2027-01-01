@@ -11,7 +11,8 @@ type Groups=Readonly<{
   // null holds an unresolved invocation. [] is a resolved empty selection.
   members:readonly (readonly number[]|null)[]
 }>
-export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[];groups?:Groups}>
+export type ReturnedStyleApplication=Readonly<{site:string;ownerPath:Path;path:Path;order:number;properties:Readonly<Record<string,string|number>>;members:readonly number[]}>
+export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[];groups?:Groups;styles?:readonly ReturnedStyleApplication[]}>
 
 // Each emitted subtree occupies a contiguous half-open interval. Visibility
 // never changes canonical offsets. Index zero anchors the drawing only.
@@ -155,12 +156,96 @@ function matchesSnapshot(actual:unknown,expected:unknown,depth=0):boolean{
     Object.hasOwn(actual,key)&&matchesSnapshot((actual as Record<string,unknown>)[key],value,depth+1))
 }
 
+// Style execution and returned membership are separate ledgers. Project each
+// actually invoked application onto every emitted alias of its concrete Part,
+// and check the runtime row against that compiler-proved path and roster.
+function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:SourceSites,value:unknown):readonly ReturnedStyleApplication[]|undefined{
+  if(!exact(raw,['rows','census'])||!list(raw.rows,10000)||!list(raw.census,10000))return
+  const calls=new Map(sites.calls.map(call=>[call.id,call]))
+  const bodies=returnedTargetIndex(tree),parts=new Map(tree.parts.map(p=>[JSON.stringify(p.path),p]))
+  const byInstance=new Map<string,Part[]>()
+  for(const part of tree.parts){
+    const instance=part.frames.at(-1)?.instance
+    if(instance&&!part.derived){const group=byInstance.get(instance)??[];group.push(part);byInstance.set(instance,group)}
+  }
+  const expected=new Map<string,{application:ReturnedStyleApplication;wire:unknown}>(),seen=new Set<string>(),orders=new Map<string,number>()
+  const pathKey=(site:string,path:Path,order:number)=>JSON.stringify([site,path,order])
+  const interval=(start:number,end:number)=>Array.from({length:end-start},(_,i)=>start+i)
+  function members(kind:unknown,path:Path,owner:Part):readonly number[]|undefined{
+    const key=JSON.stringify(path)
+    if(kind==='body'){const body=bodies.bodyByPath(path);return body===undefined?undefined:[body]}
+    if(kind==='part'){const part=parts.get(key);return part&&interval(part.start,part.end)}
+    if(kind==='group'){
+      const aliases=tree.groups?.aliases.filter(alias=>JSON.stringify(alias.path)===key)
+      if(aliases?.length!==1)return
+      const group=tree.groups?.members[aliases[0]!.id];return group??undefined
+    }
+    if(kind!=='record')return
+    if(key===JSON.stringify(owner.path))return interval(owner.start,owner.end)
+    const range=bodies.recordRange(path)
+    if(range)return interval(range.start,range.end)
+    if(bodies.bodyByPath(path)!==undefined||parts.has(key)||tree.groups?.aliases.some(a=>JSON.stringify(a.path)===key))return
+    let target=value
+    for(const segment of path){
+      if(!target||typeof target!=='object'||!Object.hasOwn(target,segment))return
+      target=(target as Record<string,unknown>)[segment]
+    }
+    // A certified, emitted record with no drawing members is a valid empty
+    // selection, not an excuse to apply a Style to some other object.
+    if(target&&typeof target==='object'&&!Array.isArray(target))return []
+  }
+  let weight=0
+  for(const entry of raw.census){
+    if(!exact(entry,['site','owner','kind','properties','order'])||typeof entry.site!=='string'||!index(entry.order)
+      ||!exact(entry.owner,['instance','site','definition','ordinal'])||typeof entry.owner.instance!=='string'||typeof entry.owner.site!=='string'
+      ||!index(entry.owner.definition)||!entry.owner.definition||!index(entry.owner.ordinal))return
+    const call=calls.get(entry.site),ownerCall=calls.get(entry.owner.site)
+    if(call?.operation!=='style'||!call.presentation||ownerCall?.operation!=='part'||ownerCall.definition?.file!==call.file
+      ||call.call.start<call.presentation.owner.start||call.call.end>call.presentation.owner.end)return
+    const {instance}=entry.owner
+    const unique=JSON.stringify([instance,entry.site])
+    if(seen.has(unique)||entry.order!==(orders.get(instance)??0))return
+    seen.add(unique);orders.set(instance,entry.order+1)
+    if(!entry.properties||typeof entry.properties!=='object'||Array.isArray(entry.properties))return
+    const properties:Record<string,string|number>={}
+    for(const key of Object.keys(entry.properties)){
+      const field=(entry.properties as Record<string,unknown>)[key]
+      if(key==='__proto__'||key==='constructor'||key==='prototype'||typeof field!=='string'&&(typeof field!=='number'||!Number.isFinite(field)))return
+      properties[key]=field
+    }
+    Object.freeze(properties)
+    if(!['body','part','record','group'].includes(String(entry.kind)))return
+    for(const part of byInstance.get(instance)??[]){
+      if(!matchesSnapshot(entry.owner,part.frames.at(-1)))return
+      const path=Object.freeze([...part.path,...call.presentation.path]),resolved=members(entry.kind,path,part)
+      if(!resolved||path.length>1024||expected.size>=10000)return
+      // A scoped application must not escape the actual returned occurrence.
+      if(resolved.some(i=>i<part.start||i>=part.end))return
+      weight+=resolved.length+JSON.stringify(properties).length+JSON.stringify(path).length
+      if(weight>2*1024*1024)return
+      const key=pathKey(entry.site,part.path,entry.order)
+      if(expected.has(key))return
+      expected.set(key,{application:Object.freeze({site:entry.site,ownerPath:part.path,path,order:entry.order,properties,members:Object.freeze([...resolved])}),
+        wire:{...entry,ownerPath:part.path,path}})
+    }
+  }
+  if(expected.size!==raw.rows.length)return
+  const result:ReturnedStyleApplication[]=[]
+  for(const row of raw.rows){
+    if(!exact(row,['site','owner','ownerPath','path','kind','properties','order'])||typeof row.site!=='string'||!index(row.order)||!list(row.ownerPath,1024)||!row.ownerPath.every((k):k is string=>typeof k==='string'))return
+    const key=pathKey(row.site,row.ownerPath,row.order),item=expected.get(key)
+    if(!item||!matchesSnapshot(row,item.wire))return
+    expected.delete(key);result.push(item.application)
+  }
+  return Object.freeze(result)
+}
+
 // The actual private Worker channel supplies separate emitted Part and body
 // observations, independent of derived parent labels. Never derive Part calls
 // from geometry construction origin. This parser does not grant authority.
 export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceSites,value:unknown,geometry:readonly CanvasGeometry[]):ReturnedParts|undefined{
   try{
-    if(!publication||!(exact(raw,['rows','census'])||exact(raw,['rows','census','groups']))||typeof raw.census!=='string'||raw.census.length>1024*1024
+    if(!publication||!(exact(raw,['rows','census'])||exact(raw,['rows','census','groups'])||exact(raw,['rows','census','style'])||exact(raw,['rows','census','groups','style']))||typeof raw.census!=='string'||raw.census.length>1024*1024
       ||!list(raw.rows,10000)||!raw.rows.length)return
     const snapshot:unknown=JSON.parse(raw.census)
     if(!list(snapshot,3)||snapshot[0]!==publication||!list(snapshot[1],10000)||!list(snapshot[2],10000))return
@@ -224,6 +309,9 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceS
     for(const id of open)parts[id]!.end=bodies.length
     for(const part of parts)Object.freeze(part)
     const groups=readGroups(raw.groups,bodies.length)
-    return Object.freeze({parts:Object.freeze(parts),bodies:Object.freeze(bodies),...(groups?{groups}:{})})
+    const tree={parts:Object.freeze(parts),bodies:Object.freeze(bodies),...(groups?{groups}:{})}
+    const styles=raw.style===undefined?undefined:readReturnedStyles(raw.style,tree,sites,value)
+    if(raw.style!==undefined&&!styles)return
+    return Object.freeze({...tree,...(styles?{styles}:{})})
   }catch{return undefined}
 }

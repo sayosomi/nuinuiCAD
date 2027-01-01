@@ -3,7 +3,7 @@ import { posix } from 'node:path'
 import type { Entry } from './contracts.ts'
 import { sourcePath } from './dependencies.ts'
 
-type Kind = 'value' | 'part' | 'function' | 'geometry' | 'definePart' | 'canvas' | 'canvasView'
+type Kind = 'value' | 'part' | 'function' | 'geometry' | 'definePart' | 'canvas' | 'canvasView' | 'presentation' | 'styleValue'
 type Module = {
   file: ts.SourceFile
   bindings: Map<string, Kind>
@@ -120,8 +120,8 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           if (specifier === '@nuinuicad/sdk') {
             supported(imported === 'definePart' || GEOMETRY.has(imported) || imported === 'group'
               || (!canvasMode && (imported === 'transform' || imported === 'mirrorMove'))
-              || (canvasMode && (imported === 'canvas'||STATION_GEOMETRY.has(imported))))
-            bind(item.name.text, imported === 'definePart' ? 'definePart' : imported==='canvas'?'canvas':'geometry')
+              || (canvasMode && (imported === 'canvas'||imported==='style'||STATION_GEOMETRY.has(imported))))
+            bind(item.name.text, imported === 'definePart' ? 'definePart' : imported==='canvas'?'canvas':imported==='style'?'presentation':'geometry')
           } else {
             supported(target!==undefined)
             supported(nameIsSafe(item.name.text) && !module.bindings.has(item.name.text) && !module.imports.some(i=>i.local===item.name.text))
@@ -163,10 +163,14 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
               // Only scalar captured constants are certified. A shared
               // captured object is not a newly produced part result; until
               // its own immutable module receipt exists, run it fresh.
-              supported(literal(init) || ts.isPrefixUnaryExpression(init)
+              const rawStyle=ts.isSatisfiesExpression(init)||ts.isAsExpression(init)?init.expression:init
+              const fixedStyle=canvasMode&&ts.isObjectLiteralExpression(rawStyle)&&rawStyle.properties.every(p=>
+                ts.isPropertyAssignment(p)&&propertyName(p.name)&&ts.isIdentifier(p.name)&&['widthPx','lineType','color','fill','fillOpacity','background'].includes(p.name.text)
+                &&(ts.isStringLiteral(p.initializer)||ts.isNumericLiteral(p.initializer)))
+              supported(fixedStyle||literal(init) || ts.isPrefixUnaryExpression(init)
                 && (init.operator===ts.SyntaxKind.MinusToken || init.operator===ts.SyntaxKind.PlusToken)
                 && ts.isNumericLiteral(init.operand))
-              bind(declaration.name.text,'value',exported(statement))
+              bind(declaration.name.text,fixedStyle?'styleValue':'value',exported(statement))
             }
           }
         } else supported(false)
@@ -233,6 +237,16 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           if(ts.isCallExpression(n)){
             supported(ts.isIdentifier(n.expression)&&!n.questionDotToken)
             const kind=bindings.get(n.expression.text)
+            if(canvasMode&&kind==='presentation'){
+              supported(n.arguments.length===2)
+              expr(n.arguments[0]!)
+              const value=n.arguments[1]!
+              // A module-level captured record cannot become a geometry
+              // input through this certificate. It is consumed only by
+              // the transparent presentation application.
+              if(!ts.isIdentifier(value)||bindings.get(value.text)!=='styleValue')expr(value)
+              return
+            }
             supported(kind==='part'||kind==='geometry') // ordinary helper call context is not certified yet
             for(const argument of n.arguments)expr(argument)
             const site=path+':'+n.getStart(module.file)
@@ -265,6 +279,7 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
             return
           }
           if(ts.isReturnStatement(n)){supported(n.expression);expr(n.expression);return}
+          if(canvasMode&&ts.isExpressionStatement(n)&&ts.isCallExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&bindings.get(n.expression.expression.text)==='presentation'){expr(n.expression);return}
           if(ts.isIfStatement(n)){supported(!canvasMode);expr(n.expression);statement(n.thenStatement);if(n.elseStatement)statement(n.elseStatement);return}
           if(ts.isThrowStatement(n)){
             const e=n.expression

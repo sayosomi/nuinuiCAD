@@ -39,6 +39,7 @@ test('unique immutable forwarding and named record statements have one concrete 
   assert.deepEqual(inspect(`const P=definePart(()=>{const edge=style(p,red);return {plain:p,cutting:{edge}}})`),[{path:['cutting','edge'],mode:'forwarded'}])
   assert.deepEqual(inspect(`const P=definePart({draw:()=>{const cutting={p};style(cutting,red);style(cutting,blue);return {drawing:{cutting}}}})`),[
     {path:['cutting'],mode:'statement'},{path:['cutting'],mode:'statement'}])
+  assert.deepEqual(inspect(`const P=definePart({draw:()=>{const cutting={p};style(cutting,red);return {drawing:{cutting},refs:{cutting}}}})`),[{path:['cutting'],mode:'statement'}])
 })
 
 test('ambiguous aliases, mutable/escaping or dynamic records and unowned apps do not prove membership',()=>{

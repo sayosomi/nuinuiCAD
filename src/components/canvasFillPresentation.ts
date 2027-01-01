@@ -1,3 +1,4 @@
+import type { EffectiveDrawingModifierResolution } from "@nuinuicad/nui-language";
 import type { ComputedGeometryValueOffsetLineSegment } from "../geometry/evaluationTypes";
 import type { SourceSegment } from "../geometry/offsetPathTypes";
 import { sourceStart, sourceEnd } from "../geometry/offsetSourceSegments";
@@ -21,18 +22,25 @@ type CanvasFillPaint = { color: DrawingModifierStrokeColor; opacity: number };
 export type CanvasFillPresentation = { geometry: FillEligiblePathGeometry; paint: CanvasFillPaint };
 
 /** Project the existing effective style once per evaluation, not per pointer or repaint. */
-export const projectCanvasFills = (evaluation: EvaluationResult): ReadonlyMap<ElementId, CanvasFillPresentation> => {
+export const projectResolvedCanvasFills = (
+  resolutions: ReadonlyMap<ElementId, EffectiveDrawingModifierResolution>,
+  geometryFor: (id: ElementId) => ComputedGeometry | undefined
+): ReadonlyMap<ElementId, CanvasFillPresentation> => {
   const fills = new Map<ElementId, CanvasFillPresentation>();
-  for (const [elementId, resolution] of effectiveDrawingModifierResolutionsFromResult(evaluation)) {
+  for (const [elementId, resolution] of resolutions) {
     const color = resolution.fill.value;
     const opacity = resolution.fillOpacity.value ?? 1;
     if (!color || color.kind === "none" || !Number.isFinite(opacity) || opacity <= 0 || opacity > 1) continue;
-    const geometry = evaluation.computedGeometry.get(elementId);
+    const geometry = geometryFor(elementId);
     if (!isFillEligibleClosedPath(geometry) || isSelfIntersectingClosedPath(geometry)) continue;
     fills.set(elementId, { geometry, paint: { color, opacity } });
   }
   return fills;
 };
+
+export const projectCanvasFills = (evaluation: EvaluationResult) => projectResolvedCanvasFills(
+  effectiveDrawingModifierResolutionsFromResult(evaluation), id => evaluation.computedGeometry.get(id)
+);
 
 export const paintCanvasFill = (ctx: CanvasRenderingContext2D, paint: CanvasFillPaint, theme: CanvasTheme) => {
   ctx.save();

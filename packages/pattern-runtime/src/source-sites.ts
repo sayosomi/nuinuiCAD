@@ -6,6 +6,7 @@ import { isEndpointChoice, isTransform } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
 import type { SourceRecordShape } from '@nuinuicad/sdk/development'
+import {presentationTargetProof,type PresentationTargetProof} from './presentation-source.ts'
 
 export type Span = Readonly<{ start: number; end: number }>
 export type Definition = Readonly<{ file: string; range: Span }>
@@ -17,14 +18,14 @@ export type ArgumentSite = Readonly<{
 }>
 export type CallSite = Readonly<{
   id: string; file: string; fileHash: string; call: Span; operation: string
-  calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true
+  calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null
   arguments: readonly ArgumentSite[]
 }>
 export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true}>
 export type SourceSites = Readonly<{
   hasAuthorDiagnostics?:true
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
-  helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string}[]
+  helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]
   bindings?: readonly BindingSite[]
 }>
 const AUTHOR = '/author/'
@@ -273,6 +274,8 @@ function stableLiteralRecordUses(checker:ts.TypeChecker,decl:ts.VariableDeclarat
     while(true){
       const parent=selection.parent
       if(ts.isCallExpression(parent)&&parent.arguments.some(a=>a===selection)&&ts.isIdentifier(parent.expression)&&sdkValue(checker,parent.expression,'group'))return true
+      if(ts.isCallExpression(parent)&&parent.arguments[0]===selection&&sdkValue(checker,parent.expression,'style')
+        &&presentationTargetProof(checker,parent,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))}))return true
       if(ts.isParenthesizedExpression(parent)&&parent.expression===selection
         ||ts.isArrayLiteralExpression(parent)&&parent.elements.some(element=>element===selection)&&parent.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element))
         ||ts.isShorthandPropertyAssignment(parent)&&parent.name===selection
@@ -410,7 +413,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
   let hasAuthorDiagnostics=false
   const calls: CallSite[] = []
   const bindings:BindingSite[]=[]
-  const helpers:{file:string;name:string;bindingName?:string;mapName?:string}[]=[]
+  const helpers:{file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]=[]
   const entryFile=program.getSourceFile(AUTHOR+identity.entry.file)
   const entryModule=entryFile&&checker.getSymbolAtLocation(entryFile)
   let entrySymbol=entryModule&&checker.getExportsOfModule(entryModule).find(symbol=>symbol.name===identity.entry.exportName)
@@ -460,11 +463,12 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         const part = decl && ts.isVariableDeclaration(decl) && decl.initializer && ts.isCallExpression(decl.initializer)
           && ts.isVariableDeclarationList(decl.parent) && decl.parent.flags & ts.NodeFlags.Const
           && sdkValue(checker,decl.initializer.expression,'definePart')
-        const operation = sdkOperation(sig?.getDeclaration()) ?? (part ? 'part' : undefined)
+        const presentation=!!sig&&sdkValue(checker,node.expression,'style')
+        const operation = presentation?'style':sdkOperation(sig?.getDeclaration()) ?? (part ? 'part' : undefined)
         const call = range(node)
         if (operation && sig && (part || sdkValue(checker,node.expression,operation)) && !diagnostics.some(d => d.start !== undefined && d.start < call.end
           && d.start + (d.length ?? 0) >= call.start)) {
-          const args = part ? [] : argumentsFor(checker, sig, node)
+          const args = part||presentation ? [] : argumentsFor(checker, sig, node)
           // Opaque object arguments retain their source/navigation evidence,
           // but no individual writable field is inferred.
           const definitionFile=part&&decl&&authorPath(decl.getSourceFile().fileName)
@@ -472,7 +476,8 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
           const partOptions=part&&decl&&ts.isVariableDeclaration(decl)&&decl.initializer&&ts.isCallExpression(decl.initializer)?decl.initializer.arguments[0]:undefined
           const explicitPart=partOptions&&ts.isObjectLiteralExpression(partOptions)&&partOptions.properties.length===1
             &&ts.isPropertyAssignment(partOptions.properties[0]!)&&ts.isIdentifier(partOptions.properties[0]!.name)&&partOptions.properties[0]!.name.text==='draw'
-          calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
+          const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))}):undefined
+          calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),...(presentation?{presentation:proof??null}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
         }
       }
       ts.forEachChild(node, visit)
@@ -487,8 +492,10 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
       while(identifiers.has(bindingName))bindingName+='_'
       let mapName='__nuiTraceBoundArrayMap'
       while(identifiers.has(mapName))mapName+='_'
+      let styleName='__nuiTracePresentation'
+      while(identifiers.has(styleName))styleName+='_'
       helpers.push({file:path,name,...(bindings.length!==initialBindings?{bindingName}:{}),
-        ...(bindings.slice(initialBindings).some(b=>b.arrayMap)?{mapName}:{})})
+        ...(bindings.slice(initialBindings).some(b=>b.arrayMap)?{mapName}:{}),...(calls.slice(initialCount).some(c=>c.operation==='style')?{styleName}:{})})
     }
   }
   return { identity, calls, helpers, ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
@@ -637,11 +644,11 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
   const names=table.helpers.find(h=>h.file===path)
   const helper=names?.name
   const currentHash=hash(text)
-  if(!helper||sites.some(site=>site.fileHash!==currentHash)||bindings.some(site=>site.fileHash!==currentHash)||bindings.length&&!names?.bindingName)throw new Error('Source trace table is stale')
+  if(!helper||sites.some(site=>site.fileHash!==currentHash)||bindings.some(site=>site.fileHash!==currentHash)||bindings.length&&!names?.bindingName||sites.some(site=>site.operation==='style')&&!names?.styleName)throw new Error('Source trace table is stale')
   const edits=sites.flatMap(site=>[
-    {start:site.call.start,end:site.call.start,text:helper+'('+JSON.stringify(site.id)+','},
+    {start:site.call.start,end:site.call.start,text:(site.operation==='style'?names!.styleName!:helper)+'('+JSON.stringify(site.id)+','},
     {start:site.calleeEnd,end:site.argsStart,text:', ['},
-    {start:site.call.end-1,end:site.call.end-1,text:']'},
+    {start:site.call.end-1,end:site.call.end-1,text:site.operation==='style'?'],'+JSON.stringify(site.presentation?.path??null):']'},
   ])
   for(const binding of bindings){
     if(binding.arrayMap){
@@ -661,7 +668,7 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
   // ESM imports are linked before module evaluation regardless of textual
   // position. Append the trusted import on its own statement rather than
   // moving a legal leading hashbang, directive prologue or BOM.
-  return transformed+'\n;import {traceSourceCall as '+helper+(names?.bindingName?', traceSourceBinding as '+names.bindingName:'')+(names?.mapName?', traceSourceArrayMap as '+names.mapName:'')+'} from "nui:source-trace";\n'
+  return transformed+'\n;import {traceSourceCall as '+helper+(names?.bindingName?', traceSourceBinding as '+names.bindingName:'')+(names?.mapName?', traceSourceArrayMap as '+names.mapName:'')+(names?.styleName?', tracePresentationCall as '+names.styleName:'')+'} from "nui:source-trace";\n'
 }
 
 export function selectedArgument(table:SourceSites,current:ExecutionIdentity,file:string,selection:Span) {
