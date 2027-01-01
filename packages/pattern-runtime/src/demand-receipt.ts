@@ -5,9 +5,9 @@ import { validSpreadAngleCensus, validTarget, validInspectionSites, validBinding
 import { demandOperands } from './demand-operands.ts'
 import { nativeSequence } from './demand-native.ts'
 import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
-import { validScalarUse } from './scalar-invocation.ts'
+import { validScalarUse,matchingScalarLedgers,matchingSpreadAngles,completeScalarRosters } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
-import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind, privateDemandSourceOperation, privateDemandPathMembers } from './source-operation.ts'
+import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, scalarMeasurementOperands, scalarInspectionChoices, sourceReferenceKind, validResultKind, privateDemandSourceOperation, privateDemandPathMembers } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame, exactOccurrenceKey } from './source-occurrence.ts'
 import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, exactSelectiveLayerPublications, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
 
@@ -145,6 +145,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(!row)return false
     const {site,instance,origin,native,consumer}=row
     const operation=calls.get(site)?.operation
+    const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
+    if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
+    if(observesScalar&&operation==='lineAngle'){
+      const selectors=row.scalarSelectors
+      if(!selectors||Object.keys(selectors).length!==2||!Object.hasOwn(selectors,'endpoint1')||!Object.hasOwn(selectors,'endpoint2')||!['start','end'].includes(selectors.endpoint1)||!['start','end'].includes(selectors.endpoint2))return false
+    }else if(Object.hasOwn(row,'scalarSelectors'))return false
     const trans=!!operation&&isTransform(operation)
     const roles=operation&&Number.isSafeInteger(row.inputCount)&&(trans?calls.get(site)?.transformRoles:demandOperands(operation)?.(row.inputCount,receipt.inputs[next+1]?.role))
     const aggregatePlan=calls.get(site)?.aggregateSource,aggregate=row.aggregate
@@ -391,7 +397,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
             if(expectedKeys.size>=10000)return false
             expectedKeys.add(rowKey(binding.id,instance,path.members))
           }
-        }else{
+        }else if(!sourceProducesScalar(call.operation)){
           if(!work.has(JSON.stringify([instance,call.id]))||expectedKeys.size>=9997)return false
           expectedKeys.add(rowKey(binding.id,instance,[]))
           for(const endpoint of privateDemandPathMembers(call.operation))expectedKeys.add(rowKey(binding.id,instance,[endpoint]))
@@ -454,7 +460,11 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       ||!validInspectionSites(sites,packet.inspections)||!validBindingInspectionSites(sites,packet.bindingInspections))return false
     const inspected=new Map<string,Map<string,import('@nuinuicad/sdk/development').InspectionValue>>()
     for(const row of packet.inspections){
-      if(row.target.projection==='scalar'||!kind(row.target)||row.target.projection!=='result')return false
+      const target=row.target
+      if(target.projection==='scalar'){
+        const producer=work.get(JSON.stringify([target.instance,target.site]))
+        if(!producer||!sourceProducesScalar(calls.get(target.site)!.operation)||!sameReferenceOccurrence(target,producer.origin))return false
+      }else if(!kind(target)||target.projection!=='result')return false
       const id=originKey(row.target),roles=inspected.get(id)??new Map()
       if(roles.has(row.role))return false
       roles.set(row.role,row.value);inspected.set(id,roles)
@@ -466,9 +476,21 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const polylines=new Map<string,{points:readonly {x:number;y:number}[];closed:boolean}>()
     const beziers=new Map<string,readonly {x:number;y:number}[]>()
     for(const row of receipt.work){
-      if(row.origin.projection==='scalar')return false
       const roles=inspected.get(originKey(row.origin))
       const operation=calls.get(row.site)?.operation
+      if(row.origin.projection==='scalar'){
+        const operands=operation&&scalarMeasurementOperands(operation)
+        if(!operands||!roles)return false
+        const expected=[...Object.keys(operands),...scalarInspectionChoices(operation!),'result']
+        const value=roles.get('result')
+        if(roles.size!==expected.length||!expected.every(role=>roles.has(role))||value?.kind!=='number'||!Object.is(value.value,row.scalarResult))return false
+        for(const role of scalarInspectionChoices(operation!)){
+          const selector=roles.get(role),witness=role==='endpoint1'?row.scalarSelectors?.endpoint1:row.scalarSelectors?.endpoint2
+          const path=roles.get(role==='endpoint1'?'line1':'line2')
+          if(selector?.kind!=='choice'||selector.value!==witness||path?.kind!=='path'||(witness==='start'?path.startAngleDeg:path.endAngleDeg)===undefined)return false
+        }
+        continue
+      }
       const vertices=operation==='polyline'||operation==='bezier'?demandOperands(operation)?.(row.inputCount):undefined
       const handles=operation==='bezier'&&vertices?['startAngle','startLength','endAngle','endLength',...Array.from({length:vertices.length-2},(_,i)=>['angle','incoming','outgoing'].map(role=>'intermediates['+i+'].'+role)).flat()]:[]
       const expected=operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:operation==='arc'?['center','radius','startAngle','endAngle','direction','result']:operation==='through'?['point1','point2','point3','startAngle','endAngle','result']:
@@ -525,8 +547,18 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const source=inspected.get(originKey({...origin,projection:'result'}))?.get('result')
       return origin.projection==='result'&&source?.kind==='point'?source.point:source?.kind==='path'&&(origin.projection==='start'||origin.projection==='end'||origin.projection==='center')?source[origin.projection]:undefined
     }
+    // Reuse the ordinary shared measurement ledger proof, including each
+    // exact consumed projection and numeric spread census. Non-scalar
+    // geometry continues through the same prior point proof below.
+    if(receipt.work.some(row=>row.origin.projection==='scalar')){
+      if(!completeScalarRosters(sites,receipt.inputs,false)||!completeScalarRosters(sites,packet.inspections,true)||!matchingScalarLedgers(receipt.inputs,packet.inspections))return false
+      const spreadUses=receipt.inputs.filter(use=>calls.get(use.target.site)?.operation==='spreadAngle')
+      const spreadObservations=packet.inspections.filter(row=>calls.get(row.target.site)?.operation==='spreadAngle')
+      if(!matchingSpreadAngles(receipt.angles,spreadUses,spreadObservations))return false
+    }
     for(const use of receipt.inputs){
-      if(use.target.projection==='scalar'||!use.input)return false
+      if(use.target.projection==='scalar')continue
+      if(!use.input)return false
       const input=actualPoint(use.input),observed=inspected.get(originKey(use.target))?.get(use.role)
       if(!input||observed?.kind!=='point'||!samePoint(input,observed.point))return false
     }
@@ -601,7 +633,14 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }else{
           if(!sameDemandPathInspection(inspected.get(originKey(geometry))?.get('result'),binding.value))return false
         }
-      }else if(binding.geometry)return false
+      }else{
+        if(binding.geometry)return false
+        const call=definitions.get(span(site.file,site.initializer.start,site.initializer.end))
+        if(call&&sourceProducesScalar(call.operation)){
+          const producer=work.get(JSON.stringify([binding.instance,call.id]))
+          if(!producer||binding.value.kind!=='number'||!Object.is(binding.value.value,producer.scalarResult))return false
+        }
+      }
     }
     if(expectedInspections.size)return false
     return true

@@ -5592,3 +5592,140 @@ export const view=canvas({draw:()=>Drawing({})})`
   const input=result.demand!.sourceObservation!.inspections.find(i=>i.target.site===line.id&&i.role==='points[0]')?.value
   assert.ok(input?.kind==='point'&&Object.is(input.point.x,-0),'actual authored signed-zero operand retained')
 }))
+
+test('private demanded scalar inspection retains exact native measure and declared number owner',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,distance,angle,lineDistance,lineAngle,pathDistance,tangentAngle,spreadAngle} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(0,10),equal=point(10,0)
+  const line=segment(a,b),vertical=segment(a,c)
+  const length=distance(a,b)
+  const orientation=angle(a,b)
+  const perpendicular=lineDistance(c,line)
+  const crossing=lineAngle(line,'start',vertical,'end')
+  const station=pathDistance(line,a,b)
+  const tangent=tangentAngle(line,a)
+  const central=spreadAngle(10,10)
+  const unused=distance(point(98,99),point(99,99))
+  return {drawing:{a,b,c,equal,line,vertical,values:{length:point(length,1),orientation:point(orientation,2),perpendicular:point(perpendicular,3),crossing:point(crossing,4),station:point(station,5),tangent:point(tangent,6),central:point(central,7),repeated:point(length,8)}}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-scalar-inspection',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  assert.ok(pattern.selective?.sourceObservationSites)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,observation=receipt.sourceObservation!
+  const measures=observation.inspections.filter(row=>row.target.projection==='scalar'&&row.role==='result')
+  assert.equal(measures.length,7)
+  assert.equal(receipt.counts.constructions,21)
+  const values=new Map(measures.map(row=>[sites.calls.find(site=>site.id===row.target.site)?.operation,row.value]))
+  for(const [op,expected] of [['distance',10],['angle',0],['lineDistance',10],['lineAngle',90],['pathDistance',10],['tangentAngle',0],['spreadAngle',60]] as const){
+    const actual=values.get(op)
+    assert.ok(actual?.kind==='number'&&Math.abs(actual.value-expected)<1e-8,`${op}: ${JSON.stringify(actual)}`)
+  }
+  const distanceSite=sites.calls.find(site=>site.operation==='distance')!
+  const distanceResult=measures.find(row=>row.target.site===distanceSite.id)!
+  const actual=receipt.work.find(row=>row.site===distanceSite.id)!
+  assert.ok(actual)
+  assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:{...observation,inspections:observation.inspections.map(row=>row===distanceResult?{...row,value:{kind:'number',value:123}}:row)}},receipt.id,result.canvasGeometry!,result.value),false,'wrong scalar result is not admitted')
+  const reject=(candidate:typeof receipt)=>assert.equal(validDemand(pattern.selective!,candidate,receipt.id,result.canvasGeometry!,result.value),false)
+  assert.equal(actual.scalarResult,10)
+  reject({...receipt,work:receipt.work.map(row=>row===actual?{...row,scalarResult:11}:row)})
+  const missingResult={...actual};delete missingResult.scalarResult
+  reject({...receipt,work:receipt.work.map(row=>row===actual?missingResult:row)})
+  const crossing=receipt.work.find(row=>sites.calls.find(site=>site.id===row.site)?.operation==='lineAngle')!
+  assert.deepEqual(crossing.scalarSelectors,{endpoint1:'start',endpoint2:'end'})
+  reject({...receipt,work:receipt.work.map(row=>row===crossing?{...row,scalarSelectors:{endpoint1:'end',endpoint2:'end'}}:row)})
+  reject({...receipt,sourceObservation:{...observation,inspections:observation.inspections.map(row=>row.target.site===crossing.site&&row.role==='endpoint1'?{...row,value:{kind:'choice',value:'end'}}:row)}})
+  reject({...receipt,sourceObservation:{...observation,inspections:observation.inspections.filter(row=>row!==distanceResult)}})
+  const duplicate=observation.inspections.find(row=>row.target.site===distanceSite.id&&row.role==='point2')!
+  reject({...receipt,sourceObservation:{...observation,inspections:observation.inspections.map(row=>row===duplicate?{...row,value:{kind:'point',point:{x:0,y:0}}}:row)}})
+  assert.equal(receipt.work.filter(row=>row.site===distanceSite.id).length,1,'repeated reads do not repeat native measurement')
+  const bindingSite=sites.bindings!.find(site=>site.initializer.start===distanceSite.call.start&&site.initializer.end===distanceSite.call.end)!
+  const binding=observation.bindingInspections.find(row=>row.binding===bindingSite.id)!
+  assert.ok(binding?.value.kind==='number'&&binding.value.value===10&&!binding.geometry)
+  assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:{...observation,bindingInspections:observation.bindingInspections.map(row=>row===binding?{...row,value:{kind:'number',value:99}}:row)}},receipt.id,result.canvasGeometry!,result.value),false,'wrong direct numeric declaration inspection is not admitted')
+  const outputs=observedSourceOutputs(receipt)!,equal=outputs.find(row=>row.path.join('.')==='equal')!,previous=outputs.find(row=>row.path.join('.')==='b')!
+  assert.ok(equal&&previous)
+  assert.ok(referencePickExpressions(sites,snapshot,entry,auth(snapshot),distanceSite.id,'point2',equal,receipt.inputs).some(choice=>choice.expression==='equal'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),distanceSite.id,'point2','equal','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,distanceSite,'point2',equal))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,distanceSite,'point2',previous),false,'equal scalar values do not establish matching geometry input')
+  assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
+  assert.deepEqual(selectiveCartesianRoster(pattern.selective!,snapshot,entry,auth(snapshot),outputs),[])
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const full=await run(ordinary)
+  if(full.status!=='success')assert.fail(JSON.stringify(full))
+  assert.deepEqual(result.value,full.value);assert.deepEqual(result.canvasGeometry,full.canvasGeometry)
+}))
+
+test('private scalar observations distinguish equal Part occurrences and reject stale or failed generations',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,bezier,distance,lineAngle,spreadAngle} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({width}:{width:number})=>{
+  const a=point(0,0),b=point(width,0),c=point(0,10)
+  const curve=bezier(a,b,{startAngle:0,startLength:4,endAngle:90,endLength:4})
+  const reversed=segment(c,a)
+  const size=distance(a,b)
+  const startAngle=lineAngle(curve,'start',reversed,'end')
+  const endAngle=lineAngle(curve,'end',reversed,'start')
+  const central=spreadAngle(width,width)
+  return {drawing:{a,b,c,curve,reversed,measure:point(size,1),s:point(startAngle,2),e:point(endAngle,3),z:point(central,4)},refs:{size}}
+}})
+const Drawing=definePart({draw:()=>{
+  const first=Piece({width:10}),second=Piece({width:10})
+  return {drawing:{first,second,publicSize:point(first.size,second.size)}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-scalar-occurrences',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const make=(snapshot:PatternSnapshot)=>preparePattern(snapshot,entry,auth(snapshot),opts)
+  const pattern=await make(snapshot)
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  assert.ok(pattern.selective?.sourcePublicPaths?.every(row=>!row.members.includes('size')),'numeric public refs are not geometry binding paths')
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,observation=receipt.sourceObservation!
+  const distanceSite=sites.calls.find(call=>call.operation==='distance')!
+  const rows=receipt.work.filter(row=>row.site===distanceSite.id)
+  assert.equal(rows.length,2);assert.notEqual(rows[0]!.instance,rows[1]!.instance)
+  assert.deepEqual(rows.map(row=>row.scalarResult),[10,10])
+  const publicSize=result.canvasGeometry!.find(row=>row.path.join('.')==='publicSize')
+  assert.ok(publicSize?.kind==='point'&&publicSize.point.x===10&&publicSize.point.y===10)
+  assert.ok(observation.bindings.every(row=>!row.binding.members.includes('size')))
+  const angleSites=sites.calls.filter(call=>call.operation==='lineAngle')
+  const angles=receipt.work.filter(row=>angleSites.some(site=>site.id===row.site))
+  assert.equal(angles.length,4)
+  assert.notEqual(angles[0]!.scalarResult,angles[1]!.scalarResult,'different endpoint tangents on same curve must remain distinct')
+  const bindingSite=sites.bindings!.find(site=>site.initializer.start===distanceSite.call.start&&site.initializer.end===distanceSite.call.end)!
+  const bindings=observation.bindingInspections.filter(row=>row.binding===bindingSite.id)
+  assert.equal(bindings.length,2);assert.notEqual(bindings[0]!.instance,bindings[1]!.instance)
+  assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:{...observation,bindingInspections:observation.bindingInspections.map(row=>row===bindings[0]?{...row,instance:bindings[1]!.instance,frames:bindings[1]!.frames}:row)}},receipt.id,result.canvasGeometry!,result.value),false)
+  const changed={...snapshot,revision:'changed first',files:[{path:'entry.ts',text:text.replace('first=Piece({width:10})','first=Piece({width:20})')}]}
+  const nextPattern=await make(changed)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changed))
+  const next=await run(nextPattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.deepEqual(next.demand!.work.filter(row=>row.site===distanceSite.id).map(row=>row.scalarResult),[20,10])
+  const changedSize=next.canvasGeometry!.find(row=>row.path.join('.')==='publicSize')
+  assert.ok(changedSize?.kind==='point'&&changedSize.point.x===20&&changedSize.point.y===10)
+  const ordinary=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changed))
+  const full=await run(ordinary)
+  if(full.status!=='success')assert.fail(JSON.stringify(full))
+  assert.deepEqual(next.value,full.value);assert.deepEqual(next.canvasGeometry,full.canvasGeometry)
+  assert.equal(validDemand(nextPattern.selective!,receipt,receipt.id,result.canvasGeometry!,result.value),false)
+  const failed={...snapshot,revision:'invalid measurement',files:[{path:'entry.ts',text:text.replace('spreadAngle(width,width)','spreadAngle(0,width)')}]}
+  const failedPattern=await make(failed)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(failed))
+  const failure=await run(failedPattern)
+  assert.equal(failure.status,'error','failed measurement cannot publish stale successful proof')
+}))

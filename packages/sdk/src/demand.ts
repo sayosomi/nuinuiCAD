@@ -11,7 +11,8 @@ export type AggregateTransformEvidence=Readonly<{
   members:readonly Readonly<{source:SourceOccurrence;output:SourceOccurrence}>[]
   options:readonly SourceOccurrence[]
 }>
-type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
+type ScalarSelectors=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end'}>
+type Work = {scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
 type MotionLiteral=Readonly<{site:string;operands:readonly Readonly<{role:string;original:number;value:number}>[]}>
@@ -42,6 +43,7 @@ export function createDemand(context:{
   geometry:(value:object)=>boolean
   pathParts:(value:object)=>readonly (readonly ['start'|'end'|'center',object])[]|undefined
   layer:(value:object)=>boolean
+  scalarSelectors?:(fn:(...args:never[])=>unknown,values:unknown[])=>ScalarSelectors|undefined
   transformOperands?:(fn:(...args:never[])=>unknown,values:unknown[])=>unknown[]|undefined
   drawing:(value:object)=>object
   trace:(site:string,fn:(...args:never[])=>unknown,args:never[])=>unknown
@@ -330,7 +332,13 @@ export function createDemand(context:{
         }
         const operands=selectiveOperands(first)
         current(operands.reduce((n,key)=>n+key.length,0))
-        owner.work.push({site,instance,native,operands,origin,...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
+        // A scalar result has no geometry object identity. Retain the actual
+        // synchronous return once, at its already allocated invocation.
+        // Read only materialized selectors; no second native evaluation.
+        const scalarResult=owner.observeSource&&origin.projection==='scalar'?finite(value,'selective scalar result'):undefined
+        const scalarSelectors=scalarResult===undefined?undefined:context.scalarSelectors?.(fn,values)
+        if(scalarResult!==undefined)current(32+(scalarSelectors?48:0))
+        owner.work.push({site,instance,native,operands,origin,...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },
