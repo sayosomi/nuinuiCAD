@@ -69,14 +69,6 @@ export const drawing=canvas({draw:()=>Drawing({})})
 `)
 }
 if(testScenario==='styleVisibility')writeFileSync(join(workspace,'display.ts'),displayFixture)
-// Theme selection applies to every scenario when explicitly requested, not
-// only the keyboard-dispatch fixtures above.
-if(process.env.NUI_TS_CANVAS_TEST_THEME){
-  const user=join(profile,'User'),settings=join(user,'settings.json')
-  mkdirSync(user,{recursive:true})
-  const current=existsSync(settings)?JSON.parse(readFileSync(settings,'utf8')):{}
-  writeFileSync(settings,JSON.stringify({...current,'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}))
-}
 if(testScenario==='qualifiedMulti'){
   writeFileSync(join(workspace,'qualified-multi-child.ts'),`import {definePart,point,segment} from '@nuinuicad/sdk'
 export const Child=definePart(({x,y}:{x:number,y:number})=>{
@@ -983,6 +975,14 @@ const Slow=definePart((_:object)=>{while(true){} return {marker:point(1,2)}})
 export const slow=canvas({draw:()=>Slow({})})
 `);
 console.log('Synthetic automated host evidence:',scratch);
+// Theme selection applies to every scenario when explicitly requested, not
+// only the keyboard-dispatch fixtures above.
+if(process.env.NUI_TS_CANVAS_TEST_THEME){
+  const user=join(profile,'User'),settings=join(user,'settings.json')
+  mkdirSync(user,{recursive:true})
+  const current=existsSync(settings)?JSON.parse(readFileSync(settings,'utf8')):{}
+  writeFileSync(settings,JSON.stringify({...current,'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}))
+}
 const args=['--new-window',...((testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.

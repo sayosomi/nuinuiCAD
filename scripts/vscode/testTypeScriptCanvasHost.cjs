@@ -4151,6 +4151,13 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  const theme=process.env.NUI_TS_CANVAS_TEST_THEME
+  if(theme==='Default Dark Modern'||theme==='Default Light Modern'){
+    const expected=theme==='Default Dark Modern'?vscode.ColorThemeKind.Dark:vscode.ColorThemeKind.Light
+    await until(()=>vscode.window.activeColorTheme.kind===expected,'actual requested VS Code theme')
+    assert.equal(vscode.workspace.getConfiguration('workbench').get('colorTheme'),theme)
+    write({step:'actual requested VS Code theme',theme,kind:vscode.window.activeColorTheme.kind})
+  }
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='belongingRange'){await testBelongingRange();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectInstance'){await testSelectInstance();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='clearSelection'){await testClearSelection();write({pass:true});return}
