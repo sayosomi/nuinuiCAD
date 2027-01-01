@@ -49,29 +49,47 @@ export function singlePoint(e:PointConversionEvidence,site:string){
   if(row?.value.kind==='point')return {occurrence:row.target,point:row.value.point}
 }
 
-export type BaseProjection='result'|'start'|'end'
-export function conversionOrigin(e:PointConversionEvidence,base:CallSite,projection:BaseProjection){
+export type BaseProjection='result'|'start'|'end'|'center'
+export function conversionOrigin(e:PointConversionEvidence,base:CallSite,projection:BaseProjection,table?:SourceSites){
   if(projection==='result')return singlePoint(e,base.id)
   const row=singleResult(e,base.id)
   // Only ordinary path results. Pair members have separate object IDs and
   // require matchesPairObject, never a synthesized member or split ID.
   if(!row||row.value.kind!=='path'||!sourceProducesPath(base.operation)||row.target.splitId!==undefined)return
   const occurrence={...row.target,projection}
-  if(sourceReferenceKind(base.operation,occurrence)!=='point')return
   const key=resultReceiptKey(row.target)
   for(const output of e.outputs){
     if(output.site!==base.id)continue
     if(resultReceiptKey(output)!==key||!sameReferenceOccurrence(output,{...row.target,projection:output.projection}))return
   }
   const value=projectedSummary(row.value,projection)
-  if(value?.kind==='point')return {occurrence,point:value.point}
+  if(value?.kind!=='point')return
+  // Direct arc.center is the actual input Point, not a synthetic center
+  // projection. Resolve the exact authored center call and verify the arc's
+  // own use/inspection receipt; never infer identity from equal coordinates.
+  if(projection==='center'&&base.operation==='arc'){
+    const arg=base.arguments.find(a=>a.role==='center')
+    if(!arg||!table)return
+    const binding=arg.definition&&table.bindings?.find(b=>b.file===arg.definition!.file&&equal(b.name,arg.definition!.range))
+    const expected=table.calls.find(c=>c.operation==='point'&&c.file===base.file&&equal(c.call,binding?.initializer??arg.value))
+    const from=e.uses.filter(u=>u.target.site===base.id&&u.role==='center')
+    const input=expected&&singlePoint(e,expected.id),center=e.inspections.filter(r=>r.target.site===base.id&&r.role==='center')
+    if(!input||from.length!==1||!from[0]?.input||Object.keys(from[0]).length!==3||!sameReferenceOccurrence(from[0].target,row.target)
+      ||!sameReferenceOccurrence(from[0].input,input.occurrence)||center.length!==1||!sameReferenceOccurrence(center[0]!.target,row.target)
+      ||center[0]!.value.kind!=='point'||!equal(center[0]!.value.point,input.point)||!equal(input.point,value.point))return
+    return input
+  }
+  if(sourceReferenceKind(base.operation,occurrence)==='point')return {occurrence,point:value.point}
 }
 
 export function originPublication(accepted:PointConversionEvidence,base:CallSite,projection:BaseProjection,
   origin:NonNullable<ReturnType<typeof conversionOrigin>>,binding:string){
   const members=projection==='result'?[]:[projection]
   const published=accepted.outputs.filter(o=>o.site===base.id)
-  const outputs=projection==='result'?published:published.filter(o=>o.projection===projection)
+  const directCenter=base.operation==='arc'&&projection==='center'
+  const parent=published.find(o=>o.projection==='result')
+  const outputs=directCenter?(parent?accepted.outputs.filter(o=>equal(o.path,[...parent.path,'center'])):[]):
+    projection==='result'?published:published.filter(o=>o.projection===projection)
   const output=outputs[0]
   if(projection!=='result'){
     const parents=published.filter(o=>o.projection==='result')
@@ -87,7 +105,7 @@ export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:Cal
   if(!Array.isArray(e.outputs)||!Array.isArray(e.uses)||!Array.isArray(e.geometry)
     ||!validInspectionSites(table,e.inspections))return
   const outputs:readonly SourceOutput[]=e.outputs.filter(o=>o.site===site.id),selected=outputs[0]
-  const result=singlePoint(e,site.id),origin=conversionOrigin(e,base,projection)
+  const result=singlePoint(e,site.id),origin=conversionOrigin(e,base,projection,table)
   if(!selected||outputs.length!==1||!result||!origin||!sameReferenceOccurrence(selected,result.occurrence)
     ||!selected.path.length||!selected.frames.length||selected.frames.some(f=>{
       const part=table.calls.find(c=>c.id===f.site&&c.operation==='part')

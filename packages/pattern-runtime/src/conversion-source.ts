@@ -44,7 +44,7 @@ function baseReference(node:ts.Expression){
   if(ts.isIdentifier(node))return {root:node,projection:'result' as const}
   if(!ts.isPropertyAccessExpression(node)||node.questionDotToken||!ts.isIdentifier(node.expression))return
   const projection=node.name.text
-  if(projection==='start'||projection==='end')return {root:node.expression,projection} as const
+  if(projection==='start'||projection==='end'||projection==='center')return {root:node.expression,projection} as const
 }
 
 function relative(node:ts.Expression,axis:string){
@@ -213,6 +213,19 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
       const arg=baseSite.arguments.find(a=>a.role===role&&!a.shorthand)
       const value=arg&&expressionAt(declaration.initializer,arg.value.start)
       if(!value||!Number.isFinite(literal(value)))return
+    }
+  }
+  if(projection==='center'){
+    if(!['arc','through'].includes(baseSite.operation))return
+    if(baseSite.operation==='arc'){
+      const arg=baseSite.arguments.find(a=>a.role==='center'),center=arg&&expressionAt(declaration.initializer,arg.value.start)
+      if(!center)return
+      if(ts.isIdentifier(center)){
+        const owner=checker.getSymbolAtLocation(center)?.valueDeclaration
+        if(!owner||!ts.isVariableDeclaration(owner)||owner.getSourceFile()!==source||owner.end>center.getStart()
+          ||owner.parent.parent.parent!==declaration.parent.parent.parent||!ts.isVariableDeclarationList(owner.parent)
+          ||!(owner.parent.flags&ts.NodeFlags.Const)||!owner.initializer||!ts.isCallExpression(owner.initializer)||!sdkValue(checker,owner.initializer.expression,'point'))return
+      }else if(!ts.isCallExpression(center)||!sdkValue(checker,center.expression,'point'))return
     }
   }
   if(projection!=='result'){

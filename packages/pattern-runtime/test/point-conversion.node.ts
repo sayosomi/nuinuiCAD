@@ -998,3 +998,59 @@ test('immutable alias rejects fresh from receipt redirected to a coincident twin
   const changed={...evidence,uses:evidence.uses.map(x=>x===u?{...x,input:{...u.input!,site:twin.site,frames:twin.frames,instance:twin.instance,ordinal:twin.ordinal}}:x)}
   assert.equal(verifyPointConversion(proposal,sites,changed),undefined)
 })
+
+async function arcCenter(call:string,arcDeclaration='const A=arc(point(10,20),10,0,90)',returned='A,B,Center,twin,dependent'){
+  const text=`import {canvas,definePart,point,offset,polar,arc,through} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const Center=point(10,20), twin=point(10,20)
+  ${arcDeclaration}
+  const B=${call}, dependent=offset(B,1,2)
+  return {${returned}}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call)
+  const plan=(to:PointOperation,evidence=old.evidence)=>planPointConversion(old.sites,snapshot,entry,old.authority,evidence,entry.file,{start,end:start+call.length},to,wasm)
+  return {text,old,plan}
+}
+for(const [call,to,expected] of [
+  ['point(A.center.x + 3, A.center.y + 4)','offset','offset(A.center, 3, 4)'],
+  ['point(A.center.x + 3, A.center.y + 0)','polar','polar(A.center, 0, 3)'],
+  ['offset(A.center, 3, 4)','point','point(A.center.x + 3, A.center.y + 4)'],
+  ['offset(A.center, 3, 0)','polar','polar(A.center, 0, 3)'],
+  ['polar(A.center, 0, 3)','point','point(A.center.x + 3, A.center.y + 0)'],
+  ['polar(A.center, 0, 3)','offset','offset(A.center, 3, 0)'],
+] as const)test('direct authored arc center '+call+' to '+to,async()=>{
+  for(const declaration of ['const A=arc(point(10,20),10,0,90)','const A=arc(Center,10,0,90)','const A=through(point(20,20),point(10,30),point(0,20))']){
+    const {text,old,plan}=await arcCenter(call,declaration)
+    const proposal=plan(to);assert.ok(proposal,declaration)
+    assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
+    const {sites,evidence}=await publication(proposal.snapshot)
+    assert.deepEqual(evidence.geometry,old.evidence.geometry)
+    assert.deepEqual(verifyPointConversion(proposal,sites,evidence)?.path,['B'])
+  }
+})
+
+
+test('direct arc center refuses coincident forged center/source receipt and supports hidden authored arc',async()=>{
+  const {old,plan}=await arcCenter('offset(A.center, 3, 4)','const A=arc(Center,10,0,90)')
+  const proposal=plan('point');assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const forged=(e:typeof old.evidence)=>{
+    const twin=e.outputs.find(o=>o.path.join('.')==='twin')!
+    const center=e.outputs.find(o=>o.path.join('.')==='A.center')!
+    assert.ok(twin&&center)
+    return {...e,uses:e.uses.map(u=>u.input?.site===center.site?{...u,input:{...u.input,site:twin.site,frames:twin.frames,instance:twin.instance,ordinal:twin.ordinal}}:u)}
+  }
+  assert.equal(plan('point',forged(old.evidence)),undefined)
+  assert.equal(verifyPointConversion(proposal,sites,forged(evidence)),undefined)
+  const hidden=await arcCenter('point(A.center.x + 3, A.center.y + 4)','const A=arc(point(10,20),10,0,90)','B,Center,twin,dependent')
+  const hiddenPlan=hidden.plan('offset');assert.ok(hiddenPlan)
+  const next=await publication(hiddenPlan.snapshot)
+  assert.deepEqual(next.evidence.geometry,hidden.old.evidence.geometry)
+  assert.ok(verifyPointConversion(hiddenPlan,next.sites,next.evidence))
+  assert.equal((await arcCenter('point(A.center.x + 3, twin.y + 4)')).plan('offset'),undefined)
+  assert.equal((await arcCenter('point(A.center.x, A.center.y + 4)')).plan('offset'),undefined)
+  assert.equal((await arcCenter('offset(A.center, 3, 4)','const alias=Center, A=arc(alias,10,0,90)')).plan('point'),undefined)
+})
