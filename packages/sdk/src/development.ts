@@ -9,3 +9,5 @@ export type { StationGeometry, CurveSideStepValues, CurveSideStepTarget, Tangent
 export type { SourceRecordShape, CanvasGeometry, CanvasJoinedPrimitive, CanvasPosition, CanvasCubic } from './geometry.ts'
 export { demand } from './geometry.ts'
 export type { DemandReceipt, DemandSourceObservation, AggregateSourceLeaf, AggregateTransformEvidence } from './demand.ts'
+
+export {encodeDemandReceipt,decodeDemandReceipt,DEMAND_WIRE_BYTES} from './demand-wire.ts'

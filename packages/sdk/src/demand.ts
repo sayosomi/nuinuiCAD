@@ -452,7 +452,6 @@ export function createDemand(context:{
       }
       if(returned!==undefined||aggregateCalls.size)collect(root,[])
       const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths,...(aggregateCalls.size?{aggregateOutputs}:{}),...(returned!==undefined?{presentation:{returned,parts:emitted}}:{}),...(sourceObservation?{sourceObservation}:{})}
-      if(JSON.stringify(receipt).length>MAX_EVIDENCE)throw Error('Selective evidence exceeds limit')
       return receipt
     },
   }

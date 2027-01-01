@@ -714,6 +714,21 @@ selected drawing is projected for ordinary Canvas geometry serialization.
 The private Worker reply carries generation-local reads, branch decisions,
 producer occurrences, consumed geometry and native dispatch counts. The
 session checks this evidence against the current request and compiler sites.
+The selective private receipt uses a versioned, canonical bounded DAG wire
+encoding of repeated immutable evidence. The private transport validates
+shape, indices, canonical order, uniqueness, reachability and expansion
+cost before materializing shared frozen rows; existing semantic receipt
+validation still owns producer/operand/frame and native-work correctness.
+Wire budget is separate from logical traversal cost. The accepted result
+is bound to the exact publication, immutable evidence and remaining reply.
+Optional bounded Source observations use the same original Program and
+already-resolved cells; validated local public member/producer paths and
+inspection roles are separate from ordinary Source authority. Display paths
+have one canonical output roster, with binding associations reconstructed
+from exact occurrences rather than duplicate output rows. The private
+read-only navigation and complete Pick proposal proof do not activate the
+normal VS Code Source or Canvas editing route. Static potential invocation
+uniqueness, not the number of demanded executions, gates those proposals.
 Unsupported selective requests fail closed. Named Style applications use
 the same verified drawing-occurrence and canonical presentation resolver as
 ordinary previews; a private field-only demand does not force an undrawn

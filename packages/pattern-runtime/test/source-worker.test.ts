@@ -3701,12 +3701,58 @@ test('selective Canvas binds actual cold work to the private Worker reply and de
   }
 }))
 
+test('actual compact private receipt supports 1024 native constructions with exact geometry and navigation',()=>withSourceWorker(async page=>{
+  const {fixture,scaleDemandModules}=await import('./demand-fixture.ts')
+  const files=scaleDemandModules(256),pattern=await fixture('Hand.ts',true,files,true),ordinary=await fixture('Hand.ts',false,files)
+  const authority={...pattern.selective!.identity,trusted:true}
+  await page.evaluate(auth=>window.patternTest.reset(auth,10000),authority)
+  // Return a small summary rather than copying the expanded receipt back
+  // over the test CDP channel. This is the real isolated browser session.
+  const selected=await page.evaluate(async({pattern,wasm})=>{
+    const started=performance.now(),result=await window.patternTest.run(pattern,wasm,{})
+    if(result.status!=='success')throw Error(result.status==='error'?result.diagnostic:'Cancelled')
+    return {value:result.value,geometry:result.canvasGeometry,elapsed:performance.now()-started,work:result.demand?.counts.constructions,
+      navigation:window.patternTest.selectiveNavigation({path:['u255','line']}),ordinaryAuthority:window.patternTest.occurrence(['u255','line'])}
+  },{pattern,wasm:wasmBase64})
+  const eager=await page.evaluate(async({ordinary,wasm})=>{
+    const started=performance.now(),result=await window.patternTest.fresh(ordinary,wasm,{})
+    if(result.status!=='success')throw Error(result.status==='error'?result.diagnostic:'Cancelled')
+    return {value:result.value,geometry:result.canvasGeometry,elapsed:performance.now()-started}
+  },{ordinary,wasm:wasmBase64})
+  console.log('Compact actual Chromium acceptance (single sample, no timing threshold):',JSON.stringify({selectedMs:selected.elapsed,allDrawingEagerMs:eager.elapsed,nativeCalls:selected.work}))
+  assert.equal(selected.work,1024)
+  assert.equal(selected.geometry?.length,1536)
+  assert.deepEqual(selected.value,eager.value)
+  assert.deepEqual(selected.geometry,eager.geometry)
+  assert.deepEqual(selected.navigation?.selection.paths,[['u255','line']])
+  assert.equal(selected.ordinaryAuthority,undefined)
+}))
+
+test('actual independent Hand preview never draws unused large Body during Source observation',()=>withSourceWorker(async page=>{
+  const {fixture,scaleIndependentDemandModules}=await import('./demand-fixture.ts')
+  const files=scaleIndependentDemandModules(256),pattern=await fixture('Hand.ts',true,files,true),ordinary=await fixture('Hand.ts',false,files)
+  const authority={...pattern.selective!.identity,trusted:true}
+  await page.evaluate(auth=>window.patternTest.reset(auth,10000),authority)
+  const compare=await page.evaluate(async({pattern,ordinary,wasm})=>{
+    const samples=[]
+    for(let i=0;i<3;i++){
+      const start=performance.now(),a=await window.patternTest.run(pattern,wasm,{}),selectedMs=performance.now()-start
+      const middle=performance.now(),b=await window.patternTest.fresh(ordinary,wasm,{}),eagerMs=performance.now()-middle
+      if(a.status!=='success'||b.status!=='success')throw Error(JSON.stringify([a,b]))
+      samples.push({selectedMs,eagerMs,work:a.demand?.counts.constructions,selected:a.canvasGeometry,eager:b.canvasGeometry})
+    }
+    return samples
+  },{pattern,ordinary,wasm:wasmBase64})
+  for(const sample of compare){assert.equal(sample.work,3);assert.equal(sample.selected?.length,3);assert.deepEqual(sample.selected,sample.eager)}
+  console.log('Actual private independent Hand acceptance (three samples, no timing threshold):',JSON.stringify(compare.map(({selectedMs,eagerMs,work})=>({selectedMs,eagerMs,work}))))
+}))
+
 test('private selective Source observation is admitted only through the actual Worker and does not grant ordinary edit authority',()=>withSourceWorker(async page=>{
   const {fixture}=await import('./demand-fixture.ts')
   const pattern=await fixture('Hand.ts',true,undefined,true)
   const authority={...pattern.selective!.identity,trusted:true}
   await page.evaluate(auth=>window.patternTest.reset(auth,5000),authority)
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.equal(result.sourceOutputs,undefined)
   assert.equal(result.sourceUses,undefined)
@@ -3738,7 +3784,7 @@ test('selective complete Pick proposal uses actual demanded geometry and require
   const entry={file:'Hand.ts',exportName:'view'},authority={...inspectPatternIdentity(snapshot,entry),trusted:true}
   const pattern=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
   await page.evaluate(auth=>window.patternTest.reset(auth,5000),authority)
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(pattern.selective?.sourceObservationSites&&result.demand?.sourceObservation)
   const sites=pattern.selective.sourceObservationSites,old=result.demand
@@ -3749,7 +3795,7 @@ test('selective complete Pick proposal uses actual demanded geometry and require
   const proposal=await prepareReferencePick(sites,snapshot,entry,authority,site.id,'end','alternative','new',pattern.selective)
   assert.ok(proposal?.pattern.selective)
   await page.evaluate(auth=>window.patternTest.notifyAuthority(auth),proposal.authority)
-  const candidate=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm})
+  const candidate=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
   if(candidate.status!=='success')assert.fail(JSON.stringify(candidate))
   assert.ok(candidate.demand?.sourceObservation)
   assert.ok(verifySelectiveReferenceProposal(pattern.selective,proposal.pattern.selective,old,candidate.demand,proposal.edit,site,'end',selected))

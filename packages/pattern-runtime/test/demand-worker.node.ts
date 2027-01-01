@@ -5,10 +5,10 @@ import test from 'node:test'
 import { Worker } from 'node:worker_threads'
 import { validDemand } from '../src/demand-receipt.ts'
 import { PatternSession } from '../src/session.ts'
-import { beginSourceEvaluation, demand, endSourceEvaluation } from '@nuinuicad/sdk/development'
+import { beginSourceEvaluation, demand, endSourceEvaluation, encodeDemandReceipt, decodeDemandReceipt, DEMAND_WIRE_BYTES } from '@nuinuicad/sdk/development'
 import type { CanvasGeometry, DemandReceipt } from '@nuinuicad/sdk/development'
 import type { WorkerReply } from '../src/contracts.ts'
-import { allowanceModules, fixture, fixtureHeader, modules, stationModules } from './demand-fixture.ts'
+import { allowanceModules, fixture, fixtureHeader, modules, stationModules, scaleDemandModules, scaleIndependentDemandModules } from './demand-fixture.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
 async function run(pattern:Awaited<ReturnType<typeof fixture>>){
@@ -34,8 +34,11 @@ async function run(pattern:Awaited<ReturnType<typeof fixture>>){
     ${bundle}`,{eval:true,execArgv:[]})
   const timer=setTimeout(()=>void worker.terminate(),10000)
   try{
-    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
-      worker.once('error',reject).once('message',resolve).once('exit',()=>reject(Error('Worker exited')))
+    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;wireBytes?:number;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
+      worker.once('error',reject).once('message',message=>{
+        const {demandWire,...reply}=message
+        try{resolve(demandWire===undefined?reply:{...reply,demand:decodeDemandReceipt(demandWire),wireBytes:Buffer.byteLength(demandWire)})}catch(error){reject(error)}
+      }).once('exit',()=>reject(Error('Worker exited')))
       worker.postMessage({wasm,exportName:'view',requestId:1,publication:'test',maxResultChars:1000000})
     })
   }finally{clearTimeout(timer);await worker.terminate()}
@@ -154,15 +157,30 @@ test('static write census excludes a second potential Part execution even if dem
   assert.ok(!alternative.selective.sourceUniquePaths?.some(row=>row.site===site))
 })
 
-test('bounded explicit Part Source observation preserves demanded work',async()=>{
-  const filesFor=(count:number)=>({'Hand.ts':`const Unit=definePart({draw:({x}:{x:number})=>{const a=point(x,0);const b=offset(a,1,2);const c=offset(a,2,3);const line=segment(b,c);return {drawing:{a,b,c,line}}}})\nconst Drawing=definePart({draw:()=>({drawing:{${Array.from({length:count},(_,i)=>`u${i}:Unit({x:${i*4}})`).join(',')}}})})\nexport const view=canvas({draw:()=>Drawing({})})` } as unknown as typeof modules)
-  const files=filesFor(64),pattern=await fixture('Hand.ts',true,files,true)
-  const baseline=await run(await fixture('Hand.ts',true,files)),observed=await run(pattern)
-  assert.equal(baseline.status,'success',baseline.diagnostic);assert.equal(observed.status,'success',observed.diagnostic)
-  assert.deepEqual(observed.calls,baseline.calls);assert.equal(observed.calls.length,256)
-  assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
-  assert.ok(pattern.selective&&observed.demand?.sourceObservation)
-  assert.ok(validDemand(pattern.selective,observed.demand,'test',observed.canvasGeometry))
+test('compact demanded proof fits the 1024-call scale without changing geometry or native work',async()=>{
+
+  for(const count of [64,128,192,256]){
+    const files=scaleDemandModules(count),pattern=await fixture('Hand.ts',true,files,true)
+    const baseline=await run(await fixture('Hand.ts',true,files)),observed=await run(pattern)
+    assert.equal(baseline.status,'success',baseline.diagnostic);assert.equal(observed.status,'success',observed.diagnostic)
+    assert.deepEqual(observed.calls,baseline.calls);assert.equal(observed.calls.length,count*4)
+    assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry);assert.equal(observed.canvasGeometry.length,count*6)
+    assert.ok(pattern.selective&&observed.demand?.sourceObservation&&observed.wireBytes)
+    assert.ok(observed.wireBytes<=DEMAND_WIRE_BYTES)
+    console.log('Compact demanded proof evidence:',JSON.stringify({parts:count,nativeCalls:observed.calls.length,renderRows:observed.canvasGeometry.length,baseWireBytes:baseline.wireBytes,observedWireBytes:observed.wireBytes,observedExpandedChars:JSON.stringify(observed.demand).length}))
+    assert.ok(validDemand(pattern.selective,observed.demand,'test',observed.canvasGeometry))
+    if(count===256){assert.ok(JSON.stringify(observed.demand).length>DEMAND_WIRE_BYTES);assert.ok(JSON.stringify(baseline.demand).length>DEMAND_WIRE_BYTES)}
+  }
+})
+
+test('independent Hand leaves 1024 unrelated Body native constructions cold with current Source proof',async()=>{
+  const files=scaleIndependentDemandModules(256),pattern=await fixture('Hand.ts',true,files,true)
+  const selected=await run(pattern),eager=await run(await fixture('Hand.ts',false,files))
+  assert.equal(selected.status,'success',selected.diagnostic);assert.equal(eager.status,'success',eager.diagnostic)
+  assert.equal(selected.calls.length,3);assert.equal(eager.calls.length,1027)
+  assert.deepEqual(selected.canvasGeometry,eager.canvasGeometry)
+  assert.equal(selected.canvasGeometry.length,3)
+  assert.ok(pattern.selective&&selected.demand?.sourceObservation&&validDemand(pattern.selective,selected.demand,'test',selected.canvasGeometry))
 })
 
 test('rendered direct line retains exact binding and endpoint projections in the private packet',async()=>{
@@ -390,6 +408,43 @@ test('failed native dispatch and attempted SDK validation are counted independen
   assert.equal(result.calls.at(-1)?.op,'offset')
   assert.deepEqual(result.calls.at(-1)?.native,['offset'])
   assert.equal(result.demand,undefined)
+})
+
+test('private compact receipt decoder rejects noncanonical, malformed, cyclic and expanding graphs',async()=>{
+  const reply=await run(await fixture('Hand.ts',true,undefined,true))
+  assert.equal(reply.status,'success',reply.diagnostic)
+  const receipt=reply.demand!
+  const wire=encodeDemandReceipt(receipt),decoded=decodeDemandReceipt(wire)
+  assert.deepEqual(decoded,receipt)
+  assert.equal(encodeDemandReceipt(decoded),wire)
+  assert.ok(Object.isFrozen(decoded)&&Object.isFrozen(decoded.outputs)&&Object.isFrozen(decoded.outputs[0]!.frames))
+  assert.throws(()=>{(decoded.outputs as unknown[]).push({})},TypeError)
+  const raw=JSON.parse(wire)
+  const reject=(value:unknown)=>assert.throws(()=>decodeDemandReceipt(JSON.stringify(value)),/Invalid selective wire evidence/)
+  reject({...raw,version:2});reject({...raw,root:0});reject({...raw,extra:true})
+  reject({...raw,nodes:[...raw.nodes,['s','unused']],root:raw.nodes.length})
+  reject({...raw,nodes:[...raw.nodes,raw.nodes[0]],root:raw.nodes.length})
+  reject({version:1,nodes:[['a',[0]]],root:0})
+  reject({version:1,nodes:[['a',[1]],['0']],root:1})
+  reject({version:1,nodes:[['s','key'],['n',1],['o',[[0,1],[0,1]]]],root:2})
+  reject({version:1,nodes:[['s','x'],['a',[0]],['a',[0]],['a',[1,2]]],root:3})
+  reject({version:1,nodes:[['s','x'],['n',1],['a',[1,0]]],root:2})
+  reject({version:1,nodes:[['n','NaN']],root:0})
+  assert.throws(()=>decodeDemandReceipt(wire+' '),/noncanonical/)
+  assert.throws(()=>decodeDemandReceipt('x'.repeat(DEMAND_WIRE_BYTES+1)),/wire limit/)
+  const doubling:unknown[]=[['s','a']]
+  for(let i=0;i<24;i++)doubling.push(['a',[i,i]])
+  reject({version:1,nodes:doubling,root:doubling.length-1})
+  const repeated:unknown[]=[['s','x'.repeat(100000)]]
+  for(let i=0;i<8;i++)repeated.push(['a',[i,i]])
+  reject({version:1,nodes:repeated,root:repeated.length-1})
+  const cycle={...receipt};Object.assign(cycle,{sourceObservation:cycle})
+  assert.throws(()=>encodeDemandReceipt(cycle),/cyclic/)
+  const accessor={...receipt};Object.defineProperty(accessor,'id',{get(){throw Error('accessor executed')},enumerable:true})
+  assert.throws(()=>encodeDemandReceipt(accessor),/non-data property/)
+  assert.throws(()=>encodeDemandReceipt({...receipt,counts:{...receipt.counts,parts:Infinity}}),/nonfinite/)
+  const signed={...receipt,counts:{...receipt.counts,parts:-0}}
+  assert.ok(Object.is(decodeDemandReceipt(encodeDemandReceipt(signed)).counts.parts,-0))
 })
 
 test('cells fail closed on re-entry, failed forcing and a different source transaction',()=>{
