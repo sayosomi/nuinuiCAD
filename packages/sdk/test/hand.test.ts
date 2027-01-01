@@ -1185,3 +1185,11 @@ test('explicit Group membership, returned drawing order and Part reuse with nati
   assert.equal(result.status, 0, result.stdout + '\n' + result.stderr)
   assert.match(result.stdout, /PASS native Group/)
 })
+
+test('explicit Part public refs and private drawing with native geometry', () => {
+  const result = spawnSync(process.execPath, ['--import', 'tsx', join(sdk, 'test/native-part-refs.ts')], {
+    cwd: resolve(sdk, '../..'), env: { ...process.env, NUI_GEOMETRY_WASM: wasm }, encoding: 'utf8', timeout: 30000,
+  })
+  assert.equal(result.status, 0, result.stdout + '\n' + result.stderr)
+  assert.match(result.stdout, /PASS native explicit Part reference projection/)
+})

@@ -5,7 +5,7 @@ import { analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
 import { selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
 import type { Span } from '../src/source-sites.ts'
 
-const sdk = new Map(['binding.ts','geometry.ts','index.ts','development.ts','part-reuse.ts'].map(name =>
+const sdk = new Map(['binding.ts','geometry.ts','index.ts','development.ts','part-reuse.ts','named-target.ts'].map(name =>
   [name, readFileSync(new URL('../../sdk/src/' + name, import.meta.url), 'utf8')]))
 const main = `
 import { point, segment as edge, bezier, polar } from '@nuinuicad/sdk'

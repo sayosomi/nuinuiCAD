@@ -1,5 +1,8 @@
 import type { CanvasCubic, CanvasGeometry, Group, Path, Point } from './geometry.ts'
 
+// Only the SDK serializer and geometry owner can reach private drawing records.
+export const partDrawings = new WeakMap<object, object>()
+
 export const groups = new WeakMap<object, Readonly<{
   members: readonly (Point | Path | Group)[]
   invocation: object | undefined
@@ -146,6 +149,7 @@ function keyFor(value: unknown, inputs: Set<string>, slots: InputSlots, visiting
   if(typeof value==='string'){budget.chars+=value.length;if(budget.chars>MAX_KEY)throw new ReuseUnavailable('Part input proof exceeds development limit')}
   if (typeof value === 'string' || typeof value === 'boolean') return [typeof value,value]
   if (typeof value !== 'object') throw new ReuseUnavailable('Unproven non-data part input')
+  if (partDrawings.has(value)) throw new ReuseUnavailable('Private Part drawing outside reuse proof')
   if (visiting.has(value)) throw new ReuseUnavailable('Cyclic data in part input')
   const first = slots.first.get(value)
   if (first === undefined) slots.first.set(value, slots.order.length)
@@ -186,6 +190,7 @@ function freezeData(value: unknown, visiting=new Set<object>(), budget={nodes:0,
   if(typeof value==='string'){budget.chars+=value.length;if(budget.chars>MAX_KEY)throw new ReuseUnavailable('Part result proof exceeds development limit')}
   if(value===null||value===undefined||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value))return
   if(typeof value!=='object'||visiting.has(value))throw new ReuseUnavailable('Unproven part result data')
+  if(partDrawings.has(value))throw new ReuseUnavailable('Private Part drawing outside reuse proof')
   visiting.add(value)
   try{
     const group = groups.get(value)
@@ -781,7 +786,7 @@ function bindingIndex(source:SourceRecording,leaves:BindingLeaves|undefined){
 // Observe only values that the normal JSON conversion actually emits.
 // Do not traverse getters or read arbitrary properties separately. The
 // path describes the serialized selection, not an inferred authored slot.
-function serializeObservedObjects(value:unknown,stringify:typeof JSON.stringify,observe:(value:unknown,path:readonly string[],holder:object)=>boolean):string|undefined{
+function serializeObservedObjects(value:unknown,stringify:typeof JSON.stringify,observe:(value:unknown,path:readonly string[],holder:object)=>boolean,canvasProjection:boolean):string|undefined{
   const paths=new WeakMap<object,readonly string[]>()
   let first=true
   return stringify(value,function(this:object,key:string,current:unknown){
@@ -789,8 +794,12 @@ function serializeObservedObjects(value:unknown,stringify:typeof JSON.stringify,
     const path:string[]|undefined=first||parent?[]:undefined
     if(path&&parent){for(let i=0;i<parent.length;i++)path[i]=parent[i]!;path[parent.length]=key}
     first=false
-    if(path&&observe(current,path,this)&&current!==null&&typeof current==='object')paths.set(current,path)
-    return current
+    const observed=path&&observe(current,path,this)
+    if(current===null||typeof current!=='object')return current
+    const drawing=canvasProjection?partDrawings.get(current):undefined
+    // JSON walks the drawing, but receipts and parentage belong to the Part.
+    if(path&&observed)paths.set(drawing??current,path)
+    return drawing??current
   })
 }
 export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.stringify,observe:(object:object,path:readonly string[])=>void,
@@ -807,7 +816,7 @@ export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.s
       observe(current,path);return true
     }
     return false
-  })
+  },true)
   if(matched!==1)throw Error('Numeric drag output path was not emitted')
   return json
 }
@@ -832,7 +841,7 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
   function record(current:object,holder:object,path:readonly string[],kind:string|void){
     if(overflow)return
     const container=owners[path.length-1]
-    if(path.length&&container?.value!==holder){overflow=true;return}
+    if(path.length&&container?.value!==holder&&(!container||partDrawings.get(container.value)!==holder)){overflow=true;return}
     const parent=container?.owner??-1
     let call=source.returned.get(current)
     if(call===null||(!path.length&&(current!==root||!call))){overflow=true;return}
@@ -875,10 +884,10 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
     }
   }
 }
-export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>string|void,leaves?:BindingLeaves,publication?:string): {returned?:unknown;json:string|undefined;pairPaths:readonly string[];outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];spreadAngleInvocations?:readonly SpreadAngleInvocation[];polarLineInvocations?:readonly SourceOccurrence[]} {
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>string|void,leaves?:BindingLeaves,publication?:string,canvasProjection=publication!==undefined): {returned?:unknown;json:string|undefined;pairPaths:readonly string[];outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];spreadAngleInvocations?:readonly SpreadAngleInvocation[];polarLineInvocations?:readonly SourceOccurrence[]} {
   const source=transaction?.source
   if(!source)throw new Error('Source evaluation is not active')
-  const traversal=source.bindingMode&&observe&&publication?returnedTraversal(source,stringify,value,publication):undefined
+  const traversal=canvasProjection&&source.bindingMode&&observe&&publication?returnedTraversal(source,stringify,value,publication):undefined
   const indexed=bindingIndex(source,leaves)
   const outputs:SourceOutput[]=[]
   const pairPaths:string[]=[]
@@ -909,7 +918,7 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
       return true
     }
     return false
-  })
+  },canvasProjection)
   // Proposal queries retain only the uses. Preserve the independently
   // counted site total so dropping the final instance cannot shorten proof.
   const totals=new Map<string,number>()

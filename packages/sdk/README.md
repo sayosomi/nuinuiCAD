@@ -6,6 +6,42 @@ required arguments and options are available for Beziers, arcs and polylines. Al
 validation and synchronous native operation; they are not distinct geometry
 commands.
 
+## Private drawings and public references
+
+Use the object form of `definePart` to choose which names callers can use.
+
+```ts
+const Panel = definePart({
+  draw: ({ width }: { width: number }) => {
+    const top = segment(point(0, 0), point(width, 0))
+    const side = segment(top.end, point(width, 40))
+    return {
+      drawing: { outline: { top, side }, cutting: group([top, side]) },
+      refs: { joint: top.end, seam: { edge: top, length: top.length } },
+    }
+  },
+})
+const panel = Panel({ width: 30 })
+const view = canvas({ draw: () => panel })
+```
+
+Canvas draws both edges under `outline`. The caller can use `panel.joint`
+and `panel.seam.edge` directly. These refer to the original SDK objects.
+The drawing record, Group and private names stay inside the SDK. Omit
+`refs` to expose no names. Public records can nest and contain constructed
+Points, Paths and finite numbers.
+
+Returning a Part draws its drawing once per returned occurrence. Publishing
+a reference adds no drawing. Transforming a whole Part moves its drawn and
+public geometric objects once, including non-drawing attachment points.
+Public aliases retain the corresponding transformed object, and numeric
+snapshots stay unchanged. Transforming an individual geometry does not move
+its sibling references. Ordinary execution serializes public refs; only a
+Canvas projects the private drawing.
+
+The callback form `definePart(input => result)` retains its existing behavior.
+Even fields named `drawing` and `refs` are ordinary public result fields there.
+
 ## Explicit groups
 
 Inside a Part, use `const outline = group([edge, curve])` and

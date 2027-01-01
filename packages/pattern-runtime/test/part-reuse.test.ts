@@ -187,6 +187,7 @@ export function view(){return {p:P({}),probe:({}).probe}}`
   assert.ok(transformed)
   assert.match(transformed.get('entry.ts')!,/Hand\([^\n]+,"entry\.ts:/)
   for(const unsafe of [
+    "import {definePart,point} from '@nuinuicad/sdk';export const view=definePart({draw:()=>({drawing:{a:point(1,2)}})})",
     "let counter=0; export function view(){return ++counter}",
     "import {definePart} from '@nuinuicad/sdk'; const P=definePart(({n}:{n:number})=>({n})); function helper(n:number){return P({n})} export function view(){return helper(1)}",
     "import {definePart} from '@nuinuicad/sdk'; const P=definePart(({x}:{x:number})=>({x,now:Date.now()})); export function view(){return P({x:1})}",
