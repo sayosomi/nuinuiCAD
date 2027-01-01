@@ -22,7 +22,7 @@ type Read = {slot:string;instance:string;consumer:number;cell:number}
 // binding inspection or serialization can initiate a demand.
 export function createDemand(context:{
   capture:()=> <T>(read:()=>T)=>T
-  pair:(value:object)=>object[]|undefined
+  pair:(value:object,fn:(...args:never[])=>unknown)=>object[]|undefined
   geometry:(value:object)=>boolean
   drawing:(value:object)=>object
   trace:(site:string,fn:(...args:never[])=>unknown,args:never[])=>unknown
@@ -166,7 +166,7 @@ export function createDemand(context:{
       owner.native=native
       try{
         const value=context.trace(site,fn,values as never[])
-        const objects=value&&typeof value==='object'?context.pair(value):undefined
+        const objects=value&&typeof value==='object'?context.pair(value,fn):undefined
         const members=objects?.map(object=>{
           const member=selectiveOrigin(object,first)
           if(!member||member.splitId===undefined)throw Error('Missing selective member')

@@ -92,12 +92,14 @@ are local to the generation. Lazy ordinary split certification verifies
 both halves together. This may add native proof calls to a later consumer.
 Unused author calls stay deferred.
 
-Only SDK-recorded projections are supported. For example, the fresh centers
-of certified split arcs have no member receipt. Drawing such a half or
-consuming its unrecorded center fails closed. Its recorded endpoints and
-path consumers remain available. Transforms and groups remain outside this
-mode. Receipts are limited to
-one current request. Selective execution has no cross-generation reuse,
+Raw arc splits and reversals share the original center Point. Certified
+arc splits, edge results, endpoint trims and certified reversals instead
+create fresh centers. Selective evaluation records each generated pair
+center after the ordinary triples and extras, with its owning path ID.
+The center can be drawn or consumed as a Point. This does not add ordinary
+Source projections or change ordinary allocation order. Transforms and
+groups remain outside this mode. Receipts are limited to one current
+request. Selective execution has no cross-generation reuse,
 Source/Pick or drag authority, returned-Part membership or Style/Layer
 update contract. Ordinary Canvas and reusable sessions keep their existing
 contracts.

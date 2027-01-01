@@ -13,6 +13,14 @@ const trims=['first','first.start','first.end','second','second.start','second.e
 const edge=[...trims,'intersection']
 const corner=[...trims,'arc','arc.start','arc.end','arc.center']
 
+// A generated pair center uses the ordinary coordinate shape plus two
+// selective-only IDs. Validate both against the ordered roster below.
+function validOccurrence(value:SourceOccurrence){
+  if(value?.projection!=='center'||value.splitId===undefined)return validTarget(value)
+  const {splitId,member,...coordinate}=value
+  return Number.isSafeInteger(splitId)&&Number.isSafeInteger(member)&&coordinate.pathKind==='arc'&&validTarget(coordinate)
+}
+
 // This proves work in one admitted generation only. It grants neither
 // ordinary source authority nor permission to retain a deferred result.
 export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[]){
@@ -49,6 +57,10 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(!slots.has(slot)||!known(instance)||typeof taken!=='boolean'||!validConsumer(consumer))return false
   }
   const work=new Map<string,DemandReceipt['work'][number]>()
+  const centers=new Map<string,SourceOccurrence>()
+  const pathKey=(o:SourceOccurrence)=>JSON.stringify([o.instance,o.site,resultProjection(o.projection)])
+  const generated=(o:SourceOccurrence)=>o.projection==='center'&&
+    (o.splitId!==undefined||['extendTrim','reverse'].includes(calls.get(o.site)!.operation))
   // Match actual consumed geometry objects, including Path projections,
   // to earlier construction receipts without comparing coordinates.
   function kind(input:SourceOccurrence){
@@ -57,8 +69,17 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(producer.members){
       if(!producer.members.some(member=>sameReferenceOccurrence(input,member)))return
     }else if(!sameReferenceOccurrence({...input,projection:'result'},producer.origin))return
+    if(generated(input)){
+      if(producer.members)return 'point'
+      const center=centers.get(pathKey(input))
+      return center&&sameReferenceOccurrence(input,center)?'point':undefined
+    }
     return sourceReferenceKind(calls.get(input.site)!.operation,input)
   }
+  // Shared Source checks still own every role and invocation. Only after
+  // proving a generated Point's exact consumer and object identity do we
+  // present it as a value without an ordinary Source reference.
+  const roster=receipt.inputs.slice()
   const sequence=nativeSequence()
   let memberId=0
   let next=0,dispatches=0,angleIndex=0
@@ -73,7 +94,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       ||!Array.isArray(native)||!Array.isArray(row.operands)||row.operands.length!==row.inputCount)return false
     const {members}=row
     if(projections){
-      if(!Array.isArray(members)||members.length!==projections.length)return false
+      if(!Array.isArray(members)||members.length<projections.length)return false
       for(const [i,projection] of projections.entries()){
         const member=members[i]
         if(!validTarget(member)||member.projection!==projection||member.splitId!==memberId++
@@ -84,6 +105,18 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         if(member.pathKind!==expected)return false
       }
       if(!sameReferenceOccurrence(members[0]!,origin))return false
+      // nativeSequence independently checks whether this split was already
+      // certified. Raw split halves share the original center object.
+      let end=projections.length
+      if(operation==='edge'||operation==='split'&&native[0]==='ordinaryDerive'){
+        for(const path of [members[0]!,members[3]!]){
+          if(path.pathKind!=='arc')continue
+          const center=members[end++]
+          if(!center||!validOccurrence(center)||!sameReferenceOccurrence(center,
+            {...path,projection:'center',member:path.splitId!,splitId:memberId++}))return false
+        }
+      }
+      if(members.length!==end)return false
     }else if(members!==undefined)return false
     let parent='entry'
     for(const frame of origin.frames){
@@ -108,11 +141,16 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           ||!Object.is(numeric?.operand,role==='length'?angle.length:angle.spread)||!Object.is(numeric?.result,angle.result))return false
         continue
       }
-      if(!input||!validTarget(input)||kind(input)!==expected||numeric!==undefined)return false
+      if(!input||!validOccurrence(input)||kind(input)!==expected||numeric!==undefined)return false
       const producer=calls.get(input.site)!.operation
-      if(sourceProducesScalar(operation)&&!validScalarUse(use,operation,producer))return false
+      if(generated(input)){
+        const roleUse={...use}
+        delete roleUse.input
+        roster[next-1]=roleUse
+      }
+      if(sourceProducesScalar(operation)&&!validScalarUse(roster[next-1]!,operation,producer))return false
       const inputKind=input.pathKind??sourcePathKind(producer)
-      if(expected==='path')paths.push(JSON.stringify([input.instance,input.site,resultProjection(input.projection)]))
+      if(expected==='path')paths.push(pathKey(input))
       if(operation==='commonTangent'&&inputKind!=='arc')return false
       if((operation==='bezierExtremePoint'||operation==='bezierBulgePoint')&&inputKind!=='bezier')return false
       if(expected==='path'&&(members||operation==='reverse'||operation==='extendTrim')){
@@ -120,25 +158,58 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(use.pathKinds!==undefined)return false
     }
     if(!sequence.check(projection=>JSON.stringify([instance,site,projection]),operation,origin.pathKind,paths,native))return false
+    // Resolve the Point a drawn arc must expose, including raw aliases.
+    if(members){
+      for(const path of members){
+        if(path.pathKind!=='arc'||!['near','far','first','second','arc'].includes(path.projection))continue
+        const center=path.projection==='arc'?members[9]:
+          operation==='split'&&native[0]==='split'?centers.get(paths[0]!):
+          members.find(m=>m.projection==='center'&&m.member===path.splitId)
+        if(!center)return false
+        centers.set(pathKey(path),center)
+      }
+    }else if(origin.projection==='result'&&(origin.pathKind??sourcePathKind(operation))==='arc'){
+      const center=operation==='arc'?receipt.inputs[next-1]?.input:
+        operation==='reverse'&&native[0]==='reverse'?centers.get(paths[0]!):
+        {...origin,projection:'center' as const}
+      if(!center)return false
+      centers.set(pathKey(origin),center)
+    }
     dispatches+=native.length
     work.set(key,row)
   }
   if(counts.dispatches!==dispatches||counts.disposals!==sequence.disposals()
     ||angleIndex!==receipt.angles.length||next!==receipt.inputs.length)return false
-  if(!completeConstructionUseRosters(plan,receipt.inputs)||!Array.isArray(receipt.pairPaths))return false
+  if(!completeConstructionUseRosters(plan,roster)||!Array.isArray(receipt.pairPaths))return false
   let pairIndex=0
-  return receipt.outputs.every((output,index)=>{
+  const pending=new Map<string,SourceOccurrence>()
+  const displayed=new Set<string>()
+  const valid=receipt.outputs.every((output,index)=>{
     if(!output)return false
     const {path,bindings,...occurrence}=output
-    if(bindings!==undefined||!validTarget(occurrence))return false
+    if(bindings!==undefined||!validOccurrence(occurrence))return false
     if(output.splitId!==undefined&&receipt.pairPaths[pairIndex++]!==JSON.stringify([output.path,output.splitId,output.site,output.instance,output.ordinal,output.projection]))return false
     const item=geometry[index]
-    if(!item)return false
+    if(!item||!Array.isArray(path))return false
+    if(item.kind==='arc'){
+      const center=centers.get(pathKey(output))
+      if(!center)return false
+      pending.set(JSON.stringify([...path,'center']),center)
+    }
+    const key=JSON.stringify(path)
+    if(displayed.has(key))return false
+    displayed.add(key)
+    const expected=pending.get(key)
+    if(expected){
+      if(!sameReferenceOccurrence(expected,output))return false
+      pending.delete(key)
+    }
     if(output.splitId===undefined){
       if('pairOccurrence' in item)return false
     }else if(!('pairOccurrence' in item)||item.pairOccurrence!==JSON.stringify([output.splitId,output.site,output.instance,output.ordinal,output.projection,output.pathKind]))return false
     return kind(output)===(item.kind==='point'?'point':'path')
       &&(item.kind==='point'||item.kind===(output.pathKind??sourcePathKind(calls.get(output.site)!.operation)))
       &&JSON.stringify(path)===JSON.stringify(item.path)
-  })&&pairIndex===receipt.pairPaths.length
+  })
+  return valid&&pending.size===0&&pairIndex===receipt.pairPaths.length
 }
