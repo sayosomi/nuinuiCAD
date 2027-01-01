@@ -10623,7 +10623,14 @@ it.each(["occurrence","collection","record","extract","endpoint","outside","dyna
 }));
 
 
-it.each(["nested-root","local-module","saved-module","local-with-saved"] as const)("#2056 S1 ordered generated declaration Reveal through registered Host: %s", async scenario => {
+it.each(["nested-root","local-module","saved-module","local-with-saved","local-with-saved-reads"] as const)("#2056 S1 ordered generated declaration Reveal through registered Host: %s", async testCase => {
+  // The combined external/local graph has the largest serial native workload.
+  // Give its declaration/receipt and read/lifecycle oracles independent 25s
+  // budgets, with a fresh real Host and the same exact fixture in each lane.
+  // Other S1 scenarios retain their original complete sequence.
+  const readsOnly=testCase==="local-with-saved-reads";
+  const declarationsOnly=testCase==="local-with-saved";
+  const scenario=readsOnly?"local-with-saved":testCase;
   const external=scenario==="saved-module"||scenario==="local-with-saved";
   const localModule=scenario==="local-module"||scenario==="local-with-saved";
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2614-host-")));
@@ -10856,58 +10863,60 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"canvas",canvasPrimaryId:expectedC[0]});
     await assertFittedHighlight([20,50,80],25);
     const nativeCount=toHost.filter(m=>m.type==="rustEvaluationRequest").length;
-    expect((await probe("line L=segment(start:(10",5,expectedRoot)).ids).toEqual(expectedRoot);
-    await assertFittedHighlight([10,11,20,21],10);
-    if(localModule){
-      const moduleRows=[100,101,110,111,200,201,210,211].map(generated);
-      expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
-      await assertFittedHighlight([100,101,110,111,200,201,210,211],10);
-      if(scenario==="local-with-saved"){
-        // Acknowledged Canvas-only view override for the first instance's
-        // public layer, with the real evaluator and visibility index intact.
-        if(publication?.type!=="multiDocumentGraphPublication"||publication.status!=="current"||!publication.canvasRuntime)
-          throw Error("Missing current Canvas graph");
-        const {canvasRuntimePresentationFor}=await import("../../src/vscode/multiDocumentRuntimeTransport");
-        const {projectCanvasLayerPresentation}=await import("../../src/model/canvasLayerPresentation");
-        const runtime=canvasRuntimePresentationFor(publication.canvasRuntime);
-        const layers=projectCanvasLayerPresentation({compiledDocument:runtime.sourceEditing?.compiled,
-          elements:runtime.elements,sourceDocuments:runtime.layerSourceDocuments,moduleMaterialization:runtime.revealMaterialization,
-          evaluation:ev,sourceVisibility:true});
-        const layerId=layers.layerIdByElementId.get(moduleRows[0]!)!;
-        expect(layers.layers.find(row=>row.id===layerId)).toMatchObject({name:"BodyLines",sourceVisible:true});
-        expect(moduleRows.slice(0,4).map(id=>layers.layerIdByElementId.get(id))).toEqual(Array(4).fill(layerId));
-        expect(layers.layerIdByElementId.get(moduleRows[4]!)).not.toBe(layerId);
-        await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[layerId,{rowId:layerId,sourceVisible:true,visible:false}]])}));
-        const partial=await probe("line L in BodyLines=segment(start:(N",5,moduleRows.slice(4));
-        expect(partial.result).toMatchObject({status:"resolved",degradations:[]});
-        expect(mounted!.container.querySelector('[data-immutable-geometry-reveal="cohort"]')?.getAttribute("data-layer-only-reveal-count")).toBe("4");
-        expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"canvas",canvasPrimaryId:moduleRows[4]});
-        await assertFittedHighlight([200,201,210,211],10,[100,101,110,111,200,201,210,211]);
-        await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map()}));
-        expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
-      }
-    }
-    const history=useCadDocumentStore.getState().selectionPast.length;
-    const priorDeclaration=localModule?"line L in BodyLines=segment(start:(N":"line L=segment(start:(10";
-    const lineEnd=source.indexOf("\n",source.indexOf(priorDeclaration))-source.indexOf(priorDeclaration);
-    const repeat=await probe(priorDeclaration,lineEnd,localModule?[100,101,110,111,200,201,210,211].map(generated):expectedRoot);
-    expect(repeat.result).toMatchObject({status:"resolved",degradations:[]});
-    expect(useCadDocumentStore.getState().selectionPast).toHaveLength(history);
-    const beforeHide=selectionIds();
-    const viewportBeforeHide=useCadUiStore.getState().canvasViewport;
-    const historyBeforeHide=useCadDocumentStore.getState().selectionPast.length;
-    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
-    const hidden=await probe("point P=coordinate",6,beforeHide);
-    expect(hidden.result).toMatchObject({status:"failed",reason:"no-revealable-runtime-target"});
-    expect(hidden.ids).toEqual(beforeHide);
-    expect(useCadUiStore.getState().canvasViewport).toEqual(viewportBeforeHide);
-    expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeHide);
     const pointRows=[10,11,20,21].map(x=>[...ev.computedGeometry.entries()].find(([id,g])=>g.kind==="point"&&g.x===x&&g.y===30&&(rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row=>row.generatedElementId===id))![0]);
-    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
-    const shown=await probe("point P=coordinate",6,pointRows);
-    expect(shown.result).toMatchObject({status:"resolved",degradations:[]});
-    expect(shown.ids).toEqual(pointRows);
-    expect(toHost.filter(m=>m.type==="rustEvaluationRequest")).toHaveLength(nativeCount);
+    if(!readsOnly){
+      expect((await probe("line L=segment(start:(10",5,expectedRoot)).ids).toEqual(expectedRoot);
+      await assertFittedHighlight([10,11,20,21],10);
+      if(localModule){
+        const moduleRows=[100,101,110,111,200,201,210,211].map(generated);
+        expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
+        await assertFittedHighlight([100,101,110,111,200,201,210,211],10);
+        if(scenario==="local-with-saved"){
+          // Acknowledged Canvas-only view override for the first instance's
+          // public layer, with the real evaluator and visibility index intact.
+          if(publication?.type!=="multiDocumentGraphPublication"||publication.status!=="current"||!publication.canvasRuntime)
+            throw Error("Missing current Canvas graph");
+          const {canvasRuntimePresentationFor}=await import("../../src/vscode/multiDocumentRuntimeTransport");
+          const {projectCanvasLayerPresentation}=await import("../../src/model/canvasLayerPresentation");
+          const runtime=canvasRuntimePresentationFor(publication.canvasRuntime);
+          const layers=projectCanvasLayerPresentation({compiledDocument:runtime.sourceEditing?.compiled,
+            elements:runtime.elements,sourceDocuments:runtime.layerSourceDocuments,moduleMaterialization:runtime.revealMaterialization,
+            evaluation:ev,sourceVisibility:true});
+          const layerId=layers.layerIdByElementId.get(moduleRows[0]!)!;
+          expect(layers.layers.find(row=>row.id===layerId)).toMatchObject({name:"BodyLines",sourceVisible:true});
+          expect(moduleRows.slice(0,4).map(id=>layers.layerIdByElementId.get(id))).toEqual(Array(4).fill(layerId));
+          expect(layers.layerIdByElementId.get(moduleRows[4]!)).not.toBe(layerId);
+          await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[layerId,{rowId:layerId,sourceVisible:true,visible:false}]])}));
+          const partial=await probe("line L in BodyLines=segment(start:(N",5,moduleRows.slice(4));
+          expect(partial.result).toMatchObject({status:"resolved",degradations:[]});
+          expect(mounted!.container.querySelector('[data-immutable-geometry-reveal="cohort"]')?.getAttribute("data-layer-only-reveal-count")).toBe("4");
+          expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"canvas",canvasPrimaryId:moduleRows[4]});
+          await assertFittedHighlight([200,201,210,211],10,[100,101,110,111,200,201,210,211]);
+          await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map()}));
+          expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
+        }
+      }
+      const history=useCadDocumentStore.getState().selectionPast.length;
+      const priorDeclaration=localModule?"line L in BodyLines=segment(start:(N":"line L=segment(start:(10";
+      const lineEnd=source.indexOf("\n",source.indexOf(priorDeclaration))-source.indexOf(priorDeclaration);
+      const repeat=await probe(priorDeclaration,lineEnd,localModule?[100,101,110,111,200,201,210,211].map(generated):expectedRoot);
+      expect(repeat.result).toMatchObject({status:"resolved",degradations:[]});
+      expect(useCadDocumentStore.getState().selectionPast).toHaveLength(history);
+      const beforeHide=selectionIds();
+      const viewportBeforeHide=useCadUiStore.getState().canvasViewport;
+      const historyBeforeHide=useCadDocumentStore.getState().selectionPast.length;
+      await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
+      const hidden=await probe("point P=coordinate",6,beforeHide);
+      expect(hidden.result).toMatchObject({status:"failed",reason:"no-revealable-runtime-target"});
+      expect(hidden.ids).toEqual(beforeHide);
+      expect(useCadUiStore.getState().canvasViewport).toEqual(viewportBeforeHide);
+      expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeHide);
+      await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
+      const shown=await probe("point P=coordinate",6,pointRows);
+      expect(shown.result).toMatchObject({status:"resolved",degradations:[]});
+      expect(shown.ids).toEqual(pointRows);
+      expect(toHost.filter(m=>m.type==="rustEvaluationRequest")).toHaveLength(nativeCount);
+    }
     const selectedQueries=()=>inspected.mock.calls.filter(([input])=>requestsGeneratedOccurrenceInspection(input)).length;
     expect(selectedQueries()).toBe(0);
     const rootSelected=await probe("source:L[3]",7,[expectedRoot[3]!]);
@@ -10920,25 +10929,32 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     expect(selectedWire).toBeDefined();
     const ordinaryWire=Object.fromEntries(Object.entries(selectedWire!).filter(([key])=>key!=="inspectionSelector"));
     expect(ordinaryWire).toEqual(input?.input);
-    if(localModule){
-      const bodySelected=await probe("source:L[I]",7,[101,211].map(generated));
-      expect(bodySelected.result).toMatchObject({status:"resolved",degradations:[]});
-      expect(selectedQueries()).toBe(2);
-      expect((await probe("Dynamic:L[I]",8,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("Fixed:L[1+1]",6,[110,210].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("Unused:L[0]",7,[100,200].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("Generated:Member[I]",12,[7000,7110,7220].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
-      expect(selectedQueries()).toBe(6);
+    if(!readsOnly){
+      if(localModule){
+        const bodySelected=await probe("source:L[I]",7,[101,211].map(generated));
+        expect(bodySelected.result).toMatchObject({status:"resolved",degradations:[]});
+        expect(selectedQueries()).toBe(2);
+        expect((await probe("Dynamic:L[I]",8,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("Fixed:L[1+1]",6,[110,210].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("Unused:L[0]",7,[100,200].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("Generated:Member[I]",12,[7000,7110,7220].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+        expect(selectedQueries()).toBe(6);
+      }
+      if(scenario!=="nested-root"){
+        expect((await probe("source:A.Dynamic",8,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("source:B.Dynamic",8,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("source:A.Fixed",8,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("A.Dynamic#length",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("B.Dynamic#length",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("A.Dynamic#start",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("B.Dynamic#end",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("A.Fixed#length",2,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
+      }
     }
-    if(scenario!=="nested-root"){
-      expect((await probe("source:A.Dynamic",8,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("source:B.Dynamic",8,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("source:A.Fixed",8,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("A.Dynamic#length",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("B.Dynamic#length",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("A.Dynamic#start",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("B.Dynamic#end",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("A.Fixed#length",2,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
+    if(declarationsOnly){
+      expect(toHost.filter(m=>m.type==="rustEvaluationRequest"&&!requestsGeneratedOccurrenceInspection(m.input))).toHaveLength(nativeCount);
+      expect(editor.edit).not.toHaveBeenCalled();expect(errors).toEqual([]);
+      return;
     }
     const arrayTarget=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===10&&g.start.y===60&&g.end.x===20&&g.end.y===60)![0];
     expect((await probe("S[1]",1,[arrayTarget])).result).toMatchObject({status:"resolved",degradations:[]});
