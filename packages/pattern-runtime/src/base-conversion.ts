@@ -3,8 +3,8 @@ import ts from 'typescript'
 import type { SourceInvocation, SourceOutput } from '@nuinuicad/sdk/development'
 import { rootCall } from './coordinate-point.ts'
 import type { PatternSnapshot } from './compiler.ts'
-import type { PointConversionEvidence } from './point-conversion.ts'
-import { evidenceFor, exclusiveConversionOwners, selectedCall, singlePoint, verifyConversionRoster } from './point-conversion.ts'
+import type { BaseProjection, PointConversionEvidence } from './point-conversion.ts'
+import { conversionOrigin, evidenceFor, exclusiveConversionOwners, selectedCall, verifyConversionRoster } from './point-conversion.ts'
 import { admissible, applyConversionEdits, destinationName, expressionAt, polarChange, rewritePointCall } from './conversion-source.ts'
 import type { ArgumentEdit, CallSite, SourceSites, Span } from './source-sites.ts'
 import { AUTHOR, analyzeProgramSites, createProgram, programReferenceExpressions, sdkValue } from './source-sites.ts'
@@ -24,7 +24,7 @@ export type BaseConversionPlan=Readonly<{
 }>
 const choices=new WeakMap<BaseCandidate,()=>BaseConversionPlan|undefined>()
 const plans=new WeakMap<BaseConversionPlan,{
-  before:SourceSites;expected:SourceSites;accepted:PointConversionEvidence;base:CallSite;changes:Change[];snapshot:PatternSnapshot
+  before:SourceSites;expected:SourceSites;accepted:PointConversionEvidence;base:CallSite;projection:BaseProjection;changes:Change[];snapshot:PatternSnapshot
 }>()
 
 // No identifiers, calls, coercions, or nonfinite intermediate values.
@@ -122,7 +122,7 @@ function absoluteTarget(program:ts.Program,source:ts.SourceFile,table:SourceSite
   const resolve=programReferenceExpressions(table,program,site.file,site.call.start)
   if(!resolve)return
   const names=resolve((table.bindings??[]).filter(b=>b.file===site.file&&b.initializer.end<=site.call.start)
-    .map(b=>({binding:b.id,members:[]}))).filter(r=>r.sequentialInitialization)
+    .flatMap(b=>[[],['start'],['end']].map(members=>({binding:b.id,members})))).filter(r=>r.sequentialInitialization)
   return {site,old,decl,callee,first,second,x,y,names}
 }
 
@@ -172,18 +172,24 @@ export function baseChoices(table:SourceSites,input:PatternSnapshot,sources:Map<
   if(!first||targets.some(t=>!equal(t.old.selected.frames,first.old.selected.frames)))return
   const candidates:BaseCandidate[]=[]
   const canApproximate=new Map<Target,boolean>()
-  for(const {binding,expression} of first.names){
+  for(const {binding,expression,members} of first.names){
+    const projection=members[0]??'result'
+    if(projection!=='result'&&projection!=='start'&&projection!=='end')continue
     if(!targets.every(t=>t.names.filter(n=>n.binding===binding&&n.expression===expression).length===1))continue
     const row=before.bindings!.find(b=>b.id===binding)!
     const base=before.calls.find(c=>c.file===file&&equal(c.call,row.initializer))
-    if(!base||requested.includes(base)||!declaration(source,base))continue
-    const origin=singlePoint(accepted,base.id)
+    if(!base||requested.includes(base))continue
+    const baseDecl=declaration(source,base)
+    if(!baseDecl)continue
+    const origin=conversionOrigin(accepted,base,projection)
     if(!origin||!equal(origin.occurrence.frames,first.old.selected.frames))continue
     // Introducing a dependency differs from rewriting an existing one. A
     // parameter-dependent base can move an unobserved instance of a shared
     // Part even when the current occurrence is exactly preserved. Admit a
     // shared definition only if the base itself is direct constant point data.
-    const baseDecl=declaration(source,base),baseCall=baseDecl?.initializer
+    const baseCall=baseDecl.initializer
+    if(projection!=='result'&&(!baseCall||!ts.isCallExpression(baseCall)
+      ||!sdkValue(program.getTypeChecker(),baseCall.expression,base.operation)))continue
     const axes=base.arguments.map(a=>baseCall&&ts.isCallExpression(baseCall)?expressionAt(baseCall,a.value.start):undefined)
     const coords=Object.fromEntries(base.arguments.map((a,i)=>[a.role,axes[i]?constant(axes[i]!):undefined]))
     const baseRows=accepted.inspections.filter(r=>r.target.site===base.id)
@@ -197,9 +203,15 @@ export function baseChoices(table:SourceSites,input:PatternSnapshot,sources:Map<
       if(!root||root.site.id!==first.old.selected.frames[0]?.site||
         !targets.every(t=>exclusiveConversionOwners(program,before,t.old.selected)))continue
     }
-    const outputs=accepted.outputs.filter(o=>o.site===base.id),output=outputs[0]
+    const published=accepted.outputs.filter(o=>o.site===base.id)
+    const outputs=projection==='result'?published:published.filter(o=>o.projection===projection)
+    const output=outputs[0]
+    if(projection!=='result'){
+      const parents=published.filter(o=>o.projection==='result')
+      if(parents.length>1||parents[0]&&(!output||!equal(output.path,[...parents[0].path,projection])))continue
+    }
     if(outputs.length>1||output&&(!sameReferenceOccurrence(output,origin.occurrence)
-      ||!output.bindings?.some(b=>b.binding===binding&&!b.members.length&&b.count===1&&b.totalCount===1&&equal(b.frames,output.frames))
+      ||!output.bindings?.some(b=>b.binding===binding&&equal(b.members,members)&&b.count===1&&b.totalCount===1&&equal(b.frames,output.frames))
       ||!accepted.geometry.some(g=>equal(g.path,output.path)&&g.kind==='point'&&equal(g.point,origin.point))))continue
     const changes:Change[]=[]
     for(const target of targets){
@@ -237,7 +249,7 @@ export function baseChoices(table:SourceSites,input:PatternSnapshot,sources:Map<
       const plan=Object.freeze({snapshot:structuredClone(proposed),edits:Object.freeze(edits),to,
         selected:structuredClone(changes.map(c=>c.selected)),witnesses:structuredClone(changes.map(c=>c.polar)),
         requiresConfirmation:changes.some(c=>c.polar?.requiresConfirmation)})
-      plans.set(plan,{before,accepted,expected,changes,base,snapshot:proposed})
+      plans.set(plan,{before,accepted,expected,changes,base,projection,snapshot:proposed})
       return plan
     })
   }
@@ -253,7 +265,7 @@ export function verifyBaseConversion(plan:BaseConversionPlan,after:SourceSites,a
   if(!receipt||plan.requiresConfirmation&&confirmed!==true||!equal(plan.snapshot,receipt.snapshot)
     ||!equal(receipt.expected,after)||!equal(plan.witnesses,receipt.changes.map(c=>c.polar))
     ||!equal(plan.selected,receipt.changes.map(c=>c.selected)))return
-  const {before,accepted,changes,base}=receipt
+  const {before,accepted,changes,base,projection}=receipt
   const baseId=siteAfterEdits(before,after,plan.edits,base.id)
   const origin=after.calls.find(c=>c.id===baseId)
   if(!origin)return
@@ -263,9 +275,9 @@ export function verifyBaseConversion(plan:BaseConversionPlan,after:SourceSites,a
     const target=after.calls.find(c=>c.file===site.file&&c.operation===plan.to&&c.call.start===move(site.call.start)
       &&c.call.end===move(site.call.end))
     if(!target||target.arguments.length!==3)return
-    const next=evidenceFor(after,actual,target,origin)
+    const next=evidenceFor(after,actual,target,origin,projection)
     if(!next||!equal(next.operands,operands)||!equal(next.point,point)||!equal(selected.path,next.selected.path)
-      ||!equal(next.base,singlePoint(accepted,base.id)?.point)||!equal(next.selected.frames,singlePoint(actual,origin.id)?.occurrence.frames))return
+      ||!equal(next.base,conversionOrigin(accepted,base,projection)?.point)||!equal(next.selected.frames,conversionOrigin(actual,origin,projection)?.occurrence.frames))return
     verified.push({site,target,selected:next.selected,point})
   }
   if(verifyConversionRoster(before,after,plan.edits,accepted,actual,verified,true))return verified.map(v=>v.selected)

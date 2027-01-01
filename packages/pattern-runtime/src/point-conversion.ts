@@ -7,6 +7,8 @@ import type { ArgumentEdit, CallSite, SourceSites, Span } from './source-sites.t
 import { AUTHOR, analyzeProgramSites, createProgram } from './source-sites.ts'
 import { sameReferenceOccurrence, siteAfterEdits } from './reference-pick.ts'
 import { sourceFingerprint } from './dependencies.ts'
+import { projectedSummary, resultReceiptKey } from './scalar-invocation.ts'
+import { sourceProducesPath, sourceReferenceKind } from './source-operation.ts'
 import { validInspectionSites } from './source-inspection.ts'
 import { admissible, conversionSource } from './conversion-source.ts'
 import type { PointOperation } from './conversion-source.ts'
@@ -32,19 +34,42 @@ function owner(item:Pick<SourceInvocation,'frames'|'instance'>){
   return parent===item.instance
 }
 
-export function singlePoint(e:PointConversionEvidence,site:string){
+function singleResult(e:PointConversionEvidence,site:string){
   const results=e.inspections.filter(row=>row.target.site===site&&row.role==='result')
   const row=results[0]
-  if(results.length!==1||row?.value.kind!=='point'||row.target.projection!=='result'
+  if(results.length!==1||row?.target.projection!=='result'
     ||row.target.ordinal!==0||row.target.member!==undefined||!owner(row.target))return
-  return {occurrence:row.target,point:row.value.point}
+  return row
 }
 
-export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite){
+export function singlePoint(e:PointConversionEvidence,site:string){
+  const row=singleResult(e,site)
+  if(row?.value.kind==='point')return {occurrence:row.target,point:row.value.point}
+}
+
+export type BaseProjection='result'|'start'|'end'
+export function conversionOrigin(e:PointConversionEvidence,base:CallSite,projection:BaseProjection){
+  if(projection==='result')return singlePoint(e,base.id)
+  const row=singleResult(e,base.id)
+  // Only ordinary path results. Pair members have separate object IDs and
+  // require matchesPairObject, never a synthesized member or split ID.
+  if(!row||row.value.kind!=='path'||!sourceProducesPath(base.operation)||row.target.splitId!==undefined)return
+  const occurrence={...row.target,projection}
+  if(sourceReferenceKind(base.operation,occurrence)!=='point')return
+  const key=resultReceiptKey(row.target)
+  for(const output of e.outputs){
+    if(output.site!==base.id)continue
+    if(resultReceiptKey(output)!==key||!sameReferenceOccurrence(output,{...row.target,projection:output.projection}))return
+  }
+  const value=projectedSummary(row.value,projection)
+  if(value?.kind==='point')return {occurrence,point:value.point}
+}
+
+export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite,projection:BaseProjection='result'){
   if(!Array.isArray(e.outputs)||!Array.isArray(e.uses)||!Array.isArray(e.geometry)
     ||!validInspectionSites(table,e.inspections))return
   const outputs:readonly SourceOutput[]=e.outputs.filter(o=>o.site===site.id),selected=outputs[0]
-  const result=singlePoint(e,site.id),origin=singlePoint(e,base.id)
+  const result=singlePoint(e,site.id),origin=conversionOrigin(e,base,projection)
   if(!selected||outputs.length!==1||!result||!origin||!sameReferenceOccurrence(selected,result.occurrence)
     ||!selected.path.length||!selected.frames.length||selected.frames.some(f=>{
       const part=table.calls.find(c=>c.id===f.site&&c.operation==='part')

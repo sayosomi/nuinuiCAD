@@ -290,3 +290,66 @@ test('static base-conversion offer omits nonconstant and nonpoint source sites w
   assert.equal(offered('C'),false)
   assert.equal(offered('D'),false)
 })
+
+for(const to of ['offset','polar'] as const)test(to+' binds coincident endpoints by projection and rejects a sibling operand',async()=>{
+  const {search,select,old}=await absolute([
+    '  const A=cad.point(10,20), L=cad.segment(A,cad.point(10,20))',
+    '  const B=cad.point(15,20), cyclic=cad.segment(B,A)',
+  ].join('\n'),'A,edge:L,B,cyclic',true)
+  const roster=search(to,select('B'))
+  assert.deepEqual(roster?.candidates.map(c=>[c.expression,c.path]),[
+    ['A',['A']],['L.start',['edge','start']],['L.end',['edge','end']],
+  ])
+  for(const candidate of roster!.candidates.slice(1)){
+    const plan=planBaseConversion(candidate)
+    assert.ok(plan)
+    assert.equal(plan.requiresConfirmation,false)
+    assert.ok(plan.snapshot.files[0]!.text.includes('B=cad.'+to+'('+candidate.expression+(to==='offset'?', 5,0)':', 0,5)')))
+    const {sites,evidence}=await evaluate(plan.snapshot)
+    assert.deepEqual(evidence.geometry,old.evidence.geometry)
+    assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.[0]?.path,['B'])
+    const sibling:'start'|'end'=candidate.occurrence.projection==='start'?'end':'start'
+    const uses=evidence.uses.map(u=>u.role==='from'&&u.input?{...u,input:{...u.input,projection:sibling}}:u)
+    assert.equal(verifyBaseConversion(plan,sites,{...evidence,uses}),undefined)
+  }
+})
+
+test('hidden endpoint preserves source direction before reverse and private polar confirmation',async()=>{
+  const body='  const L=cad.segment(cad.point(0,0),cad.point(10,20)), B=cad.point(13,16), R=cad.reverse(L)'
+  const {search,select}=await absolute(body,'B,R',true)
+  for(const to of ['offset','polar'] as const){
+    const end=search(to,select('B'))?.candidates.find(c=>c.expression==='L.end')
+    assert.ok(end)
+    assert.equal(end.path,undefined)
+    assert.deepEqual(end.point,{x:10,y:20})
+    const plan=planBaseConversion(end)
+    assert.ok(plan)
+    assert.equal(plan.requiresConfirmation,to==='polar')
+    assert.ok(plan.snapshot.files[0]!.text.includes(to==='offset'?'cad.offset(L.end, 3,-4)':'cad.polar(L.end, 306.86989764584405,5)'))
+    const {sites,evidence}=await evaluate(plan.snapshot)
+    if(to==='polar')assert.equal(verifyBaseConversion(plan,sites,evidence),undefined)
+    assert.ok(verifyBaseConversion(plan,sites,evidence,true))
+  }
+  const shared=await absolute(body,'B,R',true,true)
+  assert.deepEqual(shared.search('offset',shared.select('B'))?.candidates,[])
+  const dependent=await absolute(body+', D=cad.offset(B,1,2)','B,R,D',true)
+  assert.equal(dependent.search('polar',dependent.select('B'))?.candidates.some(c=>c.expression==='L.end'),false)
+})
+
+test('only direct prior endpoint bindings with unique current receipts can be proposed',async()=>{
+  const {old,search,select}=await absolute([
+    '  const L=cad.segment(cad.point(0,0),cad.point(10,20)), alias=L, nested={L}',
+    '  const B=cad.point(13,16), later=cad.segment(B,L.end)',
+  ].join('\n'),'L,B,later',true)
+  const selection=select('B'),{outputs,inspections}=old.evidence
+  const candidates=(evidence=old.evidence)=>search('offset',selection,old.authority,evidence)?.candidates
+  assert.deepEqual(candidates()?.map(c=>c.label),['L.start','L.end'])
+  const output=outputs.find(o=>o.projection==='end')!
+  assert.deepEqual(candidates({...old.evidence,outputs:outputs.map(o=>o===output?{...o,ordinal:1}:o)}),[])
+  const row=inspections.find(r=>r.target.site===output.site&&r.role==='result')!
+  assert.equal(candidates({...old.evidence,inspections:[...inspections,row]}),undefined)
+  const plan=planBaseConversion(candidates()![1]!)
+  assert.ok(plan)
+  const changed=await evaluate({...plan.snapshot,files:plan.snapshot.files.map(f=>({...f,text:f.text+'\n'}))})
+  assert.equal(verifyBaseConversion(plan,changed.sites,changed.evidence),undefined)
+})
