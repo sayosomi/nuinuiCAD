@@ -64,6 +64,11 @@ exports.run=async()=>{
  const stock=await phase('before-canvas',false)
 
  assert(stock.changes.length>0,'stock keys did not edit')
+ write({event:'ready',phase:'ordinary-switch',ctx:await cmd('nuinuiCAD.testTsCanvasCommandContext')})
+ await wait(()=>fs.existsSync(path.join(root,'keys-ordinary-switch.done')),'ordinary switch key ended')
+ await wait(()=>vscode.window.activeTextEditor?.document===plain,'ordinary Source focused')
+ assert.equal(plain.getText(),plainText,'native CAD binding must not consume the key on ordinary TS after a resource switch')
+ write({event:'ordinary-switch-pass'})
  const edit=new vscode.WorkspaceEdit();edit.replace(doc.uri,new vscode.Range(doc.positionAt(0),doc.positionAt(doc.getText().length)),original)
  assert(await vscode.workspace.applyEdit(edit))
  await focus();await cmd('nuinuiCAD.openCanvas')

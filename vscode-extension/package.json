@@ -74,25 +74,25 @@
         "command": "nuinuiCAD.stepSourceValueForward.keybinding",
         "key": "ctrl+shift+.",
         "mac": "shift+cmd+.",
-        "when": "editorTextFocus && ((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !nuinuiCAD.tsSourceValueStepNative)) && !editorReadonly"
+        "when": "editorTextFocus && ((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasPickSources && resource not in nuinuiCAD.tsSourceValueStepNativeSources)) && !editorReadonly"
       },
       {
         "command": "nuinuiCAD.stepSourceValueBackward.keybinding",
         "key": "ctrl+shift+,",
         "mac": "shift+cmd+,",
-        "when": "editorTextFocus && ((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !nuinuiCAD.tsSourceValueStepNative)) && !editorReadonly"
+        "when": "editorTextFocus && ((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasPickSources && resource not in nuinuiCAD.tsSourceValueStepNativeSources)) && !editorReadonly"
       },
       {
         "command": "editor.action.inPlaceReplace.down",
         "key": "ctrl+shift+.",
         "mac": "shift+cmd+.",
-        "when": "editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsSourceValueStepNative && !editorReadonly"
+        "when": "editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsSourceValueStepNativeSources && !editorReadonly"
       },
       {
         "command": "editor.action.inPlaceReplace.up",
         "key": "ctrl+shift+,",
         "mac": "shift+cmd+,",
-        "when": "editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsSourceValueStepNative && !editorReadonly"
+        "when": "editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsSourceValueStepNativeSources && !editorReadonly"
       },
       {
         "command": "nuinuiCAD.outputPreviewUndo",

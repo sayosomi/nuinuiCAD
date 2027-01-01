@@ -236,7 +236,7 @@ const coordinatePointConversionSourceContextWhen = `${sourcePaletteWhen} && !edi
 const coordinatePointConversionCanvasContextWhen = "(webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'element' || webviewSection == 'selection-element' || webviewSection == 'selection-blank') && nuinuiCAD.tsCanvasHasPointConversionTarget)";
 const coordinatePointConversionEnablement = `((${coordinatePointConversionSourceContextWhen}) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)`;
 const outputPreviewRevealEnablement = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
-const sourceValueStepKeybindingWhen = `editorTextFocus && ((${sourcePaletteWhen}) || ${tsRevealContextWhen.replace("nuinuiCAD.tsCanvasRevealAvailable)", "nuinuiCAD.tsCanvasRevealAvailable && !nuinuiCAD.tsSourceValueStepNative)")}) && !editorReadonly`;
+const sourceValueStepKeybindingWhen = `editorTextFocus && ((${sourcePaletteWhen}) || ${tsRevealContextWhen.replace("nuinuiCAD.tsCanvasRevealAvailable)", "resource in nuinuiCAD.tsCanvasPickSources && resource not in nuinuiCAD.tsSourceValueStepNativeSources)")}) && !editorReadonly`;
 const sourceValueStepContextWhen = `(${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || (${tsRevealContextWhen.replace("tsCanvasRevealAvailable","tsSourceValueStepTarget")} && !editorReadonly)`;
 const inlineModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.inlineModuleCanvasTarget";
 const extractModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.extractModuleCanvasTarget";
@@ -1203,7 +1203,7 @@ describe("VS Code extension manifest keybindings", () => {
     for (const [command,key,mac] of [
       ["editor.action.inPlaceReplace.down","ctrl+shift+.","shift+cmd+."],
       ["editor.action.inPlaceReplace.up","ctrl+shift+,","shift+cmd+,"]
-    ]) expect(keybindings).toContainEqual({command,key,mac,when:"editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsSourceValueStepNative && !editorReadonly"});
+    ]) expect(keybindings).toContainEqual({command,key,mac,when:"editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsSourceValueStepNativeSources && !editorReadonly"});
     for (const command of ["nuinuiCAD.stepSourceValueForward.keybinding", "nuinuiCAD.stepSourceValueBackward.keybinding"]) {
       const binding = keybindings.find((candidate) => candidate.command === command);
       expect(binding?.when).not.toContain("sourceValueStepTarget");

@@ -61,10 +61,18 @@ try{
  app=await _electron.launch({executablePath:executable,args:['--new-window','--locale=ja','--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testNativeSourceStepHost.cjs'),'--disable-workspace-trust',workspace],timeout:30000,env:{...process.env,NUI_NATIVE_STEP_ROOT:workspace}})
  const window=await app.firstWindow({timeout:30000})
  const session=await window.context().newCDPSession(window);await session.send('Emulation.setFocusEmulationEnabled',{enabled:true})
- for(const phase of ['before-canvas','with-canvas']){
+ for(const phase of ['before-canvas','ordinary-switch','with-canvas']){
    const deadline=Date.now()+30000
    while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"event":"ready","phase":"'+phase+'"')))await new Promise(r=>setTimeout(r,50))
    assert(existsSync(log)&&readFileSync(log,'utf8').includes('"event":"ready","phase":"'+phase+'"'),'ready '+phase)
+   if(phase==='ordinary-switch'){
+     // Click the native workbench tab, then immediately issue the same key.
+     // The old extension-host active-editor context may still be projected.
+     await window.getByRole('tab',{name:/plain\.ts/}).click()
+     await window.keyboard.press('Meta+Shift+.')
+     writeFileSync(join(workspace,'keys-'+phase+'.done'),'ok')
+     continue
+   }
    const start=Date.now()
    await window.keyboard.press('Meta+Shift+.')
    await new Promise(r=>setTimeout(r,500))
