@@ -278,3 +278,23 @@ or a green classification alone does not execute those regressions.
 
 Failures in the Source inventory, registered witness census, or exact native
 proof are blockers, not evidence that a new operand is silently supported.
+
+## Demand-driven experiment (#3763)
+
+The synthetic `--selective-read` actual Extension Host scenario enables the
+private demand path only through an ExtensionMode.Test command before opening
+the panel. It uses the real Canvas mouse and native shortcuts for Copy, F12,
+calculation inspection, Reveal, Alt+Enter Pick and Enter confirmation. It
+checks the exact native edit, Undo/Redo, a new accepted generation, and a
+held real proof invalidated by an unrelated external source edit. Four
+constructions are demanded; a fifth unused point is not evaluated.
+
+This is not production enablement or marker/draft acceptance. It deliberately
+does not grant the ordinary source-site authority to private reads; numeric
+drag, Step, fresh/partial Pick and proposal-dependent Copy remain outside this
+experiment. A complete Pick requires both current admitted private sessions
+and compiler-proven unique ownership in both versions, followed by the
+existing native edit checks. The subsequent display is independently evaluated
+for now, not a verified-frame reuse or an old-Canvas latency claim. Run the
+scenario on both light and dark themes using the existing locked WASM and
+native evaluator, and run the ordinary preview-artifact regression separately.
