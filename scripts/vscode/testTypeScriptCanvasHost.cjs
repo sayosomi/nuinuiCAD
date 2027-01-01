@@ -57,6 +57,90 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 // forced focus in place of the command's own navigation.
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
+const testSelectiveRead=async()=>{
+  await cmd('nuinuiCAD.testTsSelectiveRead',true)
+  const doc=await open('selective-read.ts'),original=doc.getText(),version=doc.version
+  const editor=vscode.window.activeTextEditor
+  const pos=doc.positionAt(original.indexOf('return {drawing:')+'return {drawing:'.length)
+  editor.selection=new vscode.Selection(pos,pos)
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0)
+  assert.ok(!first.diagnostic,first.diagnostic)
+  assert.deepEqual(first.paths.map(p=>p.join('.')).sort(),['alt','base','line','line.end','line.start','tip'])
+  assert.equal(first.selectiveNativeCalls,4,'unused point must never be evaluated')
+  await until(canvasActive,'selective Canvas active')
+  const {viewport,size}=first
+  write({step:'selective native line',x:size.width/2+viewport.panX+20*viewport.zoom,y:size.height/2+viewport.panY})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='line'},'selective real Canvas hit')
+  write({step:'selective native copy'})
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult')},'selective reference Copy')
+  assert.equal(copied.expression,'line')
+  write({step:'selective native definition'})
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='segment(base,tip)','selective actual native F12 source selection')
+  const focused=vscode.window.activeTextEditor
+  const oldSelection=focused.selection
+  const dx=original.indexOf('offset(base,40,0)')+'offset(base,'.length
+  focused.selection=new vscode.Selection(doc.positionAt(dx),doc.positionAt(dx+2))
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal===true,'native selective inspection context')
+  write({step:'selective native inspection'})
+  const inspection=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='inspectionCopied')},'selective actual calculation copy')
+  assert.equal(inspection.copy,'40')
+  focused.selection=oldSelection
+  write({step:'selective native reveal'})
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='line')?o:undefined},'selective actual reveal')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  write({step:'selective read navigation, stable Copy, native F12 and Reveal PASS',copied,revealed})
+  const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const tip=original.indexOf('segment(base,tip)')+'segment(base,'.length
+  source.selection=new vscode.Selection(doc.positionAt(tip),doc.positionAt(tip+3))
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pickSources.includes(doc.uri.toString()),'native Pick keybinding source')
+  write({step:'selective native pick'})
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'selective complete Pick ready')
+  await until(canvasActive,'selective complete Pick Canvas focus')
+  const x=ready.size.width/2+ready.viewport.panX+20*ready.viewport.zoom,y=ready.size.height/2+ready.viewport.panY-20*ready.viewport.zoom
+  write({step:'selective native alt',x,y})
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='staged'},'actual selection staged')
+  assert.equal(doc.getText(),original)
+  write({step:'selective native confirm'})
+  const edited=original.replace('segment(base,tip)','segment(base,alt)')
+  await until(()=>doc.getText()===edited,'selective actual native write')
+  assert.equal(doc.version,version+1)
+  const second=await renderedAfter(first.generation)
+  assert.ok(!second.diagnostic,second.diagnostic)
+  assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='line').end,{x:20,y:20})
+  assert.equal(second.selectiveNativeCalls,4)
+  const proof=(await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='referencePickVerified'&&o.request===ready.request)
+  assert.equal(proof?.selectiveVerified,true,'actual private two-session proof required')
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===edited)
+  write({step:'selective complete Pick, fresh actual publication and Undo/Redo PASS'})
+  const reopened=vscode.window.activeTextEditor
+  reopened.selection=new vscode.Selection(doc.positionAt(tip),doc.positionAt(tip+3))
+  await cmd('nuinuiCAD.openCanvas')
+  const beforeStale=await renderedAfter(0)
+  const sourceAgain=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  sourceAgain.selection=new vscode.Selection(doc.positionAt(tip),doc.positionAt(tip+3))
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+  write({step:'selective stale pick'})
+  const stale=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'selective stale Pick ready')
+  await until(canvasActive,'selective stale Pick active')
+  write({step:'selective stale tip',x:stale.size.width/2+stale.viewport.panX+40*stale.viewport.zoom,y:stale.size.height/2+stale.viewport.panY})
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===stale.request&&o.status==='staged'},'selective stale staged')
+  write({step:'selective stale confirm'})
+  await until(async()=>{const o=await observation();return o?.type==='referencePickVerified'&&o.selectiveVerified===true},'actual private proof held')
+  const external=edited.replace('point(70,80)','point(71,80)')
+  await replace(doc,external)
+  const fresh=await renderedAfter(beforeStale.generation)
+  assert.ok(!fresh.diagnostic,fresh.diagnostic)
+  const changedVersion=doc.version
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+  assert.equal(doc.getText(),external);assert.equal(doc.version,changedVersion)
+  assert.deepEqual(fresh.geometry.find(g=>g.path.join('.')==='line').end,{x:20,y:20})
+  assert.equal(fresh.selectiveNativeCalls,4)
+  write({step:'selective authority invalidated by external edit, held proof cannot write PASS'})
+  await cmd('workbench.action.closeAllEditors')
+  await cmd('nuinuiCAD.testTsSelectiveRead',false)
+}
 const testBelongingRange=async()=>{
   const doc=await open('select-instance.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas')
@@ -4799,6 +4883,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointProcessing'){await testEndpointProcessing();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSource'){await testOffsetSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetLine'){await testOffsetLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectiveRead'){await testSelectiveRead();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='splitGeometry'){await testSplitGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSplit'){await testOffsetSplit();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='extract'){await testExtract();write({pass:true});return}

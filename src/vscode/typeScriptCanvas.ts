@@ -23,7 +23,7 @@ import { BrowserWorkerTransport } from '../../packages/pattern-runtime/src/brows
 import { PatternSession } from '../../packages/pattern-runtime/src/session'
 import { createCanvasNavigation, nestedInstanceFrame, type CanvasNavigationSelection, type CanvasSourceTarget } from '../../packages/pattern-runtime/src/canvas-navigation'
 import {sameReferenceOccurrence,referencePickUseRoster} from '../../packages/pattern-runtime/src/reference-pick'
-import type { SourceSites } from '../../packages/pattern-runtime/src/source-sites'
+import type { SourceSites, ArgumentEdit } from '../../packages/pattern-runtime/src/source-sites'
 import { inspectSourceEvaluation, type InspectionQuery } from '../../packages/pattern-runtime/src/source-inspection'
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceUse, SourceInspection, BindingInspection, NumericDragValues, PolarDragValues, BezierDragValues, CurveSideStepValues, StationDragValues, BezierHandle, PartTrace } from '@nuinuicad/sdk/development'
@@ -100,7 +100,7 @@ export type PreviewHostMessage =
   | {type:'selectCreatedPoint';generation:number;run:number;path:readonly string[]}
   | {type:'finishPointCreation';generation:number;run:number;diagnostic?:string}
   | {type:'finishNumericDrag';generation:number;epoch:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;operation:string;provisionalGeneration?:number}
-  | {type:'verifyReferencePick';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority}
+  | {type:'verifyReferencePick';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;selectiveEdit?:ArgumentEdit}
   | {type:'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retireArtifact?:true;retainNumericDrag?:number;retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;artifact:PreviewArtifactPayload}
@@ -130,9 +130,9 @@ export type PreviewViewMessage =
   | {type:'numericDragBusy';generation:number;epoch:number;request:number}
   | {type:'numericDragCancelled';generation:number;epoch:number;request:number;diagnostic?:string}
   | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string;artifactReceipt?:PreviewArtifactKey} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
-  | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
+  | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
   | {type:'layerNavigation';generation:number;sourceFingerprint:string;kind:'definition'|'assignment';targets:readonly CanvasSourceTarget[]}
-  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready';documentId:string} | {type:'previewArtifactObserved';generation:number;phase:'seed'|'reference'|'workerStart'|'worker'|'confirmed'|'lost';bytes?:number;requests?:number;responses?:number} | {type:'previewArtifactMissing'|'previewArtifactRejected';generation:number;sourceFingerprint:string;key:PreviewArtifactKey} | {type:'candidate';generation:number;sourceFingerprint:string;pick?:number;creation?:number;artifactKey?:PreviewArtifactKey} | {type:'rendered';generation:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
+  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready';documentId:string} | {type:'previewArtifactObserved';generation:number;phase:'seed'|'reference'|'workerStart'|'worker'|'confirmed'|'lost';bytes?:number;requests?:number;responses?:number} | {type:'previewArtifactMissing'|'previewArtifactRejected';generation:number;sourceFingerprint:string;key:PreviewArtifactKey} | {type:'candidate';generation:number;sourceFingerprint:string;pick?:number;creation?:number;artifactKey?:PreviewArtifactKey} | {type:'rendered';generation:number;selectiveNativeCalls?:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
   {type:'ribbonGridCommand';generation:number;commandId:PreviewGridCommand} |
   {type:'ribbonPositionCommit';generation:number;ribbonId:string;x:number;y:number} |
   {type:'selection';generation:number;paths?:CanvasNavigationSelection['paths'];path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport;grid:CanvasGridSettings;size:ViewportSize;display?:CanvasDisplayDefaults}
@@ -249,7 +249,7 @@ let initialEntry:string|undefined
 // the result. They cannot be reconstructed from public source outputs.
 function displayCandidate(owner:PatternSession,result:ExecutionResult,pattern:PreparedPattern,artifact:Uint8Array){
   return {result,artifact,entry:pattern.entry.file+':'+pattern.entry.exportName,name:pattern.entry.exportName,
-    sites:pattern.sourceSites,tree:owner.returnedParts(result),computed:owner.computedReveals(result)}
+    sites:pattern.sourceSites,readOnly:pattern.selective?.sourceObservationSites?owner.selectiveReadContext(result):undefined,tree:owner.returnedParts(result),computed:owner.computedReveals(result)}
 }
 let pending:ReturnType<typeof displayCandidate>|undefined
 let stagedPreviewArtifact:{display:ReturnType<typeof displayCandidate>;artifact:ResolvedPreviewArtifact}|undefined
@@ -312,8 +312,8 @@ function visiblePathKeys(){
 }
 let fillProjection:{presentation:TypeScriptDrawingPresentation;geometry:readonly CanvasGeometry[];fills:ReadonlyMap<string,CanvasFillPresentation>}|undefined
 let ordinaryFillFrame:{current:()=>boolean;contains:(id:string,screen:CanvasPosition)=>boolean}|undefined
-let lastDisplay:{generation:number;artifact:Uint8Array;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined}|undefined
-type ActivePick={request:number;artifact?:Uint8Array;
+let lastDisplay:{generation:number;privateResult?:ExecutionResult;artifact:Uint8Array;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined}|undefined
+type ActivePick={request:number;artifact?:Uint8Array;privateResult?:ExecutionResult;chosen?:SourceOutput;
   verified?:{authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>}
   kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
   previousCursor?:string;
@@ -480,7 +480,7 @@ const pickUses=(pick:ActivePick,candidates:readonly SourceOutput[])=>
   referencePickUseRoster(pick.data.sites,pick.data.uses,pick.site,pick.role,candidates)
 function claimPick(pick:ActivePick,output:SourceOutput,preferredExpression:string){
   if(activePick!==pick||pick.claimed||!preferredExpression)return
-  pick.claimed=true;pendingReveal=undefined
+  pick.claimed=true;pick.chosen=output;pendingReveal=undefined
   selection=canvasSelection([output.path])
   status.textContent=output.path.join('.')
   paint()
@@ -1263,7 +1263,7 @@ window.addEventListener('message',async event=>{
     if(!data||accepted?.data!==data){send({type:'referencePickCancelled',generation,request:message.request!});return}
     if(retained){geometry=retained.geometry;presentation=retained.presentation;layerFrame=retained.layer;if(!provisionalDisplay)viewport=retained.viewport;provisionalDisplay=true;selection=canvasSelection()}
     retireRange()
-    retireTemporaryReveal();activePick={request:message.request!,kind:message.kind,site:message.site,role:message.role,operation:message.operation,claimed:false,provisional,data,artifact:accepted.artifact,priorSelection:selection}
+    retireTemporaryReveal();activePick={request:message.request!,kind:message.kind,site:message.site,role:message.role,operation:message.operation,claimed:false,provisional,data,artifact:accepted.artifact,privateResult:accepted.privateResult,priorSelection:selection}
     openReferencePick(activePick);return
   }
   if(message.type==='verifyReferencePick'||message.type==='verifyReferenceCopy'){
@@ -1290,9 +1290,14 @@ window.addEventListener('message',async event=>{
     if(!isCopy&&pick&&!pick.provisional&&result.status==='success'&&message.pattern.sourceSites){
       pick.verified={authority:proofAuthority,display:displayCandidate(proof,result,message.pattern,artifact)}
     }
+    const selectiveEdit=message.type==='verifyReferencePick'?message.selectiveEdit:undefined
+    const target=pick?.data.sites.calls.find(call=>call.id===pick.site)
+    const selectiveVerified=!!(!isCopy&&pick?.privateResult&&pick.chosen&&target&&selectiveEdit&&!pick.provisional&&
+      session.verifySelectivePick(pick.privateResult,proof,result,selectiveEdit,target,pick.role,pick.chosen))
+    const selectiveData=selectiveVerified?proof.selectiveReadContext(result):undefined
     proofSession=undefined;proof.stop()
     send({type:isCopy?'referenceCopyVerified':'referencePickVerified',generation,request:message.request!,sourceFingerprint:message.pattern.sourceFingerprint,
-      ...(result.status==='success'&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses}:{}),
+      ...(selectiveData?{selectiveVerified:true as const,outputs:selectiveData.outputs,uses:selectiveData.uses}:result.status==='success'&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses}:{}),
       ...(observe&&result.status==='error'?{diagnostic:result.diagnostic}:{})})
     return
   }
@@ -1358,6 +1363,8 @@ window.addEventListener('message',async event=>{
     return
   }
   if(message.type==='invalidate'){
+    // Private demand observations do not serve as draft predecessors.
+    if(lastDisplay?.privateResult)lastDisplay=undefined
     if(message.retireArtifact){
       previewArtifacts.retire();previewWasm=undefined;lastDisplay=undefined
     }else{
@@ -1413,7 +1420,7 @@ window.addEventListener('message',async event=>{
     stagedPreviewArtifact=undefined
     if(current.result.status==='cancelled')return
     if(current.result.status==='error'){report(current.result.diagnostic);return}
-    commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections}),...(current.result.bindingInspections===undefined?{}:{bindingInspections:current.result.bindingInspections})}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
+    commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections}),...(current.result.bindingInspections===undefined?{}:{bindingInspections:current.result.bindingInspections})}:current.readOnly;fitPending=initialEntry!==current.entry;initialEntry=current.entry
     if(message.restorePaths?.length&&navigationData){
       const paths=new Set(navigationData.outputs.map(o=>JSON.stringify(o.path)))
       if(message.restorePaths.every(path=>paths.has(JSON.stringify(path))))selection=canvasSelection(message.restorePaths)
@@ -1433,12 +1440,12 @@ window.addEventListener('message',async event=>{
         // cannot become a future Pick predecessor, even if the completed
         // Worker result used its own validated snapshot.
         lastDisplay=undefined;previewWasm=undefined;previewArtifacts.retire()
-      }else lastDisplay={generation,artifact:current.artifact,geometry,data:navigationData,viewport,presentation,layer:layerFrame}
+      }else lastDisplay={generation,...(current.readOnly?{privateResult:current.result}:{}),artifact:current.artifact,geometry,data:navigationData,viewport,presentation,layer:layerFrame}
       send({type:'acceptedDisplay',generation,sourceFingerprint:navigationData.sites.identity.sourceFingerprint,...(artifactReceipt?{artifactReceipt}:{})})
       bezierAcceptedGeneration=generation;refreshBezierRoster()
       if(showDraggableTargets)requestDraggableRoster()
     }
-    send({type:'rendered',generation,selectedPaths:selection.paths,grid,viewName:current.name,paths:geometry.map(item=>[...item.path]),geometry,viewport,size:size(),...(current.result.offsetWarnings?{warnings:current.result.offsetWarnings}:{})})
+    send({type:'rendered',generation,...(observe&&current.result.demand?{selectiveNativeCalls:current.result.demand.counts.constructions}:{}),selectedPaths:selection.paths,grid,viewName:current.name,paths:geometry.map(item=>[...item.path]),geometry,viewport,size:size(),...(current.result.offsetWarnings?{warnings:current.result.offsetWarnings}:{})})
     return
   }
   if(message.type!=='preview'||!message.pattern||!message.authority||message.artifact?.key?.documentId!==previewArtifacts.documentId||message.generation!==generation||startedGeneration===generation)return

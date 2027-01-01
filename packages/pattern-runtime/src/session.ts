@@ -15,7 +15,9 @@ import { authorized, validOffsetWarnings } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
-import type { SourceSites } from './source-sites.ts'
+import type { SourceSites, ArgumentEdit, CallSite } from './source-sites.ts'
+import {verifySelectiveReferenceProposal} from './reference-pick.ts'
+import type {SelectivePlan} from './contracts.ts'
 import {canvasSourceLocation,createCanvasNavigation} from './canvas-navigation.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 import type { CanvasNavigationSelection } from './canvas-navigation.ts'
@@ -26,7 +28,7 @@ import type {StyleRevisionCertificate} from './style-revision.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
 
-type SelectiveReadNavigation={sites:SourceSites;outputs:readonly SourceOutput[];inspections:readonly BindingInspection[];index?:ReturnType<typeof createCanvasNavigation>}
+type SelectiveReadNavigation={sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections:readonly BindingInspection[];sourceInspections:readonly SourceInspection[];index?:ReturnType<typeof createCanvasNavigation>}
 type SelectiveNavigationQuery=Readonly<{path:readonly string[]}|{file:string;offset:number;previous?:Readonly<{evaluation:number;selection:CanvasNavigationSelection}>}>
 
 // Host-owned lifecycle. The transport is replaceable; this development
@@ -38,7 +40,7 @@ export class PatternSession {
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean}|undefined
   private runningIdentity: ExecutionIdentity | undefined
   private paintCache:{identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection;layerPlan:boolean;layers?:DrawingLayerProjection}|undefined
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; computed?:readonly ComputedReveal[] } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; computed?:readonly ComputedReveal[] } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number) {
@@ -73,6 +75,27 @@ export class PatternSession {
   selectiveLayerPresentation(expected:ExecutionResult){
     this.authorityChanged()
     return this.latest?.result===expected?this.latest.selectiveLayers:undefined
+  }
+
+  // Read-only projection for the normal Canvas read/selection adapters.
+  // Do not assign it to latest.sourceSites or use it as write authority.
+  selectiveReadContext(expected:ExecutionResult){
+    this.authorityChanged()
+    const latest=this.latest,read=latest?.result===expected?latest.selectiveReadNavigation:undefined
+    return read?structuredClone({sites:read.sites,outputs:read.outputs,uses:read.uses,inspections:read.sourceInspections,bindingInspections:read.inspections}):undefined
+  }
+
+  // Complete reference replacement requires two live, separately admitted
+  // actual private Worker publications. Raw receipts cannot grant this proof.
+  verifySelectivePick(expected:ExecutionResult, candidate:PatternSession, next:ExecutionResult, edit:ArgumentEdit, target:CallSite, role:string, selected:SourceOutput){
+    this.authorityChanged()
+    candidate.authorityChanged()
+    const before=this.latest,after=candidate.latest
+    if(candidate===this||before?.result!==expected||after?.result!==next||
+      !before.selectiveReadNavigation||!after.selectiveReadNavigation||!before.selectivePlan||!after.selectivePlan||
+      expected.status!=='success'||next.status!=='success'||!expected.demand||!next.demand)return false
+    const currentTarget=before.selectiveReadNavigation.sites.calls.find(call=>call.id===target.id)
+    return !!currentTarget&&verifySelectiveReferenceProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edit,currentTarget,role,selected)
   }
 
   // This adapter returns only a navigation destination/selection. It cannot
@@ -262,9 +285,11 @@ export class PatternSession {
           this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),frames:structuredClone(result.demand.frames),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation),layerPlan,...(layers?{layers:structuredClone(layers)}:{})}
         }
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
+        // The authenticated private receipt has already been deeply frozen.
+        // Keep shared rows; make a single detached projection at the read boundary.
         const observation=result.demand.sourceObservation
-        const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:structuredClone(observedSourceOutputs(result.demand)!),inspections:structuredClone(observation.bindingInspections)}:undefined
-        this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{}),...(layers?{selectiveLayers:layers}:{}),...(navigation?{selectiveReadNavigation:navigation}:{})}
+        const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:observedSourceOutputs(result.demand)!,uses:result.demand.inputs,inspections:observation.bindingInspections,sourceInspections:observation.inspections}:undefined
+        this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{}),...(layers?{selectiveLayers:layers}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective}:{})}
         return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){
