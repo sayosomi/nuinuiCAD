@@ -1,4 +1,5 @@
 import type { CanvasGeometry, NumericDragValues, PolarDragValues, BezierDragValues, CurveSideStepValues, StationDragValues, PartTrace } from '@nuinuicad/sdk/development'
+import {cartesianRole,motionNumber,observedMotionNumber} from '../../packages/pattern-runtime/src/contracts'
 import type { PreparedPattern, SelectiveMotionTiming } from '../../packages/pattern-runtime/src/contracts'
 import type { PatternSession } from '../../packages/pattern-runtime/src/session'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
@@ -71,8 +72,7 @@ class DragController<V extends DragValues> {
     try{
       const motion=this.pattern.selective?.motion
       const startedAt=motion?Date.now():0
-      const role=motion&&(motion.role==='x'||motion.role==='dx'?'dx':'dy')
-      const input=role&&'dx' in values&&'dy' in values?{value:Object.is(values[role],-0)?'-0':values[role]}:values
+      const input=motion&&'dx' in values&&'dy' in values?{values:motion.operands.map(o=>motionNumber(values[cartesianRole(o.role)]))}:values
       const result=await this.session.run(this.pattern,this.wasm,input)
       if(this.stopped)return
       if(result.status!=='success'||!result.canvasGeometry||(motion?!result.demand:!result.trace)||result.reuseFallback||result.sourceOutputs||result.sourceUses){
@@ -102,9 +102,9 @@ export class TypeScriptSelectiveCartesianDrag extends DragController<NumericDrag
     const motion=pattern.selective?.motion
     if(!motion||pattern.dragTarget||pattern.polarDragTarget||pattern.bezierDragTarget||pattern.stationDragTarget||pattern.tangentDragTarget||pattern.curveSideStepTarget)
       throw Error('Selective Cartesian motion requires a private motion artifact')
-    const role=motion.role==='x'||motion.role==='dx'?'dx':'dy',fixed=role==='dx'?'dy':'dx'
-    if(!Object.is(original[role],motion.original==='-0'?-0:motion.original)||!Number.isFinite(original[fixed]))throw Error('Selective motion baseline mismatch')
-    super(session,pattern,wasm,geometry,callbacks,original,sameCartesian,values=>Number.isFinite(values[role])&&Object.is(values[fixed],original[fixed]))
+    const roles=motion.operands.map(o=>cartesianRole(o.role))
+    if(motion.operands.some(o=>!Object.is(original[cartesianRole(o.role)],observedMotionNumber(o.original)))||!Number.isFinite(original.dx)||!Number.isFinite(original.dy))throw Error('Selective motion baseline mismatch')
+    super(session,pattern,wasm,geometry,callbacks,original,sameCartesian,values=>(['dx','dy'] as const).every(role=>Number.isFinite(values[role])&&(roles.includes(role)||Object.is(values[role],original[role]))))
   }
 }
 export class TypeScriptPolarDrag extends DragController<PolarDragValues>{

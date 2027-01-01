@@ -16,16 +16,38 @@ export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean
 // Polar uses the same transient evaluation but requires explicit ordinary
 // inspection evidence. Legacy Cartesian consumers only see dragTarget.
 export type SelectiveSourcePublicPath=Readonly<{definition:import('./source-sites.ts').Definition;members:readonly string[];fieldSlots:readonly string[];site:string;projection:'result'|'start'|'end'}>
-// A separate private transient lane: one compiler-certified numeric literal
-// in a demanded Cartesian point. It is never an ordinary author edit permit.
-export type SelectiveMotionRequest=Readonly<{site:string;role:'x'|'y'|'dx'|'dy';path:readonly string[]}>
-export type SelectiveMotionPlan=SelectiveMotionRequest&Readonly<{file:string;range:import('./source-sites.ts').Span;original:number|'-0';frames:readonly string[]}>
-export function selectiveMotionValue(input:unknown):number|undefined{
+// A separate private transient lane: 1–2 canonical numeric literals in
+// one demanded Cartesian construction. It is never an author edit permit.
+export type SelectiveMotionRole='x'|'y'|'dx'|'dy'
+export type SelectiveMotionRequest=Readonly<{site:string;roles:readonly SelectiveMotionRole[];path:readonly string[]}>
+export type SelectiveMotionOperand=Readonly<{role:SelectiveMotionRole;range:import('./source-sites.ts').Span;original:number|'-0'}>
+export type SelectiveMotionPlan=Omit<SelectiveMotionRequest,'roles'>&Readonly<{file:string;operands:readonly SelectiveMotionOperand[];frames:readonly string[]}>
+export type MotionNumber=number|'-0'
+export const cartesianRole=(role:SelectiveMotionRole):'dx'|'dy'=>role==='x'||role==='dx'?'dx':'dy'
+export const motionNumber=(value:number):MotionNumber=>Object.is(value,-0)?'-0':value
+export const observedMotionNumber=(value:MotionNumber)=>value==='-0'?-0:value
+export function canonicalMotionRoles(roles:readonly SelectiveMotionRole[],operation?:string):boolean{
+  if(!Array.isArray(roles)||roles.length<1||roles.length>2||Reflect.ownKeys(roles).length!==roles.length+1||Array.from({length:roles.length},(_,i)=>i).some(i=>!Object.hasOwn(roles,i)))return false
+  const permitted=operation==='point'?['x','y']:operation==='offset'?['dx','dy']:undefined
+  const roster=permitted??(roles[0]==='x'||roles[0]==='y'?['x','y']:['dx','dy'])
+  return roles.every((role,i)=>roster.includes(role)&&(i===0||roster.indexOf(roles[i-1]!)<roster.indexOf(role)))
+}
+export function selectiveMotionValues(input:unknown,count:number):number[]|undefined{
   try{
-    if(!input||typeof input!=='object'||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==1)return undefined
-    const field=Object.getOwnPropertyDescriptor(input,'value')
-    if(!field||!('value' in field)||!field.enumerable)return undefined
-    return field.value==='-0'?-0:typeof field.value==='number'&&Number.isFinite(field.value)&&!Object.is(field.value,-0)?field.value:undefined
+    if(count<1||count>2||!input||typeof input!=='object'||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==1)return
+    const field=Object.getOwnPropertyDescriptor(input,'values')
+    if(!field||!('value' in field)||!field.enumerable)return
+    const vector=field.value
+    if(!Array.isArray(vector)||Object.getPrototypeOf(vector)!==Array.prototype||vector.length!==count||Reflect.ownKeys(vector).length!==count+1)return
+    const values:number[]=[]
+    for(let i=0;i<count;i++){
+      const item=Object.getOwnPropertyDescriptor(vector,String(i))
+      if(!item||!('value' in item)||!item.enumerable)return
+      const value=item.value
+      if(value!=='-0'&&(typeof value!=='number'||!Number.isFinite(value)||Object.is(value,-0)))return
+      values.push(value==='-0'?-0:value)
+    }
+    return values
   }catch{return undefined}
 }
 export type SelectivePlan = Readonly<{

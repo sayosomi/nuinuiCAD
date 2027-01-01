@@ -1,3 +1,4 @@
+import {cartesianRole,motionNumber,selectiveMotionValues} from '../../packages/pattern-runtime/src/contracts'
 import type {SelectivePlan,SelectiveMotionRequest} from '../../packages/pattern-runtime/src/contracts'
 import {createPickMarkerDecorations} from './typeScriptPickMarkers'
 import {nativeWrites} from './typeScriptNativeWrites'
@@ -1428,7 +1429,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         &&request.editor.document.version===request.version&&request.editor.selections.length===1
         &&request.editor.document.offsetAt(request.editor.selection.anchor)===request.anchor
         &&request.editor.document.offsetAt(request.editor.selection.active)===request.active
-      const stepCurrent=(request:StepRequest)=>sameStepSelection(request)&&current()
+      const stepCurrent=(request:StepRequest)=>sameStepSelection(request)&&current(true,selectiveRead)
       const sameContinuationSelection=(continuation:StepContinuation,editor:vscode.TextEditor)=>{
         if(!continuation.changed)return sameStepSelection(continuation.step)&&editor===continuation.step.editor
         const doc=editor.document
@@ -1518,20 +1519,28 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(pendingDrag?.step===step)settleStep(pendingDrag)
       }
       const stepTarget=(editor:vscode.TextEditor)=>{
-        if(!published?.sites||lastAccepted!==published||published.generation!==generation||!panel.visible||!vscode.workspace.isTrusted
+        const sites=published?.sites??(selectiveRead?published?.readSites:undefined)
+        if(!sites||!published||lastAccepted!==published||published.generation!==generation||!panel.visible||!vscode.workspace.isTrusted
           ||editor.document.isClosed||editor.selections.length!==1||vscode.workspace.fs.isWritableFileSystem(editor.document.uri.scheme)===false)return
         const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
         const text=editor.document.getText()
         if(published.snapshot.files.find(source=>source.path===file)?.text!==text)return
         const selection={start:editor.document.offsetAt(editor.selection.start),end:editor.document.offsetAt(editor.selection.end)}
-        const curveSide=compiler.selectedCurveSideStepLiteral(published.sites,file,text,selection)
-        const direct=curveSide??compiler.selectedNumericDragLiteral(published.sites,file,text,selection)
-        const expressionStep=direct?undefined:compiler.selectedExpressionStep(published.sites,file,text,selection)
+        if(selectiveRead){
+          const target=compiler.selectedNumericDragLiteral(sites,file,text,selection)
+          // Only direct point/offset literals on a statically unique current
+          // source occurrence enter this experimental certified Step lane.
+          if(!target||!published.readPlan?.sourceUniquePaths?.some(row=>row.site===target.site))return
+          return {target,curveSide:undefined,expressionStep:undefined}
+        }
+        const curveSide=compiler.selectedCurveSideStepLiteral(sites,file,text,selection)
+        const direct=curveSide??compiler.selectedNumericDragLiteral(sites,file,text,selection)
+        const expressionStep=direct?undefined:compiler.selectedExpressionStep(sites,file,text,selection)
         const target=direct??expressionStep
-          ??compiler.selectedPolarDragLiteral(published.sites,file,text,selection)
-          ??compiler.selectedBezierDragLiteral(published.sites,file,text,selection)
-          ??compiler.selectedStationDragLiteral(published.sites,file,text,selection)
-          ??compiler.selectedTangentDragLiteral(published.sites,file,text,selection)
+          ??compiler.selectedPolarDragLiteral(sites,file,text,selection)
+          ??compiler.selectedBezierDragLiteral(sites,file,text,selection)
+          ??compiler.selectedStationDragLiteral(sites,file,text,selection)
+          ??compiler.selectedTangentDragLiteral(sites,file,text,selection)
         return target&&{target,curveSide,expressionStep}
       }
       // A context offer is static: no snapshot walk, Worker, or geometry
@@ -1557,13 +1566,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(editor===activeStep.editor&&sameStepSelection(activeStep))accumulateStep(activeStep,direction)
           return
         }
-        if(pointCreation||expectedDragCommit||pendingDrag||pendingPick||pendingCopy||!current()
+        if(pointCreation||expectedDragCommit||pendingDrag||pendingPick||pendingCopy||!current(true,selectiveRead)
           ||lastAccepted?.generation!==generation||vscode.window.activeTextEditor!==editor||editor.selections.length!==1
           ||vscode.workspace.fs.isWritableFileSystem(editor.document.uri.scheme)===false)return
         const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
         const selection={start:editor.document.offsetAt(editor.selection.start),end:editor.document.offsetAt(editor.selection.end)}
         const {target,curveSide,expressionStep}=stepTarget(editor)??{}
         if(!target){
+          if(selectiveRead){void vscode.window.showInformationMessage('Select a direct numeric literal on one current Canvas point.');return}
           const selected=compiler.selectedNumericDragArgument(published!.sites!,file,editor.document.getText(),selection,true,true,true,true)
           if(selected&&(selected.argument.kind==='reference'||selected.argument.kind==='expression')){
             const definition=selected.argument.definition??{file:selected.call.file,range:selected.argument.value}
@@ -1625,10 +1635,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         pendingNavigation=undefined
         const prior=published!,request:DragRequest={epoch:numericEpoch,id:raw.request,generation,snapshot:prior.snapshot,sites:(prior.sites??prior.readSites)!,selected:raw.selected,...(step?{step}:{}),state:'preparing'}
         if(selectiveRead){
-          if(step||!prior.readPlan||raw.bezier){post({type:'finishNumericDrag',generation,epoch:raw.epoch,request:raw.request});return}
+          if(!prior.readPlan||raw.bezier||step&&(step.role!=='dx'&&step.role!=='dy'||step.expressionStep)){post({type:'finishNumericDrag',generation,epoch:raw.epoch,request:raw.request});return}
           let verified:ReturnType<Compiler['selectiveCartesianTarget']>
-          try{verified=compiler.selectiveCartesianTarget(prior.readPlan,prior.snapshot,entry,{...compiler.inspectPatternIdentity(prior.snapshot,entry),trusted:true},raw.selected)}catch{/* refuse a changed/unproved source */}
-          if(!verified){post({type:'finishNumericDrag',generation,epoch:raw.epoch,request:raw.request,diagnostic:'No unique single-literal selective Cartesian target.'});return}
+          try{verified=compiler.selectiveCartesianTarget(prior.readPlan,prior.snapshot,entry,{...compiler.inspectPatternIdentity(prior.snapshot,entry),trusted:true},raw.selected,step?.role==='dx'||step?.role==='dy'?step.role:undefined)}catch{/* refuse a changed/unproved source */}
+          if(!verified){post({type:'finishNumericDrag',generation,epoch:raw.epoch,request:raw.request,diagnostic:'No unique direct-literal selective Cartesian target.'});return}
           request.selectiveMotion=verified.request
           request.target=verified.target
         }
@@ -1648,7 +1658,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(request.selectiveMotion)request.motionPattern=pattern
           if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericDragPrepared',generation,request:request.id})
           if(request.step){
-            clearStepWatchdog(request.step);postStep(request.step,{type:'prepareNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{}),...(pattern.bezierDragTarget?{bezierZeros:bezierTargetZeros(pattern.bezierDragTarget)}:{}),...(pattern.stationDragTarget?{stationReceipt:stationTargetReceipt(pattern.stationDragTarget)}:{}),...(pattern.tangentDragTarget?{tangentReceipt:tangentTargetReceipt(pattern.tangentDragTarget)}:{}),...(pattern.curveSideStepTarget?{curveSideReceipt:curveSideStepReceipt(pattern.curveSideStepTarget)}:{})});settleStep(request)
+            clearStepWatchdog(request.step);postStep(request.step,{type:'prepareNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,...(request.selectiveMotion?{selectiveCartesian:target as CertifiedDragTarget}:{}),...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{}),...(pattern.bezierDragTarget?{bezierZeros:bezierTargetZeros(pattern.bezierDragTarget)}:{}),...(pattern.stationDragTarget?{stationReceipt:stationTargetReceipt(pattern.stationDragTarget)}:{}),...(pattern.tangentDragTarget?{tangentReceipt:tangentTargetReceipt(pattern.tangentDragTarget)}:{}),...(pattern.curveSideStepTarget?{curveSideReceipt:curveSideStepReceipt(pattern.curveSideStepTarget)}:{})});settleStep(request)
           }else post({type:'prepareNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,...(request.selectiveMotion?{selectiveCartesian:target as CertifiedDragTarget}:{}),...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{}),...(pattern.bezierDragTarget?{bezierZeros:bezierTargetZeros(pattern.bezierDragTarget)}:{}),...(pattern.stationDragTarget?{stationReceipt:stationTargetReceipt(pattern.stationDragTarget)}:{}),...(pattern.tangentDragTarget?{tangentReceipt:tangentTargetReceipt(pattern.tangentDragTarget)}:{}),...(pattern.curveSideStepTarget?{curveSideReceipt:curveSideStepReceipt(pattern.curveSideStepTarget)}:{})})
         }catch(error){
           if(step)stepObservation(step.id,'prepare failed: '+message(error))
@@ -1677,10 +1687,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         let values='curveSide' in target?'distance' in raw.values&&!('angle' in raw.values)?restoreCurveSideStepMotion(raw.values,raw.curveSideNegativeZero):undefined:target.operation==='bezier'?'length' in raw.values?restoreBezierMotionZeros(raw.values,raw.bezierZeros):undefined:(target.operation==='polar'||target.operation==='tangentOffset')?'angle' in raw.values&&'distance' in raw.values?restoreMotionZeros(raw.values,raw.polarZeros):undefined:target.operation==='onLine'||target.operation==='between'?'station' in raw.values?restoreStationMotion(raw.values,raw.stationNegativeZero):undefined:raw.values
         if(!values){finishDrag(request);return}
         if(request.selectiveMotion){
-          if(!('dx' in values)||!('dy' in values)||raw.selectiveValue===undefined||raw.selectiveValue!=='-0'&&!Number.isFinite(raw.selectiveValue)){finishDrag(request);return}
-          const role=request.selectiveMotion.role==='x'||request.selectiveMotion.role==='dx'?'dx':'dy',exact=raw.selectiveValue==='-0'?-0:raw.selectiveValue
-          if(values[role]!==exact){finishDrag(request);return}
-          values={...values,[role]:exact}
+          const roles=request.selectiveMotion.roles,exact=selectiveMotionValues({values:raw.selectiveValues},roles.length)
+          if(!('dx' in values)||!('dy' in values)||!exact||roles.some((role,i)=>(values as NumericDragValues)[cartesianRole(role)]!==exact[i])){finishDrag(request);return}
+          values={...values,...Object.fromEntries(roles.map((role,i)=>[cartesianRole(role),exact[i]!]))}
         }
         request.state='verifying'
         if(request.step)armStepWatchdog(request.step)
@@ -1726,20 +1735,18 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const proposed:PatternSnapshot={...request.snapshot,revision:request.selectiveMotion?String(generation+1):String(generation)+'-drag-'+request.id,
             files:request.snapshot.files.map(source=>source.path===target.file?{...source,text}:source)}
           const authority={...compiler.inspectPatternIdentity(proposed,entry),trusted:true}
-          const pattern=request.selectiveMotion&&request.motionPattern&&edits.length===1
-            ?await compiler.prepareSelectiveMotionFinal(request.motionPattern,proposed,entry,authority,edits[0]!)
+          const pattern=request.selectiveMotion&&request.motionPattern
+            ?await compiler.prepareSelectiveMotionFinal(request.motionPattern,proposed,entry,authority,edits)
             :await compiler.preparePattern(proposed,entry,authority,{canvasPreview:true,...(request.selectiveMotion?{selective:true,selectiveObserveSource:true}:{})})
           const sites=pattern.sourceSites??pattern.selective?.sourceObservationSites
           if(!dragCurrent(request)||!sites){finishDrag(request);return}
           request.proposal={...(raw.consumed===undefined?{}:{consumed:raw.consumed==='-0'?-0:raw.consumed,stepOperands:raw.stepOperands?.map(n=>n==='-0'?-0:n)}),sites,readPlan:pattern.selective,fingerprint:pattern.sourceFingerprint,edits,text,values,geometry:raw.geometry}
-          if(request.step)postStep(request.step,{type:'verifyNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority})
-          else {
-            const motion=request.selectiveMotion,role=motion&&(motion.role==='x'||motion.role==='dx'?'dx':'dy')
-            const zero=(n:number)=>Object.is(n,-0)?'-0' as const:n
-            if(motion&&(!role||edits.length!==1||!('dx' in values)||!('dx' in target.original))){finishDrag(request);return}
-            post({type:'verifyNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,
-              ...(motion&&role&&'dx' in values&&'dx' in target.original?{selectiveEdit:{edit:edits[0]!,role:motion.role,original:zero(target.original[role]),value:zero(values[role])}}:{})})
-          }
+          const motion=request.selectiveMotion
+          if(motion&&(!('dx' in values)||!('dx' in target.original)||edits.length>motion.roles.length)){finishDrag(request);return}
+          const verification:PreviewHostMessage={type:'verifyNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,
+            ...(motion&&'dx' in values&&'dx' in target.original?{selectiveEdit:{edits,operands:motion.roles.map(role=>({role,original:motionNumber((target.original as NumericDragValues)[cartesianRole(role)]),value:motionNumber((values as NumericDragValues)[cartesianRole(role)])}))}}:{})}
+          if(request.step)postStep(request.step,verification)
+          else post(verification)
         }catch(error){finishDrag(request,'Numeric drag: '+message(error))}
       }
       const receiveDragVerification=async(raw:Extract<PreviewViewMessage,{type:'numericDragVerified'}>)=>{

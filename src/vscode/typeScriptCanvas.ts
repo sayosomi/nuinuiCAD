@@ -1,3 +1,4 @@
+import {cartesianRole,motionNumber,observedMotionNumber,type MotionNumber,type SelectiveMotionRole} from '../../packages/pattern-runtime/src/contracts'
 import {computedRevealAt,type ComputedReveal} from '../../packages/pattern-runtime/src/computed-reveal'
 import {acceptedPointCreationArtifact} from './typeScriptPointCreationProof'
 import {PreviewArtifactReceiver,type PreviewArtifactKey,type PreviewArtifactPayload,type ResolvedPreviewArtifact} from './typeScriptPreviewArtifact'
@@ -89,7 +90,7 @@ export type PreviewHostMessage =
   | {type:'bezierRoster';generation:number;request:number;handles:readonly {path:readonly string[];handle:BezierHandle}[]}
   | {type:'keyboardPickRoster';generation:number;request:number;roster:number;retry?:boolean;candidates:readonly PreviewKeyboardPickCandidate[]}
   | {type:'canvasRibbonPresentation';generation:number;positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
-  | {type:'inspectSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'startNumericStep';expression?:true;generation:number;epoch:number;request:number;site:string;role:DragRole;delta:number;handle?:BezierHandle} | {type:'updateNumericStep'|'releaseNumericStep';generation:number;epoch:number;request:number;delta:number} | {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;epoch:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;selectiveCartesian?:CertifiedDragTarget;selectiveEdit?:{edit:ArgumentEdit;role:'x'|'y'|'dx'|'dy';original:number|'-0';value:number|'-0'};polarZeros?:readonly PolarTargetZero[];bezierZeros?:readonly BezierTargetZero[];stationReceipt?:StationTargetReceipt;tangentReceipt?:TangentTargetReceipt;curveSideReceipt?:CurveSideStepReceipt}
+  | {type:'inspectSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'startNumericStep';expression?:true;generation:number;epoch:number;request:number;site:string;role:DragRole;delta:number;handle?:BezierHandle} | {type:'updateNumericStep'|'releaseNumericStep';generation:number;epoch:number;request:number;delta:number} | {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;epoch:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;selectiveCartesian?:CertifiedDragTarget;selectiveEdit?:{edits:readonly ArgumentEdit[];operands:readonly {role:SelectiveMotionRole;original:MotionNumber;value:MotionNumber}[]};polarZeros?:readonly PolarTargetZero[];bezierZeros?:readonly BezierTargetZero[];stationReceipt?:StationTargetReceipt;tangentReceipt?:TangentTargetReceipt;curveSideReceipt?:CurveSideStepReceipt}
   | {type:'requestPointConversionFrame';generation:number;request:number}
   | {type:'startPointConversionBasePick';generation:number;request:number;candidates:readonly PreviewKeyboardPickCandidate[]}
   | {type:'verifyPointConversion';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
@@ -125,7 +126,7 @@ export type PreviewViewMessage =
   | {type:'bezierRosterRequest';generation:number;request:number;selected?:SourceOutput;outputs:readonly SourceOutput[];geometry:readonly CanvasGeometry[];polarInspections?:PolarInspectionReceipt}
   | {type:'draggableRosterCancel';generation:number;request:number}
   | {type:'draggableRosterObserved';generation:number;request:number;paths:readonly (readonly string[])[]}
-  | {type:'numericDragCommit';selectiveValue?:number|'-0';consumed?:number|'-0';stepOperands?:readonly (number|'-0')[];generation:number;epoch:number;request:number;values:DragMotionValues;polarZeros?:readonly PolarMotionZero[];bezierZeros?:readonly BezierMotionZero[];stationNegativeZero?:boolean;curveSideNegativeZero?:boolean;geometry:readonly CanvasGeometry[]}
+  | {type:'numericDragCommit';selectiveValues?:readonly MotionNumber[];consumed?:number|'-0';stepOperands?:readonly (number|'-0')[];generation:number;epoch:number;request:number;values:DragMotionValues;polarZeros?:readonly PolarMotionZero[];bezierZeros?:readonly BezierMotionZero[];stationNegativeZero?:boolean;curveSideNegativeZero?:boolean;geometry:readonly CanvasGeometry[]}
   | {type:'numericDragVerified';selectiveVerified?:true;uses?:readonly SourceUse[];generation:number;epoch:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];polarInspections?:PolarInspectionReceipt;geometry?:readonly CanvasGeometry[]}
   | {type:'numericDragBusy';generation:number;epoch:number;request:number}
   | {type:'numericDragCancelled';generation:number;epoch:number;request:number;diagnostic?:string}
@@ -328,7 +329,7 @@ let proofSession:PatternSession|undefined
 let activeCopy:{request:number;selection:string;claimed:boolean}|undefined
 let numericEpoch=0,numericEnabled=false
 type ActiveDrag={epoch:number;request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
-  selected:SourceOutput;privateResult?:ExecutionResult;artifact:Uint8Array;selectiveRole?:keyof NumericDragValues;start?:CanvasPosition;polarOperation:boolean;tangentOperation:boolean;tangent?:CertifiedTangentDragTarget;curveSide?:CertifiedCurveSideStepTarget;stationGesture?:RelativePathStationGesture;station?:CertifiedStationDragTarget;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptSelectiveCartesianDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag|TypeScriptTangentDrag|TypeScriptCurveSideStep;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
+  selected:SourceOutput;privateResult?:ExecutionResult;artifact:Uint8Array;selectiveRoles?:readonly SelectiveMotionRole[];start?:CanvasPosition;polarOperation:boolean;tangentOperation:boolean;tangent?:CertifiedTangentDragTarget;curveSide?:CertifiedCurveSideStepTarget;stationGesture?:RelativePathStationGesture;station?:CertifiedStationDragTarget;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptSelectiveCartesianDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag|TypeScriptTangentDrag|TypeScriptCurveSideStep;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
   expressionStep?:true;final?:{values:DragMotionValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession;verifiedPrivate?:{authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>;owner:PatternSession}}
 let activeDrag:ActiveDrag|undefined,dragSequence=0
 let conversionProof:{request:number;session:PatternSession}|undefined
@@ -856,7 +857,7 @@ let blankContextEligible=false
 let clearContextLane:'selection-blank'|'selection-element'|undefined
 let lastSelectionAvailability:{selected:typeof selection;generation:number;available:boolean;instanceAvailable:boolean;rangeAvailable:boolean}|undefined
 function paint(){
-  const phases=observe&&activeDrag?.selectiveRole?{} as Record<string,number>:undefined
+  const phases=observe&&activeDrag?.selectiveRoles?{} as Record<string,number>:undefined
   let previous=phases?performance.now():0
   const phase=phases?(name:string)=>{const now=performance.now();phases[name]=Math.round((now-previous)*100)/100;previous=now}:undefined
   ordinaryFillFrame=undefined
@@ -1178,11 +1179,11 @@ window.addEventListener('message',async event=>{
     // isolated proof Workers, without an ambient copy or a host retransmit.
     const artifact=drag.artifact
     if(motion){
-      if(!drag.privateResult||drag.step||!privateTarget||privateTarget.site!==drag.selected.site||privateTarget.site!==motion.site||privateTarget.writable.length!==1||JSON.stringify(privateTarget.outputPath)!==JSON.stringify(drag.selected.path)){resetNumericDrag(true,true,'Invalid selective Cartesian target');return}
-      const role=motion.role==='x'||motion.role==='dx'?'dx':'dy'
-      if(privateTarget.writable[0]!==role){resetNumericDrag(true,true,'Invalid selective Cartesian role');return}
-      drag.selectiveRole=role
-      drag.original={...privateTarget.original,[role]:motion.original==='-0'?-0:motion.original}
+      if(!drag.privateResult||drag.step&&(motion.operands.length!==1||cartesianRole(motion.operands[0]!.role)!==drag.step.role)||!privateTarget||privateTarget.site!==drag.selected.site||privateTarget.site!==motion.site||privateTarget.writable.length!==motion.operands.length||JSON.stringify(privateTarget.outputPath)!==JSON.stringify(drag.selected.path)){resetNumericDrag(true,true,'Invalid selective Cartesian target');return}
+      const roles=motion.operands.map(o=>o.role)
+      if(roles.some((role,i)=>privateTarget.writable[i]!==cartesianRole(role))){resetNumericDrag(true,true,'Invalid selective Cartesian roles');return}
+      drag.selectiveRoles=roles
+      drag.original={...privateTarget.original,...Object.fromEntries(motion.operands.map(o=>[cartesianRole(o.role),observedMotionNumber(o.original)]))}
       drag.writable=privateTarget.writable
     }
     const expression=prepared.tangentDragTarget?.stepProof?.expressionStep??prepared.bezierDragTarget?.stepProof?.expressionStep??target?.expressionStep??prepared.polarDragTarget?.stepProof?.expressionStep??prepared.stationDragTarget?.stepProof?.expressionStep
@@ -1224,8 +1225,8 @@ window.addEventListener('message',async event=>{
     }
     const retained=new PatternSession(()=>dragAuthority,()=>new BrowserWorkerTransport(document,nonce),5000)
     const callbacks={
-      frame:(frame:{values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]})=>{if(activeDrag!==drag)return;geometry=frame.geometry;status.textContent='Dragging…';const paintPhases=paint();send({type:'numericDragFrame',generation,request:drag.request,...frame,...(observe&&drag.selectiveRole?{canvasPaintedAt:Date.now(),paintPhases,visibility:document.visibilityState,focused:document.hasFocus()}:{})})},
-      complete:(frame:{consumed?:number;stepOperands?:readonly number[];values:DragMotionValues;geometry:readonly CanvasGeometry[]})=>{if(activeDrag!==drag)return;drag.final={values:frame.values,geometry:frame.geometry};status.textContent='Verifying drag…';paint();send({type:'numericDragCommit',generation,epoch:drag.epoch,request:drag.request,...drag.final,...(drag.selectiveRole&&'dx' in frame.values?{selectiveValue:Object.is(frame.values[drag.selectiveRole],-0)?'-0' as const:frame.values[drag.selectiveRole]}:{}),...(frame.consumed===undefined?{}:{consumed:Object.is(frame.consumed,-0)?'-0' as const:frame.consumed,stepOperands:frame.stepOperands?.map(n=>Object.is(n,-0)?'-0' as const:n)}),...('length' in frame.values?{bezierZeros:bezierMotionZeros(frame.values)}:'angle' in frame.values?{polarZeros:motionZeros(frame.values)}:'station' in frame.values?{stationNegativeZero:Object.is(frame.values.station,-0)}:'distance' in frame.values?{curveSideNegativeZero:Object.is(frame.values.distance,-0)}:{})})},
+      frame:(frame:{values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]})=>{if(activeDrag!==drag)return;geometry=frame.geometry;status.textContent='Dragging…';const paintPhases=paint();send({type:'numericDragFrame',generation,request:drag.request,...frame,...(observe&&drag.selectiveRoles?{canvasPaintedAt:Date.now(),paintPhases,visibility:document.visibilityState,focused:document.hasFocus()}:{})})},
+      complete:(frame:{consumed?:number;stepOperands?:readonly number[];values:DragMotionValues;geometry:readonly CanvasGeometry[]})=>{if(activeDrag!==drag)return;drag.final={values:frame.values,geometry:frame.geometry};status.textContent='Verifying drag…';paint();send({type:'numericDragCommit',generation,epoch:drag.epoch,request:drag.request,...drag.final,...(drag.selectiveRoles&&'dx' in frame.values?{selectiveValues:drag.selectiveRoles.map(role=>motionNumber((frame.values as NumericDragValues)[cartesianRole(role)]))}:{}),...(frame.consumed===undefined?{}:{consumed:Object.is(frame.consumed,-0)?'-0' as const:frame.consumed,stepOperands:frame.stepOperands?.map(n=>Object.is(n,-0)?'-0' as const:n)}),...('length' in frame.values?{bezierZeros:bezierMotionZeros(frame.values)}:'angle' in frame.values?{polarZeros:motionZeros(frame.values)}:'station' in frame.values?{stationNegativeZero:Object.is(frame.values.station,-0)}:'distance' in frame.values?{curveSideNegativeZero:Object.is(frame.values.distance,-0)}:{})})},
       failed:(reason:string)=>{if(activeDrag===drag)resetNumericDrag(true,true,reason)}
     }
     drag.runner=motion&&drag.original?new TypeScriptSelectiveCartesianDrag(retained,prepared,artifact,drag.originalGeometry,drag.original,callbacks):drag.curveSide?new TypeScriptCurveSideStep(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.tangent?new TypeScriptTangentDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):prepared.stationDragTarget?new TypeScriptStationDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.bezier?new TypeScriptBezierDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.polar?new TypeScriptPolarDrag(retained,prepared,artifact,drag.originalGeometry,callbacks)
@@ -1244,10 +1245,11 @@ window.addEventListener('message',async event=>{
     const result=await proof.run(message.pattern,artifact,{})
     if(activeDrag!==drag||generation!==currentGeneration){proof.stop();return}
     const edit=message.selectiveEdit
-    const privateVerified=!!(edit&&drag.selectiveRole&&drag.privateResult&&drag.original&&'dx' in drag.final.values&&
-      Object.is(drag.original[drag.selectiveRole],edit.original==='-0'?-0:edit.original)&&
-      Object.is(drag.final.values[drag.selectiveRole],edit.value==='-0'?-0:edit.value)&&
-      session.verifySelectiveCartesianEdit(drag.privateResult,proof,result,edit.edit,drag.selected,edit.role,edit.original==='-0'?-0:edit.original,edit.value==='-0'?-0:edit.value))
+    const privateVerified=!!(edit&&drag.selectiveRoles&&drag.privateResult&&drag.original&&'dx' in drag.final.values&&
+      edit.operands.length===drag.selectiveRoles.length&&edit.operands.every((o,i)=>o.role===drag.selectiveRoles![i]&&
+      Object.is(drag.original![cartesianRole(o.role)],observedMotionNumber(o.original))&&
+      Object.is((drag.final!.values as NumericDragValues)[cartesianRole(o.role)],observedMotionNumber(o.value)))&&
+      session.verifySelectiveCartesianEdit(drag.privateResult,proof,result,edit.edits,drag.selected,edit.operands.map(o=>({role:o.role,original:observedMotionNumber(o.original),value:observedMotionNumber(o.value)}))))
     const privateData=privateVerified?proof.selectiveReadContext(result):undefined
     if(privateData&&result.status==='success'&&result.canvasGeometry&&sameCanvasGeometry(result.canvasGeometry,drag.final.geometry)){
       drag.verifiedPrivate={authority:proposalAuthority,display:displayCandidate(proof,result,message.pattern,artifact),owner:proof}
