@@ -2333,6 +2333,29 @@ const testIndexedRelative=async()=>{
   await sum.save();await cmd('workbench.action.closeAllEditors')
 }
 
+const testQualifiedMulti=async()=>{
+  const doc=await open('qualified-multi.ts'),initial=doc.getText(),version=doc.version
+  const childPath=path.join(root,'qualified-multi-child.ts'),childBefore=fs.readFileSync(childPath,'utf8')
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);await until(canvasActive,'qualified multi Canvas active')
+  const geometry=view.geometry
+  const pos=name=>{const g=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(g);return {x:view.size.width/2+view.viewport.panX+g.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-g.point.y*view.viewport.zoom}}
+  fs.writeFileSync(path.join(root,'ts-qualified-multi-positions.json'),JSON.stringify({one:pos('T'),two:pos('U'),base:pos('right.edge.end')}))
+  write({step:'TS qualified multi target one'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='T'},'actual first ordinary target')
+  write({step:'TS qualified multi target two'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.paths?.some(p=>p.join('.')==='T')&&o.paths?.some(p=>p.join('.')==='U')&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'actual second ordinary target, common conversion offer')
+  write({step:'TS qualified multi Canvas common base'});await cmd('nuinuiCAD.convertPointToXYOffset')
+  const expected=initial.replace('point(48,40)','offset(second.edge.end, 13,0)').replace('point(48,50)','offset(second.edge.end, 13,10)')
+  try{await until(()=>doc.getText()===expected,'one native atomic qualified multi conversion')}catch(error){write({actual:doc.getText(),expected});throw error}
+  assert.equal(doc.version,version+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,geometry)
+  assert.equal(fs.readFileSync(childPath,'utf8'),childBefore)
+  assert.ok(view.selectedPaths.some(p=>p.join('.')==='T')&&view.selectedPaths.some(p=>p.join('.')==='U'))
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+  write({step:'TS physical qualified multi pick exact one common second caller endpoint, both selected geometry and downstream unchanged, provider unchanged and one native Undo/Redo'})
+  await doc.save();await cmd('workbench.action.closeAllEditors')
+}
+
 const testQualifiedAbsolute=async()=>{
   const local=await open('qualified-absolute-local.ts'),initial=local.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic)
@@ -3880,6 +3903,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideExtracted'){await testExtractedCurveSide();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='indexedRelative'){await testIndexedRelative();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='qualifiedMulti'){await testQualifiedMulti();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='qualifiedAbsolute'){await testQualifiedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedAbsolute'){await testSharedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedRelative'){await testSharedRelative();write({pass:true});return}
