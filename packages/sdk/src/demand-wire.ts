@@ -5,6 +5,8 @@ import type { DemandReceipt } from './demand.ts'
 // Expanded *logical* visits and text costs are bounded separately before
 // decoding: no materialization of an expanded JSON string or repeated tree.
 export const DEMAND_WIRE_BYTES=2*1024*1024
+// Explicit metadata allocation budget independent of the encoded byte cap.
+export const DEMAND_WIRE_MAX_UNIQUE_NODES=DEMAND_WIRE_BYTES/32
 const MAX_LOGICAL_VISITS=DEMAND_WIRE_BYTES
 // A bounded validation allowance, not an expanded allocation or transport
 // limit. The semantic ledgers retain their existing independent row budgets.
@@ -76,6 +78,7 @@ export function encodeDemandReceipt(receipt:DemandReceipt):string{
     if(index===undefined){
       chars+=key.length+1
       if(chars>DEMAND_WIRE_BYTES)invalid('wire limit')
+      if(nodes.length>=DEMAND_WIRE_MAX_UNIQUE_NODES)invalid('unique node limit')
       index=nodes.length;nodes.push(row);interned.set(key,index);costs.push(cost(row,costs))
     }
     if(value&&typeof value==='object'){active.delete(value);seenObjects.set(value,index)}
@@ -96,6 +99,7 @@ export function decodeDemandReceipt(wire:unknown):DemandReceipt{
   if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==3)return invalid('envelope')
   const {version,nodes,root}=raw as {version?:unknown;nodes?:unknown;root?:unknown}
   if(version!==1||!Array.isArray(nodes)||!nodes.length||!Number.isSafeInteger(root)||root!==nodes.length-1)return invalid('version or root')
+  if(nodes.length>DEMAND_WIRE_MAX_UNIQUE_NODES)invalid('unique node limit')
   const rows:Node[]=[],costs:Cost[]=[],unique=new Set<string>()
   const ref=(value:unknown,i:number):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0&&value<i
   for(const [i,row] of nodes.entries()){

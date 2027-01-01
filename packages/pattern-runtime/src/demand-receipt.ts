@@ -435,6 +435,23 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const operation=calls.get(row.site)?.operation
       const expected=operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:[]
       if(!roles||roles.size!==expected.length||!expected.every(role=>roles.has(role)))return false
+      // The coordinate/offset/segment kernels preserve signed-zero operands
+      // (actual WASM witness). Reconcile the actual results with those exact
+      // consumed numbers, never a display value or inferred expression.
+      const result=roles.get('result')
+      if(operation==='point'){
+        const x=roles.get('x'),y=roles.get('y')
+        if(x?.kind!=='number'||y?.kind!=='number'||result?.kind!=='point'||!Object.is(result.point.x,x.value)||!Object.is(result.point.y,y.value))return false
+      }else if(operation==='offset'){
+        const from=roles.get('from'),dx=roles.get('dx'),dy=roles.get('dy')
+        if(from?.kind!=='point'||dx?.kind!=='number'||dy?.kind!=='number'||result?.kind!=='point'
+          ||!Object.is(result.point.x,from.point.x+dx.value)||!Object.is(result.point.y,from.point.y+dy.value))return false
+      }else if(operation==='segment'){
+        const start=roles.get('start'),end=roles.get('end')
+        if(start?.kind!=='point'||end?.kind!=='point'||result?.kind!=='path'||result.pathKind!=='segment'
+          ||!Object.is(result.start.x,start.point.x)||!Object.is(result.start.y,start.point.y)
+          ||!Object.is(result.end.x,end.point.x)||!Object.is(result.end.y,end.point.y))return false
+      }
     }
     const samePoint=(a:{x:number;y:number},b:{x:number;y:number})=>Object.is(a.x,b.x)&&Object.is(a.y,b.y)
     const actualPoint=(origin:SourceOccurrence)=>{
@@ -464,7 +481,18 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     for(const binding of packet.bindingInspections){
       const site=declared.get(binding.binding)
       if(!site||binding.ordinal!==0||!exactFrames(binding.instance,binding.frames)||!expectedInspections.delete(rowKey(binding.binding,binding.instance,[])))return false
-      if(binding.geometry&&(!kind(binding.geometry)||!byOrigin.get(originKey(binding.geometry))?.some(reference=>reference.binding===binding.binding&&reference.instance===binding.instance&&reference.ordinal===binding.ordinal&&!reference.members.length)))return false
+      if(site.inspection==='point'||site.inspection==='path'){
+        const geometry=binding.geometry
+        if(!geometry||!kind(geometry)||!byOrigin.get(originKey(geometry))?.some(reference=>reference.binding===binding.binding&&reference.instance===binding.instance&&reference.ordinal===binding.ordinal&&!reference.members.length))return false
+        if(site.inspection==='point'){
+          const actual=actualPoint(geometry)
+          if(!actual||binding.value.kind!=='point'||!samePoint(actual,binding.value.point))return false
+        }else{
+          const actual=inspected.get(originKey(geometry))?.get('result'),value=binding.value
+          if(actual?.kind!=='path'||value.kind!=='path'||actual.pathKind!==value.pathKind||!samePoint(actual.start,value.start)||!samePoint(actual.end,value.end)
+            ||!Object.is(actual.length,value.length)||!Object.is(actual.startAngleDeg,value.startAngleDeg)||!Object.is(actual.endAngleDeg,value.endAngleDeg))return false
+        }
+      }else if(binding.geometry)return false
     }
     if(expectedInspections.size)return false
     return true

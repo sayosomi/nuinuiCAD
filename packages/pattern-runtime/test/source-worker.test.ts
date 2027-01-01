@@ -3747,6 +3747,16 @@ test('actual independent Hand preview never draws unused large Body during Sourc
   console.log('Actual private independent Hand acceptance (three samples, no timing threshold):',JSON.stringify(compare.map(({selectedMs,eagerMs,work})=>({selectedMs,eagerMs,work}))))
 }))
 
+test('actual private selective publication seals signed and own-data payload and cannot be replayed by a cloned wrapper',()=>withSourceWorker(async page=>{
+  const {fixture}=await import('./demand-fixture.ts'),pattern=await fixture('Hand.ts')
+  await page.evaluate(auth=>window.patternTest.reset(auth,5000),{...pattern.selective!.identity,trusted:true})
+  const original=await page.evaluate(({pattern,wasm})=>window.patternTest.selectiveCustodyProbe(pattern,wasm,false),{pattern,wasm:wasmBase64})
+  assert.ok(original.frozen);assert.equal(original.blocked,3);assert.equal(original.result.status,'success')
+  const cloned=await page.evaluate(({pattern,wasm})=>window.patternTest.selectiveCustodyProbe(pattern,wasm,true),{pattern,wasm:wasmBase64})
+  assert.ok(cloned.frozen);assert.equal(cloned.blocked,3)
+  assert.deepEqual(cloned.result,{status:'error',diagnostic:'Invalid selective Canvas receipt'})
+}))
+
 test('private selective Source observation is admitted only through the actual Worker and does not grant ordinary edit authority',()=>withSourceWorker(async page=>{
   const {fixture}=await import('./demand-fixture.ts')
   const pattern=await fixture('Hand.ts',true,undefined,true)

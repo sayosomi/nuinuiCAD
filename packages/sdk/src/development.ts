@@ -10,4 +10,4 @@ export type { SourceRecordShape, CanvasGeometry, CanvasJoinedPrimitive, CanvasPo
 export { demand } from './geometry.ts'
 export type { DemandReceipt, DemandSourceObservation, AggregateSourceLeaf, AggregateTransformEvidence } from './demand.ts'
 
-export {encodeDemandReceipt,decodeDemandReceipt,DEMAND_WIRE_BYTES} from './demand-wire.ts'
+export {encodeDemandReceipt,decodeDemandReceipt,DEMAND_WIRE_BYTES,DEMAND_WIRE_MAX_UNIQUE_NODES} from './demand-wire.ts'

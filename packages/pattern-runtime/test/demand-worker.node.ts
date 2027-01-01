@@ -5,7 +5,7 @@ import test from 'node:test'
 import { Worker } from 'node:worker_threads'
 import { validDemand } from '../src/demand-receipt.ts'
 import { PatternSession } from '../src/session.ts'
-import { beginSourceEvaluation, demand, endSourceEvaluation, encodeDemandReceipt, decodeDemandReceipt, DEMAND_WIRE_BYTES } from '@nuinuicad/sdk/development'
+import { beginSourceEvaluation, demand, endSourceEvaluation, encodeDemandReceipt, decodeDemandReceipt, DEMAND_WIRE_BYTES, DEMAND_WIRE_MAX_UNIQUE_NODES } from '@nuinuicad/sdk/development'
 import type { CanvasGeometry, DemandReceipt } from '@nuinuicad/sdk/development'
 import type { WorkerReply } from '../src/contracts.ts'
 import { allowanceModules, fixture, fixtureHeader, modules, stationModules, scaleDemandModules, scaleIndependentDemandModules } from './demand-fixture.ts'
@@ -135,6 +135,9 @@ test('resolved public binding observations do not force unused drawing, refs or 
   const invalid=sourceObservation.inspections.map(row=>row===argument?{...row,value:{kind:'point' as const,point:{x:999,y:999}}}:row)
   assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:invalid}},'test',observed.canvasGeometry),false)
   assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:sourceObservation.inspections.slice(1)}},'test',observed.canvasGeometry),false)
+  const numeric=sourceObservation.inspections.find(row=>row.role==='dx'&&row.value.kind==='number')!
+  const forgedNumeric=sourceObservation.inspections.map(row=>row===numeric?{...row,value:{kind:'number' as const,value:999}}:row)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:forgedNumeric}},'test',observed.canvasGeometry),false)
   assert.ok(sourceObservation.bindingInspections.length)
   assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:[]}},'test',observed.canvasGeometry),false)
 })
@@ -181,6 +184,20 @@ test('independent Hand leaves 1024 unrelated Body native constructions cold with
   assert.deepEqual(selected.canvasGeometry,eager.canvasGeometry)
   assert.equal(selected.canvasGeometry.length,3)
   assert.ok(pattern.selective&&selected.demand?.sourceObservation&&validDemand(pattern.selective,selected.demand,'test',selected.canvasGeometry))
+})
+
+test('bounded observation preserves signed-zero operands and refuses unproved direct alias binding admission',async()=>{
+  const text=`const Drawing=definePart({draw:()=>{const a=point(-0,0);const b=offset(a,-0,2);return {drawing:{a,b,line:segment(a,b)}}}})\nexport const view=canvas({draw:()=>Drawing({})})`
+  const files={'Hand.ts':text},plan=await fixture('Hand.ts',true,files,true),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(plan.selective&&result.demand?.sourceObservation)
+  assert.ok(result.demand.sourceObservation.inspections.some(row=>row.value.kind==='number'&&Object.is(row.value.value,-0)))
+  assert.ok(validDemand(plan.selective,result.demand,'test',result.canvasGeometry),JSON.stringify({inspections:result.demand.sourceObservation.inspections,geometry:result.canvasGeometry},(_key,value)=>Object.is(value,-0)?'NEGZERO':value))
+  const alias={'Hand.ts':text.replace('return {drawing:{a,b,line:segment(a,b)}}','const another=a;return {drawing:{a,b,another,line:segment(a,b)}}')}
+  const unproved=await fixture('Hand.ts',true,alias,true),reply=await run(unproved)
+  assert.equal(reply.status,'success',reply.diagnostic)
+  assert.ok(unproved.selective&&reply.demand)
+  assert.equal(validDemand(unproved.selective,reply.demand,'test',reply.canvasGeometry),false)
 })
 
 test('rendered direct line retains exact binding and endpoint projections in the private packet',async()=>{
@@ -432,6 +449,12 @@ test('private compact receipt decoder rejects noncanonical, malformed, cyclic an
   reject({version:1,nodes:[['n','NaN']],root:0})
   assert.throws(()=>decodeDemandReceipt(wire+' '),/noncanonical/)
   assert.throws(()=>decodeDemandReceipt('x'.repeat(DEMAND_WIRE_BYTES+1)),/wire limit/)
+  const tooMany=Array.from({length:DEMAND_WIRE_MAX_UNIQUE_NODES},(_,i)=>['n',i]) as unknown[]
+  tooMany.push(['a',Array.from({length:DEMAND_WIRE_MAX_UNIQUE_NODES},(_,i)=>i)])
+  const oversizedNodes=JSON.stringify({version:1,nodes:tooMany,root:tooMany.length-1})
+  assert.ok(Buffer.byteLength(oversizedNodes)<DEMAND_WIRE_BYTES)
+  assert.throws(()=>decodeDemandReceipt(oversizedNodes),/unique node limit/)
+  assert.throws(()=>decodeDemandReceipt('"'+'é'.repeat(DEMAND_WIRE_BYTES/2)+'"'),/wire limit/)
   const doubling:unknown[]=[['s','a']]
   for(let i=0;i<24;i++)doubling.push(['a',[i,i]])
   reject({version:1,nodes:doubling,root:doubling.length-1})

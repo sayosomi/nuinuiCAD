@@ -118,15 +118,31 @@ function validSourceUses(value:unknown):value is readonly SourceUse[]{
 // travel to the transport. The actual private Worker response alone can
 // publish membership for that exact request and original reply object.
 const partRequests=new WeakMap<PartPublication,{bundle:string;wasm:Uint8Array;exportName:string;inputJson:string}>()
-const demandReceipts=new WeakMap<WorkerReply,{publication:PartPublication;original:string;demand:DemandReceipt}>()
+const demandReceipts=new WeakMap<WorkerReply,{publication:PartPublication;demand:DemandReceipt}>()
+function freezeDemandReply(reply:WorkerReply,demand:DemandReceipt){
+  // The codec already froze the shared demand graph. Seal the exact remaining
+  // actual reply too, without JSON equality (which loses signed zero and own
+  // undefined fields). No caller may alter the object after private custody.
+  const open:object[]=[reply],seen=new WeakSet<object>([demand])
+  while(open.length){
+    const value=open.pop()!
+    if(seen.has(value))continue
+    seen.add(value)
+    if(!Array.isArray(value)&&Object.getPrototypeOf(value)!==Object.prototype&&Object.getPrototypeOf(value)!==null)throw Error('Invalid selective reply record')
+    for(const key of Reflect.ownKeys(value)){
+      if(Array.isArray(value)&&key==='length')continue
+      const slot=Object.getOwnPropertyDescriptor(value,key)
+      if(typeof key!=='string'||!slot?.enumerable||!('value' in slot))throw Error('Invalid selective reply data')
+      if(slot.value&&typeof slot.value==='object'&&!seen.has(slot.value))open.push(slot.value)
+    }
+    Object.freeze(value)
+  }
+}
 export function consumeDemandReceipt(reply:WorkerReply,publication:PartPublication){
   const pinned=demandReceipts.get(reply)
   demandReceipts.delete(reply)
   if(!pinned||pinned.publication!==publication||reply.status!=='success')return false
-  const {demand,...other}=reply
-  // Decoded rows are deeply frozen and shared. Pin their exact object plus
-  // the complete remaining payload without expanding the demand DAG again.
-  return demand===pinned.demand&&pinned.original===JSON.stringify(other)
+  return Object.isFrozen(reply)&&reply.demand===pinned.demand
 }
 const returnedPartReceipts=new WeakMap<WorkerReply,{publication:PartPublication;receipt:string}>()
 const computedBindingReceipts=new WeakMap<WorkerReply,{publication:PartPublication;receipt:string}>()
@@ -312,9 +328,9 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                 if('demandWire' in message&&message.demandWire!==undefined){
                   if(!publication||this.persistent)throw Error('Invalid selective publication')
                   const demand=decodeDemandReceipt(message.demandWire)
-                  const original=JSON.stringify(reply)
                   reply={...reply,demand}
-                  demandReceipts.set(reply,{publication,original,demand})
+                  freezeDemandReply(reply,demand)
+                  demandReceipts.set(reply,{publication,demand})
                 }
                 if(publication&&!this.persistent&&'computedBindings' in message){
                   try{
