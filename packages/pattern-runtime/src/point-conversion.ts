@@ -12,7 +12,8 @@ import { sourceProducesPath, sourceReferenceKind } from './source-operation.ts'
 import { validInspectionSites } from './source-inspection.ts'
 import { hasSharedOwner, sharedOwners, sharedRoster } from './shared-conversion.ts'
 import { qualifiedEvidence, type QualifiedOwners } from './qualified-conversion.ts'
-import { admissible, conversionOperands, conversionSource } from './conversion-source.ts'
+import { parameterEvidence, parameterRoster } from './parameter-conversion.ts'
+import { admissible, conversionOperands, conversionSource, relativeOperands, relativeEdit } from './conversion-source.ts'
 import type { PointOperation } from './conversion-source.ts'
 
 export type { PointOperation }
@@ -25,7 +26,7 @@ export type PointConversionPlan=Readonly<{
 const receipts=new WeakMap<PointConversionPlan,{
   indexed:Change['indexed']; offset:Change['offset']; qualified:QualifiedOwners|undefined; patchedOwners:QualifiedOwners|undefined
   shared:ReturnType<typeof sharedOwners>; selected:SourceOutput
-  before:SourceSites; accepted:PointConversionEvidence; site:CallSite; base:CallSite; projection:BaseProjection; expected:SourceSites; snapshot:PatternSnapshot
+  before:SourceSites; accepted:PointConversionEvidence; site:CallSite; base:CallSite|undefined; parameter:ReturnType<typeof parameterRoster>; projection:BaseProjection; expected:SourceSites; snapshot:PatternSnapshot
 }>()
 
 function owner(item:Pick<SourceInvocation,'frames'|'instance'>){
@@ -250,16 +251,23 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   const program=createProgram(sources,sdk,before.identity.entry.file),source=program.getSourceFile(AUTHOR+file)
   if(!source||program.getSyntacticDiagnostics(source).length||program.getSemanticDiagnostics(source).length)return
   if(!equal(before,analyzeProgramSites(before.identity,program,true)))return
-  const change=conversionSource(source,program,before,site,to,module)
-  if(!change)return
-  const {baseSite:base,projection,edits,next,polar,qualified,indexed}=change
-  if(qualified&&polar?.requiresConfirmation&&!qualified.targets[0]!.exclusiveTarget)return
   const multi=hasSharedOwner(source,before,site)
+  const ordinary=conversionSource(source,program,before,site,to,module)
+  const parsed=!ordinary&&multi&&sources.size===1?relativeOperands(source,program,before,site):undefined
+  const parameter=parsed?.symbol?.valueDeclaration&&ts.isBindingElement(parsed.symbol.valueDeclaration)?parsed:undefined
+  const change=parameter?relativeEdit(source,program,site,to,parameter.operands,undefined,module):ordinary
+  if(!change)return
+  const {edits,next,polar}=change
+  const {baseSite:base,projection='result',qualified,indexed}=ordinary??{}
+  if(qualified&&polar?.requiresConfirmation&&!qualified.targets[0]!.exclusiveTarget)return
   // Shared alias binding multiplicities need their own complete receipt.
-  if(multi&&(qualified||indexed||change.aliased))return
-  const shared=multi&&projection==='result'?sharedOwners(source,program.getTypeChecker(),before,site,base):undefined
-  if(multi&&!shared)return
-  const selected=shared?sharedRoster(shared,before,accepted,site,base,polar,observed):
+  if(multi&&(qualified||indexed||ordinary?.aliased))return
+  const shared=multi&&base&&projection==='result'?sharedOwners(source,program.getTypeChecker(),before,site,base):undefined
+  const roster=parameter&&parameterRoster(source,program,before,site,parameter,polar)
+  if(parameter&&(!roster||!parameterEvidence(roster,accepted)||!validInspectionSites(before,accepted.inspections)))return
+  if(multi&&!shared&&!roster)return
+  const selected=roster?accepted.outputs.find(o=>o.site===site.id&&equal(o,observed??roster.targets[0])):
+    !base?undefined:shared?sharedRoster(shared,before,accepted,site,base,polar,observed):
     evidenceFor(before,accepted,site,base,projection,qualifiedEvidence(qualified,accepted),indexed)?.selected
   if(!selected||observed&&!equal(selected,observed))return
   if((indexed||projection!=='result')&&rootCall(source,before,program.getTypeChecker())?.site.id!==selected.frames[0]?.site)return
@@ -271,12 +279,15 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   const target=expected.calls.find(c=>c.file===file&&c.call.start===site.call.start)
   if(target?.operation!==to||target.arguments.length!==(to==='point'?2:3))return
   const operands=(qualified||indexed)&&conversionOperands(updated,patched,expected,target)
-  if(indexed&&(!equal(indexed,operands?.indexed)||operands?.baseSite.id!==base.id))return
+  if(indexed&&(!base||!equal(indexed,operands?.indexed)||operands?.baseSite.id!==base.id))return
   const patchedOwners=operands?.qualified
-  if(qualified&&(!patchedOwners||patchedOwners.caller.site!==qualified.caller.site
+  if(qualified&&(!base||!patchedOwners||patchedOwners.caller.site!==qualified.caller.site
     ||patchedOwners.base.id!==base.id||operands?.projection!==projection))return
-  const sharedAfter=shared&&sharedOwners(updated,patched.getTypeChecker(),expected,target,base)
+  const sharedAfter=shared&&base&&sharedOwners(updated,patched.getTypeChecker(),expected,target,base)
   if(shared&&!sharedAfter)return
+  const revised=parameter&&relativeOperands(updated,patched,expected,target)
+  const parameterAfter=revised&&parameterRoster(updated,patched,expected,target,revised,polar)
+  if(roster&&(!parameterAfter||!equal(roster.geometry,parameterAfter.geometry)))return
   for(const edit of edits){Object.freeze(edit.range);Object.freeze(edit)}
   if(polar){
     Object.freeze(polar.original);Object.freeze(polar.proposed);Object.freeze(polar.reference);Object.freeze(polar)
@@ -284,7 +295,7 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   const candidate={...snapshot,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
   const plan=Object.freeze({snapshot:candidate,edits:Object.freeze(edits),to,selected,
     requiresConfirmation:polar?.requiresConfirmation??false,polar})
-  receipts.set(plan,structuredClone({indexed,offset:change.offset,qualified,patchedOwners,shared:sharedAfter,selected,before,accepted,site,base,projection,expected,snapshot:candidate}))
+  receipts.set(plan,structuredClone({parameter:parameterAfter,indexed,offset:change.offset,qualified,patchedOwners,shared:sharedAfter,selected,before,accepted,site,base,projection,expected,snapshot:candidate}))
   return plan
 }
 
@@ -300,9 +311,15 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
   const {edits}=plan
   const delta=edits.reduce((n,e)=>n+e.newText.length-e.oldText.length,0)
   const target=after.calls.find(c=>c.file===site.file&&c.operation===plan.to&&c.call.start===site.call.start&&c.call.end===site.call.end+delta)
+  if(!target||!equal(plan.selected,receipt.selected))return
+  if(receipt.parameter){
+    if(!parameterEvidence(receipt.parameter,actual)||!validInspectionSites(after,actual.inspections)
+      ||!verifyConversionRoster(before,after,edits,accepted,actual,[{site,target}],'complete'))return
+    return actual.outputs.find(o=>o.site===target.id&&equal(o.path,receipt.selected.path))
+  }
+  if(!base)return
   const origin=after.calls.find(c=>c.id===base.id&&c.operation===base.operation)
-  if(!target||!origin)return
-  if(!equal(plan.selected,receipt.selected))return
+  if(!origin)return
   if(receipt.shared){
     const selected=sharedRoster(receipt.shared,after,actual,target,origin,plan.polar)
     if(!selected||!verifyConversionRoster(before,after,edits,accepted,actual,[{site,target}],true))return
