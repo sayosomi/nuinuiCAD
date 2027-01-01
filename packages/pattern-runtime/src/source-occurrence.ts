@@ -12,6 +12,6 @@ export function sameReferenceOccurrence(a:SourceInvocation,b:SourceInvocation):b
 
 // Stable exact occurrence association for one admitted receipt. No geometry
 // coordinates or display names participate in this key.
-export function exactOccurrenceKey(origin:SourceOccurrence){
+export function exactOccurrenceKey(origin:SourceInvocation){
   return JSON.stringify([origin.site,origin.instance,origin.ordinal,origin.projection,origin.resultKind,origin.pathKind,origin.splitId,origin.member,origin.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
 }

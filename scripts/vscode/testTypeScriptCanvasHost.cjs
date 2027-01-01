@@ -58,9 +58,10 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
 const testSelectiveRead=async()=>{
-  const polyline=process.env.NUI_TS_SELECTIVE_POLYLINE==='1',bezier=process.env.NUI_TS_SELECTIVE_BEZIER==='1',arc=process.env.NUI_TS_SELECTIVE_ARC==='1',through=process.env.NUI_TS_SELECTIVE_THROUGH==='1'
+  const scalar=process.env.NUI_TS_SELECTIVE_SCALAR==='1',polyline=process.env.NUI_TS_SELECTIVE_POLYLINE==='1',bezier=process.env.NUI_TS_SELECTIVE_BEZIER==='1',arc=process.env.NUI_TS_SELECTIVE_ARC==='1',through=process.env.NUI_TS_SELECTIVE_THROUGH==='1'
   const call=arc?'arc({center:base,radius:20,startAngle:0,endAngle:180})':through?'through(base,tip,knot,{startAngle:0,endAngle:180})':bezier?'bezier(base,tip,{startAngle:0,startLength:10,endAngle:0,endLength:10})':polyline?'polyline([base,tip])':'segment(base,tip)'
-  const prefix=arc?'arc({center:':through?'through(base,tip,':bezier?'bezier(base,':polyline?'polyline([base,':'segment(base,',slot=arc?'base':through?'knot':'tip'
+  const targetCall=scalar?'distance(base,tip)':call
+  const prefix=scalar?'distance(base,':arc?'arc({center:':through?'through(base,tip,':bezier?'bezier(base,':polyline?'polyline([base,':'segment(base,',slot=arc?'base':through?'knot':'tip'
   const endpoint=row=>row.kind==='bezier'?row.segments.at(-1).end:row.kind==='arc'?row.center:row.end
   const expectedPoint=through?{x:20,y:25/3}:{x:20,y:20}
   const expectPoint=actual=>assert.ok(Math.abs(actual.x-expectedPoint.x)<1e-9&&Math.abs(actual.y-expectedPoint.y)<1e-9,JSON.stringify({actual,expectedPoint}))
@@ -72,8 +73,8 @@ const testSelectiveRead=async()=>{
   await cmd('nuinuiCAD.openCanvas')
   const first=await renderedAfter(0)
   assert.ok(!first.diagnostic,first.diagnostic)
-  assert.deepEqual(first.paths.map(p=>p.join('.')).sort(),['alt','base','line','line.end','line.start','tip',...(arc||through?['line.center']:[]),...(through?['knot']:[])].sort())
-  assert.equal(first.selectiveNativeCalls,through?5:4,'unused point must never be evaluated')
+  assert.deepEqual(first.paths.map(p=>p.join('.')).sort(),['alt','base','line','line.end','line.start','tip',...(arc||through?['line.center']:[]),...(through?['knot']:[]),...(scalar?['measured']:[])].sort())
+  assert.equal(first.selectiveNativeCalls,scalar?6:through?5:4,'unused point must never be evaluated')
   await until(canvasActive,'selective Canvas active')
   const {viewport,size}=first
   const curve=first.geometry.find(g=>g.path.join('.')==='line')
@@ -89,7 +90,8 @@ const testSelectiveRead=async()=>{
   const focused=vscode.window.activeTextEditor
   const oldSelection=focused.selection
   const dx=arc?original.indexOf('radius:20')+'radius:'.length:original.indexOf('offset(base,40,0)')+'offset(base,'.length
-  if(!polyline&&!bezier)focused.selection=new vscode.Selection(doc.positionAt(dx),doc.positionAt(dx+2))
+  if(scalar){const start=original.indexOf(targetCall);focused.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+targetCall.length))}
+  else if(!polyline&&!bezier)focused.selection=new vscode.Selection(doc.positionAt(dx),doc.positionAt(dx+2))
   await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal===true,'native selective inspection context')
   write({step:'selective native inspection'})
   const inspection=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='inspectionCopied')},'selective actual calculation copy')
@@ -100,7 +102,7 @@ const testSelectiveRead=async()=>{
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
   write({step:'selective read navigation, stable Copy, native F12 and Reveal PASS',copied,revealed})
   const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
-  const tip=original.indexOf(call)+prefix.length
+  const tip=original.indexOf(targetCall)+prefix.length
   source.selection=new vscode.Selection(doc.positionAt(tip),doc.positionAt(tip+slot.length))
   await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pickSources.includes(doc.uri.toString()),'native Pick keybinding source')
   write({step:'selective native pick'})
@@ -111,13 +113,14 @@ const testSelectiveRead=async()=>{
   await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='staged'},'actual selection staged')
   assert.equal(doc.getText(),original)
   write({step:'selective native confirm'})
-  const edited=original.replace(call,call.replace(slot,'alt'))
+  const edited=original.replace(targetCall,targetCall.replace(slot,'alt'))
   await until(()=>doc.getText()===edited,'selective actual native write')
   assert.equal(doc.version,version+1)
   const second=await renderedAfter(first.generation)
   assert.ok(!second.diagnostic,second.diagnostic)
-  expectPoint(endpoint(second.geometry.find(g=>g.path.join('.')==='line')))
-  assert.equal(second.selectiveNativeCalls,through?5:4)
+  if(scalar){const point=second.geometry.find(g=>g.path.join('.')==='measured').point;assert.ok(Math.abs(point.x-Math.hypot(20,20))<1e-9&&point.y===10);assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='line'),first.geometry.find(g=>g.path.join('.')==='line'))}
+  else expectPoint(endpoint(second.geometry.find(g=>g.path.join('.')==='line')))
+  assert.equal(second.selectiveNativeCalls,scalar?6:through?5:4)
   const proof=(await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='referencePickVerified'&&o.request===ready.request)
   assert.equal(proof?.selectiveVerified,true,'actual private two-session proof required')
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
@@ -144,8 +147,9 @@ const testSelectiveRead=async()=>{
   const changedVersion=doc.version
   await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
   assert.equal(doc.getText(),external);assert.equal(doc.version,changedVersion)
-  expectPoint(endpoint(fresh.geometry.find(g=>g.path.join('.')==='line')))
-  assert.equal(fresh.selectiveNativeCalls,through?5:4)
+  if(scalar){const point=fresh.geometry.find(g=>g.path.join('.')==='measured').point;assert.ok(Math.abs(point.x-Math.hypot(20,20))<1e-9&&point.y===10)}
+  else expectPoint(endpoint(fresh.geometry.find(g=>g.path.join('.')==='line')))
+  assert.equal(fresh.selectiveNativeCalls,scalar?6:through?5:4)
   write({step:'selective authority invalidated by external edit, held proof cannot write PASS'})
   await cmd('workbench.action.closeAllEditors')
   await cmd('nuinuiCAD.testTsSelectiveRead',false)

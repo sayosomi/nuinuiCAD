@@ -388,3 +388,27 @@ work is counted. The transient Cartesian/Step proof remains on its
 previous narrower topology, including static roster/Step offer checks;
 broader private Source observation does not automatically enable those
 editing operations or any production selection route.
+
+## Demand-driven native scalar inspection (#3763)
+
+The private Source observation lane also admits native scalar measurements:
+`distance`, `angle`, `lineDistance`, `lineAngle`, `pathDistance`,
+`tangentAngle`, and `spreadAngle`. The exact Work occurrence owns the successful
+synchronous scalar return, not a number-keyed geometry identity. The existing
+ordinary scalar role/consumption ledgers and independent spreadAngle census
+must agree with the observed value; the lineAngle selector witness is captured
+from the actual materialized arguments using the SDK argument parser, and
+its selected endpoint must have an admitted tangent. A direct numeric binding
+is checked against that exact initializer's instance and return. Generic
+numeric expression/alias inspection does not create a scalar-reference
+identity. No second measurement, extra demand, or new default route is used.
+
+Actual Worker tests cover all seven measurements, repeated memo reads,
+equal-valued distinct Part instances, changed and failing generations,
+mismatched scalar return/binding/selector/operand ledgers, and a complete
+geometry-argument Pick that changes the consumed occurrence but not the
+numeric result. The `--selective-read` actual Host option
+`NUI_TS_SELECTIVE_SCALAR=1` checks native scalar inspection/copy, real Pick,
+changed dependent geometry, Undo/Redo, coincident point choices, and stale
+held-proof refusal; the ordinary and private Cartesian motion gate stays
+narrow. Scalar values themselves are not Canvas reference targets.

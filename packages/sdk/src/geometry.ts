@@ -2182,6 +2182,13 @@ export const demand=createDemand({
   layer:value=>layerHandles.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
+  scalarSelectors(fn,values){
+    if(fn!==lineAngle)return
+    const args=namedOrPositional(values[0],values.slice(1),['line1','endpoint1','line2','endpoint2'])
+    const {endpoint1,endpoint2}=args
+    if((endpoint1!=='start'&&endpoint1!=='end')||(endpoint2!=='start'&&endpoint2!=='end'))throw Error('Missing selective line angle selectors')
+    return {endpoint1,endpoint2}
+  },
   transformOperands(fn,values){
     if(fn===transform){
       const options=objectRecord(values.length===1?values[0]:values[1],values.length===1?['source','from']:['from'],['to','angle','scale','mirrorX'])
