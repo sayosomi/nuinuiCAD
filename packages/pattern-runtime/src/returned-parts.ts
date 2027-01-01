@@ -1,7 +1,7 @@
 import type { CanvasGeometry, SourceOutput } from '@nuinuicad/sdk/development'
 import { canvasBodyKeys } from './canvas-geometry.ts'
 import type { SourceSites } from './source-sites.ts'
-export type ReturnedPartSites=Readonly<{calls:readonly Pick<SourceSites['calls'][number],'id'|'operation'|'definition'|'file'|'call'|'presentation'|'layerDeclaration'|'layerOperand'>[];identity?:SourceSites['identity'];rootLayerSites?:SourceSites['rootLayerSites']}>
+export type ReturnedPartSites=Readonly<{calls:readonly Pick<SourceSites['calls'][number],'id'|'operation'|'definition'|'file'|'call'|'presentation'|'layerDeclaration'|'layerOperand'>[];identity?:SourceSites['identity'];rootLayerSites?:SourceSites['rootLayerSites'];layerPublications?:SourceSites['layerPublications']}>
 
 type Path=readonly string[]
 type Producer=Pick<SourceOutput,'site'|'instance'|'ordinal'|'frames'>&{readonly member:number}
@@ -332,6 +332,26 @@ function mandatoryLayerDeclarations(tree:ReturnedParts,sites:ReturnedPartSites):
   }
   return required
 }
+function mandatoryLayerPublications(tree:ReturnedParts,sites:ReturnedPartSites):Map<string,string>|undefined{
+  const required=new Map<string,string>(),calls=new Map(sites.calls.map(call=>[call.id,call]))
+  const byPart=new Map<string,NonNullable<ReturnedPartSites['layerPublications']>[number][]>()
+  for(const publication of sites.layerPublications??[]){
+    const key=JSON.stringify([publication.file,publication.part.start,publication.part.end]),group=byPart.get(key)??[]
+    group.push(publication);byPart.set(key,group)
+  }
+  for(const part of tree.parts){
+    const frame=(part.derived?.original??part.frames).at(-1),owner=frame&&calls.get(frame.site)?.definition
+    if(!frame||!owner)continue
+    for(const publication of byPart.get(JSON.stringify([owner.file,owner.range.start,owner.range.end]))??[]){
+      if(part.derived)return
+      const path=JSON.stringify([...part.path,...publication.path]),proof=publication.handle
+      const id='builtin' in proof?DEFAULT_LAYER:JSON.stringify([proof.site,proof.scope==='root'?'entry':frame.instance,0])
+      if(required.has(path))return
+      required.set(path,id)
+    }
+  }
+  return required
+}
 function readReturnedLayers(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSites,value:unknown,independent:unknown):ReturnedLayers|undefined{
   if(!exact(raw,['declarations','published','publishedCensus','applications'])||!list(raw.declarations,10000)||!list(raw.published,10000)||!matchesSnapshot(raw.published,raw.publishedCensus))return
   if(!exact(independent,['declarations','published','operands'])||!list(independent.declarations,10000)||!list(independent.operands,10000)||!matchesSnapshot(raw.published,independent.published))return
@@ -355,11 +375,14 @@ function readReturnedLayers(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSit
   if(!matchesSnapshot(definitions.slice(1).map(d=>d.id),independent.declarations))return
   const required=mandatoryLayerDeclarations(tree,sites)
   if(!required||[...required].some(key=>!seenDeclaration.has(key)))return
+  const requiredPublications=mandatoryLayerPublications(tree,sites)
+  if(!requiredPublications)return
   const published:ReturnedLayers['published'][number][]=[],publishedPaths=new Set<string>(),bodyKeys=new Set(tree.bodies.map(b=>JSON.stringify(b.path)))
   for(const row of raw.published){
     if(!exact(row,['id','path'])||typeof row.id!=='string'||!ids.has(row.id)||!list(row.path,1024)||!row.path.every((p):p is string=>typeof p==='string'))return
     const key=JSON.stringify(row.path)
-    if(publishedPaths.has(key)||bodyKeys.has(key))return
+    if(publishedPaths.has(key)||bodyKeys.has(key)||requiredPublications.has(key)&&requiredPublications.get(key)!==row.id)return
+    requiredPublications.delete(key)
     let target=value
     for(const segment of row.path){
       if(!target||typeof target!=='object'||!Object.hasOwn(target,segment))return
@@ -368,6 +391,7 @@ function readReturnedLayers(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSit
     if(!target||typeof target!=='object'||Array.isArray(target)||Object.keys(target).length)return
     publishedPaths.add(key);published.push(Object.freeze({id:row.id,path:Object.freeze([...row.path])}))
   }
+  if(requiredPublications.size)return
   if(!exact(raw.applications,['rows','census'])||!list(raw.applications.census,10000)||raw.applications.census.length!==independent.operands.length)return
   const operandByCall=new Map<string,unknown>()
   for(const item of raw.applications.census){
@@ -476,7 +500,8 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:Returne
     if(raw.layer!==undefined&&!layers)return
     if(raw.layer===undefined){
       const required=mandatoryLayerDeclarations(tree,sites)
-      if(!required||required.size||sites.calls.some(c=>c.operation==='inLayer'&&c.presentation)&&mandatoryReturnedStyles(tree,sites,'inLayer')?.required.size)return
+      const publications=mandatoryLayerPublications(tree,sites)
+      if(!required||required.size||!publications||publications.size||sites.calls.some(c=>c.operation==='inLayer'&&c.presentation)&&mandatoryReturnedStyles(tree,sites,'inLayer')?.required.size)return
     }
     return Object.freeze({...tree,...(styles?{styles}:{}),...(layers?{layers}:{})})
   }catch{return undefined}

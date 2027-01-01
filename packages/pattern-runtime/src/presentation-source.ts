@@ -48,7 +48,7 @@ function resultPath(node:ts.Node,root:ts.Expression,isPresentation:ValuePredicat
   return path
 }
 
-function enclosingPart(call:ts.CallExpression,isPart:ValuePredicate){
+function enclosingPart(call:ts.Node,isPart:ValuePredicate){
   let node:ts.Node=call.parent
   while(!ts.isFunctionLike(node)&&!ts.isSourceFile(node))node=node.parent
   if(!ts.isArrowFunction(node)&&!ts.isFunctionExpression(node))return
@@ -199,6 +199,29 @@ export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpre
   return {path:explicit?path.slice(1):path,owner:{start:fn.getStart(),end:fn.getEnd()},part:{start:owner.part.getStart(),end:owner.part.getEnd()},kind,mode}
 }
 
+
+// A direct immutable Layer-valued return slot has no geometry body, but
+// its actual named publication is as mandatory as a drawable occurrence.
+export function layerPublicationPath(node:ts.Expression,isPart:ValuePredicate,isHandle:ValuePredicate){
+  // Cheap structural prefilter: do not rescan a Part for identifiers in
+  // calculations, import lists, or local variable declarations.
+  let cursor:ts.Node=node
+  while(true){
+    const parent=cursor.parent
+    if(ts.isParenthesizedExpression(parent)&&parent.expression===cursor){cursor=parent;continue}
+    if((ts.isPropertyAssignment(parent)&&parent.initializer===cursor||ts.isShorthandPropertyAssignment(parent)&&parent.name===cursor)&&ts.isObjectLiteralExpression(parent.parent)){
+      cursor=parent.parent;continue
+    }
+    if(!(ts.isReturnStatement(parent)&&parent.expression===cursor||ts.isArrowFunction(parent)&&parent.body===cursor))return
+    break
+  }
+  if(!isHandle(node))return
+  const owner=enclosingPart(node,isPart)
+  if(!owner)return
+  const path=resultPath(node,owner.root)
+  if(!path||!path.length||owner.explicit&&path[0]!=='drawing')return
+  return {part:{start:owner.part.getStart(),end:owner.part.getEnd()},path:owner.explicit?path.slice(1):path}
+}
 
 export type LayerDeclarationProof=Readonly<{name:string;part?:Readonly<{start:number;end:number}>}>
 // The declaration name and lexical owner are independently source-certified.

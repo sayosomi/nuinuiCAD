@@ -4484,14 +4484,14 @@ export const view=canvas({draw:()=>Root({})})`
 
 
 test('actual Worker Layer root and builtin publications cannot disappear and direct record copy is retained',()=>withSourceWorker(async page=>{
-  for(const declaration of ['const outside=layer("outside")','const outside=defaultLayer']){
+  for(const [declaration,publication] of [['const outside=layer("outside")','outside'],['const outside=defaultLayer','outside'],['','outside: defaultLayer']]){
     const text=`import {canvas,definePart,point,segment,layer,defaultLayer,inLayer} from '@nuinuicad/sdk'
 ${declaration}
 const Drawing=definePart({draw:()=>{
  const a=point(0,0),b=point(5,0),c=point(0,5)
  const cutting={outline:{top:segment(a,b),left:segment(a,c)}}
  const consumer=segment(c,a)
- return {drawing:{cutting,consumer,outside}}
+ return {drawing:{cutting,consumer,${publication}}}
 }})
 export const view=canvas({draw:()=>Drawing({})})`
     const snapshot:PatternSnapshot={projectId:'layer-root-only',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
@@ -4500,8 +4500,9 @@ export const view=canvas({draw:()=>Drawing({})})`
     if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
     assert.ok(actual.tree?.layers?.published.some(r=>r.path.join('.')==='outside'))
     const {acceptReturnedParts}=await import('../src/returned-parts.ts')
-    const raw=structuredClone(actual.receipt) as {layer?:unknown}
+    const raw=structuredClone(actual.receipt) as {layer?:unknown;census:string}
     delete raw.layer
+    raw.census=JSON.stringify(JSON.parse(raw.census).slice(0,3))
     assert.equal(acceptReturnedParts(raw,actual.publication!,pattern.sourceSites!,actual.result.value,actual.result.canvasGeometry!),undefined)
   }
   for(const nested of [false,true]){

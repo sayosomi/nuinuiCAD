@@ -6,7 +6,7 @@ import { isEndpointChoice, isTransform } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
 import type { SourceRecordShape } from '@nuinuicad/sdk/development'
-import {presentationTargetProof,layerDeclarationProof,type PresentationTargetProof,type LayerDeclarationProof} from './presentation-source.ts'
+import {presentationTargetProof,layerDeclarationProof,layerPublicationPath,type PresentationTargetProof,type LayerDeclarationProof} from './presentation-source.ts'
 
 export type Span = Readonly<{ start: number; end: number }>
 export type Definition = Readonly<{ file: string; range: Span }>
@@ -16,9 +16,11 @@ export type ArgumentSite = Readonly<{
   definition?: Definition
   referenceKind?: 'point'|'path'
 }>
+export type LayerHandleProof=Readonly<{site:string;scope:"root"|"local"}|{builtin:true}>
+export type LayerPublicationProof=Readonly<{file:string;part:Span;path:readonly string[];handle:LayerHandleProof}>
 export type CallSite = Readonly<{
   id: string; file: string; fileHash: string; call: Span; operation: string
-  calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null;layerOperand?:Readonly<{site:string;scope:"root"|"local"}|{builtin:true}>
+  calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null;layerOperand?:LayerHandleProof
   arguments: readonly ArgumentSite[]
 }>
 export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
@@ -26,6 +28,7 @@ export type SourceSites = Readonly<{
   hasAuthorDiagnostics?:true
   // Filled only by the executable bundle compiler, not the TS type graph.
   rootLayerSites?:readonly string[]
+  layerPublications?:readonly LayerPublicationProof[]
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
   helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]
   bindings?: readonly BindingSite[]
@@ -100,7 +103,9 @@ function valueDeclaration(checker: ts.TypeChecker, expression: ts.Expression, se
     const ns = checker.getSymbolAtLocation(expression.expression)
     if (ns?.declarations?.length !== 1 || !ts.isNamespaceImport(ns.declarations[0]!)) return undefined
   }
-  let symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(expression) ? expression.name : expression)
+  let symbol = ts.isIdentifier(expression)&&ts.isShorthandPropertyAssignment(expression.parent)&&expression.parent.name===expression
+    ?checker.getShorthandAssignmentValueSymbol(expression.parent)
+    :checker.getSymbolAtLocation(ts.isPropertyAccessExpression(expression) ? expression.name : expression)
   if (symbol?.flags && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
   if (!symbol || seen.has(symbol)) return undefined
   seen.add(symbol)
@@ -117,6 +122,16 @@ function sdkValue(checker: ts.TypeChecker, expression: ts.Expression, operation:
   const declaration = valueDeclaration(checker, expression)
   return declaration && ts.isFunctionDeclaration(declaration)
     && declaration.getSourceFile().fileName === SDK_GEOMETRY && declaration.name?.text === operation
+}
+
+function layerHandleProof(checker:ts.TypeChecker,expression:ts.Expression,part:Span|undefined,path:string):LayerHandleProof|undefined{
+  const operand=valueDeclaration(checker,expression)
+  if(!operand||!ts.isVariableDeclaration(operand)||!ts.isIdentifier(operand.name))return
+  if(operand.getSourceFile().fileName===SDK_GEOMETRY&&operand.name.text==='defaultLayer')return {builtin:true}
+  if(!operand.initializer||!ts.isCallExpression(operand.initializer)||!sdkValue(checker,operand.initializer.expression,'layer'))return
+  const declared=layerDeclarationProof(operand.initializer,e=>!!sdkValue(checker,e,'definePart')),file=authorPath(operand.getSourceFile().fileName)
+  if(declared&&file&&(!declared.part||part&&file===path&&declared.part.start===part.start&&declared.part.end===part.end))
+    return {site:file+':'+operand.initializer.getStart(),scope:declared.part?'local':'root'}
 }
 
 // Only an actual SDK canvas() construction in a const declaration belonging
@@ -422,6 +437,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
   let hasAuthorDiagnostics=false
   const calls: CallSite[] = []
   const bindings:BindingSite[]=[]
+  const layerPublications:LayerPublicationProof[]=[]
   const helpers:{file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]=[]
   const entryFile=program.getSourceFile(AUTHOR+identity.entry.file)
   const entryModule=entryFile&&checker.getSymbolAtLocation(entryFile)
@@ -441,6 +457,18 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
     if(diagnostics.length)hasAuthorDiagnostics=true
     const visit = (node: ts.Node) => {
       if(ts.isIdentifier(node))identifiers.add(node.text)
+      if(bindingsEnabled&&(ts.isIdentifier(node)||ts.isPropertyAccessExpression(node))&&!(ts.isPropertyAccessExpression(node.parent)&&node.parent.expression===node)){
+        const publication=layerPublicationPath(node,e=>!!sdkValue(checker,e,'definePart'),e=>{
+          const declaration=valueDeclaration(checker,e)
+          return !!declaration&&ts.isVariableDeclaration(declaration)&&ts.isIdentifier(declaration.name)
+            &&(declaration.getSourceFile().fileName===SDK_GEOMETRY&&declaration.name.text==='defaultLayer'
+              ||!!declaration.initializer&&ts.isCallExpression(declaration.initializer)&&!!sdkValue(checker,declaration.initializer.expression,'layer'))
+        })
+        if(publication){
+          const handle=layerHandleProof(checker,node,publication.part,path)
+          if(handle)layerPublications.push({file:path,...publication,handle})
+        }
+      }
       if(bindingsEnabled&&ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer
         &&ts.isVariableDeclarationList(node.parent)&&node.parent.flags&ts.NodeFlags.Const&&!ambientDeclaration(node)){
         const type=checker.getTypeAtLocation(node.name)
@@ -491,16 +519,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
           const explicitPart=partOptions&&ts.isObjectLiteralExpression(partOptions)&&partOptions.properties.length===1
             &&ts.isPropertyAssignment(partOptions.properties[0]!)&&ts.isIdentifier(partOptions.properties[0]!.name)&&partOptions.properties[0]!.name.text==='draw'
           const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)):undefined
-          const operand=operation==='inLayer'&&node.arguments[1]?valueDeclaration(checker,node.arguments[1]):undefined
-          let layerOperand:CallSite['layerOperand']
-          if(operand&&ts.isVariableDeclaration(operand)&&ts.isIdentifier(operand.name)){
-            if(operand.getSourceFile().fileName===SDK_GEOMETRY&&operand.name.text==='defaultLayer')layerOperand={builtin:true}
-            else if(operand.initializer&&ts.isCallExpression(operand.initializer)&&sdkValue(checker,operand.initializer.expression,'layer')){
-              const declared=layerDeclarationProof(operand.initializer,e=>!!sdkValue(checker,e,'definePart')),file=authorPath(operand.getSourceFile().fileName)
-              if(declared&&file&&(!declared.part||proof&&file===path&&declared.part.start===proof.part.start&&declared.part.end===proof.part.end))
-                layerOperand={site:file+':'+operand.initializer.getStart(),scope:declared.part?'local':'root'}
-            }
-          }
+          const layerOperand=operation==='inLayer'&&node.arguments[1]?layerHandleProof(checker,node.arguments[1],proof?.part,path):undefined
           calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),...(presentation?{presentation:proof??null}:{}),...(operation==='layer'?{layerDeclaration:layerDeclarationProof(node,e=>!!sdkValue(checker,e,'definePart'))??null}:{}),...(layerOperand?{layerOperand}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
         }
       }
@@ -522,7 +541,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         ...(bindings.slice(initialBindings).some(b=>b.arrayMap)?{mapName}:{}),...(calls.slice(initialCount).some(c=>(c.operation==='style'||c.operation==='inLayer'))?{styleName}:{})})
     }
   }
-  return { identity, calls, helpers, ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
+  return { identity, calls, helpers, ...(layerPublications.length?{layerPublications}:{}), ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
 }
 
 // The cursor is allowed only in an actual omitted positional slot, not
