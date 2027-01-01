@@ -17,7 +17,7 @@ export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean
 // inspection evidence. Legacy Cartesian consumers only see dragTarget.
 export type SelectivePlan = Readonly<{
   identity:ExecutionIdentity
-  calls:readonly Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>[]
+  calls:readonly (Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>&{transformRoles?:import('./demand-operands.ts').DemandRoles})[]
   slots:readonly string[]
 }>
 export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string; selective?:SelectivePlan; reusable?: true; sourceSites?: SourceSites; canvasPreview?: true; curveSideStepTarget?:CertifiedCurveSideStepTarget; tangentDragTarget?:CertifiedTangentDragTarget; stationDragTarget?:CertifiedStationDragTarget; dragTarget?:CertifiedDragTarget; polarDragTarget?:CertifiedPolarDragTarget; bezierDragTarget?:CertifiedBezierDragTarget }>

@@ -3918,3 +3918,43 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(verifyReferenceProposal(sites,next.sites,edit,target,'path',near,mouse,next.outputs,next.uses),true)
   assert.equal(verifyReferenceProposal(sites,next.sites,edit,target,'path',other,keyboard,next.outputs,next.uses),false)
 }))
+
+test('selective single-shape transformations preserve actual centers and geometry in Chromium without Source authority',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {arc,transform,mirrorMove,split,onLine} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const base=point(0,0),dest=point(12,0)
+ const ring=arc(base,4)
+ const moved=transform(ring,{from:base,to:dest,angle:25})
+ const reflected=mirrorMove(moved,base,point(0,10))
+ const centerLine=segment(moved.center,reflected.center)
+ const path=segment(base,dest)
+ const pieces=split(path,onLine(path,.5))
+ const half=transform(pieces.near,{from:base,to:dest})
+ const unused=transform(point(99,99),{from:base})
+ return {drawing:{moved,reflected,centerLine,half}}
+}})
+export const view=canvas({draw:()=>Hand({})})`}
+  const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(result.demand)
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(result.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['moved','center'])),undefined)
+  const {work,outputs,inputs}=result.demand
+  const transformation=work.filter(row=>['transform','mirrorMove'].includes(selective.selective!.calls.find(c=>c.id===row.site)!.operation))
+  assert.equal(transformation.length,3)
+  const first=outputs.find(o=>o.path.join('.')==='moved.center')!,second=outputs.find(o=>o.path.join('.')==='reflected.center')!
+  assert.equal(first.site,transformation[0]!.site)
+  assert.equal(second.site,transformation[1]!.site)
+  assert.notEqual(first.site,second.site)
+  const centers=inputs.filter(use=>use.input?.projection==='center')
+  assert.deepEqual(centers.map(use=>use.input?.site),[first.site,second.site])
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm})
+  if(eager.status!=='success')assert.fail(JSON.stringify(eager))
+  assert.deepEqual(result.value,eager.value)
+  assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
+}))

@@ -1014,3 +1014,101 @@ test('displayed path endpoint evidence cannot be swapped with a coincident sibli
     assert.equal(validDemand(result.plan,{...result.demand,outputs:missing,pairPaths:ledger(missing)},'test',geometry.filter((_,i)=>i!==left)),false,a+' missing')
   }
 })
+
+test('selective single Point and Path transformations preserve exact native dispatch and independent centers',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {transform,mirrorMove,arc,bezier,polyline,join,offsetLine} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const base=point(0,0),dest=point(12,0),a=point(3,4)
+ const moved=transform(a,{from:base,to:dest})
+ const edge=segment(base,a)
+ const rotated=transform(edge,{from:base,to:dest,angle:90})
+ const circle=arc(base,4)
+ const reflected=mirrorMove(circle,base,dest)
+ const curve=bezier(base,a,{startAngle:30,endAngle:10,startLength:2,endLength:2})
+ const curveCopy=transform({source:curve,from:base,to:dest,scale:2})
+ const poly=polyline([base,a,dest])
+ const polyCopy=mirrorMove({source:poly,axisPoint1:base,axisPoint2:dest})
+ const joined=join([edge,segment(a,dest)])
+ const joinedCopy=transform(joined,{from:base,angle:30})
+ const allowance=offsetLine([edge],2)
+ const allowanceCopy=transform(allowance,{from:base,to:dest,mirrorX:true})
+ const unused=transform(point(99,0),{from:base,to:dest})
+ return {drawing:{moved,rotated,reflected,curveCopy,polyCopy,joinedCopy,allowanceCopy}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const transforms=result.demand.work.filter(w=>['transform','mirrorMove'].includes(result.plan.calls.find(c=>c.id===w.site)!.operation))
+  assert.equal(transforms.length,7)
+  assert.equal(transforms[0]!.origin.resultKind,'point')
+  assert.deepEqual(transforms[0]!.native,['transformPoint'])
+  const outputs=result.demand.outputs,geometry=result.canvasGeometry
+  const input=result.demand.inputs.find(use=>use.target.site===transforms[1]!.site&&use.role==='from')!
+  assert.ok(input)
+  assert.equal(validDemand(result.plan,{...result.demand,inputs:result.demand.inputs.map(use=>use===input?{...use,invocationCount:999}:use)},'test',geometry),false)
+  const center=outputs.find(o=>o.path.join('.')==='reflected.center')!
+  assert.equal(center.site,transforms[2]!.site)
+  assert.equal(validDemand(result.plan,{...result.demand,outputs:outputs.map(o=>o===center?{...o,site:transforms[1]!.site}:o)},'test',geometry),false)
+})
+
+test('single transform certification keeps the exact authored operand roster across repeated Part instances',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {transform} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({origin}:{origin:Point})=>{
+ const p=offset(origin,3,4)
+ const moved=transform(p,{from:origin})
+ const unused=transform(offset(origin,99,0),{from:origin})
+ return {drawing:{moved}}
+}})
+const Drawing=definePart({draw:()=>{
+ const a=Piece({origin:point(0,0)}),b=Piece({origin:point(10,10)})
+ return {drawing:{a,b}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`))
+  const rows=result.demand.work.filter(w=>result.plan.calls.find(c=>c.id===w.site)?.operation==='transform')
+  assert.equal(rows.length,2);assert.equal(rows[0]!.site,rows[1]!.site);assert.notEqual(rows[0]!.instance,rows[1]!.instance)
+  const inputs=result.demand.inputs.filter(use=>use.target.site===rows[0]!.site)
+  assert.equal(inputs.length,4);assert.ok(inputs.every(use=>use.invocationCount===2))
+  const wrong=result.demand.inputs.map(use=>use===inputs[0]?{...use,invocationCount:1}:use)
+  assert.equal(validDemand(result.plan,{...result.demand,inputs:wrong},'test',result.canvasGeometry),false)
+  const swapped=result.demand.inputs.map(use=>use===inputs[0]?{...use,input:inputs[2]!.input!}:use)
+  assert.equal(validDemand(result.plan,{...result.demand,inputs:swapped},'test',result.canvasGeometry),false)
+})
+
+test('aggregate sources and opaque transform options remain outside the bounded selective contract',async()=>{
+  for(const expr of ['transform({a,b},{from:a})','transform(a,opts)','mirrorMove([a,b],a,b)']){
+    const files=hand(`
+import {transform,mirrorMove} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(1,2),b=point(2,3),opts={from:a}
+ const selected=${expr}
+ return {drawing:{selected}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+    await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective Canvas/,expr)
+  }
+})
+
+test('selective transforms can consume paired paths, exact transformed centers and another transformed result',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {transform,mirrorMove,arc,split,onLine,reverse} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const base=point(0,0),dest=point(10,0)
+ const circle=arc(base,4)
+ const moved=transform(circle,{from:base,to:dest,angle:25})
+ const reflected=mirrorMove(moved,base,dest)
+ const centerLine=segment(moved.center,reflected.center)
+ const side=segment(base,dest)
+ const pieces=split(side,onLine(side,.5))
+ const near=transform(pieces.near,{from:base,to:dest})
+ const far=reverse(transform(pieces.far,{from:base,to:dest}))
+ const marker=mirrorMove(dest,base,point(0,10))
+ return {drawing:{moved,reflected,centerLine,near,far,marker}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const outputs=result.demand.outputs
+  const center1=outputs.find(o=>o.path.join('.')==='moved.center')!,center2=outputs.find(o=>o.path.join('.')==='reflected.center')!
+  assert.notEqual(center1.site,center2.site)
+  const uses=result.demand.inputs.filter(u=>u.input?.projection==='center')
+  assert.equal(uses.length,2)
+  assert.equal(uses[0]!.input?.site,center1.site);assert.equal(uses[1]!.input?.site,center2.site)
+})

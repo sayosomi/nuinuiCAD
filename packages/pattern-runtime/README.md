@@ -62,7 +62,9 @@ geometry calls are `point`, `offset`, `polar`, `segment`, `polarLine`,
 `between`, `arc`, `through`, `bezier`, `polyline`, `join`, `reverse`,
 `onLine`, `tangentOffset`, `intersection`, `offsetLine`, `extract`,
 `commonTangent`, `extendTrim`, `split`, `edge`, `corner`, `bezierExtremePoint` and `bezierBulgePoint`,
-positional or named. The scalar measurements `distance`, `angle`, `lineDistance`,
+positional or named. Single Point/Path `transform` and `mirrorMove`
+with statically known authored operand roles are also supported.
+The scalar measurements `distance`, `angle`, `lineDistance`,
 `lineAngle`, `pathDistance`, `tangentAngle` and `spreadAngle` use their separate actual
 invocation coordinates. A Part's callback returns a
 literal containing `drawing` and optional `refs`. Drawing a child demands
@@ -97,8 +99,11 @@ arc splits, edge results, endpoint trims and certified reversals instead
 create fresh centers. Selective evaluation records each generated pair
 center after the ordinary triples and extras, with its owning path ID.
 The center can be drawn or consumed as a Point. This does not add ordinary
-Source projections or change ordinary allocation order. Transforms and
-groups remain outside this mode. Receipts are limited to one current
+Source projections or change ordinary allocation order. A single-shape
+transform or mirror keeps the exact native dispatch and the new path
+certificate, with independent generated arc centers. Opaque transform
+options and aggregate (array, record, Group or Part) transforms remain
+outside this mode. Receipts are limited to one current
 request. Selective execution has no cross-generation reuse,
 Source/Pick or drag authority, returned-Part membership or Style/Layer
 update contract. Ordinary Canvas and reusable sessions keep their existing

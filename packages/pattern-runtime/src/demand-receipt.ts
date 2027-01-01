@@ -5,7 +5,7 @@ import { demandOperands } from './demand-operands.ts'
 import { nativeSequence } from './demand-native.ts'
 import { validScalarUse } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
-import { isEndpointOperation, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
+import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame } from './source-occurrence.ts'
 
 const halves=['near','near.start','near.end','far','far.start','far.end']
@@ -57,6 +57,8 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(!slots.has(slot)||!known(instance)||typeof taken!=='boolean'||!validConsumer(consumer))return false
   }
   const work=new Map<string,DemandReceipt['work'][number]>()
+  const transformCounts=new Map<string,number>()
+  for(const row of receipt.work)if(row&&isTransform(calls.get(row.site)?.operation??''))transformCounts.set(row.site,(transformCounts.get(row.site)??0)+1)
   const centers=new Map<string,SourceOccurrence>()
   const pathKey=(o:SourceOccurrence)=>JSON.stringify([o.instance,o.site,resultProjection(o.projection)])
   const generated=(o:SourceOccurrence)=>o.projection==='center'&&
@@ -87,9 +89,10 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(!row)return false
     const {site,instance,origin,native,consumer}=row
     const operation=calls.get(site)?.operation
-    const roles=operation&&Number.isSafeInteger(row.inputCount)&&demandOperands(operation)?.(row.inputCount,receipt.inputs[next+1]?.role)
+    const trans=!!operation&&isTransform(operation)
+    const roles=operation&&Number.isSafeInteger(row.inputCount)&&(trans?calls.get(site)?.transformRoles:demandOperands(operation)?.(row.inputCount,receipt.inputs[next+1]?.role))
     const projections=operation==='split'?halves:operation==='edge'?edge:operation==='corner'?corner:undefined
-    if(!operation||!roles||roles.length!==row.inputCount||!validTarget(origin,true)||!validResultKind(operation,origin)||origin.site!==site||origin.instance!==instance
+    if(!operation||!roles||roles.length!==row.inputCount||trans&&(origin.member!==undefined||sourceReferenceKind(operation,origin)!==roles[0]?.[1])||!validTarget(origin,true)||!validResultKind(operation,origin)||origin.site!==site||origin.instance!==instance
       ||origin.projection!==(projections?.[0]??(sourceProducesScalar(operation)?'scalar':'result'))||origin.ordinal!==0||!validConsumer(consumer)
       ||!Array.isArray(native)||!Array.isArray(row.operands)||row.operands.length!==row.inputCount)return false
     const {members}=row
@@ -133,7 +136,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const use:DemandReceipt['inputs'][number]|undefined=receipt.inputs[next++]
       const target=role==='line2'&&members?members[3]!:origin
       if(!use||!validTarget(use.target,true)||use.role!==role||!sameReferenceOccurrence(use.target,target)
-        ||(!isEndpointOperation(operation)&&use.invocationCount!==undefined)||use.emptyOrdinals!==undefined)return false
+        ||(trans?use.invocationCount!==transformCounts.get(site):!isEndpointOperation(operation)&&use.invocationCount!==undefined)||use.emptyOrdinals!==undefined)return false
       const {input,numeric}=use
       if(row.operands[index++]!==JSON.stringify([role,input?.instance,input?.site,input?.projection,input?.splitId,use.cornerArguments]))return false
       if(expected==='number'){
@@ -153,8 +156,8 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       if(expected==='path')paths.push(pathKey(input))
       if(operation==='commonTangent'&&inputKind!=='arc')return false
       if((operation==='bezierExtremePoint'||operation==='bezierBulgePoint')&&inputKind!=='bezier')return false
-      if(expected==='path'&&(members||operation==='reverse'||operation==='extendTrim')){
-        if(!inputKind||operation==='reverse'&&inputKind!==target.pathKind||!use.pathKinds||Object.keys(use.pathKinds).length!==2||use.pathKinds.input!==inputKind||use.pathKinds.result!==target.pathKind)return false
+      if(expected==='path'&&(members||operation==='reverse'||operation==='extendTrim'||trans)){
+        if(!inputKind||(operation==='reverse'||trans)&&inputKind!==target.pathKind||!use.pathKinds||Object.keys(use.pathKinds).length!==2||use.pathKinds.input!==inputKind||use.pathKinds.result!==target.pathKind)return false
       }else if(use.pathKinds!==undefined)return false
     }
     if(!sequence.check(projection=>JSON.stringify([instance,site,projection]),operation,origin.pathKind,paths,native))return false

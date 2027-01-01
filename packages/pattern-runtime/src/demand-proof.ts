@@ -1,6 +1,7 @@
-import { arrayLimit, demandOperands } from './demand-operands.ts'
+import { arrayLimit, demandOperands, demandTransformRoles } from './demand-operands.ts'
 import ts from 'typescript'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue } from './source-sites.ts'
+import {isTransform} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
 import type { ExecutionIdentity } from './contracts.ts'
 
@@ -132,7 +133,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         const arg=node.arguments[0]!
         return helper+'.part('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(arg,emit(arg))+')'
       }
-      admit(ts.isFunctionDeclaration(target)&&demandOperands(site.operation),node)
+      admit(ts.isFunctionDeclaration(target)&&(isTransform(site.operation)?demandTransformRoles(site):demandOperands(site.operation)),node)
       return helper+'.call('+prefix+node.arguments.map(emit).join(',')+'])'
     }
     function variable(node:ts.VariableDeclaration,top:boolean):string{

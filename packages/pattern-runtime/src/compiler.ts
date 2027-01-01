@@ -1,4 +1,5 @@
 import { proveDemand } from './demand-proof.ts'
+import { demandTransformRoles } from './demand-operands.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { stationGeometryKey } from '@nuinuicad/sdk/development'
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
@@ -376,7 +377,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
   // Deliberately omit argument spans, binding tables and edit helpers.
   const selective=demandPlan&&{identity,slots:demandPlan.slots,calls:demandPlan.sites.calls.map(
-    ({id,operation,definition})=>({id,operation,...(definition?{definition}:{})}))}
+    site=>{const {id,operation,definition}=site,transformRoles=demandTransformRoles(site);return {id,operation,...(definition?{definition}:{}),...(transformRoles?{transformRoles}:{})}})}
   return Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
 }
 
