@@ -1032,8 +1032,8 @@ try{
       await window.keyboard.press(process.platform==='darwin'?'Control+Shift+C':'Control+Shift+Alt+C')
     }
   }
-  const waitCommandStep=async(name)=>{
-    const deadline=Date.now()+15000
+  const waitCommandStep=async(name,timeout=15000)=>{
+    const deadline=Date.now()+timeout
     while(Date.now()<deadline){
       if(existsSync(log)&&readFileSync(log,'utf8').includes('"step":"'+name+'"'))return
       await new Promise(r=>setTimeout(r,40))
@@ -1076,6 +1076,70 @@ try{
     await preview.locator('[data-command-id="toggleCanvasPointNames"]').click()
     await preview.locator('[data-command-id="toggleCanvasPointNames"][aria-pressed="false"]').waitFor()
     writeFileSync(join(workspace,'hidden-point-display-change-cleared'),'ok')
+  }
+  if(testScenario==='pathPick'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])'),chrome=frame.locator('.canvas-mode-status.is-reference-pick-compact')
+    const confirm=chrome.locator('.canvas-mode-status-primary-actions button').first()
+    const shape=name=>frame.locator("[data-pick-id='"+JSON.stringify([name])+"']").first()
+    const selected=chrome.locator('.canvas-mode-status-current-reference')
+    const menu=frame.locator('.reference-pick-candidate-menu')
+    const pressPick=async()=>{
+      await window.keyboard.press('Alt+Enter')
+      await chrome.waitFor({timeout:6000})
+      assert.match(await chrome.textContent(),/pathDistance/)
+      assert.equal(await confirm.isDisabled(),true)
+      assert.equal(await frame.locator('[data-reference-pick-frame]').evaluate(el=>getComputedStyle(el).borderTopWidth),'4px')
+    }
+    await waitCommandStep('Native fresh Path shortcut',60000)
+    await pressPick()
+    const path=shape('other')
+    await path.waitFor({timeout:6000})
+    assert.equal(await path.getAttribute('stroke-width'),'2.5')
+    const positions=await path.evaluate(el=>Array.from(el.points,({x,y})=>({x,y})))
+    const last=positions.at(-1),prev=positions.at(-2)
+    const diagonal={x:(prev.x+last.x)/2,y:(prev.y+last.y)/2}
+    await canvas.hover({position:diagonal,timeout:4000})
+    await frame.locator('polyline[stroke-dasharray="8 4"][data-pick-id]').waitFor({timeout:4000})
+    await canvas.click({position:diagonal,timeout:4000})
+    await selected.filter({hasText:'other'}).waitFor({timeout:4000})
+    assert.equal(await path.getAttribute('stroke-width'),'5')
+    assert.equal(await path.getAttribute('stroke'),'var(--canvas-selection)')
+    assert.equal(await confirm.isEnabled(),true)
+    await canvas.click({position:positions[0],timeout:4000})
+    await menu.waitFor({timeout:4000})
+    assert.equal(await window.locator('.quick-input-widget:visible').count(),0)
+    const preview=frame.locator('[data-reference-pick-menu-preview]')
+    const prior=await preview.first().getAttribute('data-reference-pick-menu-preview')
+    await window.keyboard.press('ArrowDown')
+    // A horizontal SVG stroke has a zero-height geometric bounding box.
+    const changed=frame.locator("[data-reference-pick-menu-preview]:not([data-reference-pick-menu-preview='"+prior+"'])").first()
+    await changed.waitFor({state:'attached',timeout:4000})
+    assert.deepEqual(await changed.evaluate(el=>[el.getTotalLength()>0,getComputedStyle(el).strokeWidth,getComputedStyle(el).visibility]),[true,'4px','visible'])
+    await window.keyboard.press('Escape')
+    await menu.waitFor({state:'hidden',timeout:4000})
+    assert.equal(await selected.textContent(),'other')
+    await window.keyboard.press('Escape')
+    await chrome.waitFor({state:'hidden',timeout:4000})
+    await waitCommandStep('Native fresh Path retry')
+    await pressPick()
+    await canvas.click({position:positions[0],timeout:4000})
+    await menu.locator('button > strong').filter({hasText:/^other$/}).click({timeout:4000})
+    await selected.filter({hasText:'other'}).waitFor({timeout:4000})
+    await confirm.click({timeout:4000})
+    await waitCommandStep('Native fresh Point shortcut')
+    await pressPick()
+    const point=shape('c')
+    const position=await point.evaluate(el=>({x:el.cx.baseVal.value,y:el.cy.baseVal.value}))
+    assert.equal(await point.getAttribute('r'),'6')
+    await canvas.hover({position,timeout:4000})
+    await frame.locator('circle[data-pick-id][r="8"]').waitFor({timeout:4000})
+    await canvas.click({position,timeout:4000})
+    await selected.filter({hasText:/^c$/}).waitFor({timeout:4000})
+    assert.equal(await point.getAttribute('r'),'7')
+    assert.equal(await point.getAttribute('fill'),'var(--canvas-selection)')
+    await window.keyboard.press('Enter')
+    await chrome.waitFor({state:'hidden',timeout:4000})
   }
   const uncoveredBlank=async canvas=>{
     // Select a real uncovered blank Canvas location outside all displayed
@@ -1873,7 +1937,7 @@ try{
   if(testScenario==='copyIdentity'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const popup=frame.locator('.canvas-overlap-candidate-menu--ordinary')
-    const picker=window.locator('.quick-input-widget:visible')
+    const picker=frame.locator('.reference-pick-candidate-menu button > strong')
     await waitCommandStep('copy identity ordinary overlap')
     await popup.getByText('first.edge',{exact:true}).waitFor()
     await popup.getByText('second.edge',{exact:true}).click()
@@ -1882,8 +1946,9 @@ try{
       ['copy identity aggregate endpoint overlap','batch.left.edge.end','batch.right.edge.end']
     ]){
       await waitCommandStep(marker)
-      await picker.getByText(left,{exact:true}).waitFor()
-      await picker.getByText(right,{exact:true}).click()
+      await picker.filter({hasText:left}).waitFor()
+      await picker.filter({hasText:right}).click()
+      await window.keyboard.press('Enter')
     }
   }
   if(testScenario==='belongingRange'){
@@ -2580,7 +2645,7 @@ try{
     await waitLabel('base · base')
     await window.keyboard.press('ArrowRight')
     await waitLabel('base · alias')
-    await window.keyboard.press('Space')
+    await window.keyboard.press('Enter')
     writeFileSync(join(workspace,'keyboard-pick-done'),'ok')
     await waitCommandStep('TS keyboard Pick focus race')
     const canvas=frame.locator('canvas')
@@ -2636,6 +2701,7 @@ try{
     await canvas.click({position:p})
     await selectedLabel.filter({hasText:/^loner$/}).waitFor()
     assert.equal(await selectedLabel.filter({hasText:/^base$/}).count(),0,'pointer claim must replace keyboard highlight during actual proof')
+    await window.keyboard.press('Enter')
     writeFileSync(join(workspace,'keyboard-mixed-done'),'ok')
     await waitCommandStep('TS keyboard Pick cancel')
     await window.keyboard.press('ArrowDown');await waitLabel('base · base')

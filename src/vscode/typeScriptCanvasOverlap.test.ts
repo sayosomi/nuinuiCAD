@@ -14,6 +14,11 @@ const messages:PreviewViewMessage[]=[]
 const host=(data:object)=>act(()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,...data}}))})
 const command=(commandId:string)=>host({type:'canvasCommand',commandId})
 const selections=()=>messages.filter(m=>m.type==='selection')
+function answerRoster(){
+  const request=messages.filter(m=>m.type==='keyboardPickRequest').at(-1)!
+  host({type:'keyboardPickRoster',request:request.request,roster:request.roster,
+    candidates:request.candidates.map(selected=>({selected,expressions:[selected.path.join('.')]}))})
+}
 const highlight=()=>paint.mock.lastCall![0].selectedElementIdSet
 const first=['left','mark'],second=['right','mark'],line=['right','edge'],single=['right','solo']
 const geometry=[
@@ -122,7 +127,7 @@ it('keeps null, single and instance selections intact across preview and refuses
   expect(highlight()).toEqual(group)
   expect(selections().map(m=>m.path)).toEqual([second])
 })
-it('retires stale rows on display, copy, pan, Pick and generation transitions, retaining Pick alternatives',()=>{
+it('retires stale rows on display, copy, pan, Pick and generation transitions, keeping Pick alternatives in Canvas',()=>{
   click()
   const stale=screen.getAllByRole('option')[1]!
   command('toggleCanvasPoints')
@@ -138,10 +143,21 @@ it('retires stale rows on display, copy, pan, Pick and generation transitions, r
   expect(screen.queryByRole('listbox')).toBeNull()
   command('resetCanvasView')
   click()
-  host({type:'startReferencePick',request:3,kind:'point',site:'s',role:'r'})
+  host({type:'startReferencePick',request:3,kind:'point',site:'s',role:'r',operation:'segment'})
   expect(screen.queryByRole('listbox')).toBeNull()
   click()
-  expect(messages.at(-1)).toMatchObject({type:'referencePickChoice',selected:{path:second},alternatives:[{path:first}]})
+  // A click made before the roster arrives still opens the exact Canvas menu.
+  answerRoster()
+  expect(screen.getAllByRole('option')).toHaveLength(2)
+  expect(document.querySelector('[data-reference-pick-menu-preview]')).toBeTruthy()
+  key('ArrowDown');key('Escape')
+  expect(screen.queryByRole('listbox')).toBeNull()
+  expect(document.querySelector('[data-reference-pick-frame]')).toBeTruthy()
+  click();key('Enter')
+  expect(messages.some(m=>m.type==='referencePickChoice')).toBe(false)
+  key('Enter')
+  expect(messages.at(-1)).toMatchObject({type:'referencePickChoice',selected:{path:second},preferredExpression:second.join('.')})
+  expect(messages.at(-1)).not.toHaveProperty('alternatives')
   host({type:'finishReferencePick',request:3})
   click()
   expect(screen.getByRole('listbox')).toBeTruthy()
@@ -149,6 +165,47 @@ it('retires stale rows on display, copy, pan, Pick and generation transitions, r
   key('Enter')
   expect(screen.queryByRole('listbox')).toBeNull()
   expect(selections().map(m=>m.path)).toEqual([line])
+})
+it('keeps ambiguous bindings in Canvas, with no write on opening, preview or Cancel',()=>{
+  const open=()=>{
+    host({type:'startReferencePick',request:11,operation:'segment',kind:'point',site:'s',role:'end'})
+    const request=messages.filter(m=>m.type==='keyboardPickRequest').at(-1)!
+    const selected=request.candidates.find(item=>item.path.at(-1)==='solo')!
+    host({type:'keyboardPickRoster',request:request.request,roster:request.roster,candidates:[
+      {selected,expressions:['solo','alias']},
+      {selected:{...selected,ordinal:20},expressions:['wrongOccurrence']}
+    ]})
+    expect(document.querySelectorAll('[data-reference-pick-visuals] circle')).toHaveLength(1)
+    click(280)
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+  }
+  open()
+  fireEvent.click(screen.getByText('alias',{selector:'strong'}))
+  expect(document.querySelector('.canvas-mode-status-current-reference')?.textContent).toBe('alias')
+  fireEvent.click(screen.getByRole('button',{name:'Cancel'}))
+  expect(document.querySelector('[data-reference-pick-frame]')).toBeNull()
+  expect(messages.some(m=>m.type==='referencePickChoice')).toBe(false)
+  open()
+  key('ArrowDown');key('Enter')
+  expect(messages.some(m=>m.type==='referencePickChoice')).toBe(false)
+  key('Enter');key('Enter')
+  const choices=messages.filter(m=>m.type==='referencePickChoice')
+  expect(choices).toHaveLength(1)
+  expect(choices[0]).toMatchObject({preferredExpression:'alias',selected:{path:single}})
+})
+it('drops delayed click and provisional selection on viewport or source changes',()=>{
+  host({type:'startReferencePick',request:12,operation:'segment',kind:'point',site:'s',role:'end'})
+  click(280)
+  command('zoomInCanvas')
+  answerRoster()
+  key('Enter')
+  expect(messages.some(m=>m.type==='referencePickChoice')).toBe(false)
+  key('ArrowDown')
+  expect(document.querySelector('.canvas-mode-status-current-reference')).toBeTruthy()
+  host({type:'invalidate',generation:++generation})
+  key('Enter')
+  expect(messages.some(m=>m.type==='referencePickChoice')).toBe(false)
+  expect(document.querySelector('[data-reference-pick-visuals]')).toBeNull()
 })
 it('applies legacy modifier overlap preview and commit without changing the prior set until confirmed',()=>{
   click(280)
@@ -373,11 +430,14 @@ it('keeps pan and Pick distinct and retires an uncommitted rectangle before a Pi
   }
   pointer('pointerdown',100,100);pointer('pointermove',108,100)
   expect(document.querySelector('[data-canvas-rectangle-selection]')).not.toBeNull()
-  host({type:'startReferencePick',request:10,kind:'point',site:'s',role:'r'})
+  host({type:'startReferencePick',request:10,kind:'point',site:'s',role:'r',operation:'segment'})
   pointer('pointerup',108,100)
   expect(document.querySelector('[data-canvas-rectangle-selection]')).toBeNull()
   selectedPaths(first,second,line)
+  answerRoster()
   click(280)
+  expect(messages.at(-1)).toMatchObject({type:'referencePickStatus',status:'staged'})
+  key('Enter')
   expect(messages.at(-1)).toMatchObject({type:'referencePickChoice',selected:{path:single}})
   selectedPaths(single)
   host({type:'finishReferencePick',request:10})
@@ -468,7 +528,7 @@ it('retires painted and pending hover on visibility, viewport, overlap, pick and
     click();pointer('pointermove')
     expect(hoverRows()).toEqual([])
     key('Escape')
-    host({type:'startReferencePick',request:9,kind:'point',site:'s',role:'r'})
+    host({type:'startReferencePick',request:9,kind:'point',site:'s',role:'r',operation:'segment'})
     const count=frames.callbacks.length
     pointer('pointermove')
     expect(frames.callbacks).toHaveLength(count)
@@ -610,7 +670,7 @@ it('projects only visible bodies, blocks pending gestures and retires on point v
   expect(frame()).toBeNull()
   click();key('Enter');command('selectParentGroup')
   expect(frame()).not.toBeNull()
-  host({type:'startReferencePick',request:71,kind:'point',site:'s',role:'r'})
+  host({type:'startReferencePick',request:71,kind:'point',site:'s',role:'r',operation:'segment'})
   expect(frame()).toBeNull()
   host({type:'finishReferencePick',request:71})
   click();key('Enter');command('selectParentGroup')
@@ -738,11 +798,15 @@ it('sends complete selected pair producer censuses for mouse alternatives and ke
   await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:actualSites},authority:{},wasm:[]}}))})
   host({type:'accept'});command('resetCanvasView')
   const wanted=[...split,target,...edge]
-  host({type:'startReferencePick',request:90,kind:'path',site:'target',role:'path'})
+  host({type:'startReferencePick',request:90,kind:'path',site:'target',role:'path',operation:'reverse'})
+  expect(messages.filter(m=>m.type==='keyboardPickRequest').at(-1)).toMatchObject({request:90,uses:wanted})
+  answerRoster()
   click()
-  expect(messages.filter(m=>m.type==='referencePickChoice').at(-1)).toMatchObject({request:90,uses:wanted})
+  fireEvent.click(screen.getByText('pieces.near',{selector:'strong'}))
+  key('Enter')
+  expect(messages.filter(m=>m.type==='referencePickChoice').at(-1)).toMatchObject({request:90,uses:[...split,target]})
   host({type:'finishReferencePick',request:90})
-  host({type:'startReferencePick',request:91,kind:'path',site:'target',role:'path'})
+  host({type:'startReferencePick',request:91,kind:'path',site:'target',role:'path',operation:'reverse'})
   canvas.focus();key('ArrowDown')
   expect(messages.filter(m=>m.type==='keyboardPickRequest').at(-1)).toMatchObject({request:91,uses:wanted})
   host({type:'finishReferencePick',request:91})
