@@ -3583,3 +3583,46 @@ export const view=canvas({draw:()=>Root({})})`
   assert.deepEqual(final.evidence.geometry.filter(g=>g.path[0]!=='P2'),next.evidence.geometry)
   assert.equal(verifyCoordinatePointCreation(first,final.sites,final.evidence),undefined)
 }))
+
+test('actual Canvas Worker keeps imported Part drawings private and preserves public producer aliases',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,group,point,segment} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:()=>{
+  const helper=point(77,99),edge=segment(point(0,0),point(10,0))
+  const outline={edge,side:segment(edge.end,point(10,4))}
+  return {drawing:{outline,selection:group([outline,helper])},refs:{seam:{edge},joint:edge.end,width:edge.length,guide:point(8,8)}}
+}})`
+  const text=`import {canvas,definePart,point,transform,group} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart(()=>{
+  const left=Piece({}),right=Piece({})
+  if(Reflect.get(left,'drawing')||Reflect.get(left,'outline')||Reflect.get(left,'helper'))throw Error('private')
+  const moved=transform(left,{from:point(0,0),to:point(3,4)})
+  if(moved.joint!==moved.seam.edge.end||moved.joint.x!==13||left.width!==10||moved.guide!==left.guide)throw Error('refs')
+  return {left,right,moved,again:left,chosen:group([left.seam.edge,moved.seam.edge]),drawing:point(1,1),refs:point(2,2)}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-drawing',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(tree?.groups&&result.sourceOutputs)
+  assert.deepEqual(tree.bodies.map(b=>b.path.join('.')),[
+    ...['left','right','moved','again'].flatMap(name=>[name+'.outline.edge',name+'.outline.side']),'drawing','refs'])
+  assert.notEqual(tree.bodies[0]!.object,tree.bodies[2]!.object)
+  assert.equal(tree.bodies[0]!.object,tree.bodies[6]!.object)
+  const members=(name:string)=>tree.groups!.members[tree.groups!.aliases.find(g=>g.path.join('.')===name)!.id]
+  assert.deepEqual(members('left.selection'),[0,1,6,7])
+  assert.deepEqual(members('right.selection'),[2,3])
+  assert.deepEqual(members('moved.selection'),[4,5])
+  assert.deepEqual(members('chosen'),[0,4,6])
+  const at=(name:string)=>result.sourceOutputs!.find(o=>o.path.join('.')===name+'.outline.edge')!
+  assert.ok(at('left').bindings?.some(b=>b.members.join('.')==='seam.edge'))
+  assert.ok(!at('left').bindings?.some(b=>b.members.includes('outline')))
+  assert.equal(at('again').instance,at('left').instance)
+  assert.equal(at('left').site,at('right').site)
+  assert.notEqual(at('left').instance,at('right').instance)
+  const producer=(name:string)=>pattern.sourceSites!.calls.find(c=>c.id===at(name).site)!
+  assert.equal(producer('left').file,'piece.ts')
+  assert.equal(producer('left').operation,'segment')
+  assert.equal(producer('moved').operation,'transform')
+}))
