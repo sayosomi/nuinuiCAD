@@ -1,5 +1,5 @@
 import type { CanvasGeometry } from '@nuinuicad/sdk/development'
-import type { ReturnedParts } from '../../packages/pattern-runtime/src/returned-parts'
+import { returnedTargetIndex, type ReturnedParts } from '../../packages/pattern-runtime/src/returned-parts'
 
 type Path=readonly string[]
 const key=(path:Path)=>JSON.stringify(path)
@@ -21,25 +21,25 @@ export function logicalRangeChoiceLabels(choices:readonly Pick<RangeResult,'rang
 // One immutable current publication owns the structural body index. It is
 // never derived from a label, geometry coordinates or construction ancestry.
 export function createPartRangeResolver(tree:ReturnedParts,geometry:readonly CanvasGeometry[]){
-  const bodyByPath=new Map(tree.bodies.map((body,index)=>[key(body.path),index]))
+  const bodyByPath=returnedTargetIndex(tree).bodyByKey
   const projections=new Map<string,string>()
   for(const item of geometry){
     const id=key(item.path)
-    if(bodyByPath.has(id)||item.kind!=='point'||item.path.length<2)continue
+    if(bodyByPath(id)!==undefined||item.kind!=='point'||item.path.length<2)continue
     const role=item.path.at(-1),parent=key(item.path.slice(0,-1))
-    if((role==='start'||role==='end'||role==='center')&&bodyByPath.has(parent))projections.set(id,parent)
+    if((role==='start'||role==='end'||role==='center')&&bodyByPath(parent)!==undefined)projections.set(id,parent)
   }
   const visiblePaths=(part:number,visible:ReadonlySet<string>)=>{
     const interval=tree.parts[part]
     return interval?tree.bodies.slice(interval.start,interval.end).filter(body=>visible.has(key(body.path))).map(body=>body.path):[]
   }
-  const sameMemberSet=(a:readonly Path[],b:ReadonlySet<number>)=>a.length===b.size&&a.every(path=>b.has(bodyByPath.get(key(path))??-1))
+  const sameMemberSet=(a:readonly Path[],b:ReadonlySet<number>)=>a.length===b.size&&a.every(path=>b.has(bodyByPath(key(path))??-1))
   function selectedBodies(selection:PartRangeSelection,visible:ReadonlySet<string>){
     const ids=new Set<number>()
     for(const path of selection.paths){
       const id=key(path)
       if(!visible.has(id))return
-      const body=bodyByPath.get(id)??bodyByPath.get(projections.get(id)??'')
+      const body=bodyByPath(id)??bodyByPath(projections.get(id)??'')
       if(body===undefined||!visible.has(key(tree.bodies[body]!.path)))return
       ids.add(body)
     }

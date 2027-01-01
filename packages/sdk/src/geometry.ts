@@ -2,7 +2,7 @@ import { createDemand } from './demand.ts'
 import { namedTargetMembers, normalizeNamedTarget } from './named-target.ts'
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordPresentationApplication, rememberPresentationSnapshot, transientPresentationActive, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -2119,6 +2119,7 @@ function privateDrawingRecord(root:object){
     active.delete(value)
     const snapshot=Object.freeze(array?Object.values(fields):fields)
     seen.set(value,snapshot)
+    rememberPresentationSnapshot(snapshot,value)
     return snapshot
   }
   return visit(root,0) as object
@@ -2127,6 +2128,7 @@ function privateDrawingRecord(root:object){
 function registerPart<O extends object>(result: O, identity: object, drawing?:object): Part<O> {
   const value = Object.freeze({ ...result, [partKind]: true as const })
   partResults.set(value, identity)
+  rememberPresentationSnapshot(value,result)
   if(drawing)partDrawings.set(value,Object.freeze(drawing))
   return value
 }
@@ -2190,6 +2192,28 @@ export const demand=createDemand({
   trace:traceSourceCall,
 })
 
+/** A reusable presentation value; it is not geometry or evaluation input. */
+export type Style=Readonly<{widthPx?:number;lineType?:'solid'|'dashed'|'dotted';color?:string;fill?:string;fillOpacity?:number;background?:string}>
+/** The checked Canvas compiler supplies the authored occurrence of this
+ * transparent application. Raw object identity cannot select between aliases. */
+export function style<T extends object>(target:T,properties:Style):T {
+  if(transientPresentationActive()){styleValue(properties);return target}
+  throw new TypeError('Style requires a certified drawing occurrence')
+}
+function styleValue(input:unknown):Readonly<Record<string,string|number>>{
+  if(!input||typeof input!=='object'||Array.isArray(input)||Object.getPrototypeOf(input)!==Object.prototype&&Object.getPrototypeOf(input)!==null)
+    throw new TypeError('Expected named Style properties')
+  const snapshot:Record<string,string|number>={}
+  for(const name of Reflect.ownKeys(input)){
+    const slot=Object.getOwnPropertyDescriptor(input,name)
+    if(typeof name!=='string'||name==='__proto__'||name==='constructor'||name==='prototype'||!slot?.enumerable||!('value' in slot))throw new TypeError('Expected Style data properties')
+    if(slot.value===undefined)continue
+    if(typeof slot.value!=='string'&&typeof slot.value!=='number'||typeof slot.value==='number'&&!Number.isFinite(slot.value))throw new TypeError('Expected Style string or number')
+    snapshot[name]=slot.value
+  }
+  return Object.freeze(snapshot)
+}
+
 const applySourceFunction=Reflect.apply
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O>
 export function definePart<I extends object, R extends PublicRefs = Record<never,never>>(options:{draw:(input:I)=>ExplicitResult<R>}):(input:I)=>Part<ReadonlyRefs<R>>
@@ -2248,6 +2272,17 @@ export function runCanvas(view: unknown): Part<object> {
 // Only the compiler-injected development entry can call this wrapper. Both
 // callee and arguments have already evaluated. Runtime identity is checked
 // against the actual SDK functions before recording a geometry occurrence.
+export function tracePresentationCall(site:string,fn:(...args:never[])=>unknown,args:never[],presentation:{path:readonly string[];kind:'body'|'part'|'group'|'record'}|null):unknown{
+  if(fn!==style)throw new TypeError('Expected the SDK Style application')
+  const target:unknown=args[0]
+  if(!presentation||args.length!==2||!target||typeof target!=='object')throw new TypeError('Style requires a certified drawing occurrence')
+  const kind=points.has(target)||paths.has(target)?'body':partResults.has(target)?'part':groups.has(target)?'group':
+    Object.getPrototypeOf(target)===Object.prototype||Object.getPrototypeOf(target)===null?'record':undefined
+  if(!kind||kind!==presentation.kind)throw new TypeError('Expected the certified named drawing target')
+  recordPresentationApplication(site,presentation.path,target,kind,styleValue(args[1]))
+  return target
+}
+
 export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, args:never[]): unknown {
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never,tracedPart as never)
   const operation=fn===spreadAngle?'spreadAngle':fn===distance?'distance':fn===angle?'angle':fn===lineDistance?'lineDistance':fn===lineAngle?'lineAngle':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined

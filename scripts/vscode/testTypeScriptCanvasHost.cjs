@@ -3372,6 +3372,10 @@ const testNestedRecord=async()=>{
   const geometry=(v,name)=>v.geometry.find(g=>g.path.join('.')===name)
   await selectReturn()
   let view=await renderedAfter(0);assert.ok(!view.diagnostic,view.diagnostic)
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleNested'){
+    write({step:'style pixels ready',view:{viewport:view.viewport,size:view.size}})
+    await until(()=>fs.existsSync(path.join(root,'style-pixels-verified')),'actual Canvas Style colors')
+  }
   await click(view,20,0)
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='cutting.outline.top'},'direct literal Path hit')
   await cmd('nuinuiCAD.copyCanvasReference')
@@ -4100,7 +4104,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='nestedRecord'){await testNestedRecord();write({pass:true});return}
+  if(['nestedRecord','styleNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();await testAggregateTransform();write({pass:true});return}

@@ -11,13 +11,56 @@ type Groups=Readonly<{
   // null holds an unresolved invocation. [] is a resolved empty selection.
   members:readonly (readonly number[]|null)[]
 }>
-export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[];groups?:Groups}>
+export type ReturnedStyleApplication=Readonly<{site:string;ownerPath:Path;path:Path;order:number;properties:Readonly<Record<string,string|number>>;members:readonly number[]}>
+export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[];groups?:Groups;styles?:readonly ReturnedStyleApplication[]}>
 
 // Each emitted subtree occupies a contiguous half-open interval. Visibility
 // never changes canonical offsets. Index zero anchors the drawing only.
 export function containsReturnedBody(tree:ReturnedParts,part:number,body:number){
   const range=tree.parts[part]
   return part>0&&!!range&&Number.isInteger(body)&&range.start<=body&&body<range.end
+}
+
+// One canonical body roster is shared by Canvas selection, presentation and
+// output membership. These lookups project an already verified structural
+// path; they do not prove that an authored expression selected that path.
+// In particular, never infer a named target from shared geometry identity.
+export function returnedTargetIndex(tree:ReturnedParts){
+  const key=(path:Path)=>JSON.stringify(path)
+  const bodies=new Map(tree.bodies.map((body,index)=>[key(body.path),index]))
+  type RangeNode={start:number;end:number;invalid:boolean;children:Map<string,RangeNode>}
+  let namedRanges:Map<string,RangeNode>|undefined
+  let partPaths:Set<string>|undefined,groupPaths:Set<string>|undefined
+  function recordRange(path:Path):Readonly<{start:number;end:number}>|undefined{
+    if(!path.length)return
+    const name=key(path)
+    // A body, Part and Group are distinct target kinds, even if a name is
+    // also an ancestor of emitted automatic point projections.
+    partPaths??=new Set(tree.parts.map(part=>key(part.path)))
+    groupPaths??=new Set(tree.groups?.aliases.map(group=>key(group.path)))
+    if(bodies.has(name)||partPaths.has(name)||groupPaths.has(name))return
+    if(!namedRanges){
+      // Only needed for record applications; ordinary Canvas selection
+      // and Part/Group-only clients do not build another prefix index.
+      // Depth-first serialization gives exact contiguous body intervals.
+      namedRanges=new Map()
+      for(const [i,body] of tree.bodies.entries()){
+        let children=namedRanges
+        for(let n=0;n<body.path.length-1;n++){
+          const part=body.path[n]!,prior=children.get(part)
+          const node:RangeNode=prior??{start:i,end:i,invalid:false,children:new Map()}
+          if(node.end!==i)node.invalid=true
+          node.end=i+1
+          if(!prior)children.set(part,node)
+          children=node.children
+        }
+      }
+    }
+    let children=namedRanges,interval:RangeNode|undefined
+    for(const part of path){interval=children.get(part);if(!interval||interval.invalid)return;children=interval.children}
+    return interval&&Object.freeze({start:interval.start,end:interval.end})
+  }
+  return Object.freeze({bodyByPath:(path:Path)=>bodies.get(key(path)),bodyByKey:(id:string)=>bodies.get(id),recordRange})
 }
 
 // Resolve visibility only on demand against the Host's exact output keys.
@@ -113,12 +156,144 @@ function matchesSnapshot(actual:unknown,expected:unknown,depth=0):boolean{
     Object.hasOwn(actual,key)&&matchesSnapshot((actual as Record<string,unknown>)[key],value,depth+1))
 }
 
+// Every admitted application in an ordinary successfully returned Part is
+// unconditional: a direct return slot, unique top-level const forwarding,
+// or top-level statement, with one final return. Independently require its
+// census row for each actual defining Part instance; aliases are projected
+// later. Neither a matching filename nor equal geometry proves ownership.
+function mandatoryReturnedStyles(tree:ReturnedParts,sites:SourceSites){
+  const calls=new Map(sites.calls.map(call=>[call.id,call]))
+  const partKey=(file:string,range:{start:number;end:number})=>JSON.stringify([file,range.start,range.end])
+  const byDefinition=new Map<string,SourceSites['calls'][number][]>()
+  for(const call of sites.calls){
+    if(call.operation!=='style'||!call.presentation)continue
+    const id=partKey(call.file,call.presentation.part),group=byDefinition.get(id)??[]
+    group.push(call);byDefinition.set(id,group)
+  }
+  for(const group of byDefinition.values())group.sort((a,b)=>a.call.start-b.call.start)
+  const required=new Map<string,Readonly<{site:string;order:number}>>()
+  const definitionFor=(frame:SourceOutput['frames'][number]|undefined)=>{
+    const definition=frame&&calls.get(frame.site)?.definition
+    return definition&&partKey(definition.file,definition.range)
+  }
+  for(const part of tree.parts){
+    if(part.derived){
+      const original=definitionFor(part.derived.original.at(-1))
+      if(original&&byDefinition.has(original))return
+      continue
+    }
+    const frame=part.frames.at(-1),id=definitionFor(frame)
+    if(!frame||!id)continue
+    for(const [order,call] of (byDefinition.get(id)??[]).entries()){
+      const key=JSON.stringify([frame.instance,call.id]);required.set(key,{site:call.id,order})
+    }
+  }
+  return {required,calls,definitionFor,byDefinition}
+}
+
+// Style execution and returned membership are separate ledgers. Project each
+// actually invoked application onto every emitted alias of its concrete Part,
+// and check the runtime row against that compiler-proved path and roster.
+function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:SourceSites,value:unknown):readonly ReturnedStyleApplication[]|undefined{
+  if(!exact(raw,['rows','census'])||!list(raw.rows,10000)||!list(raw.census,10000))return
+  const mandatory=mandatoryReturnedStyles(tree,sites)
+  if(!mandatory)return
+  const {calls,required,byDefinition}=mandatory
+  const bodies=returnedTargetIndex(tree),parts=new Map(tree.parts.map(p=>[JSON.stringify(p.path),p]))
+  const byInstance=new Map<string,Part[]>()
+  for(const part of tree.parts){
+    const instance=part.frames.at(-1)?.instance
+    if(instance&&!part.derived){const group=byInstance.get(instance)??[];group.push(part);byInstance.set(instance,group)}
+  }
+  const expected=new Map<string,{application:ReturnedStyleApplication;wire:unknown}>(),seen=new Set<string>(),orders=new Map<string,number>()
+  const pathKey=(site:string,path:Path,order:number)=>JSON.stringify([site,path,order])
+  const interval=(start:number,end:number)=>Array.from({length:end-start},(_,i)=>start+i)
+  function members(kind:unknown,path:Path,owner:Part):readonly number[]|undefined{
+    const key=JSON.stringify(path)
+    if(kind==='body'){const body=bodies.bodyByPath(path);return body===undefined?undefined:[body]}
+    if(kind==='part'){const part=parts.get(key);return part&&interval(part.start,part.end)}
+    if(kind==='group'){
+      const aliases=tree.groups?.aliases.filter(alias=>JSON.stringify(alias.path)===key)
+      if(aliases?.length!==1)return
+      const group=tree.groups?.members[aliases[0]!.id];return group??undefined
+    }
+    if(kind!=='record')return
+    // A nested Group may select bodies outside this record. Until an exact
+    // union contract is admitted, reject instead of silently styling only
+    // one part of a mixed record/Group target. Direct Group remains valid.
+    if(tree.groups?.aliases.some(alias=>alias.path.length>path.length&&path.every((segment,i)=>alias.path[i]===segment)))return
+    if(key===JSON.stringify(owner.path))return interval(owner.start,owner.end)
+    const range=bodies.recordRange(path)
+    if(range)return interval(range.start,range.end)
+    if(bodies.bodyByPath(path)!==undefined||parts.has(key)||tree.groups?.aliases.some(a=>JSON.stringify(a.path)===key))return
+    let target=value
+    for(const segment of path){
+      if(!target||typeof target!=='object'||!Object.hasOwn(target,segment))return
+      target=(target as Record<string,unknown>)[segment]
+    }
+    // A certified, emitted record with no drawing members is a valid empty
+    // selection, not an excuse to apply a Style to some other object.
+    if(target&&typeof target==='object'&&!Array.isArray(target))return []
+  }
+  let weight=0
+  for(const entry of raw.census){
+    if(!exact(entry,['site','owner','kind','properties','order'])||typeof entry.site!=='string'||!index(entry.order)
+      ||!exact(entry.owner,['instance','site','definition','ordinal'])||typeof entry.owner.instance!=='string'||typeof entry.owner.site!=='string'
+      ||!index(entry.owner.definition)||!entry.owner.definition||!index(entry.owner.ordinal))return
+    const call=calls.get(entry.site),ownerCall=calls.get(entry.owner.site)
+    if(call?.operation!=='style'||!call.presentation||ownerCall?.operation!=='part'||ownerCall.definition?.file!==call.file
+      ||call.call.start<call.presentation.owner.start||call.call.end>call.presentation.owner.end)return
+    const {instance}=entry.owner
+    const definition=ownerCall.definition
+    if(!definition||definition.range.start!==call.presentation.part.start||definition.range.end!==call.presentation.part.end)return
+    const definitionKey=JSON.stringify([definition.file,definition.range.start,definition.range.end])
+    const ordered=byDefinition.get(definitionKey)
+    if(ordered?.[entry.order]?.id!==entry.site)return
+    const unique=JSON.stringify([instance,entry.site])
+    const expectedCall=required.get(unique)
+    if(seen.has(unique)||entry.order!==(orders.get(instance)??0)||expectedCall&&expectedCall.order!==entry.order)return
+    required.delete(unique)
+    seen.add(unique);orders.set(instance,entry.order+1)
+    if(!entry.properties||typeof entry.properties!=='object'||Array.isArray(entry.properties))return
+    const properties:Record<string,string|number>={}
+    for(const key of Object.keys(entry.properties)){
+      const field=(entry.properties as Record<string,unknown>)[key]
+      if(key==='__proto__'||key==='constructor'||key==='prototype'||typeof field!=='string'&&(typeof field!=='number'||!Number.isFinite(field)))return
+      properties[key]=field
+    }
+    Object.freeze(properties)
+    if(entry.kind!==call.presentation.kind)return
+    for(const part of byInstance.get(instance)??[]){
+      if(!matchesSnapshot(entry.owner,part.frames.at(-1)))return
+      const path=Object.freeze([...part.path,...call.presentation.path]),resolved=members(entry.kind,path,part)
+      if(!resolved||path.length>1024||expected.size>=10000)return
+      // A scoped application must not escape the actual returned occurrence.
+      if(resolved.some(i=>i<part.start||i>=part.end))return
+      weight+=resolved.length+JSON.stringify(properties).length+JSON.stringify(path).length
+      if(weight>2*1024*1024)return
+      const key=pathKey(entry.site,part.path,entry.order)
+      if(expected.has(key))return
+      expected.set(key,{application:Object.freeze({site:entry.site,ownerPath:part.path,path,order:entry.order,properties,members:Object.freeze([...resolved])}),
+        wire:{...entry,ownerPath:part.path,path}})
+    }
+  }
+  if(required.size||expected.size!==raw.rows.length)return
+  const result:ReturnedStyleApplication[]=[]
+  for(const row of raw.rows){
+    if(!exact(row,['site','owner','ownerPath','path','kind','properties','order'])||typeof row.site!=='string'||!index(row.order)||!list(row.ownerPath,1024)||!row.ownerPath.every((k):k is string=>typeof k==='string'))return
+    const key=pathKey(row.site,row.ownerPath,row.order),item=expected.get(key)
+    if(!item||!matchesSnapshot(row,item.wire))return
+    expected.delete(key);result.push(item.application)
+  }
+  return Object.freeze(result)
+}
+
 // The actual private Worker channel supplies separate emitted Part and body
 // observations, independent of derived parent labels. Never derive Part calls
 // from geometry construction origin. This parser does not grant authority.
 export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceSites,value:unknown,geometry:readonly CanvasGeometry[]):ReturnedParts|undefined{
   try{
-    if(!publication||!(exact(raw,['rows','census'])||exact(raw,['rows','census','groups']))||typeof raw.census!=='string'||raw.census.length>1024*1024
+    if(!publication||!(exact(raw,['rows','census'])||exact(raw,['rows','census','groups'])||exact(raw,['rows','census','style'])||exact(raw,['rows','census','groups','style']))||typeof raw.census!=='string'||raw.census.length>1024*1024
       ||!list(raw.rows,10000)||!raw.rows.length)return
     const snapshot:unknown=JSON.parse(raw.census)
     if(!list(snapshot,3)||snapshot[0]!==publication||!list(snapshot[1],10000)||!list(snapshot[2],10000))return
@@ -182,6 +357,13 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceS
     for(const id of open)parts[id]!.end=bodies.length
     for(const part of parts)Object.freeze(part)
     const groups=readGroups(raw.groups,bodies.length)
-    return Object.freeze({parts:Object.freeze(parts),bodies:Object.freeze(bodies),...(groups?{groups}:{})})
+    const tree={parts:Object.freeze(parts),bodies:Object.freeze(bodies),...(groups?{groups}:{})}
+    if(raw.style===undefined&&sites.calls.some(call=>call.operation==='style'&&call.presentation)){
+      const mandatory=mandatoryReturnedStyles(tree,sites)
+      if(!mandatory||mandatory.required.size)return
+    }
+    const styles=raw.style===undefined?undefined:readReturnedStyles(raw.style,tree,sites,value)
+    if(raw.style!==undefined&&!styles)return
+    return Object.freeze({...tree,...(styles?{styles}:{})})
   }catch{return undefined}
 }
