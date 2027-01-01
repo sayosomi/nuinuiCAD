@@ -987,10 +987,20 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               const ja=vscode.env.language.toLowerCase().startsWith('ja')
               // Keep the planner's original receipt on the row, even for coincident points.
               const row=(candidate:BaseCandidate)=>({candidate,label:candidate.label,description:candidate.path?.join('.')??(ja?'非表示':'Hidden')})
-              const visible=roster.candidates.flatMap(candidate=>{
-                const selected=raw.outputs!.find(o=>sameReferenceOccurrence(o,candidate.occurrence)&&JSON.stringify(o.path)===JSON.stringify(candidate.path))
-                return selected?[{selected,expressions:[candidate.expression]}]:[]
-              })
+              // One visible occurrence may have several distinct accessible
+              // spellings. Keep all on the shared Pick menu without merging
+              // coincident but different occurrences.
+              const visibleByPath=new Map<string,{selected:SourceOutput;expressions:string[]}>()
+              for(const candidate of roster.candidates){
+                if(!candidate.path)continue
+                const key=JSON.stringify(candidate.path)
+                const selected=raw.outputs!.find(o=>sameReferenceOccurrence(o,candidate.occurrence)&&JSON.stringify(o.path)===key)
+                if(!selected)continue
+                const item=visibleByPath.get(key)
+                if(item){if(!item.expressions.includes(candidate.expression))item.expressions.push(candidate.expression)}
+                else visibleByPath.set(key,{selected,expressions:[candidate.expression]})
+              }
+              const visible=[...visibleByPath.values()]
               const rows:{candidate?:BaseCandidate;label:string;description?:string}[]=roster.candidates.map(row)
               if(visible.length)rows.unshift({label:ja?'Canvas で基準点を選択':'Select base point in Canvas'})
               const picker=new vscode.CancellationTokenSource()
@@ -1009,10 +1019,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
                     post({type:'startPointConversionBasePick',generation,request:request.id,candidates:visible})
                   })
                   if(!choice||!pointConversionCurrent(request)){finishPointConversion(request);return}
-                  const hits=[choice.selected,...choice.alternatives]
-                  const matches=roster.candidates.filter(c=>c.path&&hits.some(o=>sameReferenceOccurrence(o,c.occurrence)&&
-                    JSON.stringify(o.path)===JSON.stringify(c.path))&&(choice.preferredExpression===undefined||choice.preferredExpression===c.expression))
-                  candidate=matches.length===1?matches[0]:matches.length?(await nativeShowQuickPick(matches.map(row),options,picker.token))?.candidate:undefined
+                  // The shared Canvas Pick has already staged and explicitly
+                  // confirmed one exact output occurrence and spelling.
+                  const matches=roster.candidates.filter(c=>c.path&&sameReferenceOccurrence(choice.selected,c.occurrence)&&
+                    JSON.stringify(choice.selected.path)===JSON.stringify(c.path)&&choice.preferredExpression===c.expression)
+                  candidate=matches.length===1?matches[0]:undefined
                   if(!candidate||!pointConversionCurrent(request)){finishPointConversion(request);return}
                 }
                 request.state='planning'

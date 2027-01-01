@@ -105,7 +105,7 @@ export type PreviewHostMessage =
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
 export type PreviewViewMessage =
   | {type:'pointConversionFrame';generation:number;request:number;sourceFingerprint?:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt;selected?:readonly SourceOutput[]}
-  | {type:'pointConversionBaseChoice';generation:number;request:number;selected:SourceOutput;alternatives:readonly SourceOutput[];preferredExpression?:string}
+  | {type:'pointConversionBaseChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string}
   | {type:'pointConversionBaseCancelled';generation:number;request:number}
   | {type:'pointConversionVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt}
   | {type:'pointConversionStatus';generation:number;request:number;state:string;diagnostic?:string}
@@ -310,7 +310,7 @@ type ActivePick={request:number;
   previousCursor?:string;
   fitted?:{before:Viewport;during:Viewport};operation?:string;candidates?:Map<string,PickChoice[]>;staged?:PickChoice;cursor?:PickChoice;hover?:string;menu?:PickMenu;pendingClick?:()=>void;
   frame?:ViewportSize & {viewport:Viewport;geometry:readonly CanvasGeometry[];projection:ReturnType<typeof hitProjection>;shapes:PickShape[]};
-  baseCandidates?:readonly PreviewKeyboardPickCandidate[];priorSelection?:typeof selection;
+  conversionBase?:true;priorSelection?:typeof selection;
   keyboard?:{roster:number;requested:readonly SourceOutput[];queue:KeyboardPickAction[];items?:readonly PreviewKeyboardPickCandidate[];index:number;option:number}}
 let activePick:ActivePick|undefined
 let keyboardRosterSequence=0
@@ -469,29 +469,29 @@ function resetCopy(notify=false,publish=true){
 const pickHeading=(pick:ActivePick)=>(pick.provisional?'Draft · previous Canvas · ':'')+'PICK MODE'
 const pickUses=(pick:ActivePick,candidates:readonly SourceOutput[])=>
   referencePickUseRoster(pick.data.sites,pick.data.uses,pick.site,pick.role,candidates)
-function claimPick(pick:ActivePick,output:SourceOutput,alternatives:readonly SourceOutput[]=[],preferredExpression?:string){
-  if(activePick!==pick||pick.claimed||(!pick.baseCandidates&&!preferredExpression))return
+function claimPick(pick:ActivePick,output:SourceOutput,preferredExpression:string){
+  if(activePick!==pick||pick.claimed||!preferredExpression)return
   pick.claimed=true;pendingReveal=undefined
   selection=canvasSelection([output.path])
   status.textContent=output.path.join('.')
   paint()
-  if(pick.baseCandidates){
-    send({type:'pointConversionBaseChoice',generation,request:pick.request,selected:output,alternatives,...(preferredExpression===undefined?{}:{preferredExpression})});return
+  if(pick.conversionBase){
+    send({type:'pointConversionBaseChoice',generation,request:pick.request,selected:output,preferredExpression});return
   }
   send({type:'referencePickChoice',generation,request:pick.request,selected:output,
-    preferredExpression:preferredExpression!,uses:pickUses(pick,[output])})
+    preferredExpression,uses:pickUses(pick,[output])})
 }
 function confirmReferencePick(pick:ActivePick){
   const staged=pick.staged,item=staged&&pick.keyboard?.items?.[staged.index]
   if(!staged||!item||pick.menu||pick.cursor||pick.claimed||activePick!==pick||item.expressions[staged.option]!==staged.expression)return
   canvas.focus()
-  claimPick(pick,item.selected,[],staged.expression)
+  claimPick(pick,item.selected,staged.expression)
 }
 function cancelPick(pick:ActivePick){
   if(activePick!==pick)return
   clearSpacePan();clearPendingPointer();canvas.focus()
   resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint()
-  send({type:pick.baseCandidates?'pointConversionBaseCancelled':'referencePickCancelled',generation,request:pick.request})
+  send({type:pick.conversionBase?'pointConversionBaseCancelled':'referencePickCancelled',generation,request:pick.request})
 }
 function stageReference(pick:ActivePick,choice:PickChoice){
   if(activePick!==pick||pick.claimed||!pick.keyboard?.items)return
@@ -526,7 +526,7 @@ function cycleReferenceMenu(pick:ActivePick,delta:number){
 }
 function updateReferenceHover(id?:string){
   const pick=activePick
-  if(!pick||pick.claimed||pick.baseCandidates||pick.menu||pick.hover===id)return
+  if(!pick||pick.claimed||pick.menu||pick.hover===id)return
   pick.hover=id;renderReferencePick(pick)
 }
 function setPickPointer(pick:ActivePick,selectable:boolean){
@@ -539,7 +539,7 @@ function setPickPointer(pick:ActivePick,selectable:boolean){
   }
 }
 function renderReferencePick(pick:ActivePick){
-  if(pick!==activePick||pick.baseCandidates)return
+  if(pick!==activePick)return
   const bounds=size()
   let frame=pick.frame
   if(!frame||frame.viewport!==viewport||frame.width!==bounds.width||frame.height!==bounds.height||frame.geometry!==geometry){
@@ -558,7 +558,7 @@ function renderReferencePick(pick:ActivePick){
   setPickPointer(pick,!!pick.hover&&!menu&&!pick.claimed)
   const current=()=>activePick===pick&&pick.menu===menu&&!pick.claimed
   modeRoot.render(createElement(TypeScriptReferencePick,{
-    target:pick.operation+' / '+pick.role,kind:pick.kind,presentation:ribbonPresentation,
+    target:pick.conversionBase?webviewCanvasChromePresentationFor(ribbonPresentation).text('canvas.referencePick.target.conversionBase','Conversion base point'):pick.operation+' / '+pick.role,kind:pick.kind,presentation:ribbonPresentation,
     viewport:viewportElement,visibleTopInset:modeChrome.offsetHeight,size:bounds,shapes:frame.shapes,candidates:pick.candidates,
     staged:pick.staged,cursor:pick.cursor,hover:pick.hover,menu,busy:pick.claimed,
     focus:()=>canvas.focus(),
@@ -567,6 +567,16 @@ function renderReferencePick(pick:ActivePick){
     confirm:()=>{if(current())confirmReferencePick(pick)},
     cancel:()=>cancelPick(pick)
   }))
+}
+function openReferencePick(pick:ActivePick){
+  status.textContent=pickHeading(pick)
+  canvas.focus()
+  modeChrome.style.display=''
+  // Measure the shared controls before fitting or publishing pointer coordinates.
+  flushSync(()=>renderReferencePick(pick))
+  fitBelowPickControls(pick)
+  requestKeyboardPick('prime')
+  paintViewport();send({type:'referencePickStatus',generation,request:pick.request,status:'ready',viewport,size:size()})
 }
 function requestKeyboardPick(action:KeyboardPickAction){
   const pick=activePick
@@ -585,7 +595,7 @@ function requestKeyboardPick(action:KeyboardPickAction){
   if(!keyboard.items){keyboard.queue.push(action);return}
   const items=keyboard.items
   if(!items.length)return
-  if(action==='apply'&&!pick.baseCandidates&&!pick.cursor&&pick.hover){
+  if(action==='apply'&&!pick.cursor&&pick.hover){
     const hovered=pick.candidates?.get(pick.hover)?.[0]
     if(hovered)stageReference(pick,hovered)
     return
@@ -596,16 +606,13 @@ function requestKeyboardPick(action:KeyboardPickAction){
   }else{
     if(keyboard.index<0)keyboard.index=0
     const item=items[keyboard.index]!
-    if(action==='apply'&&pick.baseCandidates){claimPick(pick,item.selected,[],item.expressions[keyboard.option]);return}
     if(action!=='apply')keyboard.option=pickOptionIndex(item.expressions.length,keyboard.option,action==='nextOption'?1:-1)
   }
   const chosen=items[keyboard.index]!
-  if(!pick.baseCandidates){
-    const choice=pick.candidates?.get(JSON.stringify(chosen.selected.path))?.[keyboard.option]
-    if(!choice)return
-    if(action==='apply'){stageReference(pick,choice);return}
-    pick.cursor=choice;pick.hover=undefined
-  }
+  const choice=pick.candidates?.get(JSON.stringify(chosen.selected.path))?.[keyboard.option]
+  if(!choice)return
+  if(action==='apply'){stageReference(pick,choice);return}
+  pick.cursor=choice;pick.hover=undefined
   status.textContent=chosen.selected.path.join('.')+' · '+chosen.expressions[keyboard.option]
   paint()
 }
@@ -619,7 +626,7 @@ function cancelQueuedKeyboardPick(){
 }
 function resetPick(publish=true){
   const wasActive=!!activePick
-  if(activePick&&!activePick.baseCandidates){
+  if(activePick){
     setPickPointer(activePick,false)
     modeChrome.style.display='none';modeRoot.render(null)
   }
@@ -670,7 +677,6 @@ const data=(items=visibleGeometry())=>{
 const size=()=>({width:canvas.clientWidth,height:canvas.clientHeight})
 let lastDrawingFit:Viewport|undefined
 function fitBelowPickControls(pick:ActivePick,force=false){
-  if(pick.baseCandidates)return false
   const bounds=drawingBounds(visibleGeometry(),{showPoints:display.showCanvasPoints||pick.kind==='point'})
   if(!bounds)return false
   const ribbons=viewportElement.querySelectorAll<HTMLElement>('[data-ribbon-root] .command-ribbon-layer > div')
@@ -756,7 +762,7 @@ function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme
   refreshBezierRoster()
   const themeKey=JSON.stringify(theme)
   const draggable=showDraggableTargets&&display.showCanvasPoints&&navigationData&&!pointCreation&&!activePick&&!activeDrag&&!provisionalDisplay&&!commitDisplay?draggableRoster:undefined
-  if(displayFrame&&displayFrame.current()&&displayFrame.draggable===draggable&&displayFrame.selected===shown.primary&&displayFrame.previewing===overlap.preview&&displayFrame.picking===!!activePick&&displayFrame.bezierRoster===bezierRoster&&displayFrame.highlighted===highlightedBezierHandle()&&displayFrame.showHandles===showDraggableTargets&&displayFrame.creationActive===!!pointCreation&&displayFrame.referencePick===(!!activePick&&!activePick.baseCandidates)&&displayFrame.themeKey===themeKey){
+  if(displayFrame&&displayFrame.current()&&displayFrame.draggable===draggable&&displayFrame.selected===shown.primary&&displayFrame.previewing===overlap.preview&&displayFrame.picking===!!activePick&&displayFrame.bezierRoster===bezierRoster&&displayFrame.highlighted===highlightedBezierHandle()&&displayFrame.showHandles===showDraggableTargets&&displayFrame.creationActive===!!pointCreation&&displayFrame.referencePick===!!activePick&&displayFrame.themeKey===themeKey){
     displayFrame.labels(new Set())
     return
   }
@@ -780,7 +786,7 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
   const allPaths=display.showCanvasGeometryNames||display.showCanvasDirectionArrows
   const pathIds=selectionIds??(selected?new Set([selected]):undefined)
   const paths=allPaths?displayPaths(ordinary()):pathIds?.size?displayPaths(screenPaths(d,toScreen,pathIds)):[]
-  const referencePick=!!activePick&&!activePick.baseCandidates
+  const referencePick=!!activePick
   const pointLabels=d.points.filter(p=>display.showCanvasPointNames||p.elementId===selected||selectionIds?.has(p.elementId)).map(p=>({id:p.elementId,name:p.name,screen:toScreen(p)}))
   const points=referencePick?pickPointLabels(pointLabels,selected):pointLabels
   const obscuredPointNames=display.showCanvasPointNames&&selectionIds?.size
@@ -865,7 +871,7 @@ function paint(){
   const paintedFills=renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
     visibleElementIds:new Set(d.ids),selectedElementIdSet:shown.ids,selectedElementId:shown.primary,
     ...(presentation?{effectiveDrawingModifierStrokes:presentation.strokes,effectiveDrawingModifierResolutions:presentation.resolutions,canvasFills:fillProjection!.fills}:{}),
-    canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,showCanvasFills:display.showCanvasFills,isPointPickActive:!!activePick?.baseCandidates,isNumericReferencePickActive:false,isLinePickActive:false})
+    canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,showCanvasFills:display.showCanvasFills,isPointPickActive:false,isNumericReferencePickActive:false,isLinePickActive:false})
   // An ordinary interior hit is allowed only for an actually painted
   // contour in this accepted view. The shared Path2D helper caches precise
   // CSS-pixel paths; its paint/nonzero semantics stay the same as legacy.
@@ -885,7 +891,7 @@ function paint(){
   temporaryRevealRoot.render(temporaryReveal?createElement(ImmutableGeometryRevealOverlay,{shape:temporaryReveal,size:s,viewport,theme,showPointNames:true,showGeometryNames:true}):null)
   paintRibbon(s)
   paintLayerPanel()
-  if(activePick&&!activePick.baseCandidates)renderReferencePick(activePick)
+  if(activePick)renderReferencePick(activePick)
 }
 const refreshActiveDragFeedback=()=>{
   if(activeDrag?.mixedGuideShown&&!activeDrag.released){
@@ -979,11 +985,13 @@ window.addEventListener('message',async event=>{
       send({type:'pointConversionBaseCancelled',generation,request:message.request!});return
     }
     const data=navigationData
-    const candidates=message.candidates.filter(c=>c.expressions.length>0&&data.outputs.some(o=>JSON.stringify(o.path)===JSON.stringify(c.selected.path)&&sameReferenceOccurrence(o,c.selected))&&visibleGeometry().some(g=>g.kind==='point'&&JSON.stringify(g.path)===JSON.stringify(c.selected.path)))
+    const requested=referencePickOutputs(visibleGeometry(),data.outputs,'point')
+    const candidates=acceptedPickCandidates(requested,message.candidates)
     if(!candidates.length){send({type:'pointConversionBaseCancelled',generation,request:message.request!});return}
     hover.clear();clearPendingPointer();retireRange();overlap.cancel()
-    retireTemporaryReveal();activePick={request:message.request!,kind:'point',site:'',role:'',claimed:false,provisional:false,data,baseCandidates:candidates,priorSelection:selection,keyboard:{roster:++keyboardRosterSequence,requested:candidates.map(c=>c.selected),queue:[],items:candidates,index:-1,option:0}}
-    status.textContent='Select conversion base point · Esc to cancel';canvas.focus();paint();return
+    retireTemporaryReveal();activePick={request:message.request!,kind:'point',site:'',role:'',claimed:false,provisional:false,data,conversionBase:true,priorSelection:selection,
+      candidates:choicesByElement(candidates),keyboard:{roster:++keyboardRosterSequence,requested,queue:[],items:candidates,index:-1,option:0}}
+    openReferencePick(activePick);return
   }
   if(message.type==='verifyPointConversion'){
     const {request,pattern,authority,wasm}=message
@@ -1002,7 +1010,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='finishPointConversion'){
     if(conversionProof?.request===message.request)stopConversionProof()
-    if(activePick?.baseCandidates&&activePick.request===message.request){resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint()}
+    if(activePick?.conversionBase&&activePick.request===message.request){resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint()}
     return
   }
   if(message.type==='startPointCreation'){
@@ -1239,15 +1247,7 @@ window.addEventListener('message',async event=>{
     if(retained){geometry=retained.geometry;presentation=retained.presentation;layerFrame=retained.layer;if(!provisionalDisplay)viewport=retained.viewport;provisionalDisplay=true;selection=canvasSelection()}
     retireRange()
     retireTemporaryReveal();activePick={request:message.request!,kind:message.kind,site:message.site,role:message.role,operation:message.operation,claimed:false,provisional,data,priorSelection:selection}
-    status.textContent=pickHeading(activePick)
-    canvas.focus()
-    modeChrome.style.display=''
-    const pick=activePick
-    // Measure the shared controls before fitting or publishing pointer coordinates.
-    flushSync(()=>renderReferencePick(pick))
-    fitBelowPickControls(pick)
-    requestKeyboardPick('prime')
-    paintViewport();send({type:'referencePickStatus',generation,request:message.request!,status:'ready',viewport,size:size()});return
+    openReferencePick(activePick);return
   }
   if(message.type==='verifyReferencePick'||message.type==='verifyReferenceCopy'){
     const pick=activePick,copy=activeCopy,isCopy=message.type==='verifyReferenceCopy'
@@ -1611,9 +1611,8 @@ function screenGeometry(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|u
   return {...screenPaths(d,toScreen,pick==='point'?null:undefined),points}
 }
 function hitProjection(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|undefined=activePick?.kind){
-  const projection=screenGeometry(d,pick),bases=activePick?.baseCandidates
-  const points=bases&&pick==='point'?projection.points.filter(p=>bases.some(c=>JSON.stringify(c.selected.path)===p.point.elementId)):projection.points
-  return {...projection,points,paintRank:new Map(d.ids.map((id,index)=>[id,index]))}
+  const projection=screenGeometry(d,pick)
+  return {...projection,paintRank:new Map(d.ids.map((id,index)=>[id,index]))}
 }
 function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition,projection=hitProjection(d),includeOrdinaryFill=false){
   const {lines,curves,arcs,polylines,joinedPaths,offsetLines,points,paintRank:rank}=projection
@@ -1771,7 +1770,7 @@ canvas.addEventListener('pointerdown',event=>{
   if(activeDrag)return
   clearPendingPointer()
   const mode=event.button===1?'middle':spaceInput.held?'space-primary':'ordinary'
-  if(activePick&&!activePick.baseCandidates){
+  if(activePick){
     if(mode==='ordinary')canvas.focus()
     else updateReferenceHover()
     activePick.pendingClick=undefined
@@ -1973,31 +1972,11 @@ canvas.addEventListener('pointerup',event=>{
     // specific overlapping body. Keep the committed selection unchanged.
     if(hits.length>1||(!hits.length&&(dismissedOverlap||clickMode!=='replace'))){publishCurrentContext();return}
     id=hits[0]?.elementId??null
-  }else if(activePick&&!activePick.baseCandidates){
+  }else if(activePick){
     if(!activePick.claimed)showReferenceHits(activePick,anchor,[...new Set(hit.all().map(h=>h.elementId))])
     return
   }else id=hit.first()
   const path=id?d.paths.get(id)??null:null
-  if(activePick){
-    const pick=activePick
-    if(!pick.baseCandidates)return
-    if(pick.claimed){
-      send({type:'pointConversionBaseCancelled',generation,request:pick.request})
-      return
-    }
-    selection=canvasSelection(path?[path]:[]);pendingReveal=undefined
-    const output=path&&pick.data.outputs.find(o=>JSON.stringify(o.path)===JSON.stringify(path))
-    if(!output){send({type:'referencePickStatus',generation,request:pick.request,status:'noHit',diagnostic:JSON.stringify({path,screen:screen(event)}),viewport,size:size()});return}
-    const excluded=new Set([selection.single!]),alternatives:SourceOutput[]=[]
-    for(let i=0;i<pick.baseCandidates.length;i++){
-      const next=hit.first(excluded);if(!next)break
-      excluded.add(next)
-      const occurrence=pick.data.outputs.find(o=>JSON.stringify(o.path)===next)
-      if(occurrence&&![output,...alternatives].some(o=>sameReferenceOccurrence(o,occurrence)))alternatives.push(occurrence)
-    }
-    claimPick(pick,output,alternatives)
-    return
-  }
   commitSelection(path,clickMode)
 })
 const clearSpacePan=()=>{
@@ -2029,9 +2008,9 @@ window.addEventListener('keyup',event=>{
 const cancelFocusedGesture=()=>{
   cancelCreationPointer();hover.clear()
   overlap.cancel()
-  const interrupted=activePick?.keyboard&&!activePick.keyboard.items&&!activePick.baseCandidates?activePick:undefined
+  const interrupted=activePick?.keyboard&&!activePick.keyboard.items?activePick:undefined
   clearSpacePan();cancelQueuedKeyboardPick()
-  if(activePick&&!activePick.baseCandidates){
+  if(activePick){
     activePick.menu=undefined;activePick.hover=undefined;activePick.pendingClick=undefined
     renderReferencePick(activePick)
   }
@@ -2051,10 +2030,10 @@ viewportElement.addEventListener('focusout',event=>{
 window.addEventListener('blur',cancelFocusedGesture)
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')cancelFocusedGesture();else{bezierRosterKey='';paint()}})
 canvas.addEventListener('focus',()=>{
-  if(activePick&&!activePick.baseCandidates&&!activePick.keyboard)requestKeyboardPick('prime')
+  if(activePick&&!activePick.keyboard)requestKeyboardPick('prime')
 })
 modeChrome.addEventListener('keydown',event=>{
-  if(event.key==='Escape'&&activePick&&!activePick.baseCandidates){event.preventDefault();event.stopPropagation();cancelPick(activePick)}
+  if(event.key==='Escape'&&activePick){event.preventDefault();event.stopPropagation();cancelPick(activePick)}
 })
 canvas.addEventListener('keydown',event=>{
   if(pointCreation&&document.activeElement===canvas&&(event.key==='Escape'||event.key==='Enter')&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey){

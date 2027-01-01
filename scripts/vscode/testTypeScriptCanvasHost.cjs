@@ -2378,7 +2378,6 @@ const testEndpointOverlap=async()=>{
   const a=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='independent.start')
   const b=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='dependent.start')
   assert.ok(a&&b&&a.kind==='point'&&b.kind==='point');assert.deepEqual(a.point,b.point)
-  fs.writeFileSync(path.join(root,'ts-endpoint-overlap-position.json'),JSON.stringify({x:view.size.width/2+view.viewport.panX+a.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-a.point.y*view.viewport.zoom}))
   const select=async()=>{
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
     await cmd('workbench.action.focusActiveEditorGroup')
@@ -2459,7 +2458,6 @@ const testEndpointConvert=async()=>{
     if(stage==='visible pick'){
       const endpoint=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='edge.end')
       assert.ok(endpoint&&endpoint.kind==='point')
-      fs.writeFileSync(path.join(root,'ts-endpoint-convert-position.json'),JSON.stringify({x:view.size.width/2+view.viewport.panX+endpoint.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-endpoint.point.y*view.viewport.zoom}))
     }
     write({step:'TS endpoint '+stage})
     await cmd('nuinuiCAD.'+command)
@@ -2608,7 +2606,7 @@ const testQualifiedMulti=async()=>{
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);await until(canvasActive,'qualified multi Canvas active')
   const geometry=view.geometry
   const pos=name=>{const g=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(g);return {x:view.size.width/2+view.viewport.panX+g.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-g.point.y*view.viewport.zoom}}
-  fs.writeFileSync(path.join(root,'ts-qualified-multi-positions.json'),JSON.stringify({one:pos('T'),two:pos('U'),base:pos('right.edge.end')}))
+  fs.writeFileSync(path.join(root,'ts-qualified-multi-positions.json'),JSON.stringify({one:pos('T'),two:pos('U')}))
   write({step:'TS qualified multi target one'})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='T'},'actual first ordinary target')
   write({step:'TS qualified multi target two'})
@@ -2645,7 +2643,7 @@ const testQualifiedAbsolute=async()=>{
   await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic);await until(canvasActive,'imported absolute Canvas active')
   const importedGeometry=view.geometry
   const pos=name=>{const g=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(g);return {x:view.size.width/2+view.viewport.panX+g.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-g.point.y*view.viewport.zoom}}
-  fs.writeFileSync(path.join(root,'ts-qualified-absolute-position.json'),JSON.stringify({tip:pos('T'),base:pos('right.edge.end')}))
+  fs.writeFileSync(path.join(root,'ts-qualified-absolute-position.json'),JSON.stringify({tip:pos('T')}))
   write({step:'TS qualified absolute imported target'})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='T'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'actual imported absolute root selection')
   write({step:'TS qualified absolute imported Canvas base'});await cmd('nuinuiCAD.convertPointToAngleDistanceOffset')
@@ -2677,7 +2675,7 @@ const testSharedAbsolute=async()=>{
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
   await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'fresh shared Canvas active')
   const pos=name=>{const g=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(g);return {x:view.size.width/2+view.viewport.panX+g.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-g.point.y*view.viewport.zoom}}
-  fs.writeFileSync(path.join(root,'ts-shared-absolute-position.json'),JSON.stringify({tip:pos('second.tip'),base:pos('second.A')}))
+  fs.writeFileSync(path.join(root,'ts-shared-absolute-position.json'),JSON.stringify({tip:pos('second.tip')}))
   write({step:'TS shared absolute second target'})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='second.tip'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'actual second shared owner target')
   const prior=doc.version
@@ -2938,6 +2936,13 @@ const testSourceConvert=async()=>{
       await until(()=>fs.existsSync(path.join(root,'ts-base-open')),'base picker open')
       source.selection=new vscode.Selection(0,0,0,0)
     }
+    if(action.startsWith('visual')||action==='multi'){
+      const selected=action==='visualEscape'||action==='multi'?'a':'twinOrigin'
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>
+        o.type==='referencePickStatus'&&o.status==='staged'&&o.diagnostic===selected),'base staged in shared Reference Pick '+action)
+      assert.equal(doc.version,startVersion);assert.equal(doc.getText(),expected)
+      write({step:'TS base staged without a source edit '+action})
+    }
     if(action==='multiStale'){
       const status=async state=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state===state)
       await until(()=>status('verification held'),'verified multi-target proposal')
@@ -2954,8 +2959,9 @@ const testSourceConvert=async()=>{
       assert.equal(doc.version,startVersion);assert.equal(doc.getText(),expected)
       continue
     }
-    let converted=expected.replace('CAD.point(20,30)',polar?'CAD.polar(visibleOrigin, 90,4)':action==='visual'?'CAD.offset(twinOrigin, 0,4)':'CAD.offset(hiddenOrigin, 0,4)')
-    if(action==='multi')converted=converted.replace('CAD.point(30,30)','CAD.offset(hiddenOrigin, 10,4)')
+    let converted=expected.replace('CAD.point(20,30)',polar?'CAD.polar(visibleOrigin, 90,4)':
+      action==='visual'?'CAD.offset(twinOrigin, 0,4)':action==='multi'?'CAD.offset(a, 7,5)':'CAD.offset(hiddenOrigin, 0,4)')
+    if(action==='multi')converted=converted.replace('CAD.point(30,30)','CAD.offset(a, 17,5)')
     await until(()=>doc.getText()===converted,'exact chosen base '+action)
     assert.equal(doc.version,startVersion+1)
     if(action==='multi'||action==='visual'){
@@ -2970,7 +2976,7 @@ const testSourceConvert=async()=>{
       await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'reopened base Canvas')
     }
   }
-  write({step:'TS absolute point base search, Canvas Escape, overlapping bases, atomic multi selection, cancel, stale caret, hidden XY, visible polar decline/accept and Undo/Redo PASS'})
+  write({step:'TS absolute point base search, shared Canvas Pick stages click/keyboard/overlap before Enter, Escape leaves Source unchanged, atomic multi selection, stale caret, hidden XY, visible polar decline/accept and Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
   const polarDoc=await open('polar-multi.ts'),polarOriginal=polarDoc.getText()
   await cmd('nuinuiCAD.openCanvas');const polarView=await renderedAfter(0)

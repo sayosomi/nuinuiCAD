@@ -1439,6 +1439,29 @@ try{
       await canvas.evaluate(el=>{el.ownerDocument.defaultView.__bezierPointerEvents=[]})
     }
   }
+  // Conversion uses the same reference Pick markers and controls. Their
+  // coordinates belong to the current Pick viewport, not the pre-mode fit.
+  const confirmConversionBase=async(frame,canvas,path,expression,excludedOverlap)=>{
+    const chrome=frame.locator('.canvas-mode-status.is-reference-pick-compact')
+    const confirm=chrome.locator('.canvas-mode-status-primary-actions button').first()
+    await chrome.getByText('Select reference — Conversion base point',{exact:true}).waitFor({timeout:5000})
+    assert.equal(await confirm.isDisabled(),true)
+    const marker=frame.locator("circle[data-pick-id='"+JSON.stringify(path)+"']").first()
+    await marker.waitFor({state:'attached',timeout:5000})
+    const position=await marker.evaluate(el=>({x:Number(el.getAttribute('cx')),y:Number(el.getAttribute('cy'))}))
+    await canvas.click({position,timeout:5000})
+    const overlap=frame.locator('.reference-pick-candidate-menu')
+    if(excludedOverlap){
+      await overlap.getByText(path.join('.'),{exact:true}).waitFor({timeout:5000})
+      assert.equal(await overlap.getByText(excludedOverlap,{exact:true}).count(),0)
+      await overlap.getByText(expression,{exact:true}).click()
+    }
+    await chrome.locator('.canvas-mode-status-current-reference').filter({hasText:expression}).waitFor({timeout:5000})
+    assert.equal(await overlap.count(),0)
+    assert.equal(await confirm.isEnabled(),true)
+    await window.keyboard.press('Enter')
+    await chrome.waitFor({state:'detached',timeout:10000})
+  }
   if(testScenario==='endpointOverlap'){
     const palette=window.locator('.quick-input-widget:visible')
     const input=palette.locator('.quick-input-box input').first()
@@ -1457,9 +1480,7 @@ try{
     await palette.getByText('Select base point in Canvas',{exact:true}).first().waitFor({state:'visible',timeout:5000})
     await palette.getByText('Select base point in Canvas',{exact:true}).first().click()
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
-    await frame.locator('[role=status]').filter({hasText:'Select conversion base point'}).waitFor({state:'attached',timeout:5000})
-    const pos=JSON.parse(readFileSync(join(workspace,'ts-endpoint-overlap-position.json'),'utf8'))
-    await canvas.click({position:pos,timeout:5000})
+    await confirmConversionBase(frame,canvas,['independent','start'],'independent.start')
   }
   if(testScenario==='endpointConvert'){
     const palette=window.locator('.quick-input-widget:visible')
@@ -1474,9 +1495,7 @@ try{
     await palette.getByText('Select base point in Canvas',{exact:true}).first().waitFor({state:'visible',timeout:5000})
     await palette.getByText('Select base point in Canvas',{exact:true}).first().click()
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
-    await frame.locator('[role=status]').filter({hasText:'Select conversion base point'}).waitFor({state:'attached',timeout:5000})
-    const pos=JSON.parse(readFileSync(join(workspace,'ts-endpoint-convert-position.json'),'utf8'))
-    await canvas.click({position:pos,timeout:5000})
+    await confirmConversionBase(frame,canvas,['edge','end'],'edge.end')
   }
   if(testScenario==='qualifiedMulti'){
     const palette=window.locator('.quick-input-widget:visible')
@@ -1490,8 +1509,7 @@ try{
     await palette.getByText('second.edge.end',{exact:true}).first().waitFor()
     await palette.getByText('first.edge.end',{exact:true}).first().waitFor()
     await palette.getByText('Select base point in Canvas',{exact:true}).first().click()
-    await frame.locator('[role=status]').filter({hasText:'Select conversion base point'}).waitFor({state:'attached',timeout:5000})
-    await canvas.click({position:positions.base,timeout:5000})
+    await confirmConversionBase(frame,canvas,['right','edge','end'],'second.edge.end')
   }
   if(testScenario==='qualifiedAbsolute'){
     const palette=window.locator('.quick-input-widget:visible')
@@ -1507,8 +1525,7 @@ try{
     await waitCommandStep('TS qualified absolute imported Canvas base')
     await palette.getByText('second.edge.end',{exact:true}).first().waitFor()
     await palette.getByText('Select base point in Canvas',{exact:true}).first().click()
-    await frame.locator('[role=status]').filter({hasText:'Select conversion base point'}).waitFor({state:'attached',timeout:5000})
-    await canvas.click({position:positions.base,timeout:5000})
+    await confirmConversionBase(frame,canvas,['right','edge','end'],'second.edge.end')
   }
   if(testScenario==='sharedAbsolute'){
     const palette=window.locator('.quick-input-widget:visible')
@@ -1527,11 +1544,7 @@ try{
     await palette.getByText('second.A',{exact:true}).waitFor()
     assert.equal(await palette.getByText('first.A',{exact:true}).count(),0)
     await palette.getByText('Select base point in Canvas',{exact:true}).first().click()
-    await frame.locator('[role=status]').filter({hasText:'Select conversion base point'}).waitFor({state:'attached',timeout:5000})
-    await canvas.click({position:positions.base,timeout:5000})
-    await palette.getByText('second.twin',{exact:true}).waitFor({state:'visible',timeout:5000})
-    assert.equal(await palette.getByText('first.twin',{exact:true}).count(),0)
-    await palette.getByText('twin',{exact:true}).first().click()
+    await confirmConversionBase(frame,canvas,['second','twin'],'twin','first.twin')
     const positionsMixed=async()=>JSON.parse(readFileSync(join(workspace,'ts-shared-mixed-position.json'),'utf8'))
     await waitCommandStep('TS shared mixed select formula')
     const mixed=await positionsMixed()
@@ -1599,13 +1612,46 @@ try{
       }else await window.keyboard.press((process.platform==='darwin'?'Control+Shift+':'Control+Shift+Alt+')+(polar?'p':'y'))
       const input=palette.locator('.quick-input-box input').first()
       await input.waitFor({state:'visible',timeout:5000})
-      if(action.startsWith('visual')){
+      if(action.startsWith('visual')||action==='multi'){
         await palette.getByText('Select base point in Canvas',{exact:true}).first().click()
-        await frame.locator('[role=status]').filter({hasText:'Select conversion base point'}).waitFor({state:'attached',timeout:5000})
-        if(action==='visualEscape'){await window.keyboard.press('Escape');continue}
-        await clickPoint('visibleOrigin')
-        await palette.getByText('visibleOrigin',{exact:true}).first().waitFor({state:'visible',timeout:5000})
-        await palette.getByText('twinOrigin',{exact:true}).first().click()
+        const chrome=frame.locator('.canvas-mode-status.is-reference-pick-compact')
+        const confirm=chrome.locator('.canvas-mode-status-primary-actions button').first()
+        await chrome.getByText('Select reference — Conversion base point',{exact:true}).waitFor({timeout:5000})
+        assert.equal(await confirm.isDisabled(),true)
+        assert.equal(await frame.locator('[data-reference-pick-frame]').evaluate(el=>getComputedStyle(el).borderTopWidth),'4px')
+        const baseMarker=name=>frame.locator("circle[data-pick-id='"+JSON.stringify([name])+"']").first()
+        const selected=chrome.locator('.canvas-mode-status-current-reference')
+        const candidate=chrome.locator('.canvas-mode-status-current-candidate')
+        const name=action==='visualEscape'||action==='multi'?'a':'visibleOrigin'
+        const mark=baseMarker(name)
+        await mark.waitFor({state:'attached',timeout:5000})
+        const position=await mark.evaluate(el=>({x:Number(el.getAttribute('cx')),y:Number(el.getAttribute('cy'))}))
+        await canvas.hover({position,timeout:5000})
+        assert.equal(await canvas.evaluate(el=>getComputedStyle(el).cursor),'pointer')
+        if(action==='multi'){
+          await canvas.focus()
+          await window.keyboard.press('ArrowDown')
+          await candidate.getByText('a',{exact:true}).waitFor({timeout:5000})
+          assert.equal(await confirm.isDisabled(),true)
+          await window.keyboard.press('Space')
+        }else{
+          await canvas.click({position,timeout:5000})
+          if(action!=='visualEscape'){
+            const menu=frame.locator('.reference-pick-candidate-menu')
+            await menu.waitFor({timeout:5000})
+            assert.equal(await confirm.isDisabled(),true)
+            assert.equal(await palette.count(),0)
+            await menu.getByText('twinOrigin',{exact:true}).click()
+          }
+        }
+        const expression=action==='visualEscape'||action==='multi'?'a':'twinOrigin'
+        await selected.filter({hasText:expression}).waitFor({timeout:5000})
+        assert.equal(await confirm.isEnabled(),true)
+        assert.equal(await baseMarker(expression).getAttribute('stroke'),'var(--canvas-selection)')
+        // Native test verifies document version/text before releasing Enter.
+        await waitCommandStep('TS base staged without a source edit '+action)
+        await window.keyboard.press(action==='visualEscape'?'Escape':'Enter')
+        await chrome.waitFor({state:'detached',timeout:10000})
         continue
       }
       const name=polar?'visibleOrigin':'hiddenOrigin'
