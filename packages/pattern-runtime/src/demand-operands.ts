@@ -1,5 +1,7 @@
 import { scalarMeasurementOperands,isTransform } from './source-operation.ts'
 import type { CallSite } from './source-sites.ts'
+import {arrayLimit} from './literal-array-index.ts'
+export {arrayLimit} from './literal-array-index.ts'
 
 type Kind='point'|'path'|'number'
 export type DemandRoles=readonly (readonly [string,Kind])[]
@@ -17,7 +19,6 @@ const fixed:Record<string,Roles>={
   bezierExtremePoint:[['source','path']],bezierBulgePoint:[['source','path']],
   tangentOffset:[['line','path'],['base','point']],intersection:[['line1','path'],['line2','path']],
 }
-export const arrayLimit=256
 // Match SDK consumption order, including knots before the two handles.
 // The count comes from the invocation's own contiguous source-use range.
 const indexed:Record<string,(count:number)=>Roles|undefined>={

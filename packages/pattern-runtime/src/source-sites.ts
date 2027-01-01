@@ -5,6 +5,7 @@ import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
 import { isEndpointChoice, isTransform } from './source-operation.ts'
 import { nameIsSafe } from './reuse-proof.ts'
+import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
 import type { SourceRecordShape } from '@nuinuicad/sdk/development'
@@ -259,6 +260,15 @@ export function referenceType(checker:ts.TypeChecker,type:ts.Type):ArgumentSite[
   if(sdkMember('start')&&sdkMember('end')&&sdkMember('length')&&sdkMember('kind'))return 'path'
   return undefined
 }
+function presentationMember(checker:ts.TypeChecker,expression:ts.Expression,indexed=false):boolean{
+  const type=checker.getTypeAtLocation(expression)
+  // noUncheckedIndexedAccess includes undefined at an array index; this
+  // source check admits only a read of a bounded indexed geometry leaf.
+  // Selective execution still checks the actual container and own index.
+  if(indexed&&ts.isElementAccessExpression(expression)&&boundedLiteralArrayIndex(checker,expression)!==undefined)
+    return !!referenceType(checker,checker.getNonNullableType(type))
+  return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))
+}
 function presentationTargetKind(checker:ts.TypeChecker,expression:ts.Expression):'body'|'part'|'group'|undefined{
   const type=checker.getTypeAtLocation(expression)
   if(referenceType(checker,type))return 'body'
@@ -355,7 +365,7 @@ function stableLiteralRecordUses(checker:ts.TypeChecker,decl:ts.VariableDeclarat
       const parent=selection.parent
       if(ts.isCallExpression(parent)&&parent.arguments.some(a=>a===selection)&&ts.isIdentifier(parent.expression)&&sdkValue(checker,parent.expression,'group'))return true
       if(ts.isCallExpression(parent)&&parent.arguments[0]===selection&&(sdkValue(checker,parent.expression,'style')||sdkValue(checker,parent.expression,'inLayer'))
-        &&presentationTargetProof(checker,parent,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e),e=>presentationRecordFactory(checker,e)))return true
+        &&presentationTargetProof(checker,parent,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),(e,indexed)=>presentationMember(checker,e,indexed),e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e),e=>presentationRecordFactory(checker,e)))return true
       if(ts.isParenthesizedExpression(parent)&&parent.expression===selection
         ||ts.isArrayLiteralExpression(parent)&&parent.elements.some(element=>element===selection)&&parent.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element))
         ||ts.isShorthandPropertyAssignment(parent)&&parent.name===selection
@@ -581,7 +591,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
           const partOptions=part&&decl&&ts.isVariableDeclaration(decl)&&decl.initializer&&ts.isCallExpression(decl.initializer)?decl.initializer.arguments[0]:undefined
           const explicitPart=partOptions&&ts.isObjectLiteralExpression(partOptions)&&partOptions.properties.length===1
             &&ts.isPropertyAssignment(partOptions.properties[0]!)&&ts.isIdentifier(partOptions.properties[0]!.name)&&partOptions.properties[0]!.name.text==='draw'
-          const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e),e=>presentationRecordFactory(checker,e)):undefined
+          const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),(e,indexed)=>presentationMember(checker,e,indexed),e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e),e=>presentationRecordFactory(checker,e)):undefined
           const layerOperand=operation==='inLayer'&&node.arguments[1]?layerHandleProof(checker,node.arguments[1],proof?.part,path):undefined
           calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),...(presentation?{presentation:proof??null}:{}),...(operation==='layer'?{layerDeclaration:layerDeclarationProof(node,e=>!!sdkValue(checker,e,'definePart'))??null}:{}),...(layerOperand?{layerOperand}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
         }
@@ -770,7 +780,7 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
   const edits=sites.filter(site=>!heldByPick(pending,site.call)).flatMap(site=>[
     {start:site.call.start,end:site.call.start,text:((site.operation==='style'||site.operation==='inLayer')?names!.styleName!:helper)+'('+JSON.stringify(site.id)+','},
     {start:site.calleeEnd,end:site.argsStart,text:', ['},
-    {start:site.call.end-1,end:site.call.end-1,text:(site.operation==='style'||site.operation==='inLayer')?'],'+JSON.stringify(site.presentation?{path:site.presentation.path,kind:site.presentation.kind}:null):']'},
+    {start:site.call.end-1,end:site.call.end-1,text:(site.operation==='style'||site.operation==='inLayer')?'],'+JSON.stringify(site.presentation?{path:site.presentation.path,kind:site.presentation.kind,...(site.presentation.transformRecord?{transformRecord:true}:{})}:null):']'},
   ])
   edits.push(...pendingPickEdits(pending,text,names!.bindingName!))
   for(const binding of bindings){

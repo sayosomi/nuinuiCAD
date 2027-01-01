@@ -12,7 +12,7 @@ export type AggregateTransformEvidence=Readonly<{
   options:readonly SourceOccurrence[]
 }>
 type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
-type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';order:number;standalone:boolean}
+type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
 type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}

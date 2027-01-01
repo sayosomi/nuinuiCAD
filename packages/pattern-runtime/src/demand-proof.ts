@@ -1,4 +1,5 @@
 import { arrayLimit, demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
+import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 import {proveDirectAggregateSource,type AggregateSourceLeaf} from './demand-aggregate-proof.ts'
 import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
@@ -146,11 +147,8 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         return helper+'.field('+emit(node.expression)+','+key(node.name)+')'
       }
       if(ts.isElementAccessExpression(node)){
-        const type=checker.getTypeAtLocation(node.expression),index=node.argumentExpression
-        admit(!node.questionDotToken&&(checker.isArrayType(type)||checker.isTupleType(type))&&ts.isNumericLiteral(index),node)
-        // The TypeScript parser normalizes legal numeric separators and radix.
-        const n=Number(index.text)
-        admit(Number.isSafeInteger(n)&&n>=0&&n<arrayLimit,node)
+        const n=boundedLiteralArrayIndex(checker,node)
+        admit(n!==undefined,node)
         return helper+'.index('+emit(node.expression)+','+n+')'
       }
       if(ts.isConditionalExpression(node))return '('+helper+'.branch('+slotOf(node)+','+emit(node.condition)+')?'+emit(node.whenTrue)+':'+emit(node.whenFalse)+')'
@@ -205,7 +203,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           admit(handle,node)
           operand=emit(properties!)
         }else operand=emit(properties!)
-        return helper+'.'+site.operation+'('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(value!,emit(value!))+','+memo(properties!,operand)+','+JSON.stringify({path:proof.path,kind:proof.kind,order:site.call.end,standalone:proof.mode==='statement'})+')'
+        return helper+'.'+site.operation+'('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(value!,emit(value!))+','+memo(properties!,operand)+','+JSON.stringify({path:proof.path,kind:proof.kind,...(proof.transformRecord?{transformRecord:true}:{}),order:site.call.end,standalone:proof.mode==='statement'})+')'
       }
       let aggregate:readonly AggregateSourceLeaf[]|undefined
       if(isTransform(site.operation)&&!demandTransformRoles(site)){

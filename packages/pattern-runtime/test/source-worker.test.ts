@@ -4870,8 +4870,8 @@ const rootLayer=layer('outer')
 const Piece=definePart({draw:({n}:{n:number})=>{
  const cut=layer('cut')
  const edge=style(segment(point(n,0),point(n+4,0)),paint)
- const guide=segment(point(n,8),point(n+4,8)),moved=transform({guide,alias:guide},{from:point(n,0),to:point(n,5)})
- return {drawing:{edge:inLayer(edge,rootLayer),local:inLayer(point(n,4),cut),moved:inLayer(style(moved,paint),cut),layers:{cut,base:defaultLayer}}}
+ const guide=segment(point(n,8),point(n+4,8)),moved=transform({guide,alias:guide,points:[point(n,10),point(n+1,10)]},{from:point(n,0),to:point(n,5)})
+ return {drawing:{edge:inLayer(edge,rootLayer),local:inLayer(point(n,4),cut),moved:inLayer(style(moved,paint),cut),picked:moved.points[1],layers:{cut,base:defaultLayer}}}
 }})
 const Drawing=definePart({draw:()=>({drawing:{left:Piece({n:0}),right:Piece({n:10}),rootLayer}})})
 export const view=canvas({draw:()=>Drawing({})})`

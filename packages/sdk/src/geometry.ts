@@ -1480,6 +1480,7 @@ export type TransformInput<S extends TransformTarget=TransformTarget> = Readonly
 export type MirrorMoveInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
 const transformedCollections=new WeakMap<object,(site:string)=>void>()
+const transformedGeometryRecords=new WeakSet<object>()
 const sdkBindingContainers=new WeakSet<object>()
 type SelectionField = object | number | string | boolean | null | undefined
 type CollectionShape =
@@ -1616,6 +1617,9 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
       }
     }
     const result=copies.get(source)!
+    // Reuse the actual capture roster: TypeScript's structural type can
+    // hide a Part/Group brand, but the native transform cannot.
+    if(!hasGroup&&!derived.size&&!Array.isArray(result)&&selected.size)transformedGeometryRecords.add(result)
     if(sourceRecordingActive()){
       for(const [original,shape] of shapes)if(shape.kind==='fields')sdkBindingContainers.add(copies.get(original)!)
       transformedCollections.set(result,site=>{
@@ -2305,13 +2309,13 @@ export function runCanvas(view: unknown): Part<object> {
 // Only the compiler-injected development entry can call this wrapper. Both
 // callee and arguments have already evaluated. Runtime identity is checked
 // against the actual SDK functions before recording a geometry occurrence.
-export function tracePresentationCall(site:string,fn:(...args:never[])=>unknown,args:never[],presentation:{path:readonly string[];kind:'body'|'part'|'group'|'record'}|null):unknown{
+export function tracePresentationCall(site:string,fn:(...args:never[])=>unknown,args:never[],presentation:{path:readonly string[];kind:'body'|'part'|'group'|'record';transformRecord?:true}|null):unknown{
   if(fn!==style&&fn!==inLayer)throw new TypeError('Expected an SDK presentation application')
   const target:unknown=args[0]
   if(!presentation||args.length!==2||!target||typeof target!=='object'||layerHandles.has(target))throw new TypeError(fn===style?'Style requires a certified drawing occurrence':'Layer requires a certified drawing occurrence')
   const kind=points.has(target)||paths.has(target)?'body':partResults.has(target)?'part':groups.has(target)?'group':
     Object.getPrototypeOf(target)===Object.prototype||Object.getPrototypeOf(target)===null?'record':undefined
-  if(!kind||kind!==presentation.kind)throw new TypeError('Expected the certified named drawing target')
+  if(!kind||kind!==presentation.kind||presentation.transformRecord&&(kind!=='record'||!transformedGeometryRecords.has(target)))throw new TypeError('Expected the certified named drawing target')
   if(fn===style)recordPresentationApplication(site,presentation.path,target,kind,styleValue(args[1]))
   else {const handle:unknown=args[1];if(!handle||typeof handle!=='object'||!layerHandles.has(handle))throw new TypeError('Expected a Layer handle');captureLayerOperand(site,handle);recordLayerApplication(site,presentation.path,target,kind,handle)}
   return target

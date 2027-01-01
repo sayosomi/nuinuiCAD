@@ -226,6 +226,18 @@ function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSit
   if(!mandatory)return
   const {calls,required,byDefinition}=mandatory
   const bodies=returnedTargetIndex(tree),parts=new Map(tree.parts.map(p=>[JSON.stringify(p.path),p]))
+  // Only the geometry-only transformed-record lane needs this independent
+  // descendant check. The sorted exact path index avoids scanning every
+  // returned Part for every paint application.
+  let sortedPartKeys:string[]|undefined
+  function hasNestedPart(path:Path){
+    const partKeys=sortedPartKeys??=[...parts.keys()].sort()
+    if(!path.length)return partKeys.length>1||partKeys[0]!=='[]'
+    const prefix=JSON.stringify(path).slice(0,-1)+','
+    let lo=0,hi=partKeys.length
+    while(lo<hi){const mid=(lo+hi)>>>1;if(partKeys[mid]!<prefix)lo=mid+1;else hi=mid}
+    return !!partKeys[lo]?.startsWith(prefix)
+  }
   const byInstance=new Map<string,Part[]>()
   for(const part of tree.parts){
     const instance=part.frames.at(-1)?.instance
@@ -294,6 +306,7 @@ function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSit
       if(!matchesSnapshot(entry.owner,part.frames.at(-1)))return
       const path=Object.freeze([...part.path,...call.presentation.path]),resolved=members(entry.kind,path,part)
       if(!resolved||path.length>1024||expected.size>=10000)return
+      if(call.presentation.transformRecord&&(entry.kind!=='record'||hasNestedPart(path)))return
       // A scoped application must not escape the actual returned occurrence.
       if(resolved.some(i=>i<part.start||i>=part.end))return
       weight+=resolved.length+JSON.stringify(properties).length+JSON.stringify(path).length

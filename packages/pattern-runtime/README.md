@@ -123,8 +123,10 @@ selected element. Dynamic, optional and out-of-range indexes are not
 admitted as valid selective reads;
 this does not authorize ordinary Source edits or arbitrary aggregate inputs.
 Style and Layer can target a genuine transformed named record with a
-closed geometry-only shape, using the same certified returned occurrence
-and member resolver as ordinary drawing. Root arrays, Group/Part mixtures
+closed geometry-only shape, proven by the genuine SDK capture roster
+(including hidden Part/Group identities) and the same certified returned
+occurrence and member resolver as ordinary drawing. Bounded literal indexed
+leaf reads preserve that occurrence. Root arrays, Group/Part mixtures
 and unproved target shapes remain outside this aggregate target lane.
 A certified transparent Style on a named record, body
 or Part in an explicit drawing is projected only when that Part is

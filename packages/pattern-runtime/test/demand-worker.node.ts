@@ -1774,8 +1774,8 @@ test('aggregate result Style and Layer share the ordinary named record occurrenc
 import {transform,style,layer,inLayer} from '@nuinuicad/sdk'
 const Hand=definePart({draw:()=>{
  const cut=layer('cut'),a=point(0,0),b=point(10,0),line=segment(a,b)
- const moved=transform({line,edge:line.end,points:[a,a]},{from:a,to:b})
- return {drawing:{moved:inLayer(style(moved,{color:'#123456'}),cut),layers:{cut}}}
+ const moved=transform({line,edge:line.end,points:[a,a,a]},{from:a,to:b})
+ return {drawing:{moved:inLayer(style(moved,{color:'#123456'}),cut),layers:{cut},picked:moved.points[2]}}
 }})
 export const view=canvas({draw:()=>Hand({})})`)
   const plan=await fixture('Hand.ts',true,files),result=await run(plan)
@@ -1793,7 +1793,7 @@ export const view=canvas({draw:()=>Hand({})})`)
   assert.deepEqual(tree.styles.map(s=>s.path.join('.')),['moved'])
   assert.deepEqual(tree.layers.applications.map(s=>s.path.join('.')),['moved'])
   assert.deepEqual(tree.styles[0]!.members,tree.layers.applications[0]!.members)
-  assert.equal(tree.styles[0]!.members.length,4,'line, explicit endpoint and two named Point aliases')
+  assert.equal(tree.styles[0]!.members.length,5,'line, explicit endpoint and three named Point aliases')
   const bad=structuredClone(result.demand)
   const actual=bad.presentation!.returned as {style:{rows:{path:string[]}[]}}
   actual.style.rows[0]!.path=['moved','line']
@@ -1834,4 +1834,50 @@ export const view=canvas({draw:()=>Hand({})})`)
     assert.equal(rejected.status,'error',setup)
     assert.match(rejected.diagnostic??'',/Style requires a certified drawing occurrence/)
   }
+})
+
+test('transformed record presentation rejects hidden actual Part and Group brands despite erased structural types',async()=>{
+  for(const which of ['part','group']){
+    const setup=which==='part'
+      ?'const Child=definePart(()=>({dot:point(9,9)}));const hidden:{dot:Point}=Child({})'
+      :'const hidden=group([line]) as unknown as {dot:Point}'
+    const files=hand(`
+import {transform,style,layer,inLayer,group} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(10,0),line=segment(a,b),cut=layer('cut')
+ ${setup}
+ const moved=transform({hidden,line},{from:a,to:b})
+ return {drawing:{moved:inLayer(style(moved,{widthPx:3}),cut)}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+    const ordinary=await fixture('Hand.ts',false,files)
+    assert.ok(ordinary.sourceSites?.calls.some(call=>call.presentation?.transformRecord),'type-erased value reaches actual runtime guard')
+    const rejected=await run(ordinary)
+    assert.equal(rejected.status,'error',which)
+    assert.match(rejected.diagnostic??'',/Expected the certified named drawing target/)
+    await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective Canvas/)
+  }
+})
+
+test('literal records with legitimate Parts remain styled but cannot masquerade as geometry-only transform records',async()=>{
+  const files=hand(`
+import {style} from '@nuinuicad/sdk'
+const Child=definePart({draw:()=>({drawing:{dot:point(9,9)}})})
+const Hand=definePart({draw:()=>{
+ const child=Child({}),line=segment(point(0,0),point(10,0))
+ const box={child,line}
+ return {drawing:{box:style(box,{widthPx:3})}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+  const plan=await fixture('Hand.ts',true,files),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(result.demand?.presentation&&plan.selective?.presentationSites)
+  const value=JSON.parse(result.json)
+  assert.equal(validDemand(plan.selective,result.demand,'test',result.canvasGeometry,value),true)
+  const ordinary=await run(await fixture('Hand.ts',false,files))
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(ordinary.json,result.json)
+  const sites=plan.selective.presentationSites
+  const forged={...plan.selective,presentationSites:{...sites,calls:sites.calls.map(call=>call.operation==='style'&&call.presentation?{...call,presentation:{...call.presentation,transformRecord:true as const}}:call)}}
+  assert.equal(validDemand(forged,result.demand,'test',result.canvasGeometry,value),false)
 })
