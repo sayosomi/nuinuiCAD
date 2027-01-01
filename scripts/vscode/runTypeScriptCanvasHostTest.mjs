@@ -3043,19 +3043,20 @@ try{
     writeFileSync(join(workspace,'display-defaults-verified'),'ok')
     await waitStep('hidden point revealed')
     await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
-    const centerPixels=()=>displayCanvas.evaluate(el=>{
+    const overlay=preview.locator('canvas[data-immutable-geometry-reveal]')
+    await overlay.waitFor({state:'visible'})
+    await preview.locator('text[data-immutable-geometry-reveal-name]').getByText('loner',{exact:true}).waitFor()
+    assert.equal(await overlay.evaluate(el=>getComputedStyle(el).pointerEvents),'none')
+    const alphaCount=await overlay.evaluate(el=>{
       const dpr=el.width/el.clientWidth,radius=Math.ceil(7*dpr),ctx=el.getContext('2d')
       return Array.from(ctx.getImageData(Math.round(el.width/2)-radius,Math.round(el.height/2)-radius,radius*2+1,radius*2+1).data)
+        .filter((value,index)=>index%4===3&&value>32).length
     })
-    const revealedPixels=await centerPixels()
+    assert.ok(alphaCount>12,'real temporary point marker painted on read-only overlay')
     await displayCanvas.focus()
     assert.equal(await displayCanvas.evaluate(el=>document.activeElement===el),true)
     await window.keyboard.press('Escape')
-    const clearDeadline=Date.now()+10000
-    while(markerContrast(revealedPixels,await centerPixels())<=12){
-      if(Date.now()>clearDeadline)throw Error('Revealed point marker did not disappear on Escape')
-      await new Promise(r=>setTimeout(r,30))
-    }
+    await overlay.waitFor({state:'detached'})
     await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
     writeFileSync(join(workspace,'hidden-point-reveal-cleared'),'ok')
 
