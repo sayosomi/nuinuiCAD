@@ -3,6 +3,11 @@ import type { CanvasCubic, CanvasGeometry, Group, Path, Point } from './geometry
 // Only the SDK serializer and geometry owner can reach private drawing records.
 export const partDrawings = new WeakMap<object, object>()
 
+export const layerHandles=new WeakMap<object,Readonly<{name:string;builtin:boolean}>>()
+const DEFAULT_LAYER_ID='source-layer:builtin:default'
+type LayerDeclaration=Readonly<{id:string;name:string;site:string;instance:string;ordinal:number;frames:readonly SourceFrame[]}>
+type LayerRecording={declarations:Map<object,LayerDeclaration>;applications:PresentationRecording;publishedCensus:unknown[];publishedChars:number;chars:number}
+
 export const groups = new WeakMap<object, Readonly<{
   members: readonly (Point | Path | Group)[]
   invocation: object | undefined
@@ -50,7 +55,7 @@ type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin
 type PresentationKind='body'|'part'|'group'|'record'
 type PresentationApplication=Readonly<{site:string;owner:SourceFrame;path:readonly string[];kind:PresentationKind;properties:Readonly<Record<string,string|number|boolean>>;order:number;target:object}>
 type PresentationRecording={byInstance:Map<string,PresentationApplication[]>;targets:WeakSet<object>;snapshots:WeakMap<object,object>;count:number}
-type SourceRecording = { computedSites?:ReadonlySet<string>;computedWitnesses?:WeakMap<object,{origin:SourceOccurrence;geometry:(value:object,path:readonly string[],canonical:boolean)=>CanvasGeometry|undefined}>;presentation?:PresentationRecording; station:MotionBudget; tangent:MotionBudget; curveSide:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type SourceRecording = { layer?:LayerRecording;computedSites?:ReadonlySet<string>;computedWitnesses?:WeakMap<object,{origin:SourceOccurrence;geometry:(value:object,path:readonly string[],canonical:boolean)=>CanvasGeometry|undefined}>;presentation?:PresentationRecording; station:MotionBudget; tangent:MotionBudget; curveSide:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -527,20 +532,56 @@ function allocateSourceCoordinate(site:string):SourceCoordinate|undefined {
 // Style applications are separate from geometry and Source allocation. A
 // numeric preview uses the same geometry without adding a presentation row.
 export const transientPresentationActive=()=>!!transaction?.drag
+function occurrenceApplication(recorder:PresentationRecording,site:string,owner:SourceFrame,path:readonly string[],target:object,kind:PresentationKind,properties:Readonly<Record<string,string|number|boolean>>){
+  if(++recorder.count>10000)throw new Error('Presentation application limit exceeded')
+  const rows=recorder.byInstance.get(owner.instance)??[]
+  rows.push({site,owner,path,kind,properties,order:rows.length,target});recorder.byInstance.set(owner.instance,rows)
+  recorder.targets.add(target)
+}
+const newPresentationRecording=():PresentationRecording=>({byInstance:new Map(),targets:new WeakSet(),snapshots:new WeakMap(),count:0})
+const newLayerRecording=():LayerRecording=>({declarations:new Map(),applications:newPresentationRecording(),publishedCensus:[],publishedChars:0,chars:0})
 export function recordPresentationApplication(site:string,path:readonly string[],target:object,kind:PresentationKind,properties:Readonly<Record<string,string|number|boolean>>){
   const source=transaction?.source
   if(!source?.bindingMode)return
   const owner=currentFrame()?.sourceFrame
   if(!owner||source.disabled||path.length>1024)throw new Error('Style occurrence is not certified')
-  const recorder=source.presentation??={byInstance:new Map(),targets:new WeakSet(),snapshots:new WeakMap(),count:0}
-  if(++recorder.count>10000)throw new Error('Style application limit exceeded')
-  const rows=recorder.byInstance.get(owner.instance)??[]
-  rows.push({site,owner,path,kind,properties,order:rows.length,target});recorder.byInstance.set(owner.instance,rows)
-  recorder.targets.add(target)
+  occurrenceApplication(source.presentation??=newPresentationRecording(),site,owner,path,target,kind,properties)
+}
+export function recordLayerDeclaration(site:string,value:object){
+  const source=transaction?.source
+  if(!source?.bindingMode)return
+  const info=layerHandles.get(value),coordinate=allocateSourceCoordinate(site)
+  if(!coordinate||!info||info.builtin)throw Error('Layer declaration is not certified')
+  const layers=source.layer??=newLayerRecording()
+  const id=JSON.stringify([site,coordinate.instance,coordinate.ordinal])
+  const row={id,name:info.name,...coordinate}
+  layers.chars+=JSON.stringify(row).length
+  if(layers.declarations.size>=10000||layers.chars>1024*1024||layers.declarations.has(value))throw Error('Layer declaration limit exceeded')
+  layers.declarations.set(value,row)
+}
+// Independent actual serializer observer of the genuine Layer handle.
+export function captureLayerPublication(value:object,path:readonly string[]){
+  const source=transaction?.source,info=layerHandles.get(value)
+  if(!source?.bindingMode||!info)return
+  const layers=source.layer??=newLayerRecording(),id=info.builtin?DEFAULT_LAYER_ID:layers.declarations.get(value)?.id
+  if(!id)throw Error('Published Layer lacks declaration')
+  const row={id,path:[...path]}
+  layers.publishedChars+=JSON.stringify(row).length
+  if(layers.publishedCensus.length>=10000||layers.publishedChars>1024*1024)throw Error('Layer publication limit exceeded')
+  layers.publishedCensus.push(row)
+}
+export function recordLayerApplication(site:string,path:readonly string[],target:object,kind:PresentationKind,handle:object){
+  const source=transaction?.source
+  if(!source?.bindingMode)return
+  const owner=currentFrame()?.sourceFrame,info=layerHandles.get(handle)
+  if(!owner||!info||source.disabled||path.length>1024)throw Error('Layer application is not certified')
+  const layers=source.layer??=newLayerRecording(),id=info.builtin?DEFAULT_LAYER_ID:layers.declarations.get(handle)?.id
+  if(!id)throw Error('Layer handle has no current declaration')
+  occurrenceApplication(layers.applications,site,owner,path,target,kind,Object.freeze({layer:id}))
 }
 export function rememberPresentationSnapshot(snapshot:object,original:object){
-  const capture=transaction?.source?.presentation
-  if(capture?.targets.has(original))capture.snapshots.set(snapshot,original)
+  const source=transaction?.source
+  for(const capture of [source?.presentation,source?.layer?.applications])if(capture?.targets.has(original))capture.snapshots.set(snapshot,original)
 }
 
 export function sourceRecordingActive(){return !!transaction?.source&&!transaction.source.disabled}
@@ -928,6 +969,9 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
   const rows:unknown[]=[],partCensus:string[]=[],bodyCensus:string[]=[]
   const prefix='['+stringify(publication)+',['
   const presentation=source.presentation&&presentationTraversal(source.presentation,stringify)
+  let layer=source.layer,layerApplications=layer&&presentationTraversal(layer.applications,stringify)
+  const publishedLayers:unknown[]=[]
+  let layerChars=0
   let parts=0,nextObject=0,chars=prefix.length+6,overflow=false
   function record(current:object,holder:object,path:readonly string[],kind:string|void){
     if(overflow)return
@@ -936,6 +980,16 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
     const parent=container?.owner??-1
     let call=source.returned.get(current)
     presentation?.visit(current,path,call)
+    layerApplications?.visit(current,path,call)
+    const layerInfo=layerHandles.get(current)
+    if(layerInfo){
+      if(!layer&&layerInfo.builtin){layer=source.layer??=newLayerRecording();layerApplications=presentationTraversal(layer.applications,stringify)}
+      const id=layerInfo.builtin?DEFAULT_LAYER_ID:layer?.declarations.get(current)?.id
+      if(!id)throw Error('Published Layer lacks declaration')
+      const row={id,path};layerChars+=stringify(row).length
+      if(publishedLayers.length>=10000||layerChars>1024*1024)throw Error('Layer publication limit exceeded')
+      publishedLayers.push(row)
+    }
     if(call===null||(!path.length&&(current!==root||!call))){overflow=true;return}
     owners[path.length]={value:current,owner:call?parts++:parent}
     if(!call&&!kind)return
@@ -971,9 +1025,9 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
       try{record(current,holder,path,kind)}catch{overflow=true}
     },
     finish(){
-      if(overflow||source.partCount>10000){if(presentation)throw new Error('Style occurrence proof unavailable');return}
-      const style=presentation?.finish()
-      try{return {rows,census:prefix+partCensus.join(',')+'],['+bodyCensus.join(',')+']]',...(style?{style}:{})}}catch{if(presentation)throw new Error('Style occurrence proof unavailable');return}
+      if(overflow||source.partCount>10000){if(presentation||layer)throw new Error('Presentation occurrence proof unavailable');return}
+      const style=presentation?.finish(),layers=layer&&layerApplications?{declarations:[...layer.declarations.values()],published:publishedLayers,publishedCensus:layer.publishedCensus,applications:layerApplications.finish()}:undefined
+      try{return {rows,census:prefix+partCensus.join(',')+'],['+bodyCensus.join(',')+']]',...(style?{style}:{}),...(layers?{layer:layers}:{})}}catch{if(presentation||layer)throw new Error('Presentation occurrence proof unavailable');return}
     }
   }
 }
@@ -1072,7 +1126,7 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
   includeEmptyTransforms(source,source.uses,totals)
   includeEmptyTransforms(source,source.inspections)
   const uses=totals.size?source.uses.map(use=>totals.has(use.target.site)?{...use,invocationCount:totals.get(use.target.site)!}:use):source.uses
-  if(source.presentation&&(!traversal||source.disabled))throw new Error('Style occurrence proof unavailable')
+  if((source.presentation||source.layer)&&(!traversal||source.disabled))throw new Error('Presentation occurrence proof unavailable')
   const computedBindings=publication&&computed&&emitted?computedBindingReveals(source,emitted,computed,stringify):undefined
   return {json,...(computedBindings?.length?{computedBindings}:{}),returned:source.disabled?undefined:traversal?.finish(),...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }

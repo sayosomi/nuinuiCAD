@@ -560,3 +560,22 @@ copy, drag, or edit authority is created. Ambiguous repeated producers and
 unsupported references fail closed. The shared temporary overlay retires on
 Escape, selection/display/mode, next Reveal or invalidation; normal Canvas
 geometry and Source remain unchanged.
+
+### Concrete Layer membership
+
+The ordinary checked Canvas compiler recognizes direct literal-name
+`layer(name)` declarations and `inLayer(target, handle)` transparent
+applications, including wrapping a certified Style call. It retains an
+actual declaration identity (source site plus concrete execution frame) and
+an independently observed handle-publication roster, not a display-name key
+or geometry match. Layer applications reuse the existing authenticated named
+target/body/Part/Group receipt resolution. Source-order contributions within
+one actual owner follow the existing shared presentation precedence; caller
+applications are later than the selected instance's internal contributions.
+Layer declarations and applications issue no native geometry dispatches.
+The canonical projection exposes effective Layer membership and formal
+identity/name selectors. Shared Canvas row/group/view overrides are separate
+from output membership; the real Layer panel and selective Layer execution
+remain follow-up responsibility. Layer-bearing ordinary certified numeric
+previews keep the existing geometry authority; they do not mint new editing
+targets or select non-emitted geometry.

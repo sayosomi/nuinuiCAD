@@ -3,7 +3,7 @@ import { posix } from 'node:path'
 import type { Entry } from './contracts.ts'
 import { sourcePath } from './dependencies.ts'
 
-type Kind = 'value' | 'part' | 'function' | 'geometry' | 'definePart' | 'canvas' | 'canvasView' | 'presentation' | 'styleValue'
+type Kind = 'value' | 'part' | 'function' | 'geometry' | 'definePart' | 'canvas' | 'canvasView' | 'presentation' | 'styleValue' | 'layerDeclaration' | 'layerPresentation'
 type Module = {
   file: ts.SourceFile
   bindings: Map<string, Kind>
@@ -120,8 +120,8 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           if (specifier === '@nuinuicad/sdk') {
             supported(imported === 'definePart' || GEOMETRY.has(imported) || imported === 'group'
               || (!canvasMode && (imported === 'transform' || imported === 'mirrorMove'))
-              || (canvasMode && (imported === 'canvas'||imported==='style'||STATION_GEOMETRY.has(imported))))
-            bind(item.name.text, imported === 'definePart' ? 'definePart' : imported==='canvas'?'canvas':imported==='style'?'presentation':'geometry')
+              || (canvasMode && (imported === 'canvas'||imported==='style'||imported==='layer'||imported==='inLayer'||imported==='defaultLayer'||STATION_GEOMETRY.has(imported))))
+            bind(item.name.text, imported === 'definePart' ? 'definePart' : imported==='canvas'?'canvas':imported==='style'?'presentation':imported==='layer'?'layerDeclaration':imported==='inLayer'?'layerPresentation':imported==='defaultLayer'?'value':'geometry')
           } else {
             supported(target!==undefined)
             supported(nameIsSafe(item.name.text) && !module.bindings.has(item.name.text) && !module.imports.some(i=>i.local===item.name.text))
@@ -163,6 +163,8 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
               // Only scalar captured constants are certified. A shared
               // captured object is not a newly produced part result; until
               // its own immutable module receipt exists, run it fresh.
+              const fixedLayer=canvasMode&&ts.isCallExpression(init)&&ts.isIdentifier(init.expression)&&module.bindings.get(init.expression.text)==='layerDeclaration'
+                &&init.arguments.length===1&&ts.isStringLiteral(init.arguments[0]!)
               const rawStyle=ts.isSatisfiesExpression(init)||ts.isAsExpression(init)?init.expression:init
               const fixedStyle=canvasMode&&ts.isObjectLiteralExpression(rawStyle)&&rawStyle.properties.every(p=>
                 ts.isPropertyAssignment(p)&&propertyName(p.name)&&ts.isIdentifier(p.name)
@@ -170,7 +172,7 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
                   ?p.initializer.kind===ts.SyntaxKind.TrueKeyword||p.initializer.kind===ts.SyntaxKind.FalseKeyword
                   :['widthPx','lineType','color','fill','fillOpacity','background'].includes(p.name.text)
                     &&(ts.isStringLiteral(p.initializer)||ts.isNumericLiteral(p.initializer))))
-              supported(fixedStyle||literal(init) || ts.isPrefixUnaryExpression(init)
+              supported(fixedLayer||fixedStyle||literal(init) || ts.isPrefixUnaryExpression(init)
                 && (init.operator===ts.SyntaxKind.MinusToken || init.operator===ts.SyntaxKind.PlusToken)
                 && ts.isNumericLiteral(init.operand))
               bind(declaration.name.text,fixedStyle?'styleValue':'value',exported(statement))
@@ -240,6 +242,15 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           if(ts.isCallExpression(n)){
             supported(ts.isIdentifier(n.expression)&&!n.questionDotToken)
             const kind=bindings.get(n.expression.text)
+            if(canvasMode&&kind==='layerDeclaration'){
+              supported(n.arguments.length===1&&ts.isStringLiteral(n.arguments[0]!))
+              return
+            }
+            if(canvasMode&&kind==='layerPresentation'){
+              supported(n.arguments.length===2)
+              expr(n.arguments[0]!);expr(n.arguments[1]!)
+              return
+            }
             if(canvasMode&&kind==='presentation'){
               supported(n.arguments.length===2)
               expr(n.arguments[0]!)
@@ -282,7 +293,7 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
             return
           }
           if(ts.isReturnStatement(n)){supported(n.expression);expr(n.expression);return}
-          if(canvasMode&&ts.isExpressionStatement(n)&&ts.isCallExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&bindings.get(n.expression.expression.text)==='presentation'){expr(n.expression);return}
+          if(canvasMode&&ts.isExpressionStatement(n)&&ts.isCallExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&['presentation','layerPresentation'].includes(bindings.get(n.expression.expression.text)??'')){expr(n.expression);return}
           if(ts.isIfStatement(n)){supported(!canvasMode);expr(n.expression);statement(n.thenStatement);if(n.elseStatement)statement(n.elseStatement);return}
           if(ts.isThrowStatement(n)){
             const e=n.expression

@@ -2,7 +2,7 @@ import { createDemand } from './demand.ts'
 import { namedTargetMembers, normalizeNamedTarget } from './named-target.ts'
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordPresentationApplication, rememberPresentationSnapshot, transientPresentationActive, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection, recordComputedGeometryProducer } from './part-reuse.ts'
+import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordPresentationApplication, rememberPresentationSnapshot, transientPresentationActive, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection, recordComputedGeometryProducer, layerHandles, recordLayerDeclaration, recordLayerApplication } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -1834,6 +1834,26 @@ const partFunctions = new WeakSet<object>()
 const partResults = new WeakMap<object, object>()
 let activeInvocation: object | undefined
 
+declare const layerKind:unique symbol
+export type Layer=Readonly<{[layerKind]:true}>
+function makeLayer(name:string,builtin=false):Layer{
+  const handle:Layer=Object.freeze(Object.create(null))
+  layerHandles.set(handle,Object.freeze({name,builtin}))
+  return markPartValue(handle)
+}
+export const defaultLayer=makeLayer('default',true)
+/** One actual named declaration; initial visibility is Canvas view state. */
+export function layer(name:string):Layer{
+  if(typeof name!=='string'||!name.trim()||name.length>16384||name==='default')throw new TypeError('Expected a non-default Layer name')
+  return makeLayer(name)
+}
+/** Transparent assignment; the checked Canvas compiler owns occurrence identity. */
+export function inLayer<T extends object>(target:T,handle:Layer):T{
+  if(!handle||typeof handle!=='object'||!layerHandles.has(handle))throw new TypeError('Expected a Layer handle')
+  if(transientPresentationActive())return target
+  throw new TypeError('Layer requires a certified drawing occurrence')
+}
+
 declare const groupKind: unique symbol
 export type Group = Readonly<{ [groupKind]: true }>
 type GroupMember = Point | Path | Group
@@ -1846,7 +1866,7 @@ let constructedGroup=false
 export function group(members: readonly (GroupMember | NamedTargetRecord)[] | NamedTargetRecord): Group {
   const target = normalizeNamedTarget(members,
     (value): value is GroupMember => !!value && typeof value === 'object' && (points.has(value) || paths.has(value) || groups.has(value)),
-    value => partResults.has(value))
+    value => partResults.has(value)||layerHandles.has(value))
   return registerGroup(namedTargetMembers(target),activeInvocation)
 }
 
@@ -2037,14 +2057,14 @@ export function returnedGroupOccurrences(observations: readonly GroupObservation
   }))
 }
 
-type NamedFields = { readonly [partKind]?:never; readonly [pointKind]?:never; readonly [groupKind]?:never }
-type PublicRefs = NamedFields & { readonly [name:string]: Point | Path | number | PublicRefs }
-type ReadonlyRefs<R> = R extends Point | Path | number ? R : {readonly [K in keyof R]:ReadonlyRefs<R[K]>}
+type NamedFields = { readonly [partKind]?:never; readonly [pointKind]?:never; readonly [groupKind]?:never;readonly [layerKind]?:never }
+type PublicRefs = NamedFields & { readonly [name:string]: Point | Path | Layer | number | PublicRefs }
+type ReadonlyRefs<R> = R extends Point | Path | Layer | number ? R : {readonly [K in keyof R]:ReadonlyRefs<R[K]>}
 type ExplicitResult<R extends PublicRefs> = { drawing: NamedFields & Readonly<Record<string,unknown>>; refs?: R }
 
 function namedPartRecord(value:unknown): asserts value is Record<string,unknown> {
   if(!value||typeof value!=='object'||Object.getPrototypeOf(value)!==Object.prototype
-    ||points.has(value)||paths.has(value)||groups.has(value)||partResults.has(value))
+    ||points.has(value)||paths.has(value)||groups.has(value)||partResults.has(value)||layerHandles.has(value))
     throw new TypeError('Expected a named Part record')
 }
 
@@ -2069,7 +2089,7 @@ function referenceRecord(root:object){
         throw new TypeError('Expected named Part refs')
       const field=slot.value
       if(field&&typeof field==='object'){
-        fields[name]=points.has(field)||paths.has(field)?field:visit(field,depth+1)
+        fields[name]=points.has(field)||paths.has(field)||layerHandles.has(field)?field:visit(field,depth+1)
       }else fields[name]=finite(field,'Part ref')
     }
     active.delete(value)
@@ -2101,7 +2121,7 @@ function privateDrawingRecord(root:object){
     if(depth>128||--budget<0)throw new TypeError('Part drawing limit exceeded')
     if(value===null||value===undefined||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value))return value
     if(typeof value!=='object')throw new TypeError('Expected Part drawing data')
-    if(points.has(value)||paths.has(value)||groups.has(value)||partResults.has(value)||cornerResults.has(value)||edgePairs.has(value)||splitPairs.has(value))return value
+    if(points.has(value)||paths.has(value)||groups.has(value)||partResults.has(value)||cornerResults.has(value)||edgePairs.has(value)||splitPairs.has(value)||layerHandles.has(value))return value
     if(active.has(value))throw new TypeError('Cyclic Part drawing')
     const prior=seen.get(value);if(prior)return prior
     const array=Array.isArray(value)
@@ -2274,18 +2294,20 @@ export function runCanvas(view: unknown): Part<object> {
 // callee and arguments have already evaluated. Runtime identity is checked
 // against the actual SDK functions before recording a geometry occurrence.
 export function tracePresentationCall(site:string,fn:(...args:never[])=>unknown,args:never[],presentation:{path:readonly string[];kind:'body'|'part'|'group'|'record'}|null):unknown{
-  if(fn!==style)throw new TypeError('Expected the SDK Style application')
+  if(fn!==style&&fn!==inLayer)throw new TypeError('Expected an SDK presentation application')
   const target:unknown=args[0]
-  if(!presentation||args.length!==2||!target||typeof target!=='object')throw new TypeError('Style requires a certified drawing occurrence')
+  if(!presentation||args.length!==2||!target||typeof target!=='object'||layerHandles.has(target))throw new TypeError(fn===style?'Style requires a certified drawing occurrence':'Layer requires a certified drawing occurrence')
   const kind=points.has(target)||paths.has(target)?'body':partResults.has(target)?'part':groups.has(target)?'group':
     Object.getPrototypeOf(target)===Object.prototype||Object.getPrototypeOf(target)===null?'record':undefined
   if(!kind||kind!==presentation.kind)throw new TypeError('Expected the certified named drawing target')
-  recordPresentationApplication(site,presentation.path,target,kind,styleValue(args[1]))
+  if(fn===style)recordPresentationApplication(site,presentation.path,target,kind,styleValue(args[1]))
+  else {const handle:unknown=args[1];if(!handle||typeof handle!=='object'||!layerHandles.has(handle))throw new TypeError('Expected a Layer handle');recordLayerApplication(site,presentation.path,target,kind,handle)}
   return target
 }
 
 export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, args:never[]): unknown {
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never,tracedPart as never)
+  if(fn===layer){const value=applySourceFunction(fn,undefined,args) as Layer;recordLayerDeclaration(site,value);return value}
   const operation=fn===spreadAngle?'spreadAngle':fn===distance?'distance':fn===angle?'angle':fn===lineDistance?'lineDistance':fn===lineAngle?'lineAngle':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined
   if(operation&&(sourceCaptureActive()||sourceInspectionActive()||operation==='spreadAngle'&&spreadAngleCaptureActive())){
     const previous=measurementTrace,trace:MeasurementTrace={operation}

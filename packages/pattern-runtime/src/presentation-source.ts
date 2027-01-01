@@ -31,11 +31,12 @@ function safeRecord(node:ts.ObjectLiteralExpression){
 
 // Admit only direct named-data slots. A spread, computed property, arbitrary
 // function or sibling duplicate cannot manufacture a presentation occurrence.
-function resultPath(node:ts.Node,root:ts.Expression):string[]|undefined{
+function resultPath(node:ts.Node,root:ts.Expression,isPresentation:ValuePredicate=()=>false):string[]|undefined{
   const path:string[]=[]
   while(node!==root){
     const parent:ts.Node=node.parent
     if(ts.isParenthesizedExpression(parent)&&parent.expression===node){node=parent;continue}
+    if(ts.isCallExpression(parent)&&!parent.questionDotToken&&parent.arguments.length===2&&parent.arguments[0]===node&&isPresentation(parent.expression)){node=parent;continue}
     if((ts.isPropertyAssignment(parent)&&parent.initializer===node||ts.isShorthandPropertyAssignment(parent)&&parent.name===node)
       &&ts.isObjectLiteralExpression(parent.parent)&&safeRecord(parent.parent)){
       const key=propertyName(parent.name)
@@ -135,7 +136,7 @@ function stableRecordTarget(checker:ts.TypeChecker,target:ts.Expression,fn:ts.Ar
     if(!stable)return
     if(ts.isIdentifier(node)&&node!==name){
       const parent=node.parent,actual=ts.isShorthandPropertyAssignment(parent)&&parent.name===node?checker.getShorthandAssignmentValueSymbol(parent):checker.getSymbolAtLocation(node)
-      if(actual===symbol&&!resultPath(node,root)&&!(ts.isCallExpression(parent)&&parent.arguments[0]===node&&isStyle(parent.expression))&&!safeOtherUse(node,fn,immutableMember,isGroup))stable=false
+      if(actual===symbol&&!resultPath(node,root,isStyle)&&!(ts.isCallExpression(parent)&&parent.arguments[0]===node&&isStyle(parent.expression))&&!safeOtherUse(node,fn,immutableMember,isGroup))stable=false
     }
     ts.forEachChild(node,visit)
   }
@@ -152,7 +153,7 @@ function uniqueReturnPath(checker:ts.TypeChecker,fn:ts.ArrowFunction|ts.Function
       const parent=node.parent
       const symbol=ts.isShorthandPropertyAssignment(parent)&&parent.name===node?checker.getShorthandAssignmentValueSymbol(parent):checker.getSymbolAtLocation(node)
       if(symbol===binding){
-        const path=resultPath(node,root)
+        const path=resultPath(node,root,isStyle)
         if(path){
           // Explicit refs are a separate immutable snapshot, not another
           // drawn occurrence. Do not confuse a necessary public reference
@@ -178,9 +179,11 @@ export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpre
   const owner=enclosingPart(call,isPart)
   if(!owner)return
   const {fn,root,explicit}=owner
-  const target=call.arguments[0]!,kind=immutableTarget(target)??'record'
+  let target=call.arguments[0]!
+  while(ts.isCallExpression(target)&&!target.questionDotToken&&target.arguments.length===2&&isStyle(target.expression))target=target.arguments[0]!
+  const kind=immutableTarget(target)??'record'
   if(kind==='record'&&!stableRecordTarget(checker,target,fn,root,immutableTarget,immutableMember,isGroup,isStyle))return
-  let path=resultPath(call,root),mode:PresentationTargetProof['mode']='inline'
+  let path=resultPath(call,root,isStyle),mode:PresentationTargetProof['mode']='inline'
   if(!path){
     const parent=call.parent
     if(ts.isVariableDeclaration(parent)&&parent.initializer===call&&localConst(parent,fn)){
@@ -194,4 +197,23 @@ export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpre
   }
   if(!path||explicit&&path[0]!=='drawing')return
   return {path:explicit?path.slice(1):path,owner:{start:fn.getStart(),end:fn.getEnd()},part:{start:owner.part.getStart(),end:owner.part.getEnd()},kind,mode}
+}
+
+
+export type LayerDeclarationProof=Readonly<{name:string;part?:Readonly<{start:number;end:number}>}>
+// The declaration name and lexical owner are independently source-certified.
+// Actual execution frame and the authentic Layer handle are checked by SDK and
+// returned receipt. Initial Canvas visibility is not authored Source state.
+export function layerDeclarationProof(call:ts.CallExpression,isPart:ValuePredicate):LayerDeclarationProof|undefined{
+  if(call.questionDotToken||call.arguments.length!==1||!ts.isStringLiteral(call.arguments[0]!))return
+  const name=call.arguments[0]!.text
+  if(!name.trim()||name==='default'||name.length>16384)return
+  const declaration=call.parent
+  if(!ts.isVariableDeclaration(declaration)||declaration.initializer!==call||!ts.isIdentifier(declaration.name)
+    ||!ts.isVariableDeclarationList(declaration.parent)||!(declaration.parent.flags&ts.NodeFlags.Const)
+    ||!ts.isVariableStatement(declaration.parent.parent))return
+  if(ts.isSourceFile(declaration.parent.parent.parent))return {name}
+  const owner=enclosingPart(call,isPart)
+  if(!owner||!localConst(declaration,owner.fn))return
+  return {name,part:{start:owner.part.getStart(),end:owner.part.getEnd()}}
 }

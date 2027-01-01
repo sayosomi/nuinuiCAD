@@ -44,7 +44,7 @@ const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { demand, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasGroupCapture, canvasPairOccurrence, sourceBindingLeaves } from '@nuinuicad/sdk/development';
+import { demand, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasGroupCapture, canvasPairOccurrence, captureLayerPublication, sourceBindingLeaves } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
@@ -76,6 +76,7 @@ self.addEventListener('message', async (event) => {
       let geometryChars = 0;
       const collect = canvasPreview || dragTarget ? (object,path) => {
         capture?.observe(object,path);
+        if(recording && canvasPreview && !selective)captureLayerPublication(object,path);
         const item = canvasGeometry(object,path);
         if(!item)return;
         const occurrence = canvasPreview ? canvasPairOccurrence(object,stringify) : undefined;
@@ -256,7 +257,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   // Derive both variants from the same compiler-owned source site analysis.
   // The drag variant never exports that table or authorizes source actions.
   const dragSites=dragProof?analyzeCanvasSourceSites(identity,sources,sdk):undefined
-  if(dragSites?.calls.some(call=>call.operation==='style'&&!call.presentation))throw Error('Numeric drag requires a certified Style occurrence')
+  if(dragSites?.calls.some(call=>(call.operation==='style'||call.operation==='inLayer')&&!call.presentation||call.operation==='layer'&&!call.layerDeclaration))throw Error('Numeric drag requires certified presentation occurrences')
   const request=options.numericDrag,bezier=request?.bezier
   if(request?.expressionStep&&(!isDeepStrictEqual(request.sites,dragSites)
     ||request.stepFrame&&!request.stepFrame.outputs.some(output=>isDeepStrictEqual(output,request.selected))))

@@ -1376,3 +1376,25 @@ export const view=canvas({draw:()=>Root({})})`
   assert.equal(rows.filter(r=>r.onLinePath).length,1)
   assert.equal(inspectNumericDragRoster(ordinary.sourceSites!,current,entry,a,before.sourceOutputs!,rows).length,receipts.length+1)
 }))
+
+test('named Layer and nested transparent Style preserve certified numeric targets',async()=>{
+  const text=`import {canvas,definePart,point,segment,style,layer,inLayer} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const box={notches:{tip:point(12,10)},outline:{edge:segment(point(0,0),point(10,0))}}
+ const cutLayer=layer("cut")
+ return {box:inLayer(style(box,{color:'#cc3311',widthPx:3}),cutLayer),layers:{cut:cutLayer}}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+  const sources=new Map([['entry.ts',text]])
+  const proof=proveReusableCanvasParts(sources,entry)
+  assert.ok(proof)
+  const s={...snapshot(),files:[{path:'entry.ts',text}]}
+  const normal=await preparePattern(s,entry,auth(s),{canvasPreview:true})
+  assert.ok(normal.sourceSites)
+  assert.ok(normal.sourceSites.calls.find(c=>c.operation==='inLayer')?.presentation)
+  assert.ok(normal.sourceSites.calls.find(c=>c.operation==='style')?.presentation)
+  assert.ok(normal.sourceSites.calls.find(c=>c.operation==='layer')?.layerDeclaration)
+  const targets=certifiedDragTargets(normal.sourceSites,sources,proof)
+  assert.ok(targets.some(t=>t.operation==='point'&&t.original.dx===12&&t.original.dy===10))
+  assert.equal(proof.uniqueGeometryPaths.size,4,'Layer declaration and application are not geometry')
+})

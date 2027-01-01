@@ -4302,10 +4302,7 @@ test('real private Worker computed Reveal keeps unreturned geometry separate fro
 }))
 
 
-test('calculation-only Reveal captures actual hidden SDK values with no extra native dispatch and rejects malformed rows',async()=>{
-  const snapshot:PatternSnapshot={projectId:'computed-reveal-native-probe',revision:'1',dependencies:[],files:[{path:'entry.ts',text:computedRevealFixture}]}
-  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const run=async(capture:boolean)=>{
+async function probeSourceNativeDispatches(pattern:PreparedPattern,capture=true){
     let bundle=pattern.bundle.replace('const output = wasm.nui_geometry_run()', 'dispatches++; $&')
     assert.ok(bundle.includes('dispatches++; const output'))
     if(!capture){
@@ -4329,7 +4326,12 @@ test('calculation-only Reveal captures actual hidden SDK values with no extra na
       })
     }finally{clearTimeout(timer);await worker.terminate()}
   }
-  const actual=await run(true),baseline=await run(false)
+
+test('calculation-only Reveal captures actual hidden SDK values with no extra native dispatch and rejects malformed rows',async()=>{
+  const snapshot:PatternSnapshot={projectId:'computed-reveal-native-probe',revision:'1',dependencies:[],files:[{path:'entry.ts',text:computedRevealFixture}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+
+  const actual=await probeSourceNativeDispatches(pattern,true),baseline=await probeSourceNativeDispatches(pattern,false)
   assert.equal(actual.status,'success',JSON.stringify(actual));assert.equal(baseline.status,'success')
   if(actual.status!=='success'||baseline.status!=='success')assert.fail('native probe failed')
   assert.ok(actual.dispatches>0)
@@ -4365,4 +4367,125 @@ test('calculation-only Reveal captures actual hidden SDK values with no extra na
   const replay=new PatternSession(()=>auth(snapshot),()=>({run:async()=>({...actual,value:JSON.parse((actual as unknown as {json:string}).json)}),dispose(){}}),5000)
   const reply=await replay.run(pattern,Uint8Array.from(wasm),{})
   assert.equal(replay.computedReveals(reply),undefined,'generic transport cannot mint private computed geometry')
+})
+
+const layerMembershipFixture=`import {canvas,definePart,point,segment,style,layer,inLayer,defaultLayer} from '@nuinuicad/sdk'
+const shared=layer("shared")
+const Panel=definePart(({x}:{x:number})=>{
+ const cutLayer=layer("cut"),guideLayer=layer("guide")
+ const anchor=point(x,0)
+ const cutting={top:segment(anchor,point(x+10,0))}
+ const guide=segment(anchor,point(x,10))
+ const marker=point(x+2,2)
+ return {anchor,cutting:inLayer(style(cutting,{color:'#cc3311'}),cutLayer),guide:inLayer(guide,guideLayer),marker:inLayer(marker,shared),layers:{cut:cutLayer,guide:guideLayer}}
+})
+const Root=definePart(()=>{
+ const left=Panel({x:0}),right=Panel({x:30})
+ const outer=layer("outer")
+ return {left,right:inLayer(right,outer),layers:{outer,base:defaultLayer}}
+})
+export const view=canvas({draw:()=>Root({})})`
+
+test('actual Worker Layer identities share the emitted Style target and preserve formal selection',()=>withSourceWorker(async page=>{
+  const text=layerMembershipFixture
+  const snapshot:PatternSnapshot={projectId:'layer-membership',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const result=actual.result
+  if(result.status!=='success')assert.fail(JSON.stringify({result,sites:pattern.sourceSites?.calls.filter(c=>['layer','inLayer','style'].includes(c.operation))}))
+  const tree:import('../src/returned-parts.ts').ReturnedParts|undefined=actual.tree
+  assert.ok(tree?.layers&&tree.styles,JSON.stringify(tree))
+  const cut=tree.layers.definitions.filter(d=>d.name==='cut')
+  assert.equal(cut.length,2);assert.notEqual(cut[0]!.id,cut[1]!.id)
+  const members=(row:import('../src/returned-parts.ts').ReturnedLayerApplication)=>row.members.map(i=>tree.bodies[i]!.path.join('.'))
+  const right=tree.layers.applications.find(a=>a.path.join('.')==='right')!
+  assert.equal(tree.layers.definitions.find(d=>d.id===right.layer)?.name,'outer')
+  assert.deepEqual(members(right),['right.anchor','right.cutting.top','right.guide','right.marker'])
+  for(const side of ['left','right']){
+    const assignment:import('../src/returned-parts.ts').ReturnedLayerApplication=tree.layers.applications.find(a=>a.path.join('.')===side+'.cutting')!
+    assert.equal(tree.layers.definitions.find(d=>d.id===assignment.layer)?.name,'cut')
+    assert.deepEqual(members(assignment),[side+'.cutting.top'])
+    const marker:import('../src/returned-parts.ts').ReturnedLayerApplication=tree.layers.applications.find(a=>a.path.join('.')===side+'.marker')!
+    assert.equal(tree.layers.definitions.find(d=>d.id===marker.layer)?.name,'shared')
+    assert.deepEqual(members(marker),[side+'.marker'])
+  }
+  assert.ok(tree.layers.published.some(row=>row.path.join('.')==='layers.base'&&row.id==='source-layer:builtin:default'))
+  assert.equal(result.canvasGeometry!.some(g=>g.path.includes('layers')),false)
+  assert.equal(result.sourceOutputs!.some(g=>g.path.includes('layers')),false)
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const accept=(raw:unknown)=>acceptReturnedParts(raw,actual.publication!,pattern.sourceSites!,result.value,result.canvasGeometry!)
+  type LayerWire={layer?:{declarations:{id:string;name:string}[];published:{id:string;path:string[]}[];publishedCensus:{id:string;path:string[]}[];applications:{rows:unknown[];census:unknown[]}}}
+  const raw=actual.receipt as LayerWire
+  assert.deepEqual(accept(raw),tree)
+  const omitted=structuredClone(raw);delete omitted.layer
+  assert.equal(accept(omitted),undefined)
+  const missing=structuredClone(raw);missing.layer!.declarations.splice(1,1)
+  assert.equal(accept(missing),undefined)
+  const forged=structuredClone(raw);forged.layer!.declarations[0]!.name='wrong'
+  assert.equal(accept(forged),undefined)
+  const publication=structuredClone(raw);publication.layer!.published[0]!.id=cut[1]!.id
+  assert.equal(accept(publication),undefined)
+  assert.equal(accept({...raw,layer:{...raw.layer,applications:{rows:[],census:[]}}}),undefined)
+
+}))
+
+test('actual Worker Layer applies crossing Group without duplicated geometry and imports only explicit public handle',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,segment,group,layer,inLayer} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:()=>{
+ const cut=layer("cut"),privateLayer=layer("private")
+ const outer={top:segment(point(0,0),point(10,0))}
+ const notches={mark:segment(point(2,2),point(3,2))}
+ const hidden=point(99,99)
+ const outline=group([outer,notches,hidden])
+ return {drawing:{outer,notches,groups:{outline:inLayer(outline,cut)},privateMark:inLayer(point(4,4),privateLayer)},refs:{layers:{cut}}}
+}})
+`
+  const text=`import {canvas,definePart,point,inLayer} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Root=definePart(()=>{
+ const front=Piece({})
+ return {front,marker:inLayer(point(20,20),front.layers.cut)}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot:PatternSnapshot={projectId:'layer-public-group',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+  const tree=actual.tree
+  assert.ok(tree?.layers)
+  const cut=tree.layers.definitions.find(d=>d.name==='cut')!,privateLayer=tree.layers.definitions.find(d=>d.name==='private')!
+  assert.ok(cut&&privateLayer)
+  const apps=tree.layers.applications.filter(a=>a.layer===cut.id)
+  assert.equal(apps.length,2)
+  assert.deepEqual(apps.flatMap(a=>a.members.map(i=>tree.bodies[i]!.path.join('.'))).sort(),['front.notches.mark','front.outer.top','marker'])
+  assert.deepEqual(tree.layers.applications.filter(a=>a.layer===privateLayer.id).flatMap(a=>a.members.map(i=>tree.bodies[i]!.path.join('.'))),['front.privateMark'])
+  assert.equal(actual.result.canvasGeometry!.some(g=>g.path.join('.').includes('hidden')||g.path.includes('groups')),false)
+  assert.deepEqual(actual.result.canvasGeometry!.filter(g=>g.kind==='segment').map(g=>g.path.join('.')),['front.outer.top','front.notches.mark'])
+  const unavailable={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('front.layers.cut','front.layers.privateLayer')},{path:'piece.ts',text:piece}]}
+  const bad=await preparePattern(unavailable,entry,auth(unavailable),{canvasPreview:true})
+  const denied=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:bad,wasm})
+  assert.equal(denied.result.status,'error')
+}))
+
+
+test('Layer declaration, public handles and assignment add no native dispatch or extra Canvas occurrence',async()=>{
+  const plain=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Panel=definePart(({x}:{x:number})=>{
+ const anchor=point(x,0)
+ const cutting={top:segment(anchor,point(x+10,0))}
+ const guide=segment(anchor,point(x,10))
+ const marker=point(x+2,2)
+ return {anchor,cutting,guide,marker}
+})
+const Root=definePart(()=>({left:Panel({x:0}),right:Panel({x:30})}))
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot:PatternSnapshot={projectId:'layer-native-count',revision:'1',dependencies:[],files:[{path:'entry.ts',text:layerMembershipFixture}]}
+  const baseline={...snapshot,revision:'2',files:[{path:'entry.ts',text:plain}]}
+  const decorated=await probeSourceNativeDispatches(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  const bare=await probeSourceNativeDispatches(await preparePattern(baseline,entry,auth(baseline),{canvasPreview:true}))
+  assert.equal(decorated.status,'success',JSON.stringify(decorated));assert.equal(bare.status,'success')
+  if(decorated.status!=='success'||bare.status!=='success')assert.fail('actual native Worker failure')
+  assert.ok(decorated.dispatches>0)
+  assert.equal(decorated.dispatches,bare.dispatches)
+  assert.deepEqual(decorated.canvasGeometry,bare.canvasGeometry)
 })
