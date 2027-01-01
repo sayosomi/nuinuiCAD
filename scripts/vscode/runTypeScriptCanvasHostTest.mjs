@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--selective-read','--preview-artifact-draft','--preview-artifact','--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--fill-interior','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--entry-discovery-reuse','--command-boundary','--command-matrix','--command-menu','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--selective-read|--nested-record|--style-nested|--layer-nested|--style-visibility|--fill-interior|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const selectedScenario=scenario[0]==='--selective-read'?'selectiveRead':scenario[0]==='--preview-artifact-draft'?'previewArtifactDraft':scenario[0]==='--preview-artifact'?'previewArtifact':scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--fill-interior'?'fillInterior':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--entry-discovery-reuse'?'entryDiscoveryReuse':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--selective-motion','--selective-read','--preview-artifact-draft','--preview-artifact','--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--fill-interior','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--entry-discovery-reuse','--command-boundary','--command-matrix','--command-menu','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--selective-motion|--selective-read|--nested-record|--style-nested|--layer-nested|--style-visibility|--fill-interior|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const selectedScenario=scenario[0]==='--selective-motion'?'selectiveMotion':scenario[0]==='--selective-read'?'selectiveRead':scenario[0]==='--preview-artifact-draft'?'previewArtifactDraft':scenario[0]==='--preview-artifact'?'previewArtifact':scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--fill-interior'?'fillInterior':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--entry-discovery-reuse'?'entryDiscoveryReuse':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 
 const extension=join(repository,'vscode-extension');
@@ -52,6 +52,20 @@ const Drawing=definePart({draw:()=>{
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+writeFileSync(join(workspace,'selective-motion.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+import {Body} from './selective-motion-body.ts'
+const Drawing=definePart({draw:()=>{
+  const base=point(5+5,10)
+  const tip=offset({from:base,dx:10+10,dy:0})
+  const unused=Body({})
+  return {drawing:{base,tip,line:segment(base,tip)}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+writeFileSync(join(workspace,'selective-motion-body.ts'),`import {definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Unit=definePart({draw:({x}:{x:number})=>{const a=point(x,0);const b=offset(a,1,2);const c=offset(a,2,3);return {drawing:{a,b,c,line:segment(b,c)}}}})
+export const Body=definePart({draw:()=>{return {drawing:{${Array.from({length:256},(_,i)=>'u'+i+':Unit({x:'+(i*4)+'})').join(',')}}}}})
+`)
 const displayFixture=`import {canvas,definePart,point,segment,offset} from '@nuinuicad/sdk'
 const Drawing=definePart((_:object)=>{
   const base=point(0,0),tip=offset(base,40,0),loner=offset(base,10+5,25)
@@ -59,7 +73,7 @@ const Drawing=definePart((_:object)=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `
-if(testScenario==='selectiveRead'||testScenario==='qualifiedMulti'||testScenario==='indexedRelative'||testScenario==='qualifiedAbsolute'||testScenario==='expressionStep'||testScenario==='numericEpoch'||testScenario==='numericDrag'||testScenario==='sourceConvert'||testScenario==='endpointConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideExtracted'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='pickMarkers'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
+if(testScenario==='selectiveMotion'||testScenario==='selectiveRead'||testScenario==='qualifiedMulti'||testScenario==='indexedRelative'||testScenario==='qualifiedAbsolute'||testScenario==='expressionStep'||testScenario==='numericEpoch'||testScenario==='numericDrag'||testScenario==='sourceConvert'||testScenario==='endpointConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideExtracted'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='pickMarkers'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
@@ -1217,6 +1231,55 @@ try{
     await preview.locator('[data-command-id="toggleCanvasPointNames"]').click()
     await preview.locator('[data-command-id="toggleCanvasPointNames"][aria-pressed="false"]').waitFor()
     writeFileSync(join(workspace,'hidden-point-display-change-cleared'),'ok')
+  }
+  if(testScenario==='selectiveMotion'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])')
+    const rings=frame.locator('[data-draggable-point]')
+    await waitCommandStep('selective motion rings')
+    await rings.first().waitFor({state:'visible',timeout:7000})
+    const names=await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')))
+    assert.deepEqual(names.sort(),[JSON.stringify(['base']),JSON.stringify(['tip'])])
+    writeFileSync(join(workspace,'selective-motion-rings'),'ok')
+    const drag=async(name,cancel,benchmark=true)=>{
+      await waitCommandStep(name)
+      const row=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step===name)
+      await window.bringToFront();await canvas.focus();await waitForCanvasInput(canvas)
+      const box=await canvas.boundingBox();assert.ok(box)
+      await window.mouse.move(box.x+row.x,box.y+row.y)
+      await window.mouse.down()
+      try{
+        await window.mouse.move(box.x+row.x+24,box.y+row.y-20,{steps:8})
+        await waitCommandStep(name+' live')
+        if(benchmark)for(const dy of [24,28,32,36]){
+          const file=join(workspace,name.replaceAll(' ','-')+'-sample-'+dy)
+          writeFileSync(file,JSON.stringify({sent:Date.now()}))
+          await window.mouse.move(box.x+row.x+24,box.y+row.y-dy)
+          await waitCommandStep(name+' sample '+dy)
+        }
+        if(cancel)await window.keyboard.press('Escape')
+      }finally{writeFileSync(join(workspace,name.replaceAll(' ','-')+'-release'),JSON.stringify({sent:Date.now()}));await window.mouse.up()}
+    }
+    const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1'
+    const pixel=()=>canvas.evaluate(el=>Array.from(el.getContext('2d').getImageData(1,1,1,1).data))
+    const initialPixel=switchTheme?await pixel():undefined
+    const theme=async(name,kind,previous)=>{
+      if(!switchTheme)return previous
+      await waitCommandStep('selective same-window '+name)
+      const deadline=Date.now()+7000
+      let result
+      do{result=await pixel();if(JSON.stringify(result)!==JSON.stringify(previous))break;await new Promise(r=>setTimeout(r,30))}while(Date.now()<deadline)
+      assert.notDeepEqual(result,previous,'actual canvas palette changed in same webview '+name)
+      writeFileSync(join(workspace,'selective-theme-'+kind),'ok')
+      return result
+    }
+    await drag('selective motion commit',false)
+    const light=await theme('Default Light+',1,initialPixel)
+    await drag('selective offset commit',false)
+    const dark=await theme('Default Dark+',2,light)
+    if(switchTheme)assert.deepEqual(dark,initialPixel,'actual palette restored after same-window switch')
+    await drag('selective motion cancel',true,switchTheme)
+    await drag('selective motion stale',false,false)
   }
   if(testScenario==='selectiveRead'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

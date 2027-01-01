@@ -452,46 +452,65 @@ const opaqueCanvasSurface = (value: string): string => {
   return formatAdjustedColor(compositeCssColorOver(token, viewport));
 };
 
-/** Resolves the active VS Code webview theme without exposing host details downstream. */
-export const resolveVSCodeCanvasTheme = (styles: CssVariableSource): CanvasTheme => {
+// Resolve each effective token once. This same roster feeds both uncached
+// resolution and the view-local cache; a new semantic dependency cannot be
+// omitted accidentally from a separate cache key.
+const readCanvasThemeSeeds = (styles: CssVariableSource) => {
   const foreground = colorFrom(styles, "--vscode-editor-foreground", LEGACY_CANVAS_THEME.foreground);
   const muted = colorFrom(styles, "--vscode-descriptionForeground", LEGACY_CANVAS_THEME.muted);
   const accentSeed = colorFrom(styles, "--vscode-focusBorder", LEGACY_CANVAS_THEME.accent);
-  const background = opaqueCanvasSurface(colorFrom(styles, "--vscode-editor-background", LEGACY_CANVAS_THEME.background));
-  const accent = strengthenContrast(accentSeed, foreground, background, 3);
-  const selectionSeed = colorFrom(styles, "--vscode-editor-selectionHighlightBorder", accentSeed);
-  const selection = resolveSelectionColor(selectionSeed, accent, foreground, background);
-  const selectionOutline = resolveSelectionOutlineColor(selection, foreground, background);
-
   return {
     foreground,
     muted,
-    accent,
+    accentSeed,
+    background: colorFrom(styles, "--vscode-editor-background", LEGACY_CANVAS_THEME.background),
+    selectionSeed: colorFrom(styles, "--vscode-editor-selectionHighlightBorder", accentSeed),
     info: colorFrom(styles, "--vscode-editorInfo-foreground", LEGACY_CANVAS_THEME.info),
     warning: colorFrom(styles, "--vscode-editorWarning-foreground", LEGACY_CANVAS_THEME.warning),
     error: colorFrom(styles, "--vscode-editorError-foreground", LEGACY_CANVAS_THEME.error),
-    background,
-    minorGrid: softenContrast(
-      colorFrom(styles, "--vscode-editorIndentGuide-background1", LEGACY_CANVAS_THEME.minorGrid),
-      background,
-      1.3
-    ),
-    majorGrid: softenContrast(
-      colorFrom(styles, "--vscode-editorIndentGuide-activeBackground1", LEGACY_CANVAS_THEME.majorGrid),
-      background,
-      1.6
-    ),
-    axis: colorFrom(styles, "--vscode-editorRuler-foreground", muted),
-    bezierHandleLine: strengthenContrast(
-      colorFrom(styles, "--vscode-descriptionForeground", muted),
-      foreground,
-      background,
-      1.8
-    ),
+    minorGrid: colorFrom(styles, "--vscode-editorIndentGuide-background1", LEGACY_CANVAS_THEME.minorGrid),
+    majorGrid: colorFrom(styles, "--vscode-editorIndentGuide-activeBackground1", LEGACY_CANVAS_THEME.majorGrid),
+    axis: colorFrom(styles, "--vscode-editorRuler-foreground", muted)
+  };
+};
+
+const resolveCanvasThemeSeeds = (seeds: ReturnType<typeof readCanvasThemeSeeds>): CanvasTheme => {
+  const { foreground, muted, accentSeed, selectionSeed, warning, info, error, axis } = seeds;
+  const background = opaqueCanvasSurface(seeds.background);
+  const accent = strengthenContrast(accentSeed, foreground, background, 3);
+  const selection = resolveSelectionColor(selectionSeed, accent, foreground, background);
+  const selectionOutline = resolveSelectionOutlineColor(selection, foreground, background);
+  return {
+    foreground, muted, accent, info, warning, error, background,
+    minorGrid: softenContrast(seeds.minorGrid, background, 1.3),
+    majorGrid: softenContrast(seeds.majorGrid, background, 1.6),
+    axis,
+    bezierHandleLine: strengthenContrast(muted, foreground, background, 1.8),
     bezierHandlePoint: accent,
     selection,
     selectionOutline,
     pickCandidate: accent
+  };
+};
+
+/** Resolves the active VS Code webview theme without exposing host details downstream. */
+export const resolveVSCodeCanvasTheme = (styles: CssVariableSource): CanvasTheme =>
+  resolveCanvasThemeSeeds(readCanvasThemeSeeds(styles));
+
+/** One current palette per view. Re-read the exact CSS seeds whenever we
+ * paint, but do not repeat the expensive light-palette contrast search
+ * until an effective token actually differs. No elapsed-time heuristic. */
+export const createVSCodeCanvasThemeResolver = () => {
+  let previousKey: string | undefined;
+  let previousTheme: CanvasTheme | undefined;
+  return (styles: CssVariableSource): CanvasTheme => {
+    const seeds = readCanvasThemeSeeds(styles);
+    const key = JSON.stringify(seeds);
+    if (previousTheme && key === previousKey) return previousTheme;
+    const theme = Object.freeze(resolveCanvasThemeSeeds(seeds));
+    previousTheme = theme;
+    previousKey = key;
+    return theme;
   };
 };
 
