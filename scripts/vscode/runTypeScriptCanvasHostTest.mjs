@@ -810,6 +810,7 @@ try{
     writeFileSync(join(workspace,'ts-create-points.json'),JSON.stringify(samples))
     for(const p of samples)await clickAt(p.x,p.y)
     try{await waitCommandStep('TS creation three accepted')}catch(error){console.log('creation pointer diagnostic',JSON.stringify(await canvas.evaluate(el=>el.ownerDocument.defaultView.__creationEvents)));console.log(readFileSync(log,'utf8'));throw error}
+    await frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^P4$/}).waitFor({state:'visible',timeout:5000})
     const p={x:Math.round(box.width*.5),y:Math.round(box.height*.7)}
     await window.mouse.move(box.x+p.x,box.y+p.y);await window.mouse.down();await window.mouse.move(box.x+p.x+25,box.y+p.y+15,{steps:5});await window.mouse.up()
     await window.keyboard.press('Enter');await mode.waitFor({state:'detached',timeout:5000})
@@ -820,6 +821,7 @@ try{
     const ep={x:Math.round(expBox.width*.52),y:Math.round(expBox.height*.41)}
     writeFileSync(join(workspace,'ts-create-expression.json'),JSON.stringify(ep));await clickAt(ep.x,ep.y)
     await waitCommandStep('TS creation expression accepted')
+    await frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^P1$/}).waitFor({state:'visible',timeout:5000})
     await frame.locator('[data-canvas-mode-chrome=true]').getByRole('button',{name:'Finish',exact:true}).click({timeout:5000})
     await mode.waitFor({state:'detached',timeout:5000})
     writeFileSync(join(workspace,'ts-create-expression-finished'),'ok')
