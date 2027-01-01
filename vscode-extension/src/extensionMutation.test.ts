@@ -11974,6 +11974,17 @@ it("#3306 registered nested public member definition, reference copy and standal
   let mounted: ReturnType<typeof render> | undefined;
   let panel: TestPanel | undefined;
   const pending = new Set<Promise<void>>();
+  const delivering = new Set<Promise<void>>();
+  const drainBridge = async () => {
+    // A host response can synchronously enqueue another webview request.
+    // Drain both tracked sides, not merely the original inbound snapshot.
+    for(let pass=0;pass<10;pass++){
+      const work=[...pending,...delivering];
+      if(!work.length)return;
+      await Promise.all(work);
+    }
+    throw Error("Nested public member Host bridge did not drain");
+  };
   const errors: unknown[] = [];
   try {
     await writeFile(root, source);
@@ -11995,14 +12006,16 @@ it("#3306 registered nested public member definition, reference copy and standal
     panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
       const data = JSON.parse(JSON.stringify(message));
       toView.push(data);
-      queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message",{data}))));
+      const delivery=Promise.resolve().then(()=>{window.dispatchEvent(new MessageEvent("message",{data}));});
+      delivering.add(delivery);
+      void delivery.then(()=>delivering.delete(delivery),error=>{errors.push(error);delivering.delete(delivery);});
       return Promise.resolve(true);
     });
     const api: VscodeWebviewApi = { postMessage: message => {
       toHost.push(message);
-      const request = (async () => {
+      const request = Promise.resolve().then(async () => {
         for (const [listener] of panel!.webview.onDidReceiveMessage.mock.calls) await listener(JSON.parse(JSON.stringify(message)));
-      })().catch(error=>{errors.push(error);});
+      }).catch(error=>{errors.push(error);});
       pending.add(request);
       void request.then(()=>pending.delete(request));
     } };
@@ -12010,29 +12023,29 @@ it("#3306 registered nested public member definition, reference copy and standal
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
     const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>("../../src/vscode/VSCodeApp.tsx?issue3306-nested-public");
-    mounted = render(createElement(VSCodeApp,{api}));
+    await act(async()=>{mounted=render(createElement(VSCodeApp,{api}));await drainBridge();});
     await vi.waitFor(()=>expect(toHost.findLast(message=>message.type==="canvasFrameDrawn")).toMatchObject({documentVersion:doc.version}),{timeout:10000});
     const evaluationReply = toView.findLast(message=>message.type==="rustEvaluationResponse");
     if(evaluationReply?.type!=="rustEvaluationResponse")throw Error("Missing registered normal native evaluation");
     const evaluation=evaluationPayloadToResult(evaluationReply.payload as EvaluationPayload);
     expect(evaluation.errors).toEqual([]);
-    const viewport=mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
+    const viewport=mounted!.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
     const click=async(x:number,y:number)=>{
       const p=worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
       await act(async()=>{
         panel!.active=true;mocks.activeTabInput=canvasTabInputFor();emitPanelViewState(panel!);
         viewport.focus();fireEvent.pointerDown(viewport,{clientX:p.x,clientY:p.y,pointerId:3306,button:0,buttons:1});
-        fireEvent.pointerUp(viewport,{clientX:p.x,clientY:p.y,pointerId:3306,button:0,buttons:0});await Promise.all([...pending]);
+        fireEvent.pointerUp(viewport,{clientX:p.x,clientY:p.y,pointerId:3306,button:0,buttons:0});await drainBridge();
       });
     };
     const {nestedPublicCanvasMemberFor,queryDslCanvasSourceDefinitionQualified}=await import("@nuinuicad/nui-language");
     const observation=()=>toHost.findLast(m=>m.type==="canvasObservationPublication");
     const command=async(id:string,argument?:unknown)=>act(async()=>{
-      await commandHandlerFor(id)!(argument);await Promise.all([...pending]);
+      await commandHandlerFor(id)!(argument);await drainBridge();
     });
     const contextMenu=async(x:number,y:number)=>{
       const p=worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
-      await act(async()=>{fireEvent.contextMenu(viewport,{clientX:p.x,clientY:p.y,button:2});await Promise.all([...pending]);});
+      await act(async()=>{fireEvent.contextMenu(viewport,{clientX:p.x,clientY:p.y,button:2});await drainBridge();});
       return JSON.parse(viewport.dataset.vscodeContext??"{}");
     };
     const select=async(x:number,y:number,id:string)=>{
@@ -12060,13 +12073,25 @@ it("#3306 registered nested public member definition, reference copy and standal
       expect(observation()).toMatchObject({snapshot:{nativeSelection:{count:1,containsReadOnlyOrdinary:true,readOnlyPublicSnapshot:true}}});
       await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasPublicSnapshotReady")).toBe(true));
       expect(latestContextValueFor("nuinuiCAD.canvasSelectionReadOnly")).toBe(true);
+      const reference="seam::notch::"+name+".center";
+      // The host's boolean can already be true before the current proof reply
+      // is delivered. Demand the exact concrete member's receipt, then drain
+      // its delivery before simulating a user who can see the command ready.
+      const copyProof=await vi.waitFor(()=>{
+        const request=toHost.findLast(message=>message.type==="canvasReferenceCopyProof");
+        expect(request?.identity).toMatchObject({runtimeElementId:id});
+        const result=toView.findLast(message=>message.type==="canvasReferenceCopyProofResult"&&message.generation===request?.generation);
+        expect(result?.type==="canvasReferenceCopyProofResult"?result.leaves.map(leaf=>leaf.sourceText):undefined).toContain(reference);
+        expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true);
+        return request!;
+      });
+      await act(drainBridge);
       const menu=await contextMenu(x+6,2.5);
-      expect(menu).toMatchObject({"nuinuiCAD.canvasPublicSnapshotReady":true,webviewSection:"element"});
+      expect(menu).toMatchObject({"nuinuiCAD.canvasPublicSnapshotReady":true,webviewSection:"element",
+        "nuinuiCAD.canvasCanCopyReference":true,"nuinuiCAD.canvasReferenceCopyGeneration":copyProof.generation});
       // Snapshot-specific permission is not the ordinary Source edit menu receipt.
       expect(menu["nuinuiCAD.canvasSnapshotReady"]).toBeUndefined();
-      await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
       const clipBefore=mocks.writeReferenceClipboard.mock.calls.length;
-      const reference="seam::notch::"+name+".center";
       const copyPopup=async()=>{
         await command(copyCommand);
         const popup=await screen.findByRole("tree",{name:"Copy Reference"});
@@ -12076,10 +12101,14 @@ it("#3306 registered nested public member definition, reference copy and standal
         return {popup,leaf};
       };
       const canceled=await copyPopup();
-      await act(async()=>{fireEvent.keyDown(canceled.popup,{key:"Escape"});await Promise.all([...pending]);});
+      const cancelOpen=toView.findLast(message=>message.type==="canvasReferenceCopyOpen");
+      expect(cancelOpen).toMatchObject({generation:copyProof.generation});
+      await act(async()=>{fireEvent.keyDown(canceled.popup,{key:"Escape"});await drainBridge();});
+      expect(toView.findLast(message=>message.type==="canvasReferenceCopyFinish")).toMatchObject({requestId:cancelOpen?.requestId,generation:copyProof.generation});
+      expect(screen.queryByRole("tree",{name:"Copy Reference"})).toBeNull();
       expect(mocks.writeReferenceClipboard.mock.calls).toHaveLength(clipBefore);
       const confirmed=await copyPopup();
-      await act(async()=>{fireEvent.click(confirmed.leaf);await Promise.all([...pending]);});
+      await act(async()=>{fireEvent.click(confirmed.leaf);await drainBridge();});
       await vi.waitFor(()=>expect(mocks.writeReferenceClipboard.mock.calls.slice(clipBefore)).toEqual([[reference]]));
       mocks.showTextDocument.mockResolvedValue(editor);mocks.openTextDocument.mockResolvedValue(doc);editor.revealRange.mockClear();
       await command(definitionCommand);
@@ -12161,7 +12190,7 @@ it("#3306 registered nested public member definition, reference copy and standal
     await writeFile(join(folder,"lib.nui"),library);
     expect(doc.getText()).toBe(source);expect(await readFile(root,"utf8")).toBe(source);expect(await readFile(join(folder,"lib.nui"),"utf8")).toBe(library);expect(errors).toEqual([]);
   } finally {
-    await act(async()=>{mounted?.unmount();await Promise.all([...pending]);});
+    await act(async()=>{await drainBridge();mounted?.unmount();await drainBridge();});
     panel?.dispose();
     setVscodeWebviewApi(previousApi);
     getContext.mockRestore();width.mockRestore();height.mockRestore();bounds.mockRestore();
