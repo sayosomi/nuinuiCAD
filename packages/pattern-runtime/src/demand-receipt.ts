@@ -1,3 +1,4 @@
+import {canvasValueAtPath,polylineClosureLower} from './canvas-geometry.ts'
 import type { CanvasGeometry, DemandReceipt, SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
@@ -6,7 +7,7 @@ import { nativeSequence } from './demand-native.ts'
 import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
 import { validScalarUse } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
-import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
+import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind, privateDemandSourceOperation, privateDemandPathMembers } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame, exactOccurrenceKey } from './source-occurrence.ts'
 import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, exactSelectiveLayerPublications, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
 
@@ -314,7 +315,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const sites=plan.sourceObservationSites,packet=receipt.sourceObservation
     if(!sites||!packet)return !sites&&!packet
     if(JSON.stringify(sites.identity)!==JSON.stringify(plan.identity)||sites.calls.length!==plan.calls.length
-      ||sites.calls.some(site=>!['part','point','offset','segment'].includes(site.operation)||calls.get(site.id)?.operation!==site.operation)
+      ||sites.calls.some(site=>!privateDemandSourceOperation(site.operation)||calls.get(site.id)?.operation!==site.operation)
       ||!Array.isArray(packet.bindings)||packet.bindings.length>10000)return false
     const uniqueSites=new Set<string>()
     const workBySite=new Map<string,DemandReceipt['work'][number][]>()
@@ -382,9 +383,19 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }else{
           if(!work.has(JSON.stringify([instance,call.id]))||expectedKeys.size>=9997)return false
           expectedKeys.add(rowKey(binding.id,instance,[]))
-          if(call.operation==='segment')for(const endpoint of ['start','end'])expectedKeys.add(rowKey(binding.id,instance,[endpoint]))
+          for(const endpoint of privateDemandPathMembers(call.operation))expectedKeys.add(rowKey(binding.id,instance,[endpoint]))
         }
       }
+    }
+    // Direct arcs retain the supplied Point as their center. Record the
+    // exact consumed origin of each actual arc, not its coincident
+    // coordinates, so local and explicitly public bindings can name it.
+    const arcCenters=new Map<string,SourceOccurrence>()
+    for(const use of receipt.inputs)if(use.role==='center'&&calls.get(use.target.site)?.operation==='arc'){
+      if(!use.input)return false
+      const key=JSON.stringify([use.target.instance,use.target.site])
+      if(arcCenters.has(key))return false
+      arcCenters.set(key,use.input)
     }
     const seen=new Set<string>()
     for(const row of packet.bindings){
@@ -407,8 +418,16 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         // exact declared Part. A valid coordinate is insufficient, including
         // an unrelated or private producer from that same instance.
         const proof=definition.definition&&publicPaths.get(publicKey(definition.definition,binding.members))
-        if(!proof||!proof.fieldSlots.length||proof.fieldSlots.some(slot=>!readSlots.get(slot)?.instances.has(origin.instance))||origin.site!==proof.site||origin.projection!==proof.projection||origin.frames.length!==binding.frames.length+1||origin.frames[binding.frames.length]?.site!==definition.id
+        if(!proof||!proof.fieldSlots.length)return false
+        if(proof.projection==='center'&&calls.get(proof.site)?.operation==='arc'){
+          const child=children.get(JSON.stringify([binding.instance,definition.id]))
+          const supplied=child&&arcCenters.get(JSON.stringify([child.instance,proof.site]))
+          if(!child||!supplied||proof.fieldSlots.some(slot=>!readSlots.get(slot)?.instances.has(child.instance))||!sameReferenceOccurrence(supplied,origin))return false
+        }else if(proof.fieldSlots.some(slot=>!readSlots.get(slot)?.instances.has(origin.instance))||origin.site!==proof.site||origin.projection!==proof.projection||origin.frames.length!==binding.frames.length+1||origin.frames[binding.frames.length]?.site!==definition.id
           ||!binding.frames.every((frame:SourceOccurrence['frames'][number],i:number)=>sameSourceFrame(frame,origin.frames[i]!)))return false
+      }else if(definition.operation==='arc'&&binding.members.length===1&&binding.members[0]==='center'){
+        const supplied=arcCenters.get(JSON.stringify([binding.instance,definition.id]))
+        if(!supplied||!sameReferenceOccurrence(supplied,origin))return false
       }else if(origin.site!==definition.id||origin.instance!==binding.instance||origin.projection!==(binding.members.join('.')||'result'))return false
       const key=rowKey(binding.binding,binding.instance,binding.members)
       if(seen.has(key)||!expectedKeys.delete(key))return false
@@ -429,11 +448,20 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       if(roles.has(row.role))return false
       roles.set(row.role,row.value);inspected.set(id,roles)
     }
+    const samePoint=(a:{x:number;y:number},b:{x:number;y:number})=>Object.is(a.x,b.x)&&Object.is(a.y,b.y)
+    // Ordered source-role census is shared with the base native-use proof.
+    // Map each positively witnessed polyline to its actual input vertices
+    // and closure; no second geometry computation or coordinate searching.
+    const polylines=new Map<string,{points:readonly {x:number;y:number}[];closed:boolean}>()
+    const beziers=new Map<string,readonly {x:number;y:number}[]>()
     for(const row of receipt.work){
       if(row.origin.projection==='scalar')return false
       const roles=inspected.get(originKey(row.origin))
       const operation=calls.get(row.site)?.operation
-      const expected=operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:[]
+      const vertices=operation==='polyline'||operation==='bezier'?demandOperands(operation)?.(row.inputCount):undefined
+      const handles=operation==='bezier'&&vertices?['startAngle','startLength','endAngle','endLength',...Array.from({length:vertices.length-2},(_,i)=>['angle','incoming','outgoing'].map(role=>'intermediates['+i+'].'+role)).flat()]:[]
+      const expected=operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:operation==='arc'?['center','radius','startAngle','endAngle','direction','result']:operation==='through'?['point1','point2','point3','startAngle','endAngle','result']:
+        vertices?[...vertices.map(([role])=>role),...(operation==='polyline'?['closed']:handles),'result']:[]
       if(!roles||roles.size!==expected.length||!expected.every(role=>roles.has(role)))return false
       // The coordinate/offset/segment kernels preserve signed-zero operands
       // (actual WASM witness). Reconcile the actual results with those exact
@@ -449,14 +477,42 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(operation==='segment'){
         const start=roles.get('start'),end=roles.get('end')
         if(start?.kind!=='point'||end?.kind!=='point'||result?.kind!=='path'||result.pathKind!=='segment'
-          ||!Object.is(result.start.x,start.point.x)||!Object.is(result.start.y,start.point.y)
-          ||!Object.is(result.end.x,end.point.x)||!Object.is(result.end.y,end.point.y))return false
-      }
+          ||!samePoint(result.start,start.point)||!samePoint(result.end,end.point))return false
+      }else if(operation==='polyline'){
+        const closed=roles.get('closed')
+        if(!vertices||closed?.kind!=='boolean'||result?.kind!=='path'||result.pathKind!=='polyline'||vertices.length<(closed.value?3:2))return false
+        const points:{x:number;y:number}[]=[]
+        for(const [role] of vertices){
+          const value=roles.get(role)
+          if(value?.kind!=='point')return false
+          points.push(value.point)
+        }
+        if(!samePoint(result.start,points[0]!)||!samePoint(result.end,closed.value?points[0]!:points.at(-1)!))return false
+        polylines.set(originKey(row.origin),{points,closed:closed.value})
+      }else if(operation==='bezier'){
+        if(!vertices||result?.kind!=='path'||result.pathKind!=='bezier'||handles.some(role=>roles.get(role)?.kind!=='number'))return false
+        // SDK consumes knots first, then endpoints. Curve segments are
+        // traversed start → knots → end; never infer origin by equal points.
+        const points:{x:number;y:number}[]=[]
+        const ordered=['start',...vertices.slice(0,-2).map(([role])=>role),'end']
+        for(const role of ordered){
+          const input=roles.get(role)
+          if(input?.kind!=='point')return false
+          points.push(input.point)
+        }
+        if(!samePoint(result.start,points[0]!)||!samePoint(result.end,points.at(-1)!))return false
+        beziers.set(originKey(row.origin),points)
+      }else if(operation==='arc'||operation==='through'){
+        if(result?.kind!=='path'||result.pathKind!=='arc'||!result.center||roles.get('startAngle')?.kind!=='number'||roles.get('endAngle')?.kind!=='number')return false
+        if(operation==='arc'){
+          const center=roles.get('center'),radius=roles.get('radius'),direction=roles.get('direction')
+          if(center?.kind!=='point'||radius?.kind!=='number'||direction?.kind!=='choice'||!samePoint(result.center,center.point)||!Object.is(result.radius,radius.value)||result.direction!==direction.value)return false
+        }else if(['point1','point2','point3'].some(role=>roles.get(role)?.kind!=='point')||result.direction!=='counterclockwise')return false
+      }else return false
     }
-    const samePoint=(a:{x:number;y:number},b:{x:number;y:number})=>Object.is(a.x,b.x)&&Object.is(a.y,b.y)
     const actualPoint=(origin:SourceOccurrence)=>{
       const source=inspected.get(originKey({...origin,projection:'result'}))?.get('result')
-      return origin.projection==='result'&&source?.kind==='point'?source.point:source?.kind==='path'&&(origin.projection==='start'||origin.projection==='end')?source[origin.projection]:undefined
+      return origin.projection==='result'&&source?.kind==='point'?source.point:source?.kind==='path'&&(origin.projection==='start'||origin.projection==='end'||origin.projection==='center')?source[origin.projection]:undefined
     }
     for(const use of receipt.inputs){
       if(use.target.projection==='scalar'||!use.input)return false
@@ -471,6 +527,50 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(item.kind==='segment'){
         const inspectedPath=inspected.get(originKey(output))?.get('result')
         if(inspectedPath?.kind!=='path'||inspectedPath.pathKind!=='segment'||!samePoint(inspectedPath.start,item.start)||!samePoint(inspectedPath.end,item.end))return false
+      }else if(item.kind==='polyline'){
+        const id=originKey(output),witness=polylines.get(id),path=inspected.get(id)?.get('result')
+        if(!witness||path?.kind!=='path'||path.pathKind!=='polyline'||item.closed!==witness.closed||item.reverseSum||
+          !samePoint(item.start,path.start)||!samePoint(item.end,path.end)||!Object.is(item.length,path.length)||
+          !Object.is(item.startTangentAngleDeg,path.startAngleDeg??null)||!Object.is(item.endTangentAngleDeg,path.endAngleDeg??null))return false
+        const {points,closed}=witness,base=points.length-1
+        if(item.segments.length!==base&&(!closed||item.segments.length!==base+1))return false
+        for(let i=0;i<base;i++){
+          const edge=item.segments[i]!
+          if(!samePoint(edge.start,points[i]!)||!samePoint(edge.end,points[i+1]!))return false
+        }
+        if(closed&&item.segments.length===base+1){
+          const edge=item.segments[base]!,last=points.at(-1)!,first=points[0]!
+          // The existing Canvas data-plane check handles a native near-
+          // closure with no extra edge. A real closing edge cannot be a
+          // redundant coincidence (native epsilon, tolerance for f64 hypot).
+          if(!samePoint(edge.start,last)||!samePoint(edge.end,first)||Math.hypot(last.x-first.x,last.y-first.y)<polylineClosureLower)return false
+        }
+      }else if(item.kind==='bezier'){
+        const id=originKey(output),points=beziers.get(id),path=inspected.get(id)?.get('result')
+        if(!points||path?.kind!=='path'||path.pathKind!=='bezier'||item.segments.length!==points.length-1)return false
+        for(let i=0;i<item.segments.length;i++){
+          const edge=item.segments[i]!
+          if(!samePoint(edge.start,points[i]!)||!samePoint(edge.end,points[i+1]!))return false
+        }
+        // Length and endpoint tangents are actual SDK path measurements in
+        // the selected serialized result. This compares the same native
+        // result's projections; it never evaluates the curve a second time.
+        const serialized=canvasValueAtPath(value,output.path)
+        if(!serialized||typeof serialized!=='object')return false
+        const selected=serialized as Record<string,unknown>
+        if(selected.kind!=='bezier'||selected.length!==path.length||selected.startAngleDeg!==path.startAngleDeg||selected.endAngleDeg!==path.endAngleDeg)return false
+      }else if(item.kind==='arc'){
+        const path=inspected.get(originKey(output))?.get('result')
+        if(path?.kind!=='path'||path.pathKind!=='arc'||!path.center||!samePoint(path.center,item.center)||!samePoint(path.start,item.start)||!samePoint(path.end,item.end)||
+          !Object.is(path.radius,item.radius)||!Object.is(path.length,item.length)||!Object.is(path.sweepAngleDeg,item.sweepAngleDeg))return false
+        const selected=canvasValueAtPath(value,output.path)
+        if(!selected||typeof selected!=='object')return false
+        const arc=selected as Record<string,unknown>
+        // Public normalised angle metadata can intentionally omit a tangent
+        // at a degenerate arc. Compare the actual selected SDK result, not
+        // an invented re-evaluation of native raw presentation angles.
+        if(arc.direction!==path.direction||arc.startAngleDeg!==path.startAngleDeg||arc.endAngleDeg!==path.endAngleDeg||
+          arc.startRadiusAngleDeg!==path.startRadiusAngleDeg||arc.endRadiusAngleDeg!==path.endRadiusAngleDeg)return false
       }else return false
     }
     const expectedInspections=new Set<string>()

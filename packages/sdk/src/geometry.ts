@@ -576,6 +576,7 @@ export function polyline(input:unknown,...rest:unknown[]):Polyline{
     return tuple(list[i],inputs,'points['+i+']')
   })
   const args={points,closed:closed??false}
+  if(inputs&&sourceInspectionActive())inputs.push({role:'closed',value:args.closed})
   return retainInputs(recordDirectOrdinaryOrigin(polylineResult(construct('polyline',args)),{kind:'primitive',construction:{op:'polyline',...args}}),inputs)
 }
 

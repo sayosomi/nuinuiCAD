@@ -15,7 +15,7 @@ export type ExecutionIdentity = Readonly<{
 export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean }>
 // Polar uses the same transient evaluation but requires explicit ordinary
 // inspection evidence. Legacy Cartesian consumers only see dragTarget.
-export type SelectiveSourcePublicPath=Readonly<{definition:import('./source-sites.ts').Definition;members:readonly string[];fieldSlots:readonly string[];site:string;projection:'result'|'start'|'end'}>
+export type SelectiveSourcePublicPath=Readonly<{definition:import('./source-sites.ts').Definition;members:readonly string[];fieldSlots:readonly string[];site:string;projection:'result'|'start'|'end'|'center'}>
 // A separate private transient lane: 1–2 canonical numeric literals in
 // one demanded Cartesian construction. It is never an author edit permit.
 export type SelectiveMotionRole='x'|'y'|'dx'|'dy'

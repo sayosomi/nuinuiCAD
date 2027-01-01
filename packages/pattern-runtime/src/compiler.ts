@@ -8,7 +8,7 @@ import { completeBetweenUses, completeFixedConstructionUses } from './fixed-cons
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
-import { isTransform, validSourceProjection, isEndpointOperation, sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
+import { isTransform, validSourceProjection, isEndpointOperation, sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer, privateDemandSourceOperation, privateDemandCartesianMotionOperation } from './source-operation.ts'
 import { build } from 'esbuild'
 import type { Plugin } from 'esbuild'
 import { readFileSync } from 'node:fs'
@@ -353,7 +353,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const demandPlan=options.selective?proveDemand(identity,sources,sdk,options.selectiveObserveSource,options.selectiveMotion,previousDemandProgram):undefined
   // Only collect private evidence for the first bounded static constructors.
   // This variant does not export sourceSites or enable any Source command.
-  if(options.selectiveObserveSource&&(!demandPlan||demandPlan.sites.calls.some(call=>!['part','point','offset','segment'].includes(call.operation))))
+  if(options.selectiveObserveSource&&(!demandPlan||demandPlan.sites.calls.some(call=>!privateDemandSourceOperation(call.operation))))
     throw Error('Unproven selective Source observation')
   if(options.numericDrag&&(options.forceFresh||options.sourceIdentity||options.canvasPreview||deps.size!==0||!authorized({...identity,trusted:true},options.numericDrag.sites.identity)))throw Error('Numeric drag requires a separate certified local Canvas')
   const dragProof=options.numericDrag?proveReusableCanvasParts(sources,entry):undefined
@@ -520,7 +520,7 @@ type PrivateCartesianTarget={request:SelectiveMotionRequest;target:import('./dra
 function selectiveCartesianResolver(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,onlyRole?:'dx'|'dy'){
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   const sites=plan.sourceObservationSites
-  if(!sites||plan.motion||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
+  if(!sites||plan.motion||sites.calls.some(call=>!privateDemandCartesianMotionOperation(call.operation))||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
   const paths=new Map(plan.sourceUniquePaths?.map(row=>[row.site,row.frames]))
   const calls=new Map(sites.calls.filter(call=>call.operation==='point'||call.operation==='offset').map(call=>[call.id,call]))
   const hashes=new Map<string,string>(),literalCache=new Map<string,ReturnType<typeof cartesianDragLiterals>>()
