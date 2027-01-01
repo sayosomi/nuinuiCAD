@@ -23,7 +23,7 @@ import { projectFreePolarDrag, projectMixedPolarDrag, type MixedPolarDragConstra
 import { BrowserWorkerTransport } from '../../packages/pattern-runtime/src/browser'
 import { PatternSession } from '../../packages/pattern-runtime/src/session'
 import { createCanvasNavigation, nestedInstanceFrame, type CanvasNavigationSelection, type CanvasSourceTarget } from '../../packages/pattern-runtime/src/canvas-navigation'
-import {sameReferenceOccurrence,referencePickUseRoster} from '../../packages/pattern-runtime/src/reference-pick'
+import { privateObservedReferenceKind,sameReferenceOccurrence,referencePickUseRoster} from '../../packages/pattern-runtime/src/reference-pick'
 import type { SourceSites, ArgumentEdit } from '../../packages/pattern-runtime/src/source-sites'
 import { inspectSourceEvaluation, type InspectionQuery } from '../../packages/pattern-runtime/src/source-inspection'
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern, SelectiveMotionTiming } from '../../packages/pattern-runtime/src/contracts'
@@ -256,7 +256,7 @@ function displayCandidate(owner:PatternSession,result:ExecutionResult,pattern:Pr
 let pending:ReturnType<typeof displayCandidate>|undefined
 let stagedPreviewArtifact:{display:ReturnType<typeof displayCandidate>;artifact:ResolvedPreviewArtifact}|undefined
 let navigation:ReturnType<typeof createCanvasNavigation>|undefined
-let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[]}|undefined
+let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];admittedKind?:ReturnType<typeof privateObservedReferenceKind>}|undefined
 let computedReveals:readonly ComputedReveal[]|undefined
 let provisionalDisplay=false,commitDisplay=false,commitDisplayRequest:number|undefined
 let presentation:TypeScriptDrawingPresentation|undefined
@@ -1140,7 +1140,7 @@ window.addEventListener('message',async event=>{
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||!data)return
     if(typeof message.file!=='string'||typeof message.offset!=='number'||typeof message.selectionStart!=='number'||typeof message.selectionEnd!=='number')return
     const occurrence=selection.single?data.outputs.find(output=>JSON.stringify(output.path)===selection.single):undefined
-    const query:InspectionQuery=overlap.preview||activeDrag||activePick||activeCopy||provisionalDisplay||commitDisplay?{status:"unavailable"}:inspectSourceEvaluation(data.sites,data.inspections,{file:message.file,offset:message.offset,start:message.selectionStart,end:message.selectionEnd},data.outputs,occurrence,data.bindingInspections)
+    const query:InspectionQuery=overlap.preview||activeDrag||activePick||activeCopy||provisionalDisplay||commitDisplay?{status:"unavailable"}:inspectSourceEvaluation(data.sites,data.inspections,{file:message.file,offset:message.offset,start:message.selectionStart,end:message.selectionEnd},data.outputs,occurrence,data.bindingInspections,data.admittedKind)
     send({type:'inspectionResult',generation,request:message.request!,sourceFingerprint:data.sites.identity.sourceFingerprint,query})
     return
   }
@@ -1474,7 +1474,7 @@ window.addEventListener('message',async event=>{
     stagedPreviewArtifact=undefined
     if(current.result.status==='cancelled')return
     if(current.result.status==='error'){report(current.result.diagnostic);return}
-    commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections}),...(current.result.bindingInspections===undefined?{}:{bindingInspections:current.result.bindingInspections})}:current.readOnly;fitPending=initialEntry!==current.entry;initialEntry=current.entry
+    commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections}),...(current.result.bindingInspections===undefined?{}:{bindingInspections:current.result.bindingInspections})}:current.readOnly?{...current.readOnly,admittedKind:privateObservedReferenceKind(current.readOnly.sites,current.readOnly.outputs,current.readOnly.uses,current.readOnly.bindingInspections)}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
     if(message.restorePaths?.length&&navigationData){
       const paths=new Set(navigationData.outputs.map(o=>JSON.stringify(o.path)))
       if(message.restorePaths.every(path=>paths.has(JSON.stringify(path))))selection=canvasSelection(message.restorePaths)

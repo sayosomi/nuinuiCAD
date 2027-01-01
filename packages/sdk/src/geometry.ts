@@ -737,18 +737,26 @@ function exactPathCarrier(path:Path):object{
   if(path.kind==='joinedPath'&&!isOffsetJoin(path)&&!ordinaryPathCertificate(path))return ordinaryOperand(path)
   return nativePathCarrier(path)
 }
+function offsetLineArguments(input:unknown,rest:unknown[]){
+  const named=!Array.isArray(input)
+  if(named&&rest.length||!named&&(rest.length<1||rest.length>2))throw new TypeError('Expected a named offsetLine object or sources, distance and options')
+  const options=['side','closed','suppressTrimWarnings']
+  const o=named?objectRecord(input,['sources','distance'],options):rest.length===2&&rest[1]!==undefined?objectRecord(rest[1],[],options):{}
+  return {sources:named?o.sources:input,distance:named?o.distance:rest[0],options:o}
+}
+function offsetLineChoices(o:Record<string,unknown>){
+  const side=o.side===undefined?'right':o.side,closed=o.closed===undefined?false:o.closed,suppressTrimWarnings=o.suppressTrimWarnings===undefined?false:o.suppressTrimWarnings
+  if(side!=='right'&&side!=='left'||typeof closed!=='boolean'||typeof suppressTrimWarnings!=='boolean')throw new TypeError('Invalid offsetLine options')
+  return {side,closed,suppressTrimWarnings} as const
+}
 /** Offset ordered paths by signed millimeters in their directed side. */
 export function offsetLine(input:OffsetLineInput):OffsetPath
 export function offsetLine(sources:readonly Path[],distance:number):OffsetPath
 export function offsetLine<O extends object & OffsetLineOptions>(sources:readonly Path[],distance:number,options:CheckedAngularOptions<O,OffsetLineOptions>):OffsetPath
 export function offsetLine(input:unknown,...rest:unknown[]):OffsetPath{
-  const named=!Array.isArray(input)
-  if(named&&rest.length||!named&&(rest.length<1||rest.length>2))throw new TypeError('Expected a named offsetLine object or sources, distance and options')
-  const options=['side','closed','suppressTrimWarnings']
-  const o=named?objectRecord(input,['sources','distance'],options):rest.length===2&&rest[1]!==undefined?objectRecord(rest[1],[],options):{}
-  const inputs=captureInputs(),sources=named?o.sources:input,distance=measuredNumber(named?o.distance:rest[0],'distance',inputs)
-  const side=o.side===undefined?'right':o.side,closed=o.closed===undefined?false:o.closed,suppressTrimWarnings=o.suppressTrimWarnings===undefined?false:o.suppressTrimWarnings
-  if(side!=='right'&&side!=='left'||typeof closed!=='boolean'||typeof suppressTrimWarnings!=='boolean')throw new TypeError('Invalid offsetLine options')
+  const args=offsetLineArguments(input,rest)
+  const inputs=captureInputs(),{sources}=args,distance=measuredNumber(args.distance,'distance',inputs)
+  const {side,closed,suppressTrimWarnings}=offsetLineChoices(args.options)
   if(inputs&&sourceInspectionActive())inputs.push({role:'side',value:side},{role:'closed',value:closed},{role:'suppressTrimWarnings',value:suppressTrimWarnings})
   if(!Array.isArray(sources)||!sources.length)throw new TypeError('Expected a nonempty sources array')
   const sourcePaths=Array.from({length:sources.length},(_,i)=>{
@@ -997,12 +1005,15 @@ function discardEndpointResult(value:unknown,source:Path):void{
     else discardUnownedOrdinaryCertificate((value as Record<string,unknown>).certificate)
   }catch{/* Original verification failure remains authoritative; never revoke a live owner. */}
 }
+function endpointArguments(input:unknown,rest:unknown[]){
+  return rest.length===1?{source:input,...objectRecord(rest[0],['endpoint','target'])}:namedOrPositional(input,rest,['source','endpoint','target'])
+}
 /** Extend or trim one endpoint to a native intersection or target point. */
 export function extendTrim<P extends EndpointPath>(source:P,endpoint:PathEndpoint,target:Point):SplitKind<P>
 export function extendTrim<P extends EndpointPath>(source:P,options:ExtendTrimOptions):SplitKind<P>
 export function extendTrim<P extends EndpointPath>(input:ExtendTrimInput<P>):SplitKind<P>
 export function extendTrim(input:unknown,...rest:unknown[]):Path{
-  const o=rest.length===1?{source:input,...objectRecord(rest[0],['endpoint','target'])}:namedOrPositional(input,rest,['source','endpoint','target']),inputs=captureInputs()
+  const o=endpointArguments(input,rest),inputs=captureInputs()
   const source=consumePath(o.source,inputs,'source'),endpoint=checkedEndpoint(o.endpoint),target=tuple(o.target,inputs,'target')
   if(inputs&&sourceInspectionActive())inputs.push({role:'endpoint',value:endpoint})
   const operand=endpointOperand(source,true)
@@ -2252,6 +2263,8 @@ export const demand=createDemand({
       const choices=(['left','right'] as const).flatMap(role=>args[role]==='start'||args[role]==='end'?[{role,value:args[role]}]:[])
       return {numbers:[],...(choices.length?{choices}:{})}
     }
+    if(fn===extendTrim){const args=endpointArguments(values[0],values.slice(1));return {numbers:[],choices:[{role:'endpoint',value:checkedEndpoint(args.endpoint)}]}}
+    if(fn===offsetLine){const args=offsetLineArguments(values[0],values.slice(1)),distance=finite(args.distance,'distance'),{side,closed,suppressTrimWarnings}=offsetLineChoices(args.options);return {numbers:[{role:'distance',value:distance}],choices:[{role:'side',value:side},{role:'closed',value:closed},{role:'suppressTrimWarnings',value:suppressTrimWarnings}]}}
     if(fn===join){const args=joinArguments(values[0],values.slice(1));return {numbers:[],choices:[{role:'closed',value:args.closed}]}}
     if(fn===intersection){const args=intersectionArguments(values[0],values.slice(1));return {numbers:[{role:'index',value:intersectionIndex(args.options)}],choices:[{role:'extensions',value:intersectionExtensions(args.options)}]}}
     if(fn===bezierExtremePoint){const args=bezierExtremeArguments(values[0],values.slice(1));return {numbers:[{role:'direction',value:finite(args.options.direction,'direction')},{role:'segmentIndex',value:featureSegmentIndex(args.options)}]}}

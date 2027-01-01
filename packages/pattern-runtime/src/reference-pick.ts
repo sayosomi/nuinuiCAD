@@ -4,16 +4,50 @@ import { completeOffsetRosters } from './offset-invocation.ts'
 import { completeConstructionUseRosters, directConstructionBindingValidator } from './split-invocation.ts'
 import { transformReferenceReady } from './transform-invocation.ts'
 import { isTransform, sourcePathKind, isEndpointOperation, sourceReferenceKind, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
-import type { BindingReference, SourceInvocation, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
+import type { BindingReference, SourceInvocation, SourceOccurrence, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import { completeScalarRosters } from './scalar-invocation.ts'
 import type { ArgumentEdit, ArgumentSite, CallSite, SourceSites, ExistingDraftChange } from './source-sites.ts'
 
-import { sameReferenceOccurrence, sameSourceFrame } from './source-occurrence.ts'
+import { sameReferenceOccurrence, sameSourceFrame, exactOccurrenceKey } from './source-occurrence.ts'
 export { sameReferenceOccurrence } from './source-occurrence.ts'
 
 const equalPath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((v,i)=>v===b[i])
 
-export function referenceKind(table:SourceSites,output:SourceOutput):ArgumentSite['referenceKind']{
+type ReferenceKindResolver=(origin:SourceOccurrence)=>ArgumentSite['referenceKind']
+type ProposalKinds=Readonly<{before:ReferenceKindResolver;after:ReferenceKindResolver}>
+// This private read plan may offer a candidate expression, never authorize
+// the edit. The actual old/new admitted Worker receipts prove the occurrence
+// and generated center during selective proposal verification.
+export function privateReferenceCandidateKind(table:SourceSites,plan:import('./contracts.ts').SelectivePlan|undefined):ReferenceKindResolver|undefined{
+  if(!plan?.sourceObservationSites||plan.sourceObservationSites!==table)return
+  const calls=new Map(table.calls.map(call=>[call.id,call.operation]))
+  return origin=>{
+    const operation=calls.get(origin.site)
+    if(!operation)return
+    if((operation==='extendTrim'||operation==='reverse')&&origin.projection==='center'&&origin.pathKind==='arc'&&origin.splitId===undefined&&origin.member===undefined)return 'point'
+    return sourceReferenceKind(operation,origin)
+  }
+}
+// Called only on the detached session read projection or a live admitted
+// receipt. Index only the special generated-center occurrences, not every
+// geometry row, and retain exact identity for hidden consumed Points.
+export function privateObservedReferenceKind(table:SourceSites,outputs:readonly SourceOutput[],uses:readonly SourceUse[],bindings:readonly import('@nuinuicad/sdk/development').BindingInspection[]=[]):ReferenceKindResolver{
+  const calls=new Map(table.calls.map(call=>[call.id,call.operation]))
+  const observed=new Set<string>()
+  const add=(origin:SourceOccurrence|undefined)=>{
+    if(origin&&origin.projection==='center'&&origin.pathKind==='arc'&&origin.splitId===undefined&&origin.member===undefined&&['extendTrim','reverse'].includes(calls.get(origin.site)??''))observed.add(exactOccurrenceKey(origin))
+  }
+  for(const output of outputs)add(output)
+  for(const use of uses)add(use.input)
+  for(const binding of bindings)add(binding.geometry)
+  return origin=>{
+    const operation=calls.get(origin.site),ordinary=operation&&sourceReferenceKind(operation,origin)
+    if(ordinary)return ordinary
+    return origin.projection==='center'&&observed.has(exactOccurrenceKey(origin))?'point':undefined
+  }
+}
+export function referenceKind(table:SourceSites,output:SourceOutput,kind?:ReferenceKindResolver):ArgumentSite['referenceKind']{
+  if(kind)return kind(output)
   const operation=table.calls.find(c=>c.id===output.site)?.operation
   return operation?sourceReferenceKind(operation,output):undefined
 }
@@ -44,9 +78,9 @@ export function referencePickUseRoster(table:Pick<SourceSites,'calls'>,uses:read
 // this half proves that the recorded binding exists in the actual target's
 // frame. Repeated declarations within one frame are not silently collapsed.
 export function applicableReferenceBindings(table:SourceSites,target:CallSite,role:string,
-  selected:SourceOutput,uses:readonly SourceUse[]):readonly BindingReference[]{
+  selected:SourceOutput,uses:readonly SourceUse[],kind?:ReferenceKindResolver):readonly BindingReference[]{
   const argument=target.arguments.find(a=>a.role===role)
-  if(!argument?.referenceKind||referenceKind(table,selected)!==argument.referenceKind)return []
+  if(!argument?.referenceKind||referenceKind(table,selected,kind)!==argument.referenceKind)return []
   if(table.pendingPicks?.some(p=>p.site===target.id)){
     const valid=directConstructionBindingValidator(table,uses,true)
     return (selected.bindings??[]).filter(b=>!b.members.length&&b.count===1&&b.totalCount===1&&valid(selected,b))
@@ -63,7 +97,7 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
     ||(target.operation==='edge'||target.operation==='corner')&&uses.some(u=>u.target.site===target.id&&u.role!==role&&u.input&&sameReferenceOccurrence(selected,u.input))))return []
   if(sourceProducesScalar(target.operation)&&!scalarOperandAcceptsProducer(target.operation,role,table.calls.find(c=>c.id===selected.site)?.operation??'',selected))return []
   const slots=uses.filter(use=>use.target.site===target.id&&use.role===role)
-  if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false)||target.operation==='split'&&!completeConstructionUseRosters(table,uses)||target.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.operation==='between'&&!completeBetweenUses(table,uses)||target.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine'))return []
+  if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false)||target.operation==='split'&&!completeConstructionUseRosters(table,uses)||target.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.operation==='between'&&!completeFixedConstructionUses(table,uses,'between',kind)||target.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine',kind))return []
   const validConstructionBinding=directConstructionBindingValidator(table,uses,true)
   return (selected.bindings??[]).filter(binding=>validConstructionBinding(selected,binding)&&binding.count===1&&slots.every(({target:use})=>
     binding.frames.length<=use.frames.length&&binding.frames.every((frame,i)=>sameSourceFrame(frame,use.frames[i]!))))
@@ -124,10 +158,10 @@ export function correspondsEdits(before:SourceSites,after:SourceSites,edits:read
 const corresponds=(before:SourceSites,after:SourceSites,edit:ArgumentEdit,old:SourceInvocation,next:SourceInvocation)=>
   correspondsEdits(before,after,[edit],old,next)
 function verifyExistingRole(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],target:CallSite,role:string,
-  selected:SourceOutput,oldUses:readonly SourceUse[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[]):boolean{
+  selected:SourceOutput,oldUses:readonly SourceUse[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[],kinds?:ProposalKinds):boolean{
   if(sourceProducesScalar(target.operation)&&(!completeScalarRosters(before,oldUses,false)||!completeScalarRosters(after,newUses,false)))return false
   if((target.operation==='split'||isEndpointOperation(target.operation))&&(!completeConstructionUseRosters(before,oldUses)||!completeConstructionUseRosters(after,newUses)))return false
-  if(target.operation==='polarLine'&&(!completeFixedConstructionUses(before,oldUses,'polarLine')||!completeFixedConstructionUses(after,newUses,'polarLine')))return false
+  if(target.operation==='polarLine'&&(!completeFixedConstructionUses(before,oldUses,'polarLine',kinds?.before)||!completeFixedConstructionUses(after,newUses,'polarLine',kinds?.after)))return false
   const site=siteAfterEdits(before,after,edits,target.id)
   if(!site||!after.calls.find(c=>c.id===site)?.arguments.some(a=>a.role===role&&a.referenceKind))return false
   if(isTransform(target.operation)){
@@ -136,7 +170,7 @@ function verifyExistingRole(before:SourceSites,after:SourceSites,edits:readonly 
       ||target.arguments.find(a=>a.role===role)?.referenceKind!==referenceKind(before,selected))return false
   }
   if(isTransform(target.operation)||target.operation==='offsetLine'||target.operation==='between'||isEndpointOperation(target.operation)){
-    if(target.operation==='offsetLine'&&(!completeOffsetRosters(before,oldUses,false)||!completeOffsetRosters(after,newUses,false))||target.operation==='between'&&(!completeBetweenUses(before,oldUses)||!completeBetweenUses(after,newUses)))return false
+    if(target.operation==='offsetLine'&&(!completeOffsetRosters(before,oldUses,false)||!completeOffsetRosters(after,newUses,false))||target.operation==='between'&&(!completeFixedConstructionUses(before,oldUses,'between',kinds?.before)||!completeFixedConstructionUses(after,newUses,'between',kinds?.after)))return false
     const oldRoster=oldUses.filter(use=>use.target.site===target.id)
     const nextRoster=newUses.filter(use=>use.target.site===site)
     if(oldRoster.length!==nextRoster.length||isEndpointOperation(target.operation)&&[...oldRoster,...nextRoster].some(u=>!u.input))return false
@@ -213,7 +247,24 @@ export function verifySelectiveReferenceProposal(before:import('./contracts.ts')
   if(!nextSite||!owned(before,oldReceipt,target.id)||!owned(after,newReceipt,nextSite))return false
   const oldOutputs=observedSourceOutputs(oldReceipt),newOutputs=observedSourceOutputs(newReceipt)
   if(!oldOutputs||!newOutputs||oldOutputs.filter(output=>equalPath(output.path,selected.path)&&sameReferenceOccurrence(output,selected)).length!==1)return false
-  return verifyReferenceProposal(beforeSites,afterSites,edit,target,role,selected,oldReceipt.inputs,newOutputs,newReceipt.inputs)
+  if(beforeSites.identity.projectId!==afterSites.identity.projectId||beforeSites.identity.entry.file!==afterSites.identity.entry.file
+    ||beforeSites.identity.entry.exportName!==afterSites.identity.entry.exportName||JSON.stringify(beforeSites.identity.dependencies)!==JSON.stringify(afterSites.identity.dependencies)
+    ||beforeSites.pendingPicks?.some(p=>p.site===target.id))return false
+  return verifyExistingRole(beforeSites,afterSites,[edit],target,role,selected,oldReceipt.inputs,newOutputs,newReceipt.inputs,
+    {before:privateObservedReferenceKind(beforeSites,oldOutputs,oldReceipt.inputs,oldReceipt.sourceObservation.bindingInspections),after:privateObservedReferenceKind(afterSites,newOutputs,newReceipt.inputs,newReceipt.sourceObservation.bindingInspections)})
+}
+
+// Host-side replay of the exact private complete proposal transport. It
+// supplements (never replaces) the two live Worker session verification;
+// the caller must first check the authenticated private proof and fingerprint.
+export function verifyPrivateReferenceTransportProposal(before:import('./contracts.ts').SelectivePlan,after:import('./contracts.ts').SelectivePlan,
+  edit:ArgumentEdit,target:CallSite,role:string,selected:SourceOutput,oldUses:readonly SourceUse[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[]):boolean{
+  const beforeSites=before.sourceObservationSites,afterSites=after.sourceObservationSites
+  if(!beforeSites||!afterSites||beforeSites.identity.projectId!==afterSites.identity.projectId||beforeSites.identity.entry.file!==afterSites.identity.entry.file
+    ||beforeSites.identity.entry.exportName!==afterSites.identity.entry.exportName||JSON.stringify(beforeSites.identity.dependencies)!==JSON.stringify(afterSites.identity.dependencies)
+    ||beforeSites.pendingPicks?.some(p=>p.site===target.id))return false
+  return verifyExistingRole(beforeSites,afterSites,[edit],target,role,selected,oldUses,newOutputs,newUses,
+    {before:privateObservedReferenceKind(beforeSites,[selected],oldUses),after:privateObservedReferenceKind(afterSites,newOutputs,newUses)})
 }
 
 export type ReferenceDraftHole=Readonly<{target:CallSite;argument:ArgumentSite;cursor:number;whitespace:string}>

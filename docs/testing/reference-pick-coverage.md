@@ -551,3 +551,44 @@ binds the physical end to the exact prior constructor/reverse occurrence;
 closed results use the reversed physical start for both nominal endpoints.
 Actual Chromium covers hidden near-closed and signed-zero double reversals,
 ordinary equality, and altered or omitted seam witnesses.
+
+## Private offset and endpoint path data integrity (#3763)
+
+`offsetLine` and `extendTrim` use the same actual materialized argument
+parsers as the ordinary runtime, including ordered source Paths, signed
+distance, directed side, closure and trim-warning option, and the selected
+endpoint and target occurrence. The original ordinary construction ledger
+validator is shared with the private read lane, not duplicated. Actual
+retained and ordinary endpoint results keep the native result kind, generated
+arc center occurrence and exact source/target roster. The private bounded
+digest covers visible retained and dynamic native data; no new native work or
+hidden primitive materialization is introduced.
+
+Actual Chromium compares ordinary geometry with private observation for
+open/closed named and positional offsets, hidden source paths, retained
+reverse/double reversal and derived join; endpoint edits of segments, Beziers,
+joined paths, arcs and retained offset paths; repeated Parts with generated
+distinct centers; and same-coordinate reference Pick of exact alternative
+source/target. Altered option values or reordered consumed-source witnesses
+are rejected. Actual VS Code `NUI_TS_SELECTIVE_COMPLEX=offset|extend` verifies
+both themes, native Copy, F12/Reveal and complete Pick/UndoRedo/stale refusal.
+The offset fixture drops one unused construction after changing its source.
+
+Actual Node Worker synthetic offset+endpoint+retained reverse+station path
+witness: 18 dispatches in both observed and hidden-result runs, unchanged
+native dispatch roster on observation off/on; one visible digest (1.22 ms
+observed) and zero hidden digest or optional station materialization. This is
+a bounded workload observation, not overall operation latency.
+
+Generated endpoint arc centers can feed `between` and `polarLine`. Private
+inspection and fixed construction ledger validation use the positively
+admitted native occurrence resolver, while the ordinary Source predicate is
+unchanged. The detached private Canvas read projection indexes only actual
+generated center occurrences; candidate selection uses the current private
+plan, and the final edit requires both live admitted Worker proof and the
+Host's exact mapped transport roster. Actual Chromium verifies choosing the
+generated center or replacing an existing center reference with a distinct
+coincident Point, altered provenance refusal, and ordinary refusal of the
+private-only generated origin. Real VS Code center fixture covers calculating
+the fixed constructor's ratio, Copy/F12/Reveal, selecting a replacement,
+UndoRedo and refusing a held stale proof.

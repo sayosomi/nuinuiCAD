@@ -1396,7 +1396,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
           const before=(published!.sites??published!.readSites)!,authority={...identity,trusted:true}
           const {target,choices}=compiler.referenceCopyCandidates(before,original,entry,authority,file,
-            {start:request.selectionStart,end:request.selectionEnd},raw.selected,raw.uses)
+            {start:request.selectionStart,end:request.selectionEnd},raw.selected,raw.uses,published!.readPlan)
           const labels=[...new Set(choices.map(choice=>choice.expression))]
           if(!labels.length){finishCopy(request,'No accessible reference matches the selected geometry.');return}
           const expression=labels.length===1?labels[0]:await nativeShowQuickPick(labels,{placeHolder:'Copy reference'})
@@ -1907,7 +1907,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const resolvePick=(request:PickRequest,selected:readonly SourceOutput[],uses:readonly SourceUse[])=>{
         request.resolver??=compiler.prepareReferencePickResolver(request.sites,request.original,entry,
           {...compiler.inspectPatternIdentity(request.original,entry),trusted:true},
-          request.target!.id,request.argument.role)
+          request.target!.id,request.argument.role,request.readPlan)
         return request.resolver?.(selected,uses)??[]
       }
       const receiveKeyboardPickRequest=(raw:Extract<PreviewViewMessage,{type:'keyboardPickRequest'}>)=>{
@@ -2043,6 +2043,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const verified=raw.sourceFingerprint===proposal.fingerprint&&(!request.readPlan||!!proposal.readPlan&&raw.selectiveVerified===true)&&raw.outputs&&raw.uses&&(proposal.existing
           ?compiler.verifyExistingReferenceProposal(request.sites,proposal.sites,proposal.existing.target,proposal.existing.changes,proposal.existing.choices,raw.outputs,raw.uses)
           :proposal.fresh?compiler.verifyFreshReferenceProposal(request.sites,proposal.sites,proposal.fresh.insertion,proposal.fresh.call,proposal.fresh.operation,proposal.fresh.choices,raw.outputs,raw.uses)
+          :request.readPlan&&proposal.readPlan?compiler.verifyPrivateReferenceTransportProposal(request.readPlan,proposal.readPlan,proposal.edit,request.target!,request.argument.role,proposal.selected,proposal.uses,raw.outputs,raw.uses)
           :compiler.verifyReferenceProposal(request.sites,proposal.sites,proposal.edit,request.target!,request.argument.role,proposal.selected,proposal.uses,raw.outputs,raw.uses))
         if(!verified){
           if(request.target&&request.sites.pendingPicks?.some(p=>p.site===request.target!.id)){

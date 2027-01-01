@@ -5,12 +5,13 @@ import type { SourceSites } from './source-sites.ts'
 import type { BindingInspection, SourceInspection, SourceOccurrence, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 
 type FixedConstruction='between'|'polarLine'
+type AdmittedKind=(origin:SourceOccurrence)=>'point'|'path'|undefined
 const operandRoles:Readonly<Record<FixedConstruction,readonly string[]>>={between:['start','end'],polarLine:['start']}
 const sourceOrigins=(operation:FixedConstruction,row:SourceInspection)=>operation==='between'?row.betweenSources:row.polarLineSources
 
 // Fixed Point operands need a complete executed roster, not just the edited
 // slot. Opaque roles may have no editable syntax but still have actual uses.
-export function completeFixedConstructionUses(sites:SourceSites,uses:readonly SourceUse[],operation:FixedConstruction):boolean{
+export function completeFixedConstructionUses(sites:SourceSites,uses:readonly SourceUse[],operation:FixedConstruction,admittedKind?:AdmittedKind):boolean{
   const roles=operandRoles[operation]
   const calls=new Map(sites.calls.map(c=>[c.id,c.operation]))
   const groups=new Map<string,Set<string>>()
@@ -18,7 +19,7 @@ export function completeFixedConstructionUses(sites:SourceSites,uses:readonly So
   for(const use of uses){
     if(calls.get(use.target.site)!==operation)continue
     if(!roles.some(r=>r===use.role)||use.pathKinds!==undefined||use.target.projection!=='result'||use.target.pathKind!==undefined||!Number.isSafeInteger(use.target.ordinal)||use.target.ordinal<0
-      ||use.input&&sourceReferenceKind(calls.get(use.input.site)??'',use.input)!=='point')return false
+      ||use.input&&(admittedKind?admittedKind(use.input):sourceReferenceKind(calls.get(use.input.site)??'',use.input))!=='point')return false
     const key=resultReceiptKey(use.target),group=groups.get(key)??new Set<string>()
     if(group.has(use.role))return false
     group.add(use.role);groups.set(key,group)
@@ -31,11 +32,11 @@ export function completeFixedConstructionUses(sites:SourceSites,uses:readonly So
 
 // Independent execution census and operand identities are captured at the
 // genuine result. Never infer the actual Point producer from coordinates.
-export function matchingFixedConstructionLedgers(sites:SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined,invocations:readonly SourceOccurrence[]|undefined,operation:FixedConstruction):boolean{
+export function matchingFixedConstructionLedgers(sites:SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined,invocations:readonly SourceOccurrence[]|undefined,operation:FixedConstruction,admittedKind?:AdmittedKind):boolean{
   const roles=operandRoles[operation]
   const ids=new Set(sites.calls.filter(c=>c.operation===operation).map(c=>c.id))
   if(!ids.size)return !invocations?.length
-  if(!invocations||!completeFixedConstructionUses(sites,uses??[],operation))return false
+  if(!invocations||!completeFixedConstructionUses(sites,uses??[],operation,admittedKind))return false
   const used=(uses??[]).filter(u=>ids.has(u.target.site))
   const rows=(inspections??[]).filter(r=>ids.has(r.target.site))
   const results=rows.filter(r=>r.role==='result')
