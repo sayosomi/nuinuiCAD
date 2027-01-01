@@ -272,19 +272,24 @@ export function polar(input: unknown, ...rest: unknown[]): Point {
   if(polarDragActive())polarInputs.set(result,{from:{x:from[0],y:from[1]},angle,distance})
   return retainInputs(result,inputs)
 }
-/** Construct a point by signed distance or ratio from start towards end. */
-export function between<O extends object & BetweenOptions>(start:Point,end:Point,options:CheckedAngularOptions<O,BetweenOptions>):Point
-export function between(input:BetweenInput):Point
-export function between(input:unknown,...rest:unknown[]):Point {
+function betweenArguments(input:unknown,rest:readonly unknown[]){
   const named=rest.length===0
   if(!named&&rest.length!==2)throw new TypeError('Expected two Points and between options or one named object')
   const o=named?objectRecord(input,['start','end'],['distance','ratio']):objectRecord(rest[1],[],['distance','ratio'])
   const distance=Object.hasOwn(o,'distance'),ratio=Object.hasOwn(o,'ratio')
   if(distance===ratio)throw new TypeError('Specify exactly one of distance or ratio')
-  const inputs=stationDragActive()?[]:captureInputs(),kind=distance?'distance':'ratio'
-  const start=tuple(named?o.start:input,inputs,'start'),end=tuple(named?o.end:rest[0],inputs,'end')
-  const value=measuredNumber(o[kind],kind,inputs)
-  return retainInputs(pointResult(construct('between',{start,end,placement:{kind,value}})),inputs)
+  const kind=distance?'distance' as const:'ratio' as const
+  return {start:named?o.start:input,end:named?o.end:rest[0],kind,value:o[kind]}
+}
+/** Construct a point by signed distance or ratio from start towards end. */
+export function between<O extends object & BetweenOptions>(start:Point,end:Point,options:CheckedAngularOptions<O,BetweenOptions>):Point
+export function between(input:BetweenInput):Point
+export function between(input:unknown,...rest:unknown[]):Point {
+  const args=betweenArguments(input,rest)
+  const inputs=stationDragActive()?[]:captureInputs()
+  const start=tuple(args.start,inputs,'start'),end=tuple(args.end,inputs,'end')
+  const value=measuredNumber(args.value,args.kind,inputs)
+  return retainInputs(pointResult(construct('between',{start,end,placement:{kind:args.kind,value}})),inputs)
 }
 // Keep the actual authored constructor receipt without a native allocation
 // on the ordinary drawing path. The first operation needing native custody
@@ -2182,6 +2187,13 @@ export const demand=createDemand({
   layer:value=>layerHandles.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
+  constructionNumbers(fn,values){
+    if(fn===between){const args=betweenArguments(values[0],values.slice(1));return [{role:args.kind,value:finite(args.value,args.kind)}]}
+    if(fn===polar||fn===polarLine){
+      const role=fn===polar?'distance':'length',args=namedOrPositional(values[0],values.slice(1),[fn===polar?'from':'start','angle',role])
+      return [{role:'angle',value:finite(args.angle,'angle')},{role,value:finite(args[role],role)}]
+    }
+  },
   scalarSelectors(fn,values){
     if(fn!==lineAngle)return
     const args=namedOrPositional(values[0],values.slice(1),['line1','endpoint1','line2','endpoint2'])

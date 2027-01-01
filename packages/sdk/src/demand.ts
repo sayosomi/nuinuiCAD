@@ -12,7 +12,8 @@ export type AggregateTransformEvidence=Readonly<{
   options:readonly SourceOccurrence[]
 }>
 type ScalarSelectors=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end'}>
-type Work = {scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
+type ConstructionNumber=Readonly<{role:string;value:number}>
+type Work = {constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
 type MotionLiteral=Readonly<{site:string;operands:readonly Readonly<{role:string;original:number;value:number}>[]}>
@@ -43,6 +44,7 @@ export function createDemand(context:{
   geometry:(value:object)=>boolean
   pathParts:(value:object)=>readonly (readonly ['start'|'end'|'center',object])[]|undefined
   layer:(value:object)=>boolean
+  constructionNumbers?:(fn:(...args:never[])=>unknown,values:unknown[])=>readonly ConstructionNumber[]|undefined
   scalarSelectors?:(fn:(...args:never[])=>unknown,values:unknown[])=>ScalarSelectors|undefined
   transformOperands?:(fn:(...args:never[])=>unknown,values:unknown[])=>unknown[]|undefined
   drawing:(value:object)=>object
@@ -338,7 +340,9 @@ export function createDemand(context:{
         const scalarResult=owner.observeSource&&origin.projection==='scalar'?finite(value,'selective scalar result'):undefined
         const scalarSelectors=scalarResult===undefined?undefined:context.scalarSelectors?.(fn,values)
         if(scalarResult!==undefined)current(32+(scalarSelectors?48:0))
-        owner.work.push({site,instance,native,operands,origin,...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
+        const constructionNumbers=owner.observeSource?context.constructionNumbers?.(fn,values):undefined
+        if(constructionNumbers)current(constructionNumbers.reduce((n,row)=>n+row.role.length+32,0))
+        owner.work.push({site,instance,native,operands,origin,...(constructionNumbers?{constructionNumbers}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },
