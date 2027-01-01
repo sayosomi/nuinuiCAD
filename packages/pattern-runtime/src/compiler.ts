@@ -704,11 +704,11 @@ export type { CoordinatePointEvidence, CoordinatePointInsertionAnchor, Coordinat
 export { verifyCoordinatePointCreation } from './coordinate-point.ts'
 
 export function planCoordinatePointCreation(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
-  accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor):CoordinatePointPlan|undefined{
+  accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor,nextRevision=snapshot.revision):CoordinatePointPlan|undefined{
   if(snapshot.dependencies.length||!Number.isFinite(x)||!Number.isFinite(y)||!authorized(authority,table.identity))return undefined
   const sources=fileMap(snapshot.files)
   if(!authorized(authority,identityFor(snapshot,entry,sources)))return undefined
-  return coordinatePointPlan(table,snapshot,sources,readSdk(),accepted,x,y,anchor)
+  return coordinatePointPlan(table,snapshot,sources,readSdk(),accepted,x,y,anchor,nextRevision)
 }
 
 import { conversionPlan } from './point-conversion.ts'

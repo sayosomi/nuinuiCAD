@@ -3012,10 +3012,22 @@ const testPointCreateAnchor=async()=>{
   }
   let view=await start()
   const originalGeometry=view.geometry
+  const creationHistory=async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='pointCreationStatus')
   const create=async(stage,name,afterNames)=>{
     const version=doc.version,renderCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
-    write({step:'TS anchor click '+stage})
-    await until(()=>doc.version===version+1,'one native anchored creation '+stage)
+    const priorHistory=(await creationHistory()).length
+    if(stage==='first')await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+    try{
+      write({step:'TS anchor click '+stage})
+      await until(()=>doc.version===version+1,'one native anchored creation '+stage)
+      if(stage==='first'){
+        const receipt=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).heldResult,'exact native creation result held')
+        assert.equal(receipt.operation,'creation');assert.equal(receipt.result,true)
+        await until(async()=>(await creationHistory()).slice(priorHistory).some(o=>o.state==='awaiting native result'),'staged candidate cannot publish before native success')
+        assert.equal((await creationHistory()).slice(priorHistory).some(o=>o.state==='verified publication'||o.state==='accepted point'),false)
+        assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').slice(renderCount).some(o=>o.geometry?.some(g=>g.path.join('.')===name)),false)
+      }
+    }finally{if(stage==='first')await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)}
     view=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').slice(renderCount).findLast(o=>o.generation>view.generation&&o.geometry?.some(g=>g.path.join('.')===name)),'actual anchored creation publication '+stage)
     const body=doc.getText()
     const order=body.slice(body.indexOf('const a='),body.indexOf('const b='))
@@ -3024,6 +3036,7 @@ const testPointCreateAnchor=async()=>{
     assert.ok(body.indexOf('const '+name+' = point(')<body.indexOf('const b='))
     assert.deepEqual(view.geometry.filter(g=>!/^P[0-9]+$/.test(g.path[0])),originalGeometry)
     assert.equal(view.geometry.filter(g=>/^P[0-9]+$/.test(g.path[0])).length,afterNames.length)
+    assert.equal((await creationHistory()).slice(priorHistory).filter(o=>o.state==='verified publication').length,1)
     write({step:'TS anchor accepted '+stage})
     if(stage!=='first')await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'anchor mode finished')
     return body
@@ -3039,7 +3052,28 @@ const testPointCreateAnchor=async()=>{
   view=await start()
   await create('undo','P2',['P1','P2'])
   assert.notEqual(doc.getText(),three)
-  write({step:'TS native Source insertion boundary, rapid advance, Undo/Redo anchor restoration and one edit per click PASS'})
+  await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  view=await start()
+  const previous=view.generation,version=doc.version,history=(await creationHistory()).length
+  await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+  try{
+    write({step:'TS anchor click stale'})
+    const receipt=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).heldResult,'stale candidate exact native result held')
+    assert.equal(receipt.operation,'creation');assert.equal(receipt.result,true)
+    assert.equal(doc.version,version+1)
+    await until(async()=>(await creationHistory()).slice(history).some(o=>o.state==='awaiting native result'),'stale creation candidate staged')
+    const changed=doc.getText().replace('const a=point(-40,-20)','const a=point(-42,-20)')
+    assert.notEqual(changed,doc.getText())
+    await replace(doc,changed)
+    await until(()=>doc.getText()===changed,'external exact text replaces pending revision')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'external revision cancels creation mode')
+    view=await renderedAfter(previous)
+    assert.deepEqual(view.geometry.find(g=>g.path[0]==='a').point,{x:-42,y:-20})
+    assert.equal((await creationHistory()).slice(history).some(o=>o.state==='verified publication'||o.state==='accepted point'),false)
+  }finally{await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)}
+  assert.deepEqual(view.geometry.find(g=>g.path[0]==='a').point,{x:-42,y:-20})
+  write({step:'TS anchor accepted stale'})
+  write({step:'TS native Source insertion boundary, rapid advance, Undo/Redo anchor restoration and one edit per click, staged native success and external-change retirement PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
 
@@ -3071,6 +3105,7 @@ const testPointCreate=async()=>{
   const text=doc.getText()
   const definitions=targetNames.map((name,i)=>{const {x,y}=world(positions[i]);return '  const '+name+' = dotPoint('+x+', '+y+')'}).join('\n')
   assert.equal(text,initialText.replace('  return {anchor,edge,P1}',definitions+'\n  return {anchor,edge,P1, P2, P3, P4}'))
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='pointCreationStatus'&&o.state==='verified publication').length,3)
   write({step:'TS creation three accepted'});await barrier('finished')
   await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'Enter ends creation')
   assert.equal(doc.getText(),text);assert.equal(doc.version,initialVersion+3)

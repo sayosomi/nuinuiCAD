@@ -16,7 +16,7 @@ export type CoordinatePointPlan = Readonly<{
   name:string; x:number; y:number; edits:readonly ArgumentEdit[]; snapshot:PatternSnapshot
   before:SourceSites; accepted:CoordinatePointEvidence; nextAnchor?:CoordinatePointInsertionAnchor
 }>
-const receipts=new WeakMap<CoordinatePointPlan,{root:string;start:number;end:number;fingerprint:string}>()
+const receipts=new WeakMap<CoordinatePointPlan,{root:string;start:number;end:number;fingerprint:string;revision:string}>()
 const key=(item:{path:readonly string[]})=>JSON.stringify(item.path)
 
 function pointImport(source:ts.SourceFile,checker:ts.TypeChecker,location:ts.Node){
@@ -98,7 +98,7 @@ function statementInsertion(source:ts.SourceFile,body:ts.Block,statement:ts.Stat
 }
 
 export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,
-  sdk:ReadonlyMap<string,string>,accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor):CoordinatePointPlan|undefined{
+  sdk:ReadonlyMap<string,string>,accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor,nextRevision=snapshot.revision):CoordinatePointPlan|undefined{
   const file=before.identity.entry.file
   if(before.entryDefinition?.file!==file||!complete(accepted)||anchor&&(anchor.file!==file||!Number.isSafeInteger(anchor.offset)||anchor.offset<0||anchor.offset>(sources.get(file)?.length??-1)))return
   const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file)
@@ -167,9 +167,9 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
   if(!updated||patched.getSyntacticDiagnostics(updated).length||patched.getSemanticDiagnostics(updated).length)return
   for(const edit of edits){Object.freeze(edit.range);Object.freeze(edit)}
   Object.freeze(edits)
-  const candidate={...snapshot,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
+  const candidate={...snapshot,revision:nextRevision,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
   const plan=Object.freeze({name,x,y,edits,snapshot:candidate,before,accepted,...(nextAnchor?{nextAnchor}:{})})
-  receipts.set(plan,{root:root.site.id,start,end:start+call.length,fingerprint:sourceFingerprint(sources)})
+  receipts.set(plan,{root:root.site.id,start,end:start+call.length,fingerprint:sourceFingerprint(sources),revision:nextRevision})
   return plan
 }
 
@@ -189,7 +189,7 @@ function validOwner(invocation:SourceInvocation,root:string){
 export function verifyCoordinatePointCreation(plan:CoordinatePointPlan,after:SourceSites,actual:CoordinatePointEvidence):SourceOutput|undefined{
   const receipt=receipts.get(plan)
   const {before,edits,accepted,name,x,y}=plan
-  if(!receipt||!after.bindings||!authorized({...before.identity,trusted:true,sourceFingerprint:receipt.fingerprint},after.identity)
+  if(!receipt||!after.bindings||!authorized({...before.identity,trusted:true,revision:receipt.revision,sourceFingerprint:receipt.fingerprint},after.identity)
     ||!complete(actual)||actual.geometry.length!==accepted.geometry.length+1
     ||actual.outputs.length!==accepted.outputs.length+1||actual.uses.length!==accepted.uses.length)return
   const root=siteAfterEdits(before,after,edits,receipt.root)

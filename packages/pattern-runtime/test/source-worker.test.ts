@@ -3516,11 +3516,13 @@ const Root=definePart(()=>{
 export const view=canvas({draw:()=>Root({})})`
   const snapshot={projectId:'creation',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const old=await evaluate(snapshot)
-  const plan=planCoordinatePointCreation(old.sites,snapshot,entry,auth(snapshot),old.evidence,3,-2.75)
+  const plan=planCoordinatePointCreation(old.sites,snapshot,entry,auth(snapshot),old.evidence,3,-2.75,undefined,'2')
   assert.ok(plan)
+  assert.equal(plan.snapshot.revision,'2')
   const next=await evaluate(plan.snapshot)
   const {geometry,outputs}=next.evidence
   assert.deepEqual(verifyCoordinatePointCreation(plan,next.sites,next.evidence)?.path,['P2'])
+  assert.equal(verifyCoordinatePointCreation(plan,{...next.sites,identity:{...next.sites.identity,revision:'1'}},next.evidence),undefined)
   assert.deepEqual(geometry.at(-1),{kind:'point',point:{x:3,y:-2.75},path:['P2']})
   for(const index of [0,1]){
     const changed=geometry.map((g,i)=>i===index?{kind:'point' as const,path:g.path,point:{x:3,y:5}}:g)

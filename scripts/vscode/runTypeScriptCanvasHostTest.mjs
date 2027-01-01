@@ -1646,13 +1646,13 @@ try{
   if(testScenario==='pointCreateAnchor'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
     const mode=frame.locator('.canvas-viewport.is-coordinate-point-creation')
-    for(const [index,stage] of ['first','second','redo','undo'].entries()){
+    for(const [index,stage] of ['first','second','redo','undo','stale'].entries()){
       await waitCommandStep('TS anchor click '+stage)
       await mode.waitFor({state:'attached',timeout:5000})
       const box=await canvas.boundingBox();assert.ok(box)
       await canvas.click({position:{x:Math.round(box.width*(0.3+0.1*index)),y:Math.round(box.height*0.72)},timeout:5000})
       await waitCommandStep('TS anchor accepted '+stage)
-      if(stage!=='first'){
+      if(stage!=='first'&&stage!=='stale'){
         await canvas.focus();await window.keyboard.press('Enter')
         await mode.waitFor({state:'detached',timeout:5000})
       }

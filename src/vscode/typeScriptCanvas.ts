@@ -100,7 +100,7 @@ export type PreviewHostMessage =
   | {type:'finishNumericDrag';generation:number;epoch:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;operation:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority}
   | {type:'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number;retainPointCreation?:number;retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
+  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number;retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
 export type PreviewViewMessage =
   | {type:'pointConversionFrame';generation:number;request:number;sourceFingerprint?:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt;selected?:readonly SourceOutput[]}
@@ -130,7 +130,7 @@ export type PreviewViewMessage =
   | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
   | {type:'layerNavigation';generation:number;sourceFingerprint:string;kind:'definition'|'assignment';targets:readonly CanvasSourceTarget[]}
-  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string;pick?:number} | {type:'rendered';generation:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
+  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string;pick?:number;creation?:number} | {type:'rendered';generation:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
   {type:'ribbonGridCommand';generation:number;commandId:PreviewGridCommand} |
   {type:'ribbonPositionCommit';generation:number;ribbonId:string;x:number;y:number} |
   {type:'selection';generation:number;paths?:CanvasNavigationSelection['paths'];path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport;grid:CanvasGridSettings;size:ViewportSize;display?:CanvasDisplayDefaults}
@@ -322,7 +322,7 @@ type ActiveDrag={epoch:number;request:number;normal:NonNullable<typeof navigatio
 let activeDrag:ActiveDrag|undefined,dragSequence=0
 let conversionProof:{request:number;session:PatternSession}|undefined
 const stopConversionProof=()=>{conversionProof?.session.stop();conversionProof=undefined}
-let pointCreation:{run:number;proof?:PatternSession;pointer?:{id:number;start:CanvasPosition}}|undefined
+let pointCreation:{run:number;proof?:PatternSession;verified?:{request:number;authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>};pointer?:{id:number;start:CanvasPosition}}|undefined
 const pointCreationText=()=>webviewCanvasChromePresentationFor(ribbonPresentation).text('canvas.coordinatePointCreation.instruction','Click the Canvas to create coordinate points')
 function renderPointCreationChrome(){
   modeChrome.style.display=pointCreation?'':'none'
@@ -1021,11 +1021,12 @@ window.addEventListener('message',async event=>{
     const mode=pointCreation
     if(message.generation!==generation||!mode||mode.run!==message.run||typeof message.request!=='number'||!Number.isSafeInteger(message.request)||mode.proof||!message.pattern?.sourceSites||!message.authority||!Array.isArray(message.wasm))return
     const proposalAuthority=message.authority,currentGeneration=generation,proof=new PatternSession(()=>proposalAuthority,()=>new BrowserWorkerTransport(document,nonce),5000)
-    mode.proof=proof
+    mode.proof=proof;delete mode.verified
     const result=await proof.run(message.pattern,Uint8Array.from(message.wasm),{})
-    proof.stop()
-    if(pointCreation!==mode||generation!==currentGeneration)return
-    delete mode.proof
+    if(pointCreation!==mode||generation!==currentGeneration){proof.stop();return}
+    if(result.status==='success'&&result.canvasGeometry&&result.sourceOutputs&&result.sourceUses)
+      mode.verified={request:message.request,authority:proposalAuthority,display:displayCandidate(proof,result,message.pattern)}
+    proof.stop();delete mode.proof
     send({type:'pointCreationVerified',generation,run:mode.run,request:message.request,sourceFingerprint:message.pattern.sourceFingerprint,
       ...(result.status==='success'&&result.canvasGeometry&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses,geometry:result.canvasGeometry}:{})})
     return
@@ -1328,11 +1329,25 @@ window.addEventListener('message',async event=>{
       ?activePick.verified:undefined
     const request=message.retainNumericDrag
     const keepCreation=pointCreation&&message.retainPointCreation===pointCreation.run
+    const creation=message.reusePointCreation
+    const creationVerified=keepCreation&&creation&&creation.run===pointCreation?.run&&message.generation===generation+1
+      &&pointCreation.verified?.request===creation.request?pointCreation.verified:undefined
+    if(pointCreation)delete pointCreation.verified
     const retained=request!==undefined?(activeDrag?.request===request?activeDrag.final?.geometry:commitDisplayRequest===request?geometry:undefined):keepCreation?geometry:undefined
     if(pointCreation&&!keepCreation)endPointCreation()
     generation=message.generation!;startedGeneration=undefined;clear(keepCreation?pointCreationText():retained?'Applying drag…':undefined,retained,request)
     if(retained&&message.retainNumericDrag!==undefined)send({type:'numericDragCommitDisplay',generation,request:message.retainNumericDrag,geometry:retained})
     if(message.diagnostic){report(message.diagnostic);return}
+    if(creation){
+      // As for exact Pick transactions, this is only a candidate.
+      // The host still requires the native edit result and fresh source proof.
+      const sites=creationVerified?.display.sites
+      if(creationVerified&&sites&&sites.identity.revision===String(generation)&&sites.identity.sourceFingerprint===creation.sourceFingerprint){
+        pending=creationVerified.display;startedGeneration=generation;authority=creationVerified.authority
+        send({type:'candidate',generation,sourceFingerprint:creation.sourceFingerprint,creation:creation.request})
+      }else send({type:'candidate',generation,sourceFingerprint:creation.sourceFingerprint})
+      return
+    }
     if(reuse){
       // No publication here. As with a fresh preview, the host must
       // re-read the live source graph before sending accept.
