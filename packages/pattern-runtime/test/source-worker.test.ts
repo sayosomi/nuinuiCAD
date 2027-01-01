@@ -1,3 +1,4 @@
+import {validCanvasGeometry} from '../src/canvas-geometry.ts'
 import {validDemand,sameDemandPathInspection} from '../src/demand-receipt.ts'
 import {observedSourceOutputs} from '../src/demand-source-observation.ts'
 import { checkReturnedParts } from './returned-parts.ts'
@@ -6052,4 +6053,311 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,consumer,'end',second))
   assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,consumer,'end',first),false)
   assert.deepEqual(result.canvasGeometry,next.canvasGeometry)
+}))
+
+test('private joined path read binds exact native primitive data and ordered hidden input occurrences',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,bezier,join,onLine} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(20,0),d=point(25,-5)
+  const hidden=segment(a,b),curve=bezier(b,c,{startAngle:90,startLength:5,endAngle:270,endLength:5})
+  const reverseInput=segment(d,c)
+  const path=join([hidden,curve,reverseInput])
+  const alternate=join({paths:[segment(a,b),bezier(b,c,{startAngle:270,startLength:5,endAngle:90,endLength:5}),reverseInput]})
+  const station=onLine(path,4)
+  return {drawing:{a,b,c,d,path,station,alternate}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-complex-path-data',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  assert.ok(receipt.sourceObservation?.pathDataDigest&&validDemand(pattern.selective!,receipt,receipt.id,result.canvasGeometry!,result.value))
+  const missing={...receipt.sourceObservation};delete missing.pathDataDigest
+  assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:missing},receipt.id,result.canvasGeometry!,result.value),false)
+  assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:{...receipt.sourceObservation,pathDataDigest:'0'.repeat(64)}},receipt.id,result.canvasGeometry!,result.value),false)
+  const path=result.canvasGeometry!.find(row=>row.path.join('.')==='path')!,alternate=result.canvasGeometry!.find(row=>row.path.join('.')==='alternate')!
+  assert.ok(path.kind==='joinedPath'&&alternate.kind==='joinedPath')
+  assert.equal(path.length,alternate.length);assert.deepEqual(path.start,alternate.start);assert.deepEqual(path.end,alternate.end)
+  assert.notDeepEqual(path.segments,alternate.segments)
+  // Same public endpoint and length summary; only the Bezier interior is replaced.
+  const replaced=result.canvasGeometry!.map(row=>row===path?{...path,segments:alternate.segments}:row)
+  assert.ok(validCanvasGeometry(result.value,replaced),'same endpoints and measured length still satisfy ordinary transport shape')
+  assert.equal(validDemand(pattern.selective!,receipt,receipt.id,replaced,result.value),false)
+  const stationSite=sites.calls.find(site=>site.operation==='onLine')!,alternative=outputs.find(row=>row.path.join('.')==='alternate')!
+  assert.ok(!outputs.some(row=>['hidden','curve','reverseInput'].includes(row.path.join('.'))),'hidden native inputs do not need display rows')
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),stationSite.id,'path','alternate','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,stationSite,'path',alternative))
+  assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const full=await run(ordinary)
+  if(full.status!=='success')assert.fail(JSON.stringify(full))
+  assert.deepEqual(full.value,result.value);assert.deepEqual(full.canvasGeometry,result.canvasGeometry)
+}))
+
+test('private join witnesses reject substituted equal-summary hidden inputs and preserve repeated closed occurrence',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,bezier,join} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(20,0)
+  const high=bezier(a,b,{startAngle:0,endAngle:0,startLength:2,endLength:2,intermediates:[{point:point(5,3),angle:0,incoming:2,outgoing:2}]})
+  const low=bezier(a,b,{startAngle:0,endAngle:0,startLength:2,endLength:2,intermediates:[{point:point(5,-3),angle:0,incoming:2,outgoing:2}]})
+  const tail=segment(b,c),line=segment(a,b)
+  const first=join([high,tail]),second=join([low,tail])
+  const repeated=join([line,line],true)
+  return {drawing:{first,second,repeated}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-joined-hidden-inputs',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,observation=receipt.sourceObservation!
+  const joins=sites.calls.filter(site=>site.operation==='join'),first=joins[0]!,second=joins[1]!,repeat=joins[2]!
+  const one=observation.inspections.find(row=>row.target.site===first.id&&row.role==='paths[0]')!,two=observation.inspections.find(row=>row.target.site===second.id&&row.role==='paths[0]')!
+  assert.deepEqual(one.value,two.value,'actual hidden paths have identical public summaries')
+  const firstWork=receipt.work.find(row=>row.site===first.id)!,secondWork=receipt.work.find(row=>row.site===second.id)!
+  const firstUse=receipt.inputs.find(row=>row.target.site===first.id&&row.role==='paths[0]')!,secondUse=receipt.inputs.find(row=>row.target.site===second.id&&row.role==='paths[0]')!
+  assert.notEqual(firstUse.input?.site,secondUse.input?.site)
+  // Alter both the ordinary use and the Work role witness consistently,
+  // keeping the actual native result and public summaries unchanged.
+  const altered={...receipt,inputs:receipt.inputs.map(row=>row===firstUse?{...row,input:secondUse.input!}:row),work:receipt.work.map(row=>row===firstWork?{...row,operands:[secondWork.operands[0]!,...row.operands.slice(1)]}:row)}
+  assert.equal(validDemand(pattern.selective!,altered,receipt.id,result.canvasGeometry!,result.value),false)
+  const repeats=receipt.inputs.filter(row=>row.target.site===repeat.id)
+  assert.equal(repeats.length,2);assert.deepEqual(repeats[0]!.input,repeats[1]!.input)
+  const closed=result.canvasGeometry!.find(row=>row.path.join('.')==='repeated')
+  assert.ok(closed?.kind==='joinedPath'&&closed.closed&&closed.segments.length===2&&closed.start.x===0&&closed.end.x===0)
+  const closedWork=receipt.work.find(row=>row.site===repeat.id)!
+  assert.equal(validDemand(pattern.selective!,{...receipt,work:receipt.work.map(row=>row===closedWork?{...row,constructionChoices:[{role:'closed',value:false}]}:row)},receipt.id,result.canvasGeometry!,result.value),false)
+  assert.equal(validDemand(pattern.selective!,{...receipt,inputs:receipt.inputs.filter(row=>row!==repeats[1])},receipt.id,result.canvasGeometry!,result.value),false)
+}))
+
+test('private extract retains literal and point boundary roles, native stations and interval data',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,join,extract} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(10,10),d=point(20,10)
+  const rail=join([segment(a,b),segment(b,c),segment(c,d)])
+  const left=point(3,0),right=point(10,6),equal=point(10,6)
+  const middle=extract(rail,left,right)
+  const head=extract({source:rail,left:'start',right})
+  const tail=extract(rail,left,'end')
+  const full=extract(rail,'start','end')
+  return {drawing:{rail,left,right,equal,middle,head,tail,full}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-interval-data',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  const results=result.canvasGeometry!.filter(row=>row.kind==='joinedPath'&&['middle','head','tail','full'].includes(row.path.join('.')))
+  assert.deepEqual(results.map(row=>row.kind==='joinedPath'&&row.length),[13,16,27,30])
+  const extracts=sites.calls.filter(site=>site.operation==='extract'),middle=extracts[0]!,head=extracts[1]!,rows=receipt.work.filter(row=>extracts.some(site=>site.id===row.site))
+  assert.deepEqual(rows.map(row=>row.constructionChoices??[]),[[],[{role:'left',value:'start'}],[{role:'right',value:'end'}],[{role:'left',value:'start'},{role:'right',value:'end'}]])
+  const stations=rows[0]!.extractionStations!
+  assert.ok(stations.left.segmentIndex===0&&Math.abs(stations.left.t-.3)<1e-9&&stations.right.segmentIndex===1&&Math.abs(stations.right.t-.6)<1e-9)
+  assert.equal(validDemand(pattern.selective!,{...receipt,work:receipt.work.map(row=>row===rows[0]?{...row,extractionStations:{...stations,right:{...stations.right,t:.7}}}:row)},receipt.id,result.canvasGeometry!,result.value),false)
+  const changedValue=structuredClone(result.value) as {middle:{extractionStations:{right:{t:number}}}}
+  changedValue.middle.extractionStations.right.t=.7
+  assert.equal(validDemand(pattern.selective!,receipt,receipt.id,result.canvasGeometry!,changedValue),false)
+  const right=outputs.find(row=>row.path.join('.')==='right')!,equal=outputs.find(row=>row.path.join('.')==='equal')!
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),head.id,'right','equal','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,head,'right',equal))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,head,'right',right),false)
+  assert.deepEqual(result.canvasGeometry,next.canvasGeometry)
+  assert.ok(middle)
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const full=await run(ordinary)
+  if(full.status!=='success')assert.fail(JSON.stringify(full))
+  assert.deepEqual(full.value,result.value);assert.deepEqual(full.canvasGeometry,result.canvasGeometry)
+}))
+
+test('private extract protects interior Bezier primitives across a native joined boundary',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,bezier,join,onLine,extract} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(20,0)
+  const line=segment(a,b),curve=bezier(b,c,{startAngle:90,endAngle:270,startLength:10,endLength:10})
+  const rail=join([line,curve]),left=point(4,0),mid=onLine(curve,{ratio:.5})
+  const interval=extract(rail,left,mid)
+  return {drawing:{rail,left,mid,interval}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-extracted-curve-interior',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,interval=result.canvasGeometry!.find(row=>row.path.join('.')==='interval')!
+  assert.ok(interval.kind==='joinedPath'&&interval.segments.length===2&&interval.segments[0]?.kind==='line'&&interval.segments[1]?.kind==='bezier')
+  const part=interval.segments[1]
+  const modified=result.canvasGeometry!.map(row=>row===interval?{...interval,segments:[interval.segments[0]!,{...part,control1:{...part.control1,y:part.control1.y+1}}]}:row)
+  assert.ok(validCanvasGeometry(result.value,modified),'modified interior retains structurally valid data-plane summary')
+  assert.equal(validDemand(pattern.selective!,receipt,receipt.id,modified,result.value),false)
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const full=await run(ordinary)
+  if(full.status!=='success')assert.fail(JSON.stringify(full))
+  assert.deepEqual(result.value,full.value);assert.deepEqual(result.canvasGeometry,full.canvasGeometry)
+}))
+
+
+test('hidden extract still requires exact complementary literal boundary witness without visible digest',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,extract,onLine} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),right=point(8,0)
+  const hidden=extract(segment(a,b),'start',right)
+  const p=onLine(hidden,3)
+  return {drawing:{p}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-hidden-extract',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,site=pattern.selective!.sourceObservationSites!.calls.find(site=>site.operation==='extract')!
+  const work=receipt.work.find(row=>row.site===site.id)!
+  assert.deepEqual(work.constructionChoices,[{role:'left',value:'start'}])
+  assert.ok(!receipt.sourceObservation?.pathDataDigest)
+  const missing={...work};delete missing.constructionChoices
+  assert.equal(validDemand(pattern.selective!,{...receipt,work:receipt.work.map(row=>row===work?missing:row)},receipt.id,result.canvasGeometry!,result.value),false)
+  assert.equal(validDemand(pattern.selective!,{...receipt,work:receipt.work.map(row=>row===work?{...row,constructionChoices:[{role:'right',value:'start'}]}:row)},receipt.id,result.canvasGeometry!,result.value),false)
+}))
+
+test('private reverse observes the actual path kind and center custody across native shapes',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,polyline,bezier,arc,through,join,extract,reverse} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(10,10),d=point(0,10)
+  const line=segment(a,b),twin=segment(a,b)
+  const polygon=polyline([a,b,c,d],true)
+  const curve=bezier(a,b,{startAngle:90,endAngle:270,startLength:5,endLength:5})
+  const circle=arc(a,5,{startAngle:0,endAngle:180})
+  const generated=through(point(5,0),point(0,5),point(-5,0),{startAngle:0,endAngle:180})
+  const joined=join([line,segment(b,c)])
+  const interval=extract(joined,point(2,0),point(10,7))
+  const rline=reverse(line),rpoly=reverse(polygon),rbez=reverse(curve),rarc=reverse(circle),rthrough=reverse(generated),rjoin=reverse(joined),rextract=reverse(interval)
+  return {drawing:{a,b,c,d,line,twin,polygon,curve,circle,generated,joined,interval,rline,rpoly,rbez,rarc,rthrough,rjoin,rextract}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-dynamic-reverse',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  const reverses=sites.calls.filter(site=>site.operation==='reverse')
+  const kinds=receipt.work.filter(row=>reverses.some(site=>site.id===row.site)).map(row=>row.origin.pathKind)
+  assert.deepEqual(kinds,['segment','polyline','bezier','arc','arc','joinedPath','joinedPath'])
+  const out=(name:string)=>outputs.find(row=>row.path.join('.')===name)!
+  assert.equal(out('rarc.center').site,out('a').site)
+  // A reverse may retain a raw arc center or generate a derived one,
+  // according to the actual native route; its source is not the coincident a.
+  assert.notEqual(out('rthrough.center').site,out('a').site)
+  const bez=result.canvasGeometry!.find(row=>row.path.join('.')==='rbez')!
+  assert.ok(bez.kind==='bezier')
+  const modified=result.canvasGeometry!.map(row=>row===bez?{...bez,segments:bez.segments.map((segment,index)=>index?segment:{...segment,control1:{...segment.control1,x:segment.control1.x+1}})}:row)
+  assert.equal(validDemand(pattern.selective!,receipt,receipt.id,modified,result.value),false)
+  const target=reverses[0]!,twin=out('twin'),line=out('line')
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'path','twin','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'path',twin))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'path',line),false)
+  assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const full=await run(ordinary)
+  if(full.status!=='success')assert.fail(JSON.stringify(full))
+  assert.deepEqual(full.value,result.value);assert.deepEqual(full.canvasGeometry,result.canvasGeometry)
+}))
+
+test('private reverse public centers follow exact concrete native kind and supplied or generated Point owner',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,segment,arc,through,reverse,type Point} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:({anchor}:{anchor:Point})=>{
+  const ring=arc(anchor,5,{startAngle:0,endAngle:180}),rev=reverse(ring)
+  const generated=through(point(5,0),point(0,5),point(-5,0),{startAngle:0,endAngle:180}),gen=reverse(generated)
+  const straight=reverse(segment(anchor,point(10,0)))
+  return {drawing:{rev,gen,straight},refs:{rev,gen,straight,center:rev.center}}
+}})`
+  const text=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart({draw:()=>{
+  const base=point(0,0),equal=point(0,0),first=Piece({anchor:base}),second=Piece({anchor:equal})
+  const a=segment(point(3,4),first.rev.center),b=segment(point(5,4),second.rev.center),c=segment(point(7,4),first.gen.center)
+  return {drawing:{base,equal,first,second,a,b,c}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-reverse-center-owners',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  const out=(name:string)=>outputs.find(row=>row.path.join('.')===name)!
+  assert.equal(out('first.rev.center').site,out('base').site);assert.equal(out('second.rev.center').site,out('equal').site)
+  assert.notEqual(out('first.gen.center').site,out('base').site)
+  assert.ok(!receipt.sourceObservation!.bindings.some(row=>row.binding.members.join('.')==='straight.center'))
+  const firstCenter=out('first.rev.center'),secondCenter=out('second.rev.center')
+  const consumer=sites.calls.find(site=>site.operation==='segment'&&site.file==='entry.ts')!
+  const choices=referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',consumer.call.start,secondCenter,receipt.inputs).map(choice=>choice.expression)
+  assert.ok(choices.includes('second.rev.center')&&!choices.includes('first.rev.center'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),consumer.id,'end','second.rev.center','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,consumer,'end',secondCenter))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,consumer,'end',firstCenter),false)
+  assert.deepEqual(result.canvasGeometry,next.canvasGeometry)
+}))
+
+test('private reverse preserves actual near-closed and signed-zero physical polyline seams through hidden double reversal',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polyline,reverse} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(-0,0),b=point(5,0),c=point(0,5),near=point(5e-10,0),signed=point(0,0)
+  const original=polyline([a,b,c,near],true),signedOriginal=polyline([a,b,c,signed],true)
+  const r=reverse(original),rr=reverse({path:r}),s=reverse(signedOriginal),ss=reverse(s)
+  return {drawing:{rr,s,ss}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-reverse-polyline-seam',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,row=receipt.work.find(w=>w.reversePolylineSeam&&w.reversePolylineSeam.sourceEnd.x===5e-10)!
+  assert.ok(row?.reversePolylineSeam?.closed&&Object.is(row.reversePolylineSeam.resultEnd.x,-0))
+  const rejected=(mutate:(workRow:typeof row)=>void)=>{const altered=structuredClone(receipt),selected=altered.work.find(w=>w.site===row.site&&w.instance===row.instance)!;mutate(selected);assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)}
+  rejected(w=>{delete w.reversePolylineSeam})
+  rejected(w=>{w.reversePolylineSeam={...w.reversePolylineSeam!,sourceEnd:{x:-0,y:0}}})
+  rejected(w=>{w.reversePolylineSeam={...w.reversePolylineSeam!,resultEnd:{x:0,y:0}}})
+  rejected(w=>{w.reversePolylineSeam={...w.reversePolylineSeam!,closed:false}})
+  rejected(w=>{Object.defineProperty(w,'reversePolylineSeam',{enumerable:true,get(){assert.fail('Do not invoke untrusted seam accessor')}})})
+  rejected(w=>{Object.defineProperty(w.reversePolylineSeam!,Symbol('extra'),{value:1})})
+  rejected(w=>{Object.defineProperty(w.reversePolylineSeam!.sourceEnd,'x',{enumerable:true,get(){assert.fail('Do not invoke untrusted physical endpoint accessor')}})})
+
 }))

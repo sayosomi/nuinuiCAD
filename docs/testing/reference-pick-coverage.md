@@ -493,3 +493,61 @@ Actual Host `NUI_TS_SELECTIVE_FEATURE=1` exercises the feature fixture,
 native inspection Copy, F12/Reveal, complete intersection-path Pick (result
 moves, original line stays), Undo/Redo, and stale held proof refusal; the
 ordinary engine and private Cartesian motion gate stay separate.
+
+## Private joined and extracted path data integrity (#3763)
+
+Fixed `join` and `extract` retain the exact native Work invocation and ordered
+consumed path/point occurrences, closed or literal boundary choices from the
+materialized SDK parser, and actual extraction station indices/parameters from
+the already returned path object. Hidden input occurrences need not have Canvas
+rows. Visible joined path summaries, closed state, directed primitive data and
+preserved measurements agree with the native output. The private source packet
+contains one bounded SHA-256 witness over actual visible complex projections
+plus their ordered Work/consumed input custody and publication identity; the
+existing Canvas result admission checks it once, never on subsequent Pick or
+by running a second native measurement. The opaque Worker has no SubtleCrypto
+capability, so the shared synchronous standard digest is checked against
+independent Node SHA-256 including block-padding boundaries. It is a consistency
+witness within existing authenticated Worker transport, not a replacement for
+that authority. Only visible observed complex paths incur the digest; no input
+primitive projection is forced for an unseen join.
+
+Actual Worker tests compare ordinary and private geometry, including hidden
+paths with identical public summaries but different interiors, altered matching
+Work/use rows, repeated/closed and reversed-input joins, all four extract
+boundary combinations, actual native extraction stations and a partial Bezier
+interval spanning a primitive boundary. Structurally valid interior replacement
+that preserves endpoints and public length, modified stations/closed/roles,
+missing digest and foreign occurrence are rejected. The real Host
+`NUI_TS_SELECTIVE_COMPLEX=join|extract` verifies native inspection Copy,
+F12/Reveal, actual complete reference Pick, dependent joined/extracted result,
+UndoRedo and stale held proof. This is whole-path Source authority, not per
+primitive editable ownership or private station motion.
+
+Instrumented actual Node Worker 4/200-vertex fixture: one visible observed
+complex result digest (2,326/16,464 payload bytes, about 1.35/1.76 ms on
+this Mac) with observation-disabled and hidden-result digest counts both 0,
+identical native dispatch order and 10/206 dispatches, same ordinary geometry.
+These are bounded phase observations rather than whole-product latency claims;
+no native geometry is repeated or optional station path materialized.
+
+Dynamic `reverse` uses the actual native result kind (segment, polyline,
+Bezier, arc or joined/derived path), not a static guess from the function name.
+The same visible projection witness covers reversed primitive data; endpoints
+swap and native length is retained. Arc center bindings retain the actual
+supplied or generated Point occurrence, including distinct coincident centers
+from different Part instances. A non-arc reverse has no center binding.
+Actual Worker tests cover every kind, modified Bezier controls, exact public
+Part field bindings and an actual same-coordinate reference Pick. The real
+Host `NUI_TS_SELECTIVE_COMPLEX=reverse` covers Copy, F12/Reveal, complete
+Pick, UndoRedo and stale held-proof refusal. Switching to a different Path
+also skips the now-unused original line (eight to seven native calls).
+
+Native closed polylines can have distinct last physical and nominal vertices:
+near-closure uses a tolerance and signed zero is preserved. Reverse now carries
+a constant-size private seam witness read from the existing native source and
+result primitives, with no new native call or primitive materialization. It
+binds the physical end to the exact prior constructor/reverse occurrence;
+closed results use the reversed physical start for both nominal endpoints.
+Actual Chromium covers hidden near-closed and signed-zero double reversals,
+ordinary equality, and altered or omitted seam witnesses.

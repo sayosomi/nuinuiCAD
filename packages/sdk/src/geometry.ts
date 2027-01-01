@@ -767,12 +767,7 @@ export function join(input:JoinInput):JoinedPath
 export function join(paths:readonly Path[],closed?:boolean):JoinedPath
 export function join<O extends object & JoinOptions>(paths:readonly Path[],options:CheckedAngularOptions<O,JoinOptions>):JoinedPath
 export function join(input:unknown,...rest:unknown[]):JoinedPath{
-  if(rest.length>1)throw new TypeError('Too many join arguments')
-  const named=!Array.isArray(input)
-  if(named&&rest.length)throw new TypeError('Expected a named join object or paths array')
-  const o=named?objectRecord(input,['paths'],['closed']):rest.length&&typeof rest[0]==='object'&&rest[0]!==null?objectRecord(rest[0],[],['closed']):{closed:rest[0]}
-  const list=named?o.paths:input,closed=Object.hasOwn(o,'closed')?o.closed:undefined
-  if(closed!==undefined&&typeof closed!=='boolean')throw new TypeError('closed must be boolean')
+  const {list,closed}=joinArguments(input,rest)
   if(!Array.isArray(list))throw new TypeError('Expected a non-empty paths array')
   const count=list.length
   if(!count)throw new TypeError('Expected a non-empty paths array')
@@ -786,6 +781,7 @@ export function join(input:unknown,...rest:unknown[]):JoinedPath{
     inputs?.push({role:'paths['+i+']',value:path})
     return path
   })
+  if(inputs&&sourceInspectionActive())inputs.push({role:'closed',value:closed})
   if(!offsetDerived&&captured.some(p=>ordinaryPathCertificate(p))){
     const operation={kind:'join',paths:captured.map(p=>p.kind==='joinedPath'||ordinaryPathCertificate(p)?ordinaryOperand(p):{path:canonicalPath(p)}),closed:closed??false}
     let raw:unknown
@@ -807,6 +803,15 @@ export function join(input:unknown,...rest:unknown[]):JoinedPath{
   const joined=segmentedPathResult(raw,'joinedPath',undefined,offsetDerived?{operation:'join',closed:closed??false}:'ordinary') as JoinedPath
   if(!offsetDerived)recordDirectOrdinaryOrigin(joined,{kind:'join',paths:Object.freeze(captured),closed:closed??false})
   return retainInputs(joined,inputs)
+}
+function joinArguments(input:unknown,rest:readonly unknown[]){
+  if(rest.length>1)throw new TypeError('Too many join arguments')
+  const named=!Array.isArray(input)
+  if(named&&rest.length)throw new TypeError('Expected a named join object or paths array')
+  const o=named?objectRecord(input,['paths'],['closed']):rest.length&&typeof rest[0]==='object'&&rest[0]!==null?objectRecord(rest[0],[],['closed']):{closed:rest[0]}
+  const list=named?o.paths:input,closed=Object.hasOwn(o,'closed')?o.closed:undefined
+  if(closed!==undefined&&typeof closed!=='boolean')throw new TypeError('closed must be boolean')
+  return {list,closed:closed??false}
 }
 // Reuse the actual Rust-produced coordinates/control points and lengths.
 // The carrier never contains legacy document identities or recalculated
@@ -2229,7 +2234,25 @@ export const demand=createDemand({
   layer:value=>layerHandles.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
+  reversePolylineSeam(fn,values,value){
+    if(fn!==reverse||!value||typeof value!=='object'||!paths.has(value)||(value as Path).kind!=='polyline')return
+    const supplied=values[0]
+    if(!supplied||typeof supplied!=='object')throw Error('Missing reverse source')
+    const path=paths.has(supplied)?supplied:Object.getOwnPropertyDescriptor(supplied,'path')?.value
+    if(!path||!paths.has(path)||path.kind!=='polyline')throw Error('Missing reverse polyline source')
+    const result=value as Polyline
+    return {closed:result.closed,sourceEnd:inspectionPoint(polylineEvidence.get(path as Polyline)!.at(-1)!.end),resultEnd:inspectionPoint(polylineEvidence.get(result)!.at(-1)!.end)}
+  },
+  extractionStations(fn,value){
+    if(fn===extract&&value&&typeof value==='object'&&paths.has(value))return (value as ExtractedPath).extractionStations
+  },
   constructionInputs(fn,values){
+    if(fn===extract){
+      const args=namedOrPositional(values[0],values.slice(1),['source','left','right'])
+      const choices=(['left','right'] as const).flatMap(role=>args[role]==='start'||args[role]==='end'?[{role,value:args[role]}]:[])
+      return {numbers:[],...(choices.length?{choices}:{})}
+    }
+    if(fn===join){const args=joinArguments(values[0],values.slice(1));return {numbers:[],choices:[{role:'closed',value:args.closed}]}}
     if(fn===intersection){const args=intersectionArguments(values[0],values.slice(1));return {numbers:[{role:'index',value:intersectionIndex(args.options)}],choices:[{role:'extensions',value:intersectionExtensions(args.options)}]}}
     if(fn===bezierExtremePoint){const args=bezierExtremeArguments(values[0],values.slice(1));return {numbers:[{role:'direction',value:finite(args.options.direction,'direction')},{role:'segmentIndex',value:featureSegmentIndex(args.options)}]}}
     if(fn===bezierBulgePoint){const args=bezierBulgeArguments(values[0],values.slice(1));return {numbers:[{role:'segmentIndex',value:featureSegmentIndex(args.options)}]}}

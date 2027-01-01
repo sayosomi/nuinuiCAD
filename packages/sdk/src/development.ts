@@ -11,3 +11,5 @@ export { demand } from './geometry.ts'
 export type { DemandReceipt, DemandSourceObservation, AggregateSourceLeaf, AggregateTransformEvidence } from './demand.ts'
 
 export {encodeDemandReceipt,decodeDemandReceipt,DEMAND_WIRE_BYTES,DEMAND_WIRE_MAX_UNIQUE_NODES} from './demand-wire.ts'
+
+export {needsDemandPathData,demandPathDataDigest,demandPathSha256} from './demand-path-data.ts'
