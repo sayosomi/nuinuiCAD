@@ -116,10 +116,12 @@ const sourcePositionIsValid = (position: unknown): position is { line: number; c
 
 export const registerVscodeCanvasFreePointAtPointerFeature = ({
   activeCanvasEndpoint,
-  sourceAuthoringPosition
+  sourceAuthoringPosition,
+  createTypeScriptPoint
 }: {
   activeCanvasEndpoint: (context?: unknown) => VscodeCanvasFreePointAtPointerEndpoint | null;
   sourceAuthoringPosition?: VscodeSourceAuthoringPositionFeature;
+  createTypeScriptPoint?:()=>boolean;
 }): VscodeCanvasFreePointAtPointerFeature => {
   const pendingRequests = new Map<number, PendingRequest>();
   const sessionStates = new Map<object, FreePointSessionState>();
@@ -279,6 +281,7 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
   };
 
   const execute = (): void => {
+    if(createTypeScriptPoint?.())return;
     const endpoint = activeCanvasEndpoint();
     if (!endpoint || !endpoint.isCurrent() || endpoint.isCoordinatePointCreationActive?.()) return;
     if (!endpoint.isAuthoritativeReady()) {

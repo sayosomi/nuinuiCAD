@@ -1916,6 +1916,98 @@ const testBezierDrag=async()=>{
   write({step:'TS Bezier signed Shift handle motion, fixed angle, shared knot, exact overlap selection, cancel/blur and source Step Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testPointCreate=async()=>{
+  const doc=await open('point-create.ts'),initialVersion=doc.version,initialText=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);await until(canvasActive,'creation Canvas active')
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'ts-create-'+name)),name)
+  await cmd('nuinuiCAD.toggleCanvasGridSnap')
+  const snapped=await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'creation grid snap enabled')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).createPoint===true,'creation command enabled')
+  write({step:'TS creation keyboard ready'});await barrier('started')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===true,'keyboard creation mode active')
+  write({step:'TS creation click ready'});await barrier('points.json')
+  const positions=JSON.parse(fs.readFileSync(path.join(root,'ts-create-points.json'),'utf8'))
+  const snapCoordinate=value=>{const snapped=Math.round(value/10)*10;assert.ok(Number.isFinite(snapped));return snapped===0?0:snapped}
+  const world=p=>({x:snapCoordinate((p.x-snapped.size.width/2-snapped.viewport.panX)/snapped.viewport.zoom),
+    y:snapCoordinate(-(p.y-snapped.size.height/2-snapped.viewport.panY)/snapped.viewport.zoom)})
+  const targetNames=['P2','P3','P4']
+  try{
+    await until(async()=>{
+      const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(r=>r.type==='pointCreationStatus')
+      const failed=history.find(r=>r.state==='finished'&&r.diagnostic)
+      if(failed)throw Error(failed.diagnostic)
+      return doc.version===initialVersion+3
+    },'three rapid coordinate creates each one edit')
+    view=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.filter(o=>o.type==='rendered').findLast(o=>targetNames.every(name=>o.geometry?.some(g=>g.path.join('.')===name)))},'all three point occurrences published')
+  }catch(error){write({step:'creation diagnostic',text:doc.getText(),history:(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(-12)});throw error}
+  for(const [i,name] of targetNames.entries())assert.deepEqual(view.geometry.find(g=>g.path.join('.')===name).point,world(positions[i]))
+  const text=doc.getText()
+  const definitions=targetNames.map((name,i)=>{const {x,y}=world(positions[i]);return '  const '+name+' = dotPoint('+x+', '+y+')'}).join('\n')
+  assert.equal(text,initialText.replace('  return {anchor,edge,P1}',definitions+'\n  return {anchor,edge,P1, P2, P3, P4}'))
+  write({step:'TS creation three accepted'});await barrier('finished')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'Enter ends creation')
+  assert.equal(doc.getText(),text);assert.equal(doc.version,initialVersion+3)
+  await sourceUndoOrRedo(doc,'undo',()=>!doc.getText().includes('const P4 ='))
+  assert.ok(doc.getText().includes('const P2 =')&&doc.getText().includes('const P3 ='))
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
+  await cmd('workbench.action.closeAllEditors')
+  const expression=await open('point-create-expression.ts'),before=expression.getText(),version=expression.version
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'expression Canvas active')
+  if((await observation())?.grid?.snapEnabled)await cmd('nuinuiCAD.toggleCanvasGridSnap')
+  const free=await until(async()=>{const o=await observation();return o?.grid?.snapEnabled===false?o:undefined},'expression grid snap disabled')
+  await cmd('nuinuiCAD.createFreePointAtPointer')
+  write({step:'TS creation expression ready'});await barrier('expression.json')
+  await until(()=>expression.version===version+1,'inline expression create one edit')
+  view=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.filter(o=>o.type==='rendered').findLast(o=>o.generation>view.generation&&o.geometry?.length===3&&o.geometry.some(g=>g.kind==='point'&&g.path.join('.')==='P1'))},'expression point published')
+  const ep=JSON.parse(fs.readFileSync(path.join(root,'ts-create-expression.json'),'utf8'))
+  const actual=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='P1')?.point
+  assert.ok(actual)
+  assert.ok(Math.abs(actual.x-(ep.x-free.size.width/2-free.viewport.panX)/free.viewport.zoom)<1e-8)
+  assert.ok(Math.abs(actual.y+(ep.y-free.size.height/2-free.viewport.panY)/free.viewport.zoom)<1e-8)
+  assert.equal(expression.getText(),before.replace('edge:CAD.point(80,80)}','edge:CAD.point(80,80), P1: CAD.point('+actual.x+', '+actual.y+')}'))
+  write({step:'TS creation expression accepted'});await barrier('expression-finished')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'Finish button ends creation')
+  const withPoint=expression.getText()
+  await cmd('nuinuiCAD.createFreePointAtPointer')
+  write({step:'TS creation Escape ready'});await barrier('escape-finished')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'Esc ends creation')
+  assert.equal(expression.getText(),withPoint)
+  await sourceUndoOrRedo(expression,'undo',()=>expression.getText()===before)
+  write({step:'TS coordinate creation registered keyboard/command, grid on/off, rapid queue, threshold, explicit return and one-edit Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+const testPointCreateMenu=async()=>{
+  const expression=await open('point-create-expression.ts'),before=expression.getText()
+  await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'menu Canvas active')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).createPoint===true,'menu creation enabled')
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'ts-create-'+name)),name)
+  write({step:'TS creation menu ready'});await barrier('menu-started')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===true,'menu creation mode active')
+  const external=before+'// external source change\n'
+  await replace(expression,external)
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'external source change ends creation')
+  write({step:'TS creation external change cancelled'});await barrier('menu-cancelled')
+  assert.equal(expression.getText(),external)
+  await cmd('workbench.action.closeAllEditors')
+  const curveDoc=await open('bezier-drag.ts'),curveText=curveDoc.getText()
+  await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'palette curve Canvas active')
+  const source=await vscode.window.showTextDocument(curveDoc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=curveText.indexOf('curve=bezier(')+7
+  source.selection=new vscode.Selection(curveDoc.positionAt(at),curveDoc.positionAt(at))
+  await until(async()=>vscode.window.activeTextEditor===source&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal===true,'curve Source Reveal available')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.some(path=>path.join('.')==='curve')},'selected curve before creation')
+  await until(canvasActive,'selected curve Canvas active')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).createPoint===true,'palette creation enabled')
+  write({step:'TS creation selected curve ready'});await barrier('palette-started')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===true,'palette enters creation')
+  write({step:'TS creation palette confirmed'});await barrier('palette-finished')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'Finish restores normal mode')
+  assert.equal(curveDoc.getText(),curveText)
+  write({step:'TS coordinate creation registered blank menu, actual palette, selected handle suppression/restoration and external cancellation PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testTangentDrag=async()=>{
   const doc=await open('tangent-drag.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -2817,6 +2909,8 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateMenu'){await testPointCreateMenu();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreate'){await testPointCreate();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='tangentDrag'){await testTangentDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='stationDrag'){await testStationDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
