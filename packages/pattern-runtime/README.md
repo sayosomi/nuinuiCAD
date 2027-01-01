@@ -262,9 +262,19 @@ must be directly returned in every statically counted instance. The fresh
 proof checks the exact frame and binding roster, every old and new operand,
 and all published geometry including downstream station/tangent metadata.
 The same authored rewrite is exact for all occurrences; shared approximate
-polar, new absolute dependencies, exported or unobserved owners, repeated
-loop sites and incomplete or ambiguous publications are excluded. This is a
-registered Source conversion, not a new Canvas multi-target base chooser.
+polar, exported or unobserved owners, repeated loop sites and incomplete or
+ambiguous publications are excluded.
+
+Introducing a new relative dependency in that same proved shared owner lane
+is limited to one selected directly authored absolute literal point and a
+prior directly returned point. All counted occurrences must have the same
+finite exact Cartesian displacement (including signed zero) or exactly the
+same native polar witness, and the fresh proof preserves all geometry and
+source receipts. The selected concrete occurrence controls the base search
+and Canvas pick; one authored edit updates all proved instances. Divergent or
+approximate instances, cross-module/path base projections and eligible shared
+multi-target batches remain excluded. A mixed selection may still skip an
+unsupported shared formula and convert the ordinary singleton as before.
 
 ## Projected fixed-operand motion proof (#3634)
 
