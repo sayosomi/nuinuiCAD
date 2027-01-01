@@ -489,8 +489,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       type FreshChoice={role:string;selected:SourceOutput;uses:readonly SourceUse[]}
       type FreshLedger={document:vscode.TextDocument;version:number;fingerprint:string;predecessor:number;file:string;callStart:number;operation:string;choices:readonly FreshChoice[];changes?:readonly ExistingDraftChange[]}
       let freshLedger:FreshLedger|undefined,expectedFreshWrite:{ledger:FreshLedger;write:ArgumentEdit}|undefined,blockedDraftPredecessor:number|undefined
-      const retireFresh=(predecessor?:number)=>{
-        blockedDraftPredecessor=predecessor??freshLedger?.predecessor??expectedFreshWrite?.ledger.predecessor??blockedDraftPredecessor
+      // Only a partial write has consumed choices that must never be
+      // reconstructed from text alone. An unwritten Pick owns no ledger.
+      const retireFresh=(ledger=freshLedger??expectedFreshWrite?.ledger)=>{
+        if(ledger)blockedDraftPredecessor=ledger.predecessor
         freshLedger=undefined;expectedFreshWrite=undefined
       }
       const ledgerCurrent=(ledger:FreshLedger)=>{
@@ -1072,8 +1074,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       const finishPick=(request:PickRequest,diagnostic?:string,keepFresh=false)=>{
         if(pendingPick!==request)return
-        if(request.fresh&&!keepFresh)retireFresh(request.draft?.predecessor)
+        let restoreDraft:number|undefined
+        if(request.fresh&&!keepFresh){
+          if(freshLedger||expectedFreshWrite)retireFresh()
+          else if(request.draft&&pickCurrent(request))restoreDraft=request.draft.predecessor
+        }
         pendingPick=undefined;post({type:'finishReferencePick',generation,request:request.id})
+        if(restoreDraft!==undefined)showDraft(restoreDraft)
         if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation={type:'referencePickStatus',generation,request:request.id,status:'finished',diagnostic};pickHistory.push(latestObservation)}
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
       }
@@ -1527,7 +1534,15 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             if(!prior?.sites||!hole?.argument.referenceKind&&!inserted?.selected.referenceKind
               ||freshLedger&&(!inserted||freshLedger.document!==editor.document||freshLedger.file!==file
                 ||freshLedger.callStart!==inserted.call.start||freshLedger.operation!==inserted.operation)){
-              void vscode.window.showInformationMessage('No unique reference argument with a current Canvas or verified draft slot.');return
+              const ja=vscode.env.language.startsWith('ja')
+              if(!prior?.sites)void vscode.window.showInformationMessage(ja
+                ?'参照元の図形がまだありません。空欄を挿入する場合は、挿入前のソースに戻して Canvas に図形が表示されてから挿入し直してください。'
+                :'No drawing is available for Pick yet. For a new blank, undo the insertion, let Canvas draw the original source, then redo it.')
+              else if(blockedDraftPredecessor===prior.generation)void vscode.window.showInformationMessage(ja
+                ?'途中まで入力した参照の選択記録が失効しました。編集前の図形を Canvas に表示してから、参照を選び直してください。'
+                :'The partial Pick has expired. Restore the previous drawing on Canvas and pick the references again.')
+              else void vscode.window.showInformationMessage('No unique reference argument with a current Canvas or verified draft slot.')
+              return
             }
             request=hole?{...base,original:prior.snapshot,sites:prior.sites,target:hole.target,argument:hole.argument,
               draft:{snapshot:fresh,fingerprint:identity.sourceFingerprint,cursor:hole.cursor,whitespace:hole.whitespace,predecessor:prior.generation}}
@@ -1619,7 +1634,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               const range=new vscode.Range(doc.positionAt(write.range.start),doc.positionAt(write.range.end))
               if(!await submit('pick',doc,()=>request.editor.edit(builder=>builder.replace(range,write.newText),{undoStopBefore:true,undoStopAfter:true}))
                 ||freshLedger!==ledger||!ledgerCurrent(ledger)){
-                retireFresh(ledger.predecessor);void vscode.window.showErrorMessage('The draft reference could not be kept current.');return
+                retireFresh(ledger);void vscode.window.showErrorMessage('The draft reference could not be kept current.');return
               }
               await vscode.window.showTextDocument(doc,{viewColumn:request.editor.viewColumn??sourceColumn,preserveFocus:false,preview:false})
               return
@@ -2000,8 +2015,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(event.textEditor===vscode.window.activeTextEditor)refreshStepContext()
       }))
       const relevantChange=()=>{
-        if(freshLedger&&!ledgerCurrent(freshLedger))retireFresh()
-        if(pendingPick?.fresh&&!pickCurrent(pendingPick))retireFresh(pendingPick.draft?.predecessor)
+        if(freshLedger&&(!ledgerCurrent(freshLedger)||pendingPick?.fresh&&!pickCurrent(pendingPick)))retireFresh()
         // Save/disk notifications with identical actual source content do
         // not require another publication after the current Canvas has
         // already been accepted. Real modifications still invalidate.
@@ -2060,7 +2074,6 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           expectedFreshWrite=undefined;freshLedger=expected.ledger;schedule();return
         }
         if(freshLedger||expectedFreshWrite)retireFresh()
-        if(pendingPick?.fresh)retireFresh(pendingPick.draft?.predecessor)
         schedule()
       }),
         vscode.workspace.onDidSaveTextDocument(doc=>{if(relevant(doc.uri))relevantChange()}),
