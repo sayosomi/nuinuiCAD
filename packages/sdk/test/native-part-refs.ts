@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {canvas,definePart,group,point,segment,transform,type Path,type Point} from '@nuinuicad/sdk'
+import {canvas,definePart,group,point,segment,transform,mirrorMove,type Path,type Point} from '@nuinuicad/sdk'
 import {initializeGeometryWasm,beginSourceEvaluation,endSourceEvaluation,runCanvas,runReusableEvaluation,serializeSourceResult,canvasGeometry} from '@nuinuicad/sdk/development'
 const file=process.env.NUI_GEOMETRY_WASM
 if(!file)throw Error('Expected locked geometry WASM')
@@ -63,7 +63,26 @@ assert.equal(moved.joint,moved.top.end)
 assert.equal(moved.seam.edge,moved.top)
 assert.equal(moved.alias,moved.seam)
 assert.equal(moved.joint.x,13)
-assert.equal(moved.guide,root.guide)
+assert.notEqual(moved.guide,root.guide)
+assert.deepEqual([moved.guide.x,moved.guide.y],[60,47])
+assert.deepEqual([root.guide.x,root.guide.y],[57,42])
+const mirrored=mirrorMove(root,point(0,0),point(0,1))
+assert.deepEqual([mirrored.guide.x,mirrored.guide.y],[-57,42])
+assert.equal(mirrored.joint,mirrored.top.end)
+const PublicOnly=definePart({draw:()=>{const anchor=point(1,3);return {drawing:{},refs:{nested:{anchor}}}}})
+const originalPublic=PublicOnly({})
+const movedPublic=transform({piece:originalPublic,alias:originalPublic.nested},{from:point(0,0),to:point(4,0)})
+assert.equal(movedPublic.piece.nested,movedPublic.alias)
+assert.equal(movedPublic.alias.anchor.x,5)
+assert.equal(transform(root.top,{from:point(0,0),to:point(3,5)}).start.x,3)
+let getterReads=0
+const getter={get edge(){getterReads++;return point(0,0)}}
+for(const produce of [()=>({drawing:getter}),()=>({drawing:{nested:getter}}),()=>({get drawing(){getterReads++;return {}}}),()=>({drawing:{},get refs(){getterReads++;return {}}})])
+  assert.throws(()=>definePart({draw:produce})({}),TypeError)
+assert.equal(getterReads,0)
+const original={edge:root.top}
+const snapshot=definePart({draw:()=>({drawing:{outline:original},refs:{edge:root.top}})})({})
+original.edge=moved.top
 const Legacy=definePart(()=>({drawing:point(2,3),refs:point(4,5)}))
 const legacy=Legacy({});assert.deepEqual(legacy.drawing.x,2);assert.deepEqual(legacy.refs.y,5)
 beginSourceEvaluation()
@@ -72,9 +91,14 @@ try{
  serializeSourceResult(runCanvas(canvas({draw:()=>root})),JSON.stringify,(value,path)=>{
   if(path.join('.')==='outline.top')assert.equal(value,root.top)
   const g=canvasGeometry(value,path);if(g)paths.push(path.join('.'));return g?.kind
- })
+ },undefined,undefined,true)
  assert.deepEqual(paths.filter(p=>!p.endsWith('.start')&&!p.endsWith('.end')),['outline.top','outline.side'])
- const projected=serializeSourceResult(runCanvas(canvas({draw:()=>empty})),JSON.stringify)
+ const projected=serializeSourceResult(runCanvas(canvas({draw:()=>empty})),JSON.stringify,undefined,undefined,undefined,true)
  assert.deepEqual(JSON.parse(projected.json!),{hidden:{x:7,y:2}})
+ assert.equal(serializeSourceResult(empty,JSON.stringify).json,JSON.stringify(empty))
+ assert.equal(serializeSourceResult(root,JSON.stringify).json,JSON.stringify(root))
+ let observed:unknown
+ serializeSourceResult(runCanvas(canvas({draw:()=>snapshot})),JSON.stringify,(value,path)=>{if(path.join('.')==='outline.edge')observed=value},undefined,undefined,true)
+ assert.equal(observed,root.top)
 }finally{endSourceEvaluation()}
 console.log('PASS native explicit Part reference projection')

@@ -1462,7 +1462,6 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
   // its Part. Recheck that boundary even on a memoized visit.
   const requiresPart=new Set<object>()
   let hasGroup=false
-  let hasPrivateDrawing=false
 
   function captureGroup(root:Group){
     // Group edges are already immutable and acyclic. Keep deep shared DAGs
@@ -1499,7 +1498,6 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
     const identity=owner&&Object.freeze({})
     if(owner&&identity)derived.set(owner,identity)
     const fields=partDrawings.get(value)??value
-    if(fields!==value)hasPrivateDrawing=true
     const array=Array.isArray(fields)
     if(Object.getPrototypeOf(fields)!==(array?Array.prototype:Object.prototype))
       throw new TypeError('Expected an array or named geometry record')
@@ -1525,6 +1523,12 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
         if(!owner)requiresPart.add(value)
       }
       entries.push([name,field])
+    }
+    // Whole-Part transforms include public geometry even when it is not drawn.
+    // Do not add those refs to the private drawing record.
+    if(fields!==value)for(const name of Object.keys(value)){
+      const ref=Object.getOwnPropertyDescriptor(value,name)!.value
+      if(ref!==null&&typeof ref==='object')capture(ref,true)
     }
     visiting.delete(value)
     shapes.set(value,{kind:'fields',array,entries,identity})
@@ -1559,14 +1563,6 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
         copies.set(target,projection.role==='center'?(owner as Arc).center:owner[projection.role])
       }
     }
-    // A public endpoint can refer to a path projection without itself
-    // being a selected transform target.
-    if(hasPrivateDrawing)for(const target of selected)if(paths.has(target)){
-      const path=target as Path,copy=copies.get(target) as Path
-      copies.set(path.start,copy.start)
-      copies.set(path.end,copy.end)
-      if(path.kind==='arc')copies.set((path as Arc).center,(copy as Arc).center)
-    }
     function resolve(field:SelectionField){
       return field!==null&&typeof field==='object'?copies.get(field)!:field
     }
@@ -1579,7 +1575,7 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
       }else{
         const fields=Object.fromEntries(shape.entries.map(([name,member])=>[name,resolve(member)]))
         if(shape.identity&&partDrawings.has(original)){
-          const refs=referenceRecord(original,leaf=>copies.get(leaf)??leaf)
+          const refs=Object.fromEntries(Object.keys(original).map(name=>[name,resolve(Object.getOwnPropertyDescriptor(original,name)!.value)]))
           copies.set(original,registerPart(refs,shape.identity,fields))
         }else copies.set(original,shape.identity?registerPart(fields,shape.identity):Object.freeze(fields))
       }
@@ -2022,10 +2018,12 @@ function namedPartRecord(value:unknown): asserts value is Record<string,unknown>
 
 // Snapshot public containers only. Geometry is always the actual SDK object.
 // Remapping an existing Part never adds a leaf to the transform selection.
-function referenceRecord(root:object,remap?:(leaf:object)=>object){
+function referenceRecord(root:object){
   const seen=new Map<object,object>()
   const active=new Set<object>()
-  function visit(value:object):object{
+  let budget=100_000
+  function visit(value:object,depth=0):object{
+    if(depth>128||--budget<0)throw new TypeError('Part refs limit exceeded')
     if(active.has(value))throw new TypeError('Cyclic Part refs')
     const prior=seen.get(value)
     if(prior)return prior
@@ -2033,13 +2031,13 @@ function referenceRecord(root:object,remap?:(leaf:object)=>object){
     active.add(value)
     const fields:Record<string,unknown>={}
     for(const name of Reflect.ownKeys(value)){
-      if(remap&&value===root&&name===partKind)continue
+      if(--budget<0)throw new TypeError('Part refs limit exceeded')
       const slot=Object.getOwnPropertyDescriptor(value,name)
       if(typeof name!=='string'||name==='__proto__'||!slot?.enumerable||!('value' in slot))
         throw new TypeError('Expected named Part refs')
       const field=slot.value
       if(field&&typeof field==='object'){
-        fields[name]=points.has(field)||paths.has(field)?remap?.(field)??field:visit(field)
+        fields[name]=points.has(field)||paths.has(field)?field:visit(field,depth+1)
       }else fields[name]=finite(field,'Part ref')
     }
     active.delete(value)
@@ -2048,6 +2046,50 @@ function referenceRecord(root:object,remap?:(leaf:object)=>object){
     return Object.freeze(fields)
   }
   return visit(root)
+}
+
+// Explicit mode admits only owned data descriptors. Keep underlying geometry,
+// Part and Group identities; snapshot the authored container graph once.
+function explicitPartFields(value:unknown,required:readonly string[],optional:readonly string[]=[]){
+  namedPartRecord(value)
+  const fields:Record<string,unknown>={}
+  for(const key of Reflect.ownKeys(value)){
+    const slot=Object.getOwnPropertyDescriptor(value,key)
+    if(typeof key!=='string'||(!required.includes(key)&&!optional.includes(key))||!slot?.enumerable||!('value' in slot))
+      throw new TypeError('Expected explicit Part data fields')
+    fields[key]=slot.value
+  }
+  for(const key of required)if(!Object.hasOwn(fields,key))throw new TypeError('Missing Part field: '+key)
+  return fields
+}
+function privateDrawingRecord(root:object){
+  const seen=new Map<object,object>(),active=new Set<object>()
+  let budget=100_000
+  function visit(value:unknown,depth:number):unknown{
+    if(depth>128||--budget<0)throw new TypeError('Part drawing limit exceeded')
+    if(value===null||value===undefined||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value))return value
+    if(typeof value!=='object')throw new TypeError('Expected Part drawing data')
+    if(points.has(value)||paths.has(value)||groups.has(value)||partResults.has(value)||cornerResults.has(value)||edgePairs.has(value)||splitPairs.has(value))return value
+    if(active.has(value))throw new TypeError('Cyclic Part drawing')
+    const prior=seen.get(value);if(prior)return prior
+    const array=Array.isArray(value)
+    if(!array)namedPartRecord(value)
+    if(array&&(Object.getPrototypeOf(value)!==Array.prototype||Reflect.ownKeys(value).length!==value.length+1))throw new TypeError('Expected dense Part drawing array')
+    const fields:Record<string,unknown>={}
+    active.add(value)
+    const keys=array?Array.from({length:value.length},(_,i)=>String(i)):Reflect.ownKeys(value)
+    if(keys.length>budget)throw new TypeError('Part drawing limit exceeded')
+    for(const key of keys){
+      const slot=Object.getOwnPropertyDescriptor(value,key)
+      if(typeof key!=='string'||key==='__proto__'||!slot?.enumerable||!('value' in slot))throw new TypeError('Expected Part drawing data fields')
+      fields[key]=visit(slot.value,depth+1)
+    }
+    active.delete(value)
+    const snapshot=Object.freeze(array?Object.values(fields):fields)
+    seen.set(value,snapshot)
+    return snapshot
+  }
+  return visit(root,0) as object
 }
 
 function registerPart<O extends object>(result: O, identity: object, drawing?:object): Part<O> {
@@ -2062,7 +2104,7 @@ export function definePart<I extends object, O extends object>(draw: (input: I) 
 export function definePart<I extends object, R extends PublicRefs = Record<never,never>>(options:{draw:(input:I)=>ExplicitResult<R>}):(input:I)=>Part<ReadonlyRefs<R>>
 export function definePart<I extends object>(definitionOrDraw: ((input:I)=>object) | {draw:(input:I)=>object}) {
   const explicit=typeof definitionOrDraw!=='function'
-  const draw=explicit?objectRecord(definitionOrDraw,['draw']).draw:definitionOrDraw
+  const draw=explicit?explicitPartFields(definitionOrDraw,['draw']).draw:definitionOrDraw
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
   const definition = allocatePartDefinition()
   const part = (input: I, site: string | undefined = undefined, token?:symbol) => {
@@ -2075,12 +2117,12 @@ export function definePart<I extends object>(definitionOrDraw: ((input:I)=>objec
         const result = draw(input)
         if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
         if(!explicit)return registerPart(result, activeInvocation)
-        const output=objectRecord(result,['drawing'],['refs'])
+        const output=explicitPartFields(result,['drawing'],['refs'])
         const drawing=output.drawing
         namedPartRecord(drawing)
         const refs=Object.hasOwn(output,'refs')?output.refs:{}
         namedPartRecord(refs)
-        return registerPart(referenceRecord(refs),activeInvocation,{...drawing})
+        return registerPart(referenceRecord(refs),activeInvocation,privateDrawingRecord(drawing))
       } finally {
         activeInvocation = parent
       }

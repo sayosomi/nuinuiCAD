@@ -3597,7 +3597,7 @@ const Drawing=definePart(()=>{
   const left=Piece({}),right=Piece({})
   if(Reflect.get(left,'drawing')||Reflect.get(left,'outline')||Reflect.get(left,'helper'))throw Error('private')
   const moved=transform(left,{from:point(0,0),to:point(3,4)})
-  if(moved.joint!==moved.seam.edge.end||moved.joint.x!==13||left.width!==10||moved.guide!==left.guide)throw Error('refs')
+  if(moved.joint!==moved.seam.edge.end||moved.joint.x!==13||left.width!==10||moved.guide===left.guide||moved.guide.x!==11||moved.guide.y!==12)throw Error('refs')
   return {left,right,moved,again:left,chosen:group([left.seam.edge,moved.seam.edge]),drawing:point(1,1),refs:point(2,2)}
 })
 export const view=canvas({draw:()=>Drawing({})})`
@@ -3625,4 +3625,21 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(producer('left').file,'piece.ts')
   assert.equal(producer('left').operation,'segment')
   assert.equal(producer('moved').operation,'transform')
+}))
+
+
+test('ordinary Worker source recording preserves explicit public result instead of projecting private drawing',()=>withSourceWorker(async page=>{
+ const text=`import {definePart,point} from '@nuinuicad/sdk'
+ const Piece=definePart({draw:()=>({drawing:{hidden:point(7,8)},refs:{joint:point(3,4)}})})
+ const Empty=definePart({draw:()=>({drawing:{hidden:point(9,10)}})})
+ export function view(){return {piece:Piece({}),empty:Empty({})}}`
+ const snapshot:PatternSnapshot={projectId:'explicit-part-ordinary',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+ const traced=await preparePattern(snapshot,entry,auth(snapshot),{sourceIdentity:true})
+ const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{forceFresh:true})
+ await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+ const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:traced,wasm})
+ assert.equal(result.status,'success')
+ if(result.status!=='success')throw Error('Expected actual source execution')
+ assert.deepEqual(result.value,{piece:{joint:{x:3,y:4}},empty:{}})
+ assert.deepEqual(await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm}),{status:'success',value:result.value})
 }))

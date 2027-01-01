@@ -32,10 +32,12 @@ The drawing record, Group and private names stay inside the SDK. Omit
 Points, Paths and finite numbers.
 
 Returning a Part draws its drawing once per returned occurrence. Publishing
-a reference adds no drawing or transform target. A transformed Part exposes
-the corresponding transformed objects for selected geometry and path
-projections. References outside the selection and numeric snapshots keep
-their original values.
+a reference adds no drawing. Transforming a whole Part moves its drawn and
+public geometric objects once, including non-drawing attachment points.
+Public aliases retain the corresponding transformed object, and numeric
+snapshots stay unchanged. Transforming an individual geometry does not move
+its sibling references. Ordinary execution serializes public refs; only a
+Canvas projects the private drawing.
 
 The callback form `definePart(input => result)` retains its existing behavior.
 Even fields named `drawing` and `refs` are ordinary public result fields there.
