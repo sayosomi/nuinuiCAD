@@ -1405,3 +1405,60 @@ test('absolute Part rejects hidden, aliased, dynamic and non-private caller rost
     assert.deepEqual(search('offset')?.candidates,[],after)
   }
 })
+
+function indexedRelativeSnapshot(call:string,point2='point(30,40)',indices='const i=1, j=1'){
+  return {projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text:`import {canvas,definePart,point,offset,polar,segment} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const P=point(10,20), Q=${point2}
+  const Points=[P,Q] as const
+  ${indices}
+  const T=${call}
+  const D=offset(T,2,3)
+  return {Points,T,D}
+})
+export const view=canvas({draw:()=>Root({})})`}]}
+}
+
+for(const [from,to,replacement] of [
+  ['point(Points[i].x + 3, Points[(i)].y + 4)','offset','offset(Points[i], 3, 4)'],
+  ['point(Points[0 + i].x + 3, Points[0 + i].y + 0)','polar','polar(Points[0 + i], 0, 3)'],
+  ['offset(Points[i], 3, 4)','point','point(Points[i].x + 3, Points[i].y + 4)'],
+  ['polar(Points[i], 0, 3)','offset','offset(Points[i], 3, 0)']
+] as const)test('indexed relative exact prior immutable point '+from+' to '+to,async()=>{
+  const snapshot=indexedRelativeSnapshot(from)
+  const {old,plan}=await qualified(snapshot)
+  const proposal=plan(to)
+  assert.ok(proposal)
+  assert.equal(proposal.snapshot.files[0]!.text,snapshot.files[0]!.text.replace(from,replacement))
+  const next=await publication(proposal.snapshot)
+  assert.deepEqual(next.evidence.geometry,old.evidence.geometry)
+  assert.ok(verifyPointConversion(proposal,next.sites,next.evidence,true))
+})
+
+test('indexed relative same numeric index is not identity; wrong sibling receipts refused',async()=>{
+  const wrong=indexedRelativeSnapshot('point(Points[i].x + 3, Points[j].y + 0)','point(10,20)')
+  assert.equal((await qualified(wrong)).plan('offset'),undefined)
+  const snapshot=indexedRelativeSnapshot('offset(Points[i], 3, 0)','point(10,20)')
+  const {old,plan}=await qualified(snapshot),base=old.evidence.outputs.find(o=>o.path.join('.')==='Points.0')!
+  const use=old.evidence.uses.find(u=>u.role==='from'&&u.target.site===old.evidence.outputs.find(o=>o.path.join('.')==='T')!.site)!
+  const {path: _path,bindings: _bindings,...wrongOrigin}=base
+  const forged={...old.evidence,uses:old.evidence.uses.map(u=>u===use?{...u,input:wrongOrigin}:u)}
+  assert.equal(plan('point',forged),undefined)
+  const proposal=plan('point')
+  assert.ok(proposal)
+  const fresh=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,fresh.sites,fresh.evidence))
+  const output=fresh.evidence.outputs.find(o=>o.path.join('.')==='Points.1')!
+  const other=fresh.evidence.outputs.find(o=>o.path.join('.')==='Points.0')!
+  assert.equal(verifyPointConversion(proposal,fresh.sites,{...fresh.evidence,outputs:fresh.evidence.outputs.map(o=>o===output?{...o,bindings:other.bindings}:o)}),undefined)
+})
+
+test('indexed relative excludes mutable or effectful index',async()=>{
+  for(const [call,indices] of [
+    ['point(Points[i].x + 3, Points[i].y + 0)','let i:0|1=1'],
+    ['point(Points[pick()].x + 3, Points[pick()].y + 0)','const pick=():0|1=>1'],
+  ] as const){
+    const {plan}=await qualified(indexedRelativeSnapshot(call,'point(30,40)',indices))
+    assert.equal(plan('offset'),undefined)
+  }
+})
