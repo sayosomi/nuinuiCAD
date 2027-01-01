@@ -1014,6 +1014,37 @@ const testNoncartExpressionStep=async()=>{
   await doc.save();await cmd('workbench.action.closeAllEditors')
 }
 
+const testTangentBezierExpressionStep=async()=>{
+  const doc=await open('tangent-bezier-expression-step.ts');await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0);assert.ok(!view.diagnostic)
+  for(const [formula,leaf,next,name] of [
+    ['88 + 1','1','2','tangentAngle'],
+    ['2 + 3','3','4','tangentDistance'],
+    ['80 + 5','5','6','curve'],
+    ['3 + 4','4','5','curve'],
+    ['260 + 5','5','6','curve'],
+    ['5 + 6','6','7','curve'],
+  ]){
+    const ed=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const source=doc.getText(),at=source.indexOf(formula)+formula.lastIndexOf(leaf),version=doc.version
+    assert.ok(source.includes(formula));ed.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+leaf.length))
+    await until(()=>vscode.window.activeTextEditor===ed&&doc.offsetAt(ed.selection.start)===at,'exact tangent/Bezier leaf selection')
+    const expected=source.slice(0,at)+next+source.slice(at+leaf.length),before=view
+    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    await until(()=>doc.getText()===expected,'one native tangent/Bezier expression Step '+formula)
+    assert.equal(doc.version,version+1)
+    view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+    const target=g=>g.path.join('.')===name
+    assert.notDeepEqual(view.geometry.find(target),before.geometry.find(target))
+    assert.deepEqual(view.geometry.filter(g=>!target(g)),before.geometry.filter(g=>!target(g)))
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===source)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+    await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic)
+  }
+  write({step:'TS tangent and endpoint Bezier exact arithmetic leaves, one native edit, unchanged unrelated geometry and Undo/Redo'})
+  await doc.save();await cmd('workbench.action.closeAllEditors')
+}
+
 const testNumericStep=async()=>{
   const doc=await open('drag-named.ts');await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0);assert.ok(!view.diagnostic)
@@ -3959,7 +3990,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='arc'){await testArcs();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='inspection'){await testInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='expressionStep'){await testExpressionStep();await testNoncartExpressionStep();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='expressionStep'){await testExpressionStep();await testNoncartExpressionStep();await testTangentBezierExpressionStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericEpoch'){await testNumericEpoch();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}

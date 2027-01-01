@@ -102,6 +102,16 @@ export const view=canvas({draw:()=>Root({})})
     .replace('Points[i].x','Points[i + 1]!.x').replace('Points[(i)].y','Points[(i + 1)]!.y'))
 }
 if(testScenario==='expressionStep'){
+  writeFileSync(join(workspace,'tangent-bezier-expression-step.ts'),`import {canvas,definePart,point,segment,tangentOffset,bezier} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(0,0), B=point(20,0), L=segment(A,B)
+  const tangentAngle=tangentOffset({line:L,base:A,angle:88 + 1,distance:10})
+  const tangentDistance=tangentOffset({line:L,base:A,angle:90,distance:2 + 3})
+  const curve=bezier(A,B,{startAngle:80 + 5,startLength:3 + 4,endAngle:260 + 5,endLength:5 + 6})
+  return {tangentAngle,tangentDistance,curve}
+})
+export const drawing=canvas({draw:()=>Root({})})
+`)
   writeFileSync(join(workspace,'noncart-expression-step.ts'),`import {canvas,definePart,point,segment,polar,onLine,between} from '@nuinuicad/sdk'
 const Root=definePart(()=>{
   const A=point(0,0), B=point(20,0), L=segment(A,B)
