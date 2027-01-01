@@ -1,6 +1,6 @@
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -158,7 +158,7 @@ function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefine
 }
 function measuredNumber(value:unknown,role:string,inputs?:ConsumedInput[],label=role):number{
   const number=finite(value,label)
-  if(inputs&&(sourceInspectionActive()||bezierDragActive()||stationDragActive()||tangentDragActive()))inputs.push({role,value:number})
+  if(inputs&&(sourceInspectionActive()||expressionStepActive()||bezierDragActive()||stationDragActive()||tangentDragActive()))inputs.push({role,value:number})
   return number
 }
 function inspectionPoint(point:Point):{x:number;y:number}{return {x:point.x,y:point.y}}
@@ -228,7 +228,7 @@ export function point(x: number, y: number): Point
 export function point(input: PointInput): Point
 export function point(input: unknown, ...rest: unknown[]): Point {
   const o = namedOrPositional(input, rest, ['x', 'y'])
-  const inputs=captureInputs()
+  const inputs=expressionStepActive()?[]:captureInputs()
   return retainInputs(pointResult(construct('point', { x: measuredNumber(o.x,'x',inputs), y: measuredNumber(o.y,'y',inputs) })),inputs)
 }
 /** Construct a point offset from another point.
@@ -243,7 +243,7 @@ export function offset(from: Point, dx: number, dy: number): Point
 export function offset(input: OffsetInput): Point
 export function offset(input: unknown, ...rest: unknown[]): Point {
   const o = namedOrPositional(input, rest, ['from', 'dx', 'dy'])
-  const inputs=captureInputs()
+  const inputs=expressionStepActive()?[]:captureInputs()
   return retainInputs(pointResult(construct('offset', { from: tuple(o.from,inputs,'from'), dx: measuredNumber(o.dx,'dx',inputs), dy: measuredNumber(o.dy,'dy',inputs) })),inputs)
 }
 /** Construct a point from an angle and signed distance.
@@ -2201,7 +2201,7 @@ export function captureNumericDragPoint<T extends Point|Bezier>(site:string,resu
       {kind:'segment',path:[],start:position(first as Point),end:position(inputs[1]!.value as Point)}
     recordNumericDragPoint(site,result,undefined,inputs,geometry)
     consumedInputs.delete(result)
-  }else recordNumericDragPoint(site,result,polarInputs.get(result))
+  }else recordNumericDragPoint(site,result,polarInputs.get(result),consumedInputs.get(result))
   return result
 }
 

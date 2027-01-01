@@ -138,6 +138,14 @@ export class PatternSession {
         const failure={status:'error',diagnostic:'Invalid offset warning receipt'} as const
         this.latest={identity,result:failure};return failure
       }
+      if(result.status==='success'){
+        const step=pattern.dragTarget?.expressionStep,operands=result.stepOperands
+        const index=step?.operation==='offset'?2:0
+        const selected=index+(step?.literal.role==='dy'?1:0)
+        if(step?(!Number.isFinite(result.consumed)||!Array.isArray(operands)||operands.length!==index+2
+          ||!operands.every(Number.isFinite)||!Object.is(operands[selected],result.consumed)):
+          result.consumed!==undefined||operands!==undefined)return {status:'error',diagnostic:'Invalid Step argument evidence'}
+      }
       if(result.status==='success'&&(pattern.polarDragTarget||result.polarEvidence)){
         const target=pattern.polarDragTarget,evidence=result.polarEvidence
         const motion=input as Partial<import('@nuinuicad/sdk/development').PolarDragValues>

@@ -110,7 +110,7 @@ export type PreviewViewMessage =
   | {type:'bezierRosterRequest';generation:number;request:number;selected?:SourceOutput;outputs:readonly SourceOutput[];geometry:readonly CanvasGeometry[];polarInspections?:PolarInspectionReceipt}
   | {type:'draggableRosterCancel';generation:number;request:number}
   | {type:'draggableRosterObserved';generation:number;request:number;paths:readonly (readonly string[])[]}
-  | {type:'numericDragCommit';generation:number;epoch:number;request:number;values:DragMotionValues;polarZeros?:readonly PolarMotionZero[];bezierZeros?:readonly BezierMotionZero[];stationNegativeZero?:boolean;curveSideNegativeZero?:boolean;geometry:readonly CanvasGeometry[]}
+  | {type:'numericDragCommit';consumed?:number|'-0';stepOperands?:readonly (number|'-0')[];generation:number;epoch:number;request:number;values:DragMotionValues;polarZeros?:readonly PolarMotionZero[];bezierZeros?:readonly BezierMotionZero[];stationNegativeZero?:boolean;curveSideNegativeZero?:boolean;geometry:readonly CanvasGeometry[]}
   | {type:'numericDragVerified';generation:number;epoch:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];polarInspections?:PolarInspectionReceipt;geometry?:readonly CanvasGeometry[]}
   | {type:'numericDragBusy';generation:number;epoch:number;request:number}
   | {type:'numericDragCancelled';generation:number;epoch:number;request:number;diagnostic?:string}
@@ -227,7 +227,7 @@ let activeCopy:{request:number;selection:string;claimed:boolean}|undefined
 let numericEpoch=0,numericEnabled=false
 type ActiveDrag={epoch:number;request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
   selected:SourceOutput;start?:CanvasPosition;polarOperation:boolean;tangentOperation:boolean;tangent?:CertifiedTangentDragTarget;curveSide?:CertifiedCurveSideStepTarget;stationGesture?:RelativePathStationGesture;station?:CertifiedStationDragTarget;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag|TypeScriptTangentDrag|TypeScriptCurveSideStep;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
-  final?:{values:DragMotionValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession}
+  expressionStep?:true;final?:{values:DragMotionValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession}
 let activeDrag:ActiveDrag|undefined,dragSequence=0
 let conversionProof:{request:number;session:PatternSession}|undefined
 const stopConversionProof=()=>{conversionProof?.session.stop();conversionProof=undefined}
@@ -852,6 +852,11 @@ window.addEventListener('message',async event=>{
     let prepared=message.pattern
     const dragAuthority=message.authority
     const target=prepared.dragTarget
+    if(target?.expressionStep){
+      const literal=target.expressionStep.literal
+      if(drag.step?.role!==literal.role){resetNumericDrag(true,true,'Invalid expression Step');return}
+      drag.expressionStep=true
+    }
     if(target){drag.original=target.original;drag.writable=target.writable}
     if(prepared.polarDragTarget){
       const polar=restoreTargetZeros(prepared.polarDragTarget,message.polarZeros)
@@ -886,7 +891,7 @@ window.addEventListener('message',async event=>{
     const retained=new PatternSession(()=>dragAuthority,()=>new BrowserWorkerTransport(document,nonce),5000)
     const callbacks={
       frame:(frame:{values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]})=>{if(activeDrag!==drag)return;geometry=frame.geometry;status.textContent='Dragging…';paint();send({type:'numericDragFrame',generation,request:drag.request,...frame})},
-      complete:(frame:{values:DragMotionValues;geometry:readonly CanvasGeometry[]})=>{if(activeDrag!==drag)return;drag.final={values:frame.values,geometry:frame.geometry};status.textContent='Verifying drag…';paint();send({type:'numericDragCommit',generation,epoch:drag.epoch,request:drag.request,...drag.final,...('length' in frame.values?{bezierZeros:bezierMotionZeros(frame.values)}:'angle' in frame.values?{polarZeros:motionZeros(frame.values)}:'station' in frame.values?{stationNegativeZero:Object.is(frame.values.station,-0)}:'distance' in frame.values?{curveSideNegativeZero:Object.is(frame.values.distance,-0)}:{})})},
+      complete:(frame:{consumed?:number;stepOperands?:readonly number[];values:DragMotionValues;geometry:readonly CanvasGeometry[]})=>{if(activeDrag!==drag)return;drag.final={values:frame.values,geometry:frame.geometry};status.textContent='Verifying drag…';paint();send({type:'numericDragCommit',generation,epoch:drag.epoch,request:drag.request,...drag.final,...(frame.consumed===undefined?{}:{consumed:Object.is(frame.consumed,-0)?'-0' as const:frame.consumed,stepOperands:frame.stepOperands?.map(n=>Object.is(n,-0)?'-0' as const:n)}),...('length' in frame.values?{bezierZeros:bezierMotionZeros(frame.values)}:'angle' in frame.values?{polarZeros:motionZeros(frame.values)}:'station' in frame.values?{stationNegativeZero:Object.is(frame.values.station,-0)}:'distance' in frame.values?{curveSideNegativeZero:Object.is(frame.values.distance,-0)}:{})})},
       failed:(reason:string)=>{if(activeDrag===drag)resetNumericDrag(true,true,reason)}
     }
     drag.runner=drag.curveSide?new TypeScriptCurveSideStep(retained,prepared,Uint8Array.from(message.wasm),drag.originalGeometry,callbacks):drag.tangent?new TypeScriptTangentDrag(retained,prepared,Uint8Array.from(message.wasm),drag.originalGeometry,callbacks):prepared.stationDragTarget?new TypeScriptStationDrag(retained,prepared,Uint8Array.from(message.wasm),drag.originalGeometry,callbacks):drag.bezier?new TypeScriptBezierDrag(retained,prepared,Uint8Array.from(message.wasm),drag.originalGeometry,callbacks):drag.polar?new TypeScriptPolarDrag(retained,prepared,Uint8Array.from(message.wasm),drag.originalGeometry,callbacks)
@@ -905,7 +910,7 @@ window.addEventListener('message',async event=>{
     proof.stop()
     if(activeDrag!==drag||generation!==currentGeneration)return
     delete drag.proof
-    const matching=result.status==='success'&&(drag.polar||drag.bezier||drag.stationGesture||drag.tangent||drag.curveSide)?result.sourceOutputs?.find(output=>JSON.stringify(output.path)===JSON.stringify(drag.selected.path)):undefined
+    const matching=result.status==='success'&&(drag.expressionStep||drag.polar||drag.bezier||drag.stationGesture||drag.tangent||drag.curveSide)?result.sourceOutputs?.find(output=>JSON.stringify(output.path)===JSON.stringify(drag.selected.path)):undefined
     const inspections=result.status==='success'&&matching?dragInspectionRows(result.sourceInspections,new Set([matching.site])):undefined
     send({type:'numericDragVerified',generation,epoch:drag.epoch,request:drag.request,sourceFingerprint:message.pattern.sourceFingerprint,
       ...(result.status==='success'&&result.canvasGeometry&&result.sourceOutputs&&sameCanvasGeometry(result.canvasGeometry,drag.final.geometry)?{outputs:result.sourceOutputs,geometry:result.canvasGeometry,...(inspections?{polarInspections:encodePolarInspections(inspections)}:{})}:{})})

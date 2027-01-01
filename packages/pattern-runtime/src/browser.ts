@@ -271,6 +271,15 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                   ||![evidence.anchor.x,evidence.anchor.y,evidence.angle,evidence.length].every(Number.isFinite))throw Error('Invalid bezier evidence')
                 reply={...reply,bezierEvidence:evidence}
               }
+              if('consumed' in message&&message.consumed!==undefined){
+                if(!this.transientCanvas||typeof message.consumed!=='number'||!Number.isFinite(message.consumed))throw Error('Invalid Step evidence')
+                reply={...reply,consumed:message.consumed}
+              }
+              if('stepOperands' in message&&message.stepOperands!==undefined){
+                if(!this.transientCanvas||!Array.isArray(message.stepOperands)||![2,4].includes(message.stepOperands.length)
+                  ||!message.stepOperands.every(n=>typeof n==='number'&&Number.isFinite(n)))throw Error('Invalid Step operands')
+                reply={...reply,stepOperands:message.stepOperands}
+              }
               if('polarEvidence' in message&&message.polarEvidence!==undefined){
                 const evidence=message.polarEvidence as import('@nuinuicad/sdk/development').PolarEvidence
                 if(!this.transientCanvas||!evidence?.from||Object.keys(evidence).length!==3||Object.keys(evidence.from).length!==2

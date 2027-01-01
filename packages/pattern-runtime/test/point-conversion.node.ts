@@ -1293,3 +1293,115 @@ test('qualified public Path named start retains its end projection',async()=>{
   assert.ok(verifyPointConversion(reverse,next.sites,next.evidence))
   assert.deepEqual(reverse.snapshot.files,snapshot.files)
 })
+
+async function absolutePart(snapshot:PatternSnapshot){
+  const old=await publication(snapshot)
+  const search=(to:'offset'|'polar',paths=['T'],evidence=old.evidence)=>
+    pointConversionBaseCandidates(old.sites,snapshot,entry,old.authority,evidence,
+      {outputs:paths.map(name=>old.evidence.outputs.find(o=>o.path[0]===name)!)},to,wasm)
+  return {old,search}
+}
+
+test('absolute Part chooses the second coincident local endpoint and preserves downstream uses',async()=>{
+  const snapshot=qualifiedSnapshot('point(15+3,20)',true)
+  const text=snapshot.files[0]!.text=sameBase(snapshot.files[0]!.text)
+    .replace('return {Anchor,edge}','return {edge,Anchor}')
+    .replace('return {second,first,T}','const D=offset(T,2,3)\n  return {right:second,first,T,D}')
+  const {old,search}=await absolutePart(snapshot)
+  const choices=search('offset')!.candidates
+  assert.deepEqual(choices.map(c=>c.expression),['first.Anchor','first.edge.start','first.edge.end',
+    'second.Anchor','second.edge.start','second.edge.end'])
+  const start=text.indexOf('point(15+3,20)')
+  const source=pointConversionBaseCandidates(old.sites,snapshot,entry,old.authority,old.evidence,
+    {file:entry.file,selection:{start,end:start}},'offset',wasm)
+  assert.deepEqual(source?.candidates,choices)
+  const chosen=choices[5]!
+  assert.deepEqual(chosen.path,['right','edge','end'])
+  assert.notEqual(chosen.binding,choices[2]!.binding)
+  assert.notEqual(chosen.occurrence.instance,choices[2]!.occurrence.instance)
+  const plan=planBaseConversion(chosen)
+  assert.ok(plan)
+  assert.equal(plan.snapshot.files[0]!.text,text.replace('point(15+3,20)','offset(second.edge.end, 3,0)'))
+  const {sites,evidence}=await publication(plan.snapshot)
+  assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.map(o=>o.path),[['T']])
+  const sibling=evidence.outputs.find(o=>o.path.join('.')==='first.edge.end')!
+  const target=evidence.outputs.find(o=>o.path[0]==='T')!
+  const uses=evidence.uses.map(u=>u.role==='from'&&u.target.site===target.site
+    ?{...u,input:{...u.input!,instance:sibling.instance,frames:sibling.frames}}:u)
+  assert.equal(verifyBaseConversion(plan,sites,{...evidence,uses}),undefined)
+  for(const e of [old.evidence,evidence]){
+    const first=e.outputs.find(o=>o.path.join('.')==='first.edge.end')!
+    const right=e.outputs.find(o=>o.path.join('.')==='right.edge.end')!
+    for(const wrong of [
+      {...e,outputs:e.outputs.filter(o=>o!==first),geometry:e.geometry.filter(g=>g.path.join('.')!=='first.edge.end')},
+      {...e,outputs:e.outputs.map(o=>o===right?{...o,bindings:first.bindings!}:o)},
+      {...e,inspections:e.inspections.slice(1)},
+    ]){
+      if(e===old.evidence)assert.deepEqual(search('offset',['T'],wrong)?.candidates,[])
+      else assert.equal(verifyBaseConversion(plan,sites,wrong),undefined)
+    }
+  }
+})
+
+test('absolute Part keeps caller proofs separate and rechecks the entire roster on each request',async()=>{
+  const snapshot=qualifiedSnapshot('point(33,40)',true)
+  const text=snapshot.files[0]!.text=snapshot.files[0]!.text
+    .replace('const T=', 'const third=Child({x:50,y:60}), T=')
+    .replace('second,first,T','third,second,first,T')
+  const {old,search}=await absolutePart(snapshot)
+  const choices=search('offset')!.candidates
+  assert.deepEqual(choices.map(c=>c.expression),['first.Anchor','first.edge.start','first.edge.end',
+    'second.Anchor','second.edge.start','second.edge.end','third.Anchor','third.edge.start','third.edge.end'])
+  const {geometry}=old.evidence
+  const forged=geometry.map(g=>g.path.join('.')==='third.edge.end'?{...g,point:{x:15,y:20}}:g)
+  assert.deepEqual(search('offset',['T'],{...old.evidence,geometry:forged})?.candidates,[])
+  for(const [index,replacement] of [[8,'offset(third.edge.end, -22,-20)'],[0,'offset(first.Anchor, 23,20)']] as const){
+    const plan=planBaseConversion(choices[index]!)
+    assert.ok(plan)
+    assert.equal(plan.snapshot.files[0]!.text,text.replace('point(33,40)',replacement))
+    const fresh=await publication(plan.snapshot)
+    assert.ok(verifyBaseConversion(plan,fresh.sites,fresh.evidence))
+  }
+})
+
+test('absolute Part uses saved named import, moved sibling and confirmed polar displacement',async()=>{
+  const snapshot=qualifiedSnapshot('point(30,44)')
+  snapshot.files[1]!.text=snapshot.files[1]!.text.replace('segment}', 'bezier}').replace('segment(Anchor,point(x+5,y))',
+    'bezier(Anchor,point(x+5,y),{startAngle:90,startLength:10,endAngle:270,endLength:10})')
+  const {search}=await absolutePart(snapshot)
+  for(const [to,expression,replacement] of [['offset','second.edge.start','offset(second.edge.start, 0,4)'],
+    ['polar','second.Anchor','polar(second.Anchor, 90,4)']] as const){
+    const candidate=search(to)!.candidates.find(c=>c.expression===expression)
+    assert.ok(candidate)
+    assert.deepEqual(candidate.point,{x:30,y:40})
+    const plan=planBaseConversion(candidate)
+    assert.ok(plan)
+    assert.deepEqual(plan.snapshot.files,[{path:entry.file,text:snapshot.files[0]!.text.replace('point(30,44)',replacement)},snapshot.files[1]])
+    const {sites,evidence}=await publication(plan.snapshot)
+    if(to==='polar')assert.equal(verifyBaseConversion(plan,sites,evidence),undefined)
+    assert.ok(verifyBaseConversion(plan,sites,evidence,true))
+  }
+})
+
+test('absolute Part excludes later callers and holds qualified multi while intersecting ordinary bases',async()=>{
+  const snapshot=qualifiedSnapshot('point(13,20)',true)
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('const first=', 'const A=point(0,0), first=')
+    .replace(', second=', ', U=point(8,9), second=').replace('first,T}', 'first,T,A,U}')
+  const {search}=await absolutePart(snapshot)
+  assert.deepEqual(search('offset',['U'])!.candidates.map(c=>c.expression),['A','first.Anchor','first.edge.start','first.edge.end'])
+  assert.deepEqual(search('offset',['T','U'])!.candidates.map(c=>c.expression),['A'])
+})
+
+test('absolute Part rejects hidden, aliased, dynamic and non-private caller rosters',async()=>{
+  for(const [before,after] of [
+    ['second,first,T','first,T'],
+    ['const Root','export const Root'],
+    ['second=Child({x:30,y:40})','other=Child({x:30,y:40}), second=other'],
+    ['second=Child({x:30,y:40})','second=true?Child({x:30,y:40}):first'],
+  ] as const){
+    const snapshot=qualifiedSnapshot('point(33,40)')
+    snapshot.files[0]!.text=snapshot.files[0]!.text.replace(before,after)
+    const {search}=await absolutePart(snapshot)
+    assert.deepEqual(search('offset')?.candidates,[],after)
+  }
+})
