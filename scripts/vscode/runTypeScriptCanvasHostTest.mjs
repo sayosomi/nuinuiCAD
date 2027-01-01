@@ -655,15 +655,34 @@ const args=['--new-window',...((testScenario==='sourceConvert'||testScenario==='
 // stealing the Mac's foreground application. Only this isolated profile
 // is instrumented. Native VS Code commands operate on the real editor.
 let app;let result;
+const live=proc=>proc.exitCode===null&&proc.signalCode===null
+const waitExit=async(proc,ms)=>{
+  if(!live(proc))return true
+  return new Promise(resolveExit=>{
+    const done=()=>{clearTimeout(timer);proc.off('exit',done);resolveExit(!live(proc))}
+    const timer=setTimeout(done,ms);proc.once('exit',done)
+    if(!live(proc))done()
+  })
+}
+// Only the ChildProcess returned by this disposable Electron launch. A
+// blocked native modal can otherwise keep its process alive after SIGTERM.
+const stopOwnHost=async(proc)=>{
+  if(!live(proc))return
+  proc.kill('SIGTERM')
+  if(!await waitExit(proc,1500)&&live(proc)){proc.kill('SIGKILL');await waitExit(proc,1500)}
+}
 try{
   app=await _electron.launch({executablePath:executable,args,env:{...process.env,NUI_TS_CANVAS_TEST_ROOT:workspace,NUI_TS_CANVAS_TEST_LOG:log,NUI_TS_CANVAS_TEST_SCENARIO:testScenario},timeout:30000});
   const proc=app.process();
   const done=new Promise((resolvePromise,reject)=>{
     if(proc.exitCode!==null){resolvePromise(proc.exitCode);return}
-    const timer=setTimeout(()=>{proc.kill('SIGTERM');reject(Error('Timed out: '+scratch))},90000);
+    const timer=setTimeout(()=>{void stopOwnHost(proc);reject(Error('Timed out: '+scratch))},90000);
     proc.on('error',e=>{clearTimeout(timer);reject(e)});
     proc.on('exit',code=>{clearTimeout(timer);resolvePromise(code)});
   });
+  // The interaction may be awaiting a modal when the whole-test watchdog
+  // fires. Keep the rejection observable at the final await, not unhandled.
+  void done.catch(()=>undefined)
   const window=await app.firstWindow({timeout:15000});
   const control=await window.context().newCDPSession(window);
   await control.send('Emulation.setFocusEmulationEnabled',{enabled:true});
@@ -2606,8 +2625,15 @@ try{
   }
   result=await done;
 }finally{
-  if(app){try{await app.close()}catch{/* already exited */}}
-  await new Promise(resolveClose=>sentinel.close(resolveClose));
+  try{
+    if(app){
+      const proc=app.process()
+      if(live(proc)){
+        let timer
+        try{await Promise.race([app.close().catch(()=>undefined),new Promise(resolveClose=>{timer=setTimeout(resolveClose,1500)})])}finally{clearTimeout(timer);await stopOwnHost(proc)}
+      }
+    }
+  }finally{await new Promise(resolveClose=>sentinel.close(resolveClose))}
 }
 if(networkRequests!==0)throw Error('Isolated Canvas contacted synthetic endpoint');
 const evidence=existsSync(log)?readFileSync(log,'utf8'):'';process.stdout.write(evidence);
