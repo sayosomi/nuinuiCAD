@@ -14,7 +14,7 @@ describe('shared TS concrete Layer membership',()=>{
       bodies:[{path:['left','cutting','top'],owner:1,object:3},{path:['left','guide'],owner:1,object:4},
         {path:['right','cutting','top'],owner:2,object:5},{path:['right','guide'],owner:2,object:6}],
       layers:{
-        definitions:[{id:'left-cut',name:'cut',frames:frames('left')},{id:'right-cut',name:'cut',frames:frames('right')},{id:'outer',name:'outer',frames:frames('root')}],
+        definitions:[{id:'left-cut',name:'cut',frames:frames('left')},{id:'right-cut',name:'cut',frames:frames('right')},{id:'outer',name:'outer',frames:frames('root')},{id:'empty',name:'empty',frames:frames('root')},{id:'module-empty',name:'module-empty',site:'entry.ts:1',frames:[]},{id:'import-empty',name:'import-empty',site:'unused.ts:1',frames:[]},{id:'child-empty',name:'child-empty',frames:frames('left')}],
         published:[{id:'left-cut',path:['left','layers','cut']},{id:'right-cut',path:['right','layers','cut']}],
         applications:[
           {site:'cut',ownerPath:['left'],path:['left','cutting'],order:0,kind:'record',layer:'left-cut',members:[0]},
@@ -34,7 +34,10 @@ describe('shared TS concrete Layer membership',()=>{
     expect(projected.select([{kind:'identity',value:'left-cut'},{kind:'name',value:'cut'}])).toHaveLength(1)
     // A caller view toggle is not an argument to output selection.
     const all=new Set(projected.membership.keys())
-    const initial=typeScriptLayerPresentation(tree)
+    const initial=typeScriptLayerPresentation(tree,undefined,'entry.ts')
+    expect(initial.layers.map(row=>row.id)).toEqual(['source-layer:builtin:default','left-cut','right-cut','outer','empty','module-empty'])
+    expect(select('name','empty')).toEqual([])
+    expect(select('name','module-empty')).toEqual([])
     expect(initial.hiddenLayerIds.size).toBe(0)
     expect(initial.namedGroups?.find(g=>g.name==='cut')?.state).toBe('on')
     const overrides=new Map([['left-cut',{rowId:'left-cut',sourceVisible:true,visible:false}],['outer',{rowId:'outer',sourceVisible:true,visible:false}]])

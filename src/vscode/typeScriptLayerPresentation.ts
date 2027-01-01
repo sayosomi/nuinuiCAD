@@ -6,7 +6,7 @@ import type {ReturnedParts} from '../../packages/pattern-runtime/src/returned-pa
 // The normal Layer data and formal selectors share one canonical membership.
 // This view-only adapter reuses the existing row/group/reset projection;
 // no author setting or geometry computation is stored here.
-export function typeScriptLayerPresentation(tree:ReturnedParts,viewOverrides?:ReadonlyMap<string,CanvasLayerViewOverride>):CanvasLayerPresentation{
+export function typeScriptLayerPresentation(tree:ReturnedParts,viewOverrides?:ReadonlyMap<string,CanvasLayerViewOverride>,entryFile?:string):CanvasLayerPresentation{
   const projection=projectTypeScriptLayers(tree),defaultLayer=defaultEffectiveDrawableLayer()
   const used=new Set([...projection.membership.values()].map(m=>m.layerIdentity))
   const published=new Set(tree.layers?.published.map(p=>p.id)??[])
@@ -17,8 +17,12 @@ export function typeScriptLayerPresentation(tree:ReturnedParts,viewOverrides?:Re
   }
   const rows:CanvasLayerRow[]=[{id:defaultLayer.layerIdentity,name:defaultLayer.layerName,label:defaultLayer.layerName,isDefault:true,sourceVisible:true,effectiveSourceVisible:true,sourceReadOnly:true}]
   for(const definition of tree.layers?.definitions??[]){
-    if(definition.id===defaultLayer.layerIdentity||!used.has(definition.id)&&!published.has(definition.id))continue
+    if(definition.id===defaultLayer.layerIdentity)continue
     const instance=definition.frames.at(-1)?.instance,path=instance?ownerPaths.get(instance):undefined
+    // Legacy root declarations remain available even with no members.
+    // Do not leak unused imported or calculation-only Part declarations.
+    const rootDeclaration=path?.length===0||!instance&&!!entryFile&&definition.site?.slice(0,definition.site.lastIndexOf(':'))===entryFile
+    if(!rootDeclaration&&!used.has(definition.id)&&!published.has(definition.id))continue
     rows.push({id:definition.id,name:definition.name,label:path?.length?path.join('.')+'.'+definition.name:definition.name,
       isDefault:false,sourceVisible:true,effectiveSourceVisible:true,sourceReadOnly:true})
   }
