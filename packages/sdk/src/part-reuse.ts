@@ -35,6 +35,16 @@ export type SourceInspection = Readonly<{curveSideInputs?:Readonly<{geometry:Sta
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
+export type ComputedBindingCandidate=Readonly<{binding:string;site:string;kind:'point'|'path'}>
+export type ComputedBindingReveal=Readonly<{
+  binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[]
+  bindingCount:1;callCount:1;origin:SourceOccurrence;valueJson:string;geometry:CanvasGeometry
+}>
+type ComputedBindingCapture=Readonly<{
+  candidates:readonly ComputedBindingCandidate[]
+  geometry:(value:object,path:readonly string[])=>CanvasGeometry|undefined
+}>
+
 type ReturnedCall = { frame:SourceFrame; caller:ReturnedCall|undefined }
 type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin}
 type PresentationKind='body'|'part'|'group'|'record'
@@ -957,12 +967,50 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
     }
   }
 }
-export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>string|void,leaves?:BindingLeaves,publication?:string,canvasProjection=publication!==undefined): {returned?:unknown;json:string|undefined;pairPaths:readonly string[];outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];spreadAngleInvocations?:readonly SpreadAngleInvocation[];polarLineInvocations?:readonly SourceOccurrence[]} {
+// Calculation-only geometry stays outside the emitted output and Source
+// authority. This first lane proves exactly one binding execution and one
+// actual direct construction execution, with independent SDK rosters.
+function computedBindingReveals(source:SourceRecording,emitted:WeakSet<object>,capture:ComputedBindingCapture,stringify:typeof JSON.stringify):readonly ComputedBindingReveal[]|undefined{
+  if(source.disabled||source.bindingOverflow||!source.bindingMode||capture.candidates.length>10000)return
+  const candidates=new Map(capture.candidates.map(c=>[c.binding,c])), counts=new Map<string,number>(), calls=new Map<string,number>()
+  if(candidates.size!==capture.candidates.length)return
+  const sites=new Set(capture.candidates.map(c=>c.site))
+  for(const row of source.bindings)if(candidates.has(row.binding))counts.set(row.binding,(counts.get(row.binding)??0)+1)
+  for(const [key,count] of source.calls){
+    const colon=key.indexOf(':'),site=key.slice(colon+1+Number(key.slice(0,colon)))
+    if(sites.has(site))calls.set(site,(calls.get(site)??0)+count)
+  }
+  const rows:ComputedBindingReveal[]=[]
+  let chars=0,segments=0
+  try{
+    for(const captured of source.bindings){
+      const candidate=candidates.get(captured.binding),origin=source.receipts.get(captured.value)
+      if(!candidate||counts.get(captured.binding)!==1||calls.get(candidate.site)!==1||captured.ordinal!==0
+        ||source.bindingCalls.get(captured.instance.length+':'+captured.instance+captured.binding)!==1
+        ||emitted.has(captured.value)||!origin||origin.site!==candidate.site||origin.projection!=='result'
+        ||origin.instance!==captured.instance||origin.ordinal!==0||origin.member!==undefined||origin.splitId!==undefined
+        ||stringify(origin.frames)!==stringify(captured.frames))continue
+      const geometry=capture.geometry(captured.value,[])
+      if(!geometry||(geometry.kind==='point')!==(candidate.kind==='point'))continue
+      const valueJson=stringify(captured.value)
+      if(typeof valueJson!=='string')continue
+      const row:ComputedBindingReveal={binding:captured.binding,instance:captured.instance,ordinal:captured.ordinal,frames:captured.frames,bindingCount:1,callCount:1,origin,valueJson,geometry}
+      chars+=stringify(row).length
+      segments+='segments' in geometry?geometry.segments.length:1
+      if(rows.length>=10000||chars>2*1024*1024||segments>10000)return
+      rows.push(row)
+    }
+  }catch{return}
+  return rows
+}
+
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>string|void,leaves?:BindingLeaves,publication?:string,canvasProjection=publication!==undefined,computed?:ComputedBindingCapture): {returned?:unknown;computedBindings?:readonly ComputedBindingReveal[];json:string|undefined;pairPaths:readonly string[];outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];spreadAngleInvocations?:readonly SpreadAngleInvocation[];polarLineInvocations?:readonly SourceOccurrence[]} {
   const source=transaction?.source
   if(!source)throw new Error('Source evaluation is not active')
   const traversal=canvasProjection&&source.bindingMode&&observe&&publication?returnedTraversal(source,stringify,value,publication):undefined
   const indexed=bindingIndex(source,leaves)
   const outputs:SourceOutput[]=[]
+  const emitted=computed?new WeakSet<object>():undefined
   const pairPaths:string[]=[]
   let chars=0,outputBindingChars=0
   const json=serializeObservedObjects(value,stringify,(current,path,holder)=>{
@@ -971,6 +1019,7 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
       if(observe){
         if(path.length>1024)throw new Error('Canvas result exceeds path limit')
         const kind=observe(current,path)
+        if(kind)emitted?.add(current)
         traversal?.visit(current,holder,path,kind)
       }
       const receipt=source.disabled?undefined:source.receipts.get(current)
@@ -1001,7 +1050,8 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
   includeEmptyTransforms(source,source.inspections)
   const uses=totals.size?source.uses.map(use=>totals.has(use.target.site)?{...use,invocationCount:totals.get(use.target.site)!}:use):source.uses
   if(source.presentation&&(!traversal||source.disabled))throw new Error('Style occurrence proof unavailable')
-  return {json,returned:source.disabled?undefined:traversal?.finish(),...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
+  const computedBindings=publication&&computed&&emitted?computedBindingReveals(source,emitted,computed,stringify):undefined
+  return {json,...(computedBindings?.length?{computedBindings}:{}),returned:source.disabled?undefined:traversal?.finish(),...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }
 
 // A deferred initializer belongs to the lexical producer, even after draw

@@ -124,6 +124,7 @@ export function consumeDemandReceipt(reply:WorkerReply,publication:PartPublicati
   return pinned?.publication===publication&&pinned.original===JSON.stringify(reply)
 }
 const returnedPartReceipts=new WeakMap<WorkerReply,{publication:PartPublication;receipt:string}>()
+const computedBindingReceipts=new WeakMap<WorkerReply,{publication:PartPublication;receipt:string}>()
 export function preparePartPublication(bundle:string,wasm:Uint8Array,exportName:string,input:unknown):{publication:PartPublication;input:unknown}|undefined{
   const id=globalThis.crypto?.randomUUID?.()
   if(!id)return
@@ -144,6 +145,13 @@ export function readReturnedPartReceipt(reply:WorkerReply,publication:PartPublic
   const received=returnedPartReceipts.get(reply)
   if(!received||received.publication!==publication)return
   if(consume)returnedPartReceipts.delete(reply)
+  try{return JSON.parse(received.receipt)}catch{return undefined}
+}
+
+export function readComputedBindingReceipt(reply:WorkerReply,publication:PartPublication):unknown{
+  const received=computedBindingReceipts.get(reply)
+  if(!received||received.publication!==publication)return
+  computedBindingReceipts.delete(reply)
   try{return JSON.parse(received.receipt)}catch{return undefined}
 }
 
@@ -299,6 +307,12 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                   if(!publication||this.persistent||JSON.stringify(message.demand).length>MAX_RESULT_CHARS)throw Error('Invalid selective publication')
                   reply={...reply,demand:message.demand as import('@nuinuicad/sdk/development').DemandReceipt}
                   demandReceipts.set(reply,{publication,original:JSON.stringify(reply)})
+                }
+                if(publication&&!this.persistent&&'computedBindings' in message){
+                  try{
+                    const receipt=JSON.stringify(message.computedBindings)
+                    if(receipt&&receipt.length<=MAX_RESULT_CHARS)computedBindingReceipts.set(reply,{publication,receipt})
+                  }catch{/* Read-only computed geometry remains optional. */}
                 }
                 if(publication&&!this.persistent&&'returnedParts' in message){
                   // The actual private channel owns this receipt; pin its
