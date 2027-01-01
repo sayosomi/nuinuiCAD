@@ -7,7 +7,7 @@ import { validScalarUse } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame } from './source-occurrence.ts'
-import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
+import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, exactSelectiveLayerPublications, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
 
 const halves=['near','near.start','near.end','far','far.start','far.end']
 const trims=['first','first.start','first.end','second','second.start','second.end']
@@ -67,10 +67,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(style?.census.some(row=>!emitted.has(row.owner.instance)))return false
     const definitions=tree.layers?.definitions.filter(row=>row.id!=='source-layer:builtin:default')??[]
     const expectsLayer=plan.presentationSites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
-    if(tree.layers&&!expectsLayer||definitions.length!==(counts.layerDeclarations??0)
-      ||definitions.some(row=>!row.frames.length||!emitted.has(row.frames.at(-1)!.instance)||row.frames.some(frame=>{
-        const exact=frames.get(frame.instance);return !exact||!sameSourceFrame(exact,frame)
-      }))||tree.layers?.published.length)return false
+    if(tree.layers&&(!expectsLayer||!exactSelectiveLayerPublications(tree,plan.presentationSites))||definitions.length!==(counts.layerDeclarations??0)
+      ||definitions.some(row=>!row.frames.length
+        ?!row.site||!plan.presentationSites!.rootLayerSites?.includes(row.site)
+        :!emitted.has(row.frames.at(-1)!.instance)||row.frames.some(frame=>{
+          const exact=frames.get(frame.instance);return !exact||!sameSourceFrame(exact,frame)
+        })))return false
     const layer=(presentation.returned as {layer?:{applications:{census:readonly {owner:DemandReceipt['frames'][number]}[]}}}).layer
     if(layer?.applications.census.some(row=>{
       const exact=frames.get(row.owner.instance)

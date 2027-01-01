@@ -122,19 +122,22 @@ shared canonical presentation adapter before any display. Ordinary
 returned-Part membership and Source authority remain
 unavailable. Group targets remain outside this bound.
 
-A bounded selective drawing may also use direct Part-local literal-name
-Layer declarations and certified `inLayer` applications to named bodies,
-records and Parts using a local handle or the direct builtin default.
-Drawn Parts retain their explicit empty Layer rows; undrawn Parts used
-only for public geometry do not execute their private declarations or
-drawing. Metadata declarations have their own independently checked
-census, separate from native construction counts. The current session
-publishes only a read-only concrete Layer projection for the same checked
-drawing, resolved by the ordinary occurrence membership adapter, never
-the ordinary returned-Part/Source edit authority. Root and public Layer
-handles, Group or aggregate transforms, and unproved raw handles remain
-outside this bound; Layer-bearing drawings do not use the literal-only
-Style revision cache until its Layer metadata can be remapped safely.
+A bounded selective drawing may also use direct literal-name root and
+Part-local Layer declarations and certified `inLayer` applications to named
+bodies, records and Parts using a proved root/local handle or builtin default.
+Root declarations are metadata in the actual executable module graph;
+type-only imports never create a row. Drawn Parts retain their explicit
+empty Layer rows; undrawn Parts used only for public geometry do not execute
+their private declarations or drawing. Source-certified public drawing
+handles have an independently observed publication roster. Metadata
+declarations have their own independently checked census, separate from
+native construction counts. The current session publishes only a read-only
+concrete Layer projection for the same checked drawing, resolved by the
+ordinary occurrence membership adapter, never ordinary returned-Part/Source
+edit authority. Dynamic unproved handles/publications, Group or aggregate
+transforms remain outside this bound; Layer-bearing drawings do not use the
+literal-only Style revision cache until its Layer metadata can be remapped
+safely.
 
 A private selective session may reuse its last verified geometry for a
 strictly literal-only Style revision. The type-checked compiler masks only

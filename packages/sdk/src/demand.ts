@@ -102,7 +102,7 @@ export function createDemand(context:{
     current()
     if(depth>128)throw Error('Selective drawing depth exceeded')
     if(!value||typeof value!=='object'||context.geometry(value)||pairs.has(value))return value
-    if(context.layer(value)){if(drawing)throw Error('Selective Layer publication is not admitted');return value}
+    if(context.layer(value))return value
     const elements=arrays.get(value)
     if(elements&&!drawing)return Object.freeze(elements.map(item=>materialize(item.read(),false,depth+1)))
     const part=parts.get(value)
@@ -207,7 +207,10 @@ export function createDemand(context:{
     },
     declareLayer(cell:Cell){
       const owner=current(),instance=selectiveInstance()
-      if(instance==='entry')throw Error('Missing selective Layer declaration owner')
+      // Executable module declarations are metadata (no native dispatch),
+      // and their root rows must be present even if never assigned. Type-
+      // only imports are erased by the actual bundler and cannot call here.
+      if(instance==='entry'){cell.read();return}
       const rows=owner.layerDeclarations.get(instance)??[]
       rows.push(cell);owner.layerDeclarations.set(instance,rows)
     },
@@ -261,7 +264,7 @@ export function createDemand(context:{
       function collect(value:unknown,path:readonly string[],depth=0){
         current()
         if(depth>128||emitted.length>10000)throw Error('Selective presentation limit')
-        if(!value||typeof value!=='object'||context.geometry(value)||pairs.has(value))return
+        if(!value||typeof value!=='object'||context.geometry(value)||context.layer(value)||pairs.has(value))return
         if(parts.has(value)){
           const frame=selectiveFrame(value),drawing=partDrawings.get(value)
           if(!drawing)throw Error('Missing emitted selective Part')

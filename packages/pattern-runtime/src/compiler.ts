@@ -76,7 +76,7 @@ self.addEventListener('message', async (event) => {
       let geometryChars = 0;
       const collect = canvasPreview || dragTarget ? (object,path) => {
         capture?.observe(object,path);
-        if(recording && canvasPreview && !selective)captureLayerPublication(object,path);
+        if(canvasPreview && (recording || selectivePresentation))captureLayerPublication(object,path);
         const item = canvasGeometry(object,path);
         if(!item)return;
         const occurrence = canvasPreview ? canvasPairOccurrence(object,stringify) : undefined;
@@ -385,12 +385,13 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
   // Deliberately omit argument spans, binding tables and edit helpers.
-  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle)}:{}),...(selectivePresentation?{presentationSites:{calls:demandPlan.sites.calls.map(({id,operation,file,call,presentation,definition,layerDeclaration,layerOperand})=>({id,operation,file,call,...(presentation?{presentation}:{}),...(definition?{definition}:{}),...(layerDeclaration?{layerDeclaration}:{}),...(layerOperand?{layerOperand}:{})}))}}:{}),calls:demandPlan.sites.calls.map(
+  const executableInputs=new Set(Object.values(result.metafile?.outputs??{}).flatMap(output=>Object.entries(output.inputs).filter(([,entry])=>entry.bytesInOutput>0).map(([input])=>input)))
+  const selectiveRootLayers=demandPlan?.sites.calls.filter(call=>call.operation==='layer'&&call.layerDeclaration&&!call.layerDeclaration.part&&executableInputs.has('pattern:'+call.file)).map(call=>call.id)
+  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle)}:{}),...(selectivePresentation?{presentationSites:{identity:demandPlan.sites.identity,...(selectiveRootLayers?.length?{rootLayerSites:Object.freeze(selectiveRootLayers)}:{}),...(demandPlan.sites.layerPublications?{layerPublications:demandPlan.sites.layerPublications}:{}),calls:demandPlan.sites.calls.map(({id,operation,file,call,presentation,definition,layerDeclaration,layerOperand})=>({id,operation,file,call,...(presentation?{presentation}:{}),...(definition?{definition}:{}),...(layerDeclaration?{layerDeclaration}:{}),...(layerOperand?{layerOperand}:{})}))}}:{}),calls:demandPlan.sites.calls.map(
     site=>{const {id,operation,definition}=site,transformRoles=demandTransformRoles(site);return {id,operation,...(definition?{definition}:{}),...(transformRoles?{transformRoles,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:{})}})}
   // A type-only import may be in the TS Program without executing its
   // module. The actual bundled input graph is the independent root Layer
   // requirement. Traced const calls in those inputs have side effects.
-  const executableInputs=new Set(Object.values(result.metafile?.outputs??{}).flatMap(output=>Object.entries(output.inputs).filter(([,entry])=>entry.bytesInOutput>0).map(([input])=>input)))
   const rootLayerSites=sites?.calls.filter(call=>call.operation==='layer'&&call.layerDeclaration&&!call.layerDeclaration.part&&executableInputs.has('pattern:'+call.file)).map(call=>call.id)
   const executableSites=sites&&rootLayerSites?.length?{...sites,rootLayerSites:Object.freeze(rootLayerSites)}:sites
   return Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(executableSites?{sourceSites:executableSites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })

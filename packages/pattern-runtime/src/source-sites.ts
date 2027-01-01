@@ -127,10 +127,15 @@ function sdkValue(checker: ts.TypeChecker, expression: ts.Expression, operation:
     && declaration.getSourceFile().fileName === SDK_GEOMETRY && declaration.name?.text === operation
 }
 
+export function isSdkDefaultLayer(checker:ts.TypeChecker,expression:ts.Expression){
+  const operand=valueDeclaration(checker,expression)
+  return !!operand&&ts.isVariableDeclaration(operand)&&ts.isIdentifier(operand.name)&&
+    operand.getSourceFile().fileName===SDK_GEOMETRY&&operand.name.text==='defaultLayer'
+}
 function layerHandleProof(checker:ts.TypeChecker,expression:ts.Expression,part:Span|undefined,path:string):LayerHandleProof|undefined{
   const operand=valueDeclaration(checker,expression)
   if(!operand||!ts.isVariableDeclaration(operand)||!ts.isIdentifier(operand.name))return
-  if(operand.getSourceFile().fileName===SDK_GEOMETRY&&operand.name.text==='defaultLayer')return {builtin:true}
+  if(isSdkDefaultLayer(checker,expression))return {builtin:true}
   if(!operand.initializer||!ts.isCallExpression(operand.initializer)||!sdkValue(checker,operand.initializer.expression,'layer'))return
   const declared=layerDeclarationProof(operand.initializer,e=>!!sdkValue(checker,e,'definePart')),file=authorPath(operand.getSourceFile().fileName)
   if(declared&&file&&(!declared.part||part&&file===path&&declared.part.start===part.start&&declared.part.end===part.end))

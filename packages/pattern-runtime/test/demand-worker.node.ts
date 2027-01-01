@@ -1394,21 +1394,37 @@ test('selective Layer drawing preserves concrete membership and skips cold priva
   assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,returned:switched}},'test',result.canvasGeometry,value),false)
 })
 
-test('selective Layer does not silently admit root handles or public Layer publications',async()=>{
-  const root=hand(`
+test('selective Layer keeps opaque constructor and unproved cross-Part handles outside the certified lane',async()=>{
+  const dynamic=hand(`
 import {layer,inLayer} from '@nuinuicad/sdk'
-const cut=layer("cut")
-const Drawing=definePart({draw:()=>({drawing:{a:inLayer(point(0,0),cut)}})})
-export const view=canvas({draw:()=>Drawing({})})`)
-  await assert.rejects(fixture('Hand.ts',true,root),/Unsupported selective Canvas/)
-  const published=hand(`
-import {layer,inLayer} from '@nuinuicad/sdk'
+const name='cut'
 const Drawing=definePart({draw:()=>{
- const cut=layer("cut")
- return {drawing:{point:inLayer(point(0,0),cut),cut}}
+ const cut=layer(name)
+ return {drawing:{a:inLayer(point(0,0),cut)}}
 }})
 export const view=canvas({draw:()=>Drawing({})})`)
-  await assert.rejects(fixture('Hand.ts',true,published),/Unsupported selective Canvas/)
+  await assert.rejects(fixture('Hand.ts',true,dynamic),/Unsupported selective Canvas/)
+  const opaque=hand(`
+import {inLayer,defaultLayer,type Layer} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:({handle}:{handle:Layer})=>({drawing:{a:inLayer(point(0,0),handle)}})})
+export const view=canvas({draw:()=>Drawing({handle:defaultLayer})})`)
+  await assert.rejects(fixture('Hand.ts',true,opaque),/Unsupported selective Canvas/)
+})
+
+test('selective receipt refuses unproved dynamic Layer publication even when actual serializer observed a genuine handle',async()=>{
+  const files=hand(`
+import {layer} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const first=layer("first"),second=layer("second")
+ return {drawing:{a:point(0,0),handle:1===1?first:second}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`)
+  const plan=await fixture('Hand.ts',true,files)
+  const result=await run(plan)
+  if(result.status==='success'){
+    assert.ok(result.demand?.presentation)
+    assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,JSON.parse(result.json)),false)
+  }else assert.equal(result.status,'error')
 })
 
 test('selective builtin Layer needs no native or declaration work',async()=>{
@@ -1446,4 +1462,52 @@ export const view=canvas({draw:()=>Drawing({})})`)
   assert.deepEqual(tree.layers.applications.map(row=>[row.order,tree.layers!.definitions.find(d=>d.id===row.layer)?.name]),[[0,'first'],[1,'second']])
   assert.deepEqual(tree.styles.map(row=>[row.order,row.properties.color]),[[0,'#111111'],[1,'#222222']])
   assert.equal(validDemand(plan.selective!,result.demand!,'test',result.canvasGeometry,value),true)
+})
+
+test('selective root Layer metadata and concrete public drawing handles preserve actual executable import roster',async()=>{
+  const files={...modules,
+    'Face.ts':`
+import {layer} from '@nuinuicad/sdk'
+export const common=layer("shared")
+export const spare=layer("importEmpty")
+`,
+    'Assembly.ts':`
+import {layer} from '@nuinuicad/sdk'
+export type Marker=number
+export const never=layer("typeOnly")
+`,
+    'Hand.ts':`
+import {layer,inLayer,defaultLayer} from '@nuinuicad/sdk'
+import {common} from './Face.ts'
+import type {Marker} from './Assembly.ts'
+const rootEmpty=layer("rootEmpty")
+const baseLayer=defaultLayer
+const Piece=definePart({draw:({n}:{n:Marker})=>{
+ const cut=layer("cut")
+ const a=point(n,0),b=offset(a,4,0)
+ return {drawing:{outline:inLayer(segment(a,b),common),layers:{cut,default:baseLayer}}}
+}})
+const Drawing=definePart({draw:()=>({drawing:{piece:Piece({n:3}),layers:{shared:common,empty:rootEmpty}}})})
+export const view=canvas({draw:()=>Drawing({})})` }
+  const ordinary=await run(await fixture('Hand.ts',false,files))
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  const plan=await fixture('Hand.ts',true,files),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.equal(result.json,ordinary.json)
+  assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const value=JSON.parse(result.json),packet=result.demand!.presentation!
+  const tree=acceptReturnedParts(packet.returned,'test',plan.selective!.presentationSites!,value,result.canvasGeometry)
+  assert.ok(tree?.layers,JSON.stringify({layer:(packet.returned as {layer?:unknown}).layer,sites:plan.selective!.presentationSites!.calls.filter(c=>['layer','inLayer'].includes(c.operation)),root:plan.selective!.presentationSites!.rootLayerSites,pubs:plan.selective!.presentationSites!.layerPublications,value}))
+  assert.deepEqual(tree.layers.definitions.map(d=>d.name).sort(),['cut','default','importEmpty','rootEmpty','shared'])
+  assert.deepEqual(tree.layers.published.map(row=>[row.path.join('.'),tree.layers!.definitions.find(d=>d.id===row.id)?.name]),[['piece.layers.cut','cut'],['piece.layers.default','default'],['layers.shared','shared'],['layers.empty','rootEmpty']])
+  assert.equal(result.demand!.counts.layerDeclarations,4)
+  assert.equal(result.demand!.counts.constructions,3)
+  assert.equal(validDemand(plan.selective!,result.demand!,'test',result.canvasGeometry,value),true)
+  const forged=structuredClone(packet.returned) as {layer:{published:{id:string;path:string[]}[];publishedCensus:{id:string;path:string[]}[]}}
+  const wrong=tree.layers.definitions.find(d=>d.name==='cut')!.id
+  for(const rows of [forged.layer.published,forged.layer.publishedCensus]){
+    rows.find(row=>row.path.join('.')==='layers.shared')!.id=wrong
+  }
+  assert.equal(validDemand(plan.selective!,{...result.demand!,presentation:{...packet,returned:forged}},'test',result.canvasGeometry,value),false)
 })

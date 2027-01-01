@@ -361,6 +361,20 @@ function mandatoryLayerPublications(tree:ReturnedParts,sites:ReturnedPartSites):
   }
   return required
 }
+/** Selective publication admits only the independently source-certified
+ * concrete drawing handles, not additional dynamic serializer observations
+ * that ordinary full evaluation may safely render. */
+export function exactSelectiveLayerPublications(tree:ReturnedParts,sites:ReturnedPartSites):boolean{
+  const expected=mandatoryLayerPublications(tree,sites)
+  if(!expected)return false
+  for(const row of tree.layers?.published??[]){
+    const path=JSON.stringify(row.path)
+    if(expected.get(path)!==row.id)return false
+    expected.delete(path)
+  }
+  return expected.size===0
+}
+
 function readReturnedLayers(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSites,value:unknown,independent:unknown):ReturnedLayers|undefined{
   if(!exact(raw,['declarations','published','publishedCensus','applications'])||!list(raw.declarations,10000)||!list(raw.published,10000)||!matchesSnapshot(raw.published,raw.publishedCensus))return
   if(!exact(independent,['declarations','published','operands'])||!list(independent.declarations,10000)||!list(independent.operands,10000)||!matchesSnapshot(raw.published,independent.published))return
