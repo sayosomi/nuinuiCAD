@@ -1349,7 +1349,7 @@ export function tangentOffset(input:unknown,...rest:unknown[]):Point{
   let mode:object
   if(curveSide!==undefined){
     if(curveSide!=='convex'&&curveSide!=='concave')throw new TypeError('curveSide must be convex or concave')
-    if(inputs&&sourceInspectionActive())inputs.push({role:'curveSide',value:curveSide})
+    if(inputs&&(sourceInspectionActive()||tangentDragActive()))inputs.push({role:'curveSide',value:curveSide})
     mode={kind:'curveSide',side:curveSide}
   }else mode={kind:'angle',angle:measuredNumber(angle===undefined?0:angle,'angle',inputs)}
   if(curveSide===undefined&&(sourceInspectionActive()||tangentDragActive())){
@@ -2155,10 +2155,10 @@ function recordConsumedInputs(value:object,inputs:readonly ConsumedInput[],trans
   }))
   if(sourceInspectionActive()){
     const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
-    if(operation===onLine||operation===tangentOffset&&tangentDirections.has(value)){
+    if(operation===onLine||operation===tangentOffset){
       const path=references[0]!.value as Path
       recordPathInspections(value,rows,path,()=>stationPath(path),operation===onLine?undefined:
-        {base:references[1]!.value as Point,tangentAngleDeg:tangentDirections.get(value)!})
+        {base:references[1]!.value as Point,...(tangentDirections.has(value)?{tangentAngleDeg:tangentDirections.get(value)!}:{})})
     }else if(operation===offsetLine||operation===between||operation===polarLine)recordOperandSourceInspections(value,rows,references,operation===offsetLine?'offsetSources':operation===between?'betweenSources':'polarLineSources')
     else if(operation===extendTrim)recordOperandSourceInspections(value,rows,references,'endpointSources')
     else recordSourceInspections(value,rows)
@@ -2190,7 +2190,7 @@ export function captureNumericDragPoint<T extends Point|Bezier>(site:string,resu
   if(!points.has(result))throw Error('Numeric drag result is not an SDK Point')
   if(tangentDragActive()){
     const inputs=consumedInputs.get(result)
-    if(!inputs||inputs.length!==4||!tangentDirections.has(result))throw Error('Missing tangent operands')
+    if(!inputs||inputs.length!==4||!tangentDirections.has(result)&&!inputs.some(input=>input.role==='curveSide'))throw Error('Missing tangent operands')
     recordNumericDragPoint(site,result,undefined,inputs,stationPath(inputs[0]!.value as Path),tangentDirections.get(result))
     consumedInputs.delete(result)
   }else if(stationDragActive()){

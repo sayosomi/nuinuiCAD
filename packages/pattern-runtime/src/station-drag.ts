@@ -57,14 +57,14 @@ function matchesPath(path:InspectionValue|undefined,geometry:StationGeometry,che
   return true
 }
 
-export function consumedTangent(rows:readonly SourceInspection[],producerRows:(site:string)=>readonly SourceInspection[],checkedPaths=new WeakSet<object>()){
-  const result=rows.find(row=>row.role==='result'),motion=result?.tangentMotion,occurrence=result?.target
+function tangentOperands(rows:readonly SourceInspection[],producerRows:(site:string)=>readonly SourceInspection[],checkedPaths=new WeakSet<object>()){
+  const result=rows.find(row=>row.role==='result'),motion=result?.tangentMotion??result?.curveSideInputs,occurrence=result?.target
   if(rows.length!==5||!motion||!occurrence||occurrence.projection!=='result'||occurrence.ordinal!==0||result.value.kind!=='point'
-    ||rows.some(row=>!sameReferenceOccurrence(row.target,occurrence))||!Number.isFinite(motion.tangentAngleDeg))return
+    ||rows.some(row=>!sameReferenceOccurrence(row.target,occurrence))||result.tangentMotion&&result.curveSideInputs)return
   const get=(role:string)=>rows.find(row=>row.role===role)?.value
-  const base=get('base'),angle=get('angle'),distance=get('distance')
-  if(base?.kind!=='point'||angle?.kind!=='number'||distance?.kind!=='number'
-    ||![base.point.x,base.point.y,angle.value,distance.value].every(Number.isFinite)
+  const base=get('base'),distance=get('distance')
+  if(base?.kind!=='point'||distance?.kind!=='number'
+    ||![base.point.x,base.point.y,distance.value].every(Number.isFinite)
     ||!matchesPath(get('line'),motion.geometry,checkedPaths))return
   for(const role of ['line','base'] as const){
     const origin=motion[role]
@@ -72,6 +72,25 @@ export function consumedTangent(rows:readonly SourceInspection[],producerRows:(s
     const producers=producerRows(origin.site).filter(row=>row.role==='result'&&sameReferenceOccurrence(row.target,origin))
     if(producers.length!==1||!sameSummary(producers[0]!.value,get(role)))return
   }
-  return {occurrence,original:{angle:angle.value,distance:distance.value},base:base.point,tangentAngleDeg:motion.tangentAngleDeg,
-    geometry:motion.geometry,origins:[motion.line,motion.base]}
+  return {occurrence,distance:distance.value,base:base.point,geometry:motion.geometry,origins:[motion.line,motion.base]}
+}
+
+export function consumedTangent(...args:Parameters<typeof tangentOperands>){
+  const rows=args[0],angle=rows.find(row=>row.role==='angle')?.value
+  const motion=rows.find(row=>row.role==='result')?.tangentMotion
+  if(!motion||!Number.isFinite(motion.tangentAngleDeg)||angle?.kind!=='number'||!Number.isFinite(angle.value))return
+  const operands=tangentOperands(...args)
+  if(!operands)return
+  const {distance,...fixed}=operands
+  return {...fixed,original:{angle:angle.value,distance},tangentAngleDeg:motion.tangentAngleDeg}
+}
+
+export function consumedCurveSide(...args:Parameters<typeof tangentOperands>){
+  const rows=args[0],side=rows.find(row=>row.role==='curveSide')?.value
+  if(!rows.find(row=>row.role==='result')?.curveSideInputs||side?.kind!=='choice'
+    ||side.value!=='convex'&&side.value!=='concave')return
+  const operands=tangentOperands(...args)
+  if(!operands||operands.geometry.kind!=='bezier'&&operands.geometry.kind!=='joinedPath')return
+  const {distance,...fixed}=operands
+  return {...fixed,original:{distance},curveSide:side.value} as const
 }

@@ -178,8 +178,8 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     if(transientCanvas&&input&&typeof input==='object'&&'angle' in input&&payload){
       if(payload.angle===0&&Object.is(input.angle,-0))payload.angle=-0
       if('length' in input&&payload.length===0&&Object.is(input.length,-0))payload.length=-0
-      if('distance' in input&&payload.distance===0&&Object.is(input.distance,-0))payload.distance=-0
     }
+    if(transientCanvas&&input&&typeof input==='object'&&'distance' in input&&payload?.distance===0&&Object.is(input.distance,-0))payload.distance=-0
     publication=currentPartRequest(publication,bundle,artifact,exportName,inputJson)
     if (this.started) {
       const initial=this.initialized

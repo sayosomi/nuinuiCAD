@@ -95,7 +95,7 @@ export class PatternSession {
     }
     const sites=pattern.sourceSites?structuredClone(pattern.sourceSites):undefined
     const bundle=pattern.bundle
-    const targets=[pattern.tangentDragTarget,pattern.stationDragTarget,pattern.dragTarget,pattern.polarDragTarget,pattern.bezierDragTarget].filter(t=>t!==undefined)
+    const targets=[pattern.curveSideStepTarget,pattern.tangentDragTarget,pattern.stationDragTarget,pattern.dragTarget,pattern.polarDragTarget,pattern.bezierDragTarget].filter(t=>t!==undefined)
     const preview=pattern.canvasPreview===true,transientCanvas=targets.length>0
     const reusable=pattern.reusable===true&&!preview
     if(transientCanvas&&(!reusable||sites||targets.length!==1)){
@@ -233,9 +233,10 @@ function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUs
   const kinds=new Map(uses.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!]))
   for(const item of inspections??[]){
     const operation=calls.get(item.target.site)
-    if(item.tangentMotion){
+    const tangent=item.tangentMotion??item.curveSideInputs
+    if(tangent){
       const key=occurrenceKey(item.target),line=tangentUses.get(key+'line'),base=tangentUses.get(key+'base')
-      if(!line||!base||!sameReferenceOccurrence(line,item.tangentMotion.line)||!sameReferenceOccurrence(base,item.tangentMotion.base))return false
+      if(!line||!base||!sameReferenceOccurrence(line,tangent.line)||!sameReferenceOccurrence(base,tangent.base))return false
     }
     if(operation==='onLine'&&item.role==='result'){
       const key=occurrenceKey(item.target),input=paths.get(key)

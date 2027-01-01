@@ -28,13 +28,13 @@ export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'boolean';value:boolean} | {kind:'choice';value:'clockwise'|'counterclockwise'|'start'|'end'|'external'|'internal'|'left'|'right'|'convex'|'concave'} | {kind:'point';point:InspectionPoint} |
   {kind:'path';pathKind:SourcePathKind;start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
-export type SourceInspection = Readonly<{tangentMotion?:Readonly<{geometry:StationGeometry;line:SourceOccurrence;base:SourceOccurrence;tangentAngleDeg:number}>;onLinePath?:StationGeometry;onLineSource?:SourceOccurrence;emptyOrdinals?:readonly number[];target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number;center?:number}>;offsetSources?:readonly (SourceOccurrence|null)[];betweenSources?:readonly (SourceOccurrence|null)[];endpointSources?:readonly (SourceOccurrence|null)[];polarLineSources?:readonly (SourceOccurrence|null)[]}>
+export type SourceInspection = Readonly<{curveSideInputs?:Readonly<{geometry:StationGeometry;line:SourceOccurrence;base:SourceOccurrence}>;tangentMotion?:Readonly<{geometry:StationGeometry;line:SourceOccurrence;base:SourceOccurrence;tangentAngleDeg:number}>;onLinePath?:StationGeometry;onLineSource?:SourceOccurrence;emptyOrdinals?:readonly number[];target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number;center?:number}>;offsetSources?:readonly (SourceOccurrence|null)[];betweenSources?:readonly (SourceOccurrence|null)[];endpointSources?:readonly (SourceOccurrence|null)[];polarLineSources?:readonly (SourceOccurrence|null)[]}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
 type ReturnedCall = { frame:SourceFrame; caller:ReturnedCall|undefined }
 type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin}
-type SourceRecording = { station:MotionBudget; tangent:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type SourceRecording = { station:MotionBudget; tangent:MotionBudget; curveSide:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -56,6 +56,10 @@ type MotionBudget={paths:WeakSet<StationGeometry>;chars:number}
 export type TangentDragTarget=Target<PolarDragValues> & {
   operation:'tangentOffset';base:InspectionPoint;tangentAngleDeg:number
   geometry:StationGeometry;origins:readonly SourceOccurrence[]
+}
+export type CurveSideStepValues=Readonly<{distance:number}>
+export type CurveSideStepTarget=Target<CurveSideStepValues> & Pick<TangentDragTarget,'operation'|'base'|'geometry'|'origins'> & {
+  curveSide:'convex'|'concave'
 }
 export function tangentDragActive(){return transaction?.drag?.target.operation==='tangentOffset'}
 export type StationDragValues=Readonly<{station:number}>
@@ -81,7 +85,7 @@ export function rememberStationGeometry(geometry:StationGeometry):void{
 }
 const ownedStationGeometryKey=(geometry:StationGeometry)=>ownedStationKeys.get(geometry)??stationGeometryKey(geometry)
 type PathTransaction<T>=Omit<T,'geometry'|'origins'> & {geometryKey:string;producerSites:readonly string[]}
-type DragTarget = PathTransaction<StationDragTarget> | PathTransaction<TangentDragTarget> | NumericDragTarget | PolarDragTarget | BezierDragTarget
+type DragTarget = PathTransaction<CurveSideStepTarget> | PathTransaction<StationDragTarget> | PathTransaction<TangentDragTarget> | NumericDragTarget | PolarDragTarget | BezierDragTarget
 type Role = keyof StationDragValues | keyof NumericDragValues | keyof PolarDragValues | keyof BezierDragValues
 export function polarDragActive(){return transaction?.drag?.target.operation==='polar'}
 export type NumericDragValues = Readonly<{dx:number;dy:number}>
@@ -332,8 +336,10 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
     if(!geometry||inputs?.length!==4||!line||typeof line!=='object'||!base
       ||stationProducers.get(line)!==target.producerSites[0]||stationProducers.get(base)!==target.producerSites[1]
       ||!Object.is(base.x,target.base.x)||!Object.is(base.y,target.base.y)
-      ||!Object.is(get('angle'),drag.values.angle)||!Object.is(get('distance'),drag.values.distance)
-      ||!Object.is(tangentAngleDeg,target.tangentAngleDeg)||ownedStationGeometryKey(geometry)!==target.geometryKey)
+      ||!Object.is(get('distance'),drag.values.distance)||ownedStationGeometryKey(geometry)!==target.geometryKey
+      ||('curveSide' in target
+        ?get('curveSide')!==target.curveSide||tangentAngleDeg!==undefined
+        :!Object.is(get('angle'),drag.values.angle)||!Object.is(tangentAngleDeg,target.tangentAngleDeg)))
       throw Error('Tangent construction changed')
   }
   if('mode' in drag.target){
@@ -366,7 +372,7 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
 }
 export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw:()=>T){
   const value=input&&typeof input==='object'&&!Array.isArray(input)?input as Record<string,unknown>:undefined
-  const roles:readonly Role[]='mode' in target?['station']:target.operation==='bezier'?['angle','length']:target.operation==='polar'||target.operation==='tangentOffset'?['angle','distance']:['dx','dy']
+  const roles:readonly Role[]='curveSide' in target?['distance']:'mode' in target?['station']:target.operation==='bezier'?['angle','length']:target.operation==='polar'||target.operation==='tangentOffset'?['angle','distance']:['dx','dy']
   if(!value||Object.keys(value).length!==roles.length||!target.path.length||target.path.length>128
     ||!target.writable.length||target.writable.length>2||new Set<Role>(target.writable).size!==target.writable.length
     ||target.writable.some(role=>!roles.includes(role)))throw Error('Invalid numeric drag input')
@@ -400,7 +406,7 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
 // transaction. It never keys, freezes, or replays author values for caching.
 export function beginSourceEvaluation(bindingMode=false) {
   beginPartEvaluation()
-  transaction!.source={station:{paths:new WeakSet(),chars:0},tangent:{paths:new WeakSet(),chars:0},emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
+  transaction!.source={curveSide:{paths:new WeakSet(),chars:0},station:{paths:new WeakSet(),chars:0},tangent:{paths:new WeakSet(),chars:0},emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -558,12 +564,12 @@ export function recordOperandSourceInspections(result:object,values:readonly {ro
   const origins=inputs.map(input=>source.receipts.get(input.value)??null)
   appendSourceInspections(source.receipts.get(result),values.map(row=>row.role==='result'?{...row,[kind]:origins}:row))
 }
-export function recordPathInspections(result:object,values:readonly {role:string;value:InspectionValue}[],path:Path,geometryFor:()=>StationGeometry,tangent?:{base:Point;tangentAngleDeg:number}){
+export function recordPathInspections(result:object,values:readonly {role:string;value:InspectionValue}[],path:Path,geometryFor:()=>StationGeometry,tangent?:{base:Point;tangentAngleDeg?:number}){
   const source=transaction?.source
   if(!source)return
   const origin=source.receipts.get(path)
   const base=tangent&&source.receipts.get(tangent.base)
-  const budget=tangent?source.tangent:source.station
+  const budget=!tangent?source.station:tangent.tangentAngleDeg===undefined?source.curveSide:source.tangent
   let evidence:StationGeometry|undefined
   if(origin&&(!tangent||base)&&budget.chars<2*1024*1024){
     const geometry=geometryFor(),alreadyCounted=budget.paths.has(geometry)
@@ -579,7 +585,8 @@ export function recordPathInspections(result:object,values:readonly {role:string
     }else if(budget.chars+chars>2*1024*1024)budget.chars=2*1024*1024
   }
   appendSourceInspections(source.receipts.get(result),values.map(row=>origin&&evidence&&row.role==='result'?
-    tangent&&base?{...row,tangentMotion:{geometry:evidence,line:origin,base,tangentAngleDeg:tangent.tangentAngleDeg}}
+    tangent&&base?tangent.tangentAngleDeg===undefined?{...row,curveSideInputs:{geometry:evidence,line:origin,base}}
+      :{...row,tangentMotion:{geometry:evidence,line:origin,base,tangentAngleDeg:tangent.tangentAngleDeg}}
       :{...row,onLineSource:origin,onLinePath:evidence}:row))
 }
 function appendSourceInspections(target:SourceInvocation|undefined,values:readonly Omit<SourceInspection,'target'>[]):void{
@@ -587,12 +594,12 @@ function appendSourceInspections(target:SourceInvocation|undefined,values:readon
   if(!source||!sourceInspectionActive())return
   if(!target){source.inspectionsOverflow=true;source.inspections=[];return}
   const targetChars=target.site.length+target.instance.length+target.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
-  for(const {role,value,tangentMotion,onLinePath,onLineSource,splitEndpoints,offsetSources,betweenSources,endpointSources,polarLineSources} of values){
+  for(const {role,value,curveSideInputs,tangentMotion,onLinePath,onLineSource,splitEndpoints,offsetSources,betweenSources,endpointSources,polarLineSources} of values){
     // The trusted caller constructs bounded, primitive geometry summaries.
     // Keep the independent inspection ledger all-or-nothing.
     source.inspectionChars+=targetChars+role.length+128+((offsetSources??betweenSources??endpointSources??polarLineSources)?.reduce((n,o)=>n+(o?o.site.length+o.instance.length+o.frames.reduce((m,f)=>m+f.site.length+f.instance.length,0)+128:4),0)??0)
     if(source.inspections.length>=10000||source.inspectionChars>2*1024*1024){source.inspectionsOverflow=true;source.inspections=[];return}
-    source.inspections.push({target,role,value,...(tangentMotion?{tangentMotion}:{}),...(onLinePath&&onLineSource?{onLinePath,onLineSource}:{}),...(splitEndpoints?{splitEndpoints}:{}),...(offsetSources?{offsetSources}:{}),...(betweenSources?{betweenSources}:{}),...(endpointSources?{endpointSources}:{}),...(polarLineSources?{polarLineSources}:{})})
+    source.inspections.push({target,role,value,...(curveSideInputs?{curveSideInputs}:{}),...(tangentMotion?{tangentMotion}:{}),...(onLinePath&&onLineSource?{onLinePath,onLineSource}:{}),...(splitEndpoints?{splitEndpoints}:{}),...(offsetSources?{offsetSources}:{}),...(betweenSources?{betweenSources}:{}),...(endpointSources?{endpointSources}:{}),...(polarLineSources?{polarLineSources}:{})})
   }
 }
 export function bindingInspectionActive():boolean{

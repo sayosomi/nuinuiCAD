@@ -1,5 +1,5 @@
-import { consumedTangent, consumedStation } from './station-drag.ts'
-import { stationGeometryKey, type TangentDragTarget, type StationDragTarget, type StationDragValues } from '@nuinuicad/sdk/development'
+import { consumedCurveSide, consumedTangent, consumedStation } from './station-drag.ts'
+import { stationGeometryKey, type CurveSideStepValues, type CurveSideStepTarget, type TangentDragTarget, type StationDragTarget, type StationDragValues } from '@nuinuicad/sdk/development'
 import { consumedBezier, sameBezierFrame, type BezierSelection, type BezierTopology } from './bezier-drag.ts'
 import type { BezierDragValues, CanvasGeometry } from '@nuinuicad/sdk/development'
 import ts from 'typescript'
@@ -29,8 +29,10 @@ type StaticStationTarget=Readonly<Omit<StationDragTarget,'outputPath'> & {
 export type CertifiedStationDragTarget=StaticStationTarget & Pick<StationDragTarget,'outputPath'>
 type StaticTangentTarget=Omit<StaticPolarTarget,'operation'|'from'> & Omit<TangentDragTarget,'outputPath'> & Pick<StaticStationTarget,'producers'>
 export type CertifiedTangentDragTarget=StaticTangentTarget & Pick<TangentDragTarget,'outputPath'>
-type Target = CertifiedTangentDragTarget | CertifiedStationDragTarget | CertifiedDragTarget | CertifiedPolarDragTarget | CertifiedBezierDragTarget
-type Values = StationDragValues | NumericDragValues | PolarDragValues | BezierDragValues
+type StaticCurveSideTarget=Omit<CurveSideStepTarget,'outputPath'> & Pick<StaticTangentTarget,'file'|'fileHash'|'occurrence'|'call'|'producers'> & {distance:Literal<'distance'>}
+export type CertifiedCurveSideStepTarget=StaticCurveSideTarget & Pick<CurveSideStepTarget,'outputPath'>
+type Target = CertifiedCurveSideStepTarget | CertifiedTangentDragTarget | CertifiedStationDragTarget | CertifiedDragTarget | CertifiedPolarDragTarget | CertifiedBezierDragTarget
+type Values = CurveSideStepValues | StationDragValues | NumericDragValues | PolarDragValues | BezierDragValues
 type StaticDragTarget = Readonly<Omit<NumericDragTarget,'outputPath'> & {file:string;call:Span;operation:'point'|'offset';dx?:DragLiteral;dy?:DragLiteral}>
 export type CertifiedDragTarget = Readonly<StaticDragTarget & Pick<NumericDragTarget,'outputPath'>>
 
@@ -73,11 +75,11 @@ function bezierSourceRole(sourceRole:string):{handle:BezierSelection['handle'];r
   // handle is the stable Step occurrence; the actual proof checks both controls.
   return {handle:`intermediates[${index}].${match[2]==='outgoing'?'outgoing':'incoming'}`,role:match[2]==='angle'?'angle':'length'}
 }
-export function selectedNumericDragArgument(table:SourceSites,file:string,text:string,selection:Span,polar=false,bezier=false,station=false,tangent=false){
+export function selectedNumericDragArgument(table:SourceSites,file:string,text:string,selection:Span,polar=false,bezier=false,station=false,tangent:boolean|'curveSide'=false){
   if(!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)
     ||selection.start<0||selection.end<selection.start||selection.end>text.length)return undefined
   const hash=createHash('sha256').update(text).digest('hex')
-  const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&(call.operation==='offset'||call.operation==='point'||tangent&&call.operation==='tangentOffset'&&!call.arguments.some(a=>a.role==='curveSide')||polar&&call.operation==='polar'||bezier&&call.operation==='bezier'||station&&(call.operation==='onLine'||call.operation==='between'))).flatMap(call=>
+  const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&(call.operation==='offset'||call.operation==='point'||tangent&&call.operation==='tangentOffset'&&call.arguments.some(a=>a.role==='curveSide')===(tangent==='curveSide')||polar&&call.operation==='polar'||bezier&&call.operation==='bezier'||station&&(call.operation==='onLine'||call.operation==='between'))).flatMap(call=>
     call.arguments.filter(argument=>(call.operation==='bezier'?!!bezierSourceRole(argument.role):(call.operation==='point'?['x','y']:call.operation==='polar'||call.operation==='tangentOffset'?['angle','distance']:call.operation==='onLine'||call.operation==='between'?['distance','ratio']:['dx','dy']).includes(argument.role))&&argument.type==='number'
       &&argument.value.start<argument.value.end&&argument.value.start>=0&&argument.value.end<=text.length)
       .map(argument=>({call,argument})))
@@ -92,6 +94,24 @@ export function selectedNumericDragLiteral(table:SourceSites,file:string,text:st
   const selected=selectedNumericDragArgument(table,file,text,selection)
   const literal=selected&&numericLiteral(text,selected.argument)
   return literal&&selected?{site:selected.call.id,literal:literal as DragLiteral}:undefined
+}
+function curveSideLiteral(call:SourceSites['calls'][number],text:string){
+  if(call.operation!=='tangentOffset'||call.arguments.length!==4)return
+  const args=new Map(call.arguments.map(arg=>[arg.role,arg]))
+  const side=args.get('curveSide'),d=args.get('distance')
+  if(args.size!==4
+    ||!args.get('line')?.key||!args.get('base')?.key||!side?.key||!d?.key)return
+  const raw=text.slice(side.value.start,side.value.end)
+  const curveSide=raw==="'convex'"||raw==='"convex"'?'convex':raw==="'concave'"||raw==='"concave"'?'concave':undefined
+  const literal=numericLiteral(text,d)
+  if(!curveSide||literal?.role!=='distance'||/\/\/|\/\*/u.test(literal.text))return
+  return {curveSide,literal:literal as Literal<'distance'>}
+}
+export function selectedCurveSideStepLiteral(table:SourceSites,file:string,text:string,selection:Span){
+  const selected=selectedNumericDragArgument(table,file,text,selection,false,false,false,'curveSide')
+  if(selected?.argument.role!=='distance')return
+  const data=curveSideLiteral(selected.call,text)
+  return data&&{site:selected.call.id,literal:data.literal}
 }
 export function selectedTangentDragLiteral(table:SourceSites,file:string,text:string,selection:Span){
   const selected=selectedNumericDragArgument(table,file,text,selection,false,false,false,true)
@@ -133,7 +153,7 @@ function consumedPolar(rows:readonly SourceInspection[],site:string,output?:Sour
 
 // Intersect the real compiler identity/roles with the stricter certified
 // static invocation graph. Neither authority is invented by Canvas labels.
-export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof,inspections?:readonly SourceInspection[]):readonly (StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget)[]{
+export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof,inspections?:readonly SourceInspection[],curveSideStep=false):readonly (StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget|StaticCurveSideTarget)[]{
   if(table.identity.sourceFingerprint!==sourceFingerprint(sources))return []
   const bySite=new Map<string,SourceInspection[]>()
   for(const row of inspections??[]){
@@ -154,12 +174,23 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
     }
     return producers
   }
-  return table.calls.flatMap<StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget>(call=>{
+  return table.calls.flatMap<StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget|StaticCurveSideTarget>(call=>{
     const path=proof.uniqueGeometryPaths.get(call.id),text=sources.get(call.file)
     const operation=call.operation
     if((operation!=='tangentOffset'&&operation!=='offset'&&operation!=='point'&&operation!=='polar'&&operation!=='between'&&operation!=='onLine')||!path?.length||!text)return []
     if(!hashes.has(call.file))hashes.set(call.file,createHash('sha256').update(text).digest('hex'))
     if(call.fileHash!==hashes.get(call.file))return []
+    // Explicit Step preparation never shares the pointer candidate set.
+    if(curveSideStep){
+      const source=curveSideLiteral(call,text)
+      if(!source)return []
+      const actual=consumedCurveSide(bySite.get(call.id)??[],site=>bySite.get(site)??[],checkedPaths)
+      if(!actual||actual.curveSide!==source.curveSide||!Object.is(actual.original.distance,source.literal.value))return []
+      const producers=proveProducers(actual.origins)
+      if(!producers)return []
+      return [{...actual,site:call.id,path,operation:'tangentOffset',writable:['distance'],distance:source.literal,
+        producers,file:call.file,fileHash:call.fileHash,call:call.call}]
+    }
     if(operation==='onLine'||operation==='between'){
       const args=call.arguments.filter(a=>a.role==='distance'||a.role==='ratio')
       const station=args.length===1&&numericLiteral(text,args[0]!,'station')
@@ -208,7 +239,7 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
       file:call.file,call:call.call,...(dx?{dx}:{}),...(dy?{dy}:{})}]
   })
 }
-export function selectedDragTarget(targets:readonly (StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget)[],output:SourceOutput):Target|undefined{
+export function selectedDragTarget(targets:readonly (StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget|StaticCurveSideTarget)[],output:SourceOutput):Target|undefined{
   if(output.projection!=='result'||output.ordinal!==0||!output.frames.length||!output.path.length||output.path.length>1024||output.path.some(key=>typeof key!=='string'))return undefined
   const matches=targets.filter(target=>target.site===output.site&&(!('occurrence' in target)||sameReferenceOccurrence(target.occurrence,output))
     &&target.path.length===output.frames.length
@@ -284,6 +315,7 @@ export function instrumentDragTarget(sources:ReadonlyMap<string,string>,proof:Re
 export type DragValues=NumericDragValues
 function literals(target:Target){
   if('station' in target)return [target.station]
+  if('curveSide' in target)return [target.distance]
   if(target.operation==='bezier')return target.writable.map(role=>target[role]!)
   return target.operation==='polar'||target.operation==='tangentOffset'?target.writable.map(role=>target[role]!):target.writable.map(role=>target[role]!)
 }
@@ -291,6 +323,8 @@ function validValues(target:Target,values:Values){
   if(!values||typeof values!=='object')return false
   if('station' in target)return Object.keys(values).length===1&&'station' in values&&Object.hasOwn(values,'station')&&Number.isFinite(values.station)
     &&target.writable.length===1&&target.writable[0]==='station'&&target.station.sourceRole===target.mode
+  if('curveSide' in target)return Object.keys(values).length===1&&'distance' in values&&Object.hasOwn(values,'distance')&&Number.isFinite(values.distance)
+    &&target.writable.length===1&&target.writable[0]==='distance'&&target.distance.role==='distance'&&target.distance.sourceRole==='distance'
   if(Object.keys(values).length!==2)return false
   const roles=target.operation==='bezier'?['angle','length']:target.operation==='polar'||target.operation==='tangentOffset'?['angle','distance']:['dx','dy']
   if(roles.some(role=>!Object.hasOwn(values,role))||!target.writable.length||target.writable.length>2
@@ -299,7 +333,7 @@ function validValues(target:Target,values:Values){
     &&target.writable.every(role=>target[role]?.role===role&&target[role]?.sourceRole===(role==='angle'?target.angleRole:target.handle))
     &&(target.writable.includes('angle')||Object.is(values.angle,target.original.angle))
     &&(target.writable.includes('length')||Object.is(values.length,target.original.length))
-  if(target.operation==='polar'||target.operation==='tangentOffset')return 'distance' in values&&Number.isFinite(values.angle)&&Number.isFinite(values.distance)
+  if(target.operation==='polar'||target.operation==='tangentOffset')return 'distance' in values&&'angle' in values&&Number.isFinite(values.angle)&&Number.isFinite(values.distance)
     &&(!!target.angle||Object.is(values.angle,target.original.angle))&&(!!target.distance||Object.is(values.distance,target.original.distance))
   return 'dx' in values&&Number.isFinite(values.dx)&&Number.isFinite(values.dy)&&(!!target.dx||values.dx===0)&&(!!target.dy||values.dy===0)
 }
@@ -356,10 +390,14 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
       ||actual.origins.some((origin,i)=>!inspections?.some(row=>row.role==='result'&&sameReferenceOccurrence(row.target,origin))
         ||!correspondsEdits(before,after,edits,target.origins[i]!,origin)))return false
   }else if(target.operation==='tangentOffset'){
-    const actual=consumedTangent((inspections??[]).filter(row=>row.target.site===call.id),()=>inspections??[])
+    const rows=(inspections??[]).filter(row=>row.target.site===call.id)
+    const actual=('curveSide' in target?consumedCurveSide:consumedTangent)(rows,()=>inspections??[])
     if(!actual||!('distance' in values)||!sameReferenceOccurrence(actual.occurrence,output)||outputs.some(o=>o!==output&&o.site===output.site)
-      ||!Object.is(actual.original.angle,values.angle)||!Object.is(actual.original.distance,values.distance)
-      ||!Object.is(actual.base.x,target.base.x)||!Object.is(actual.base.y,target.base.y)||!Object.is(actual.tangentAngleDeg,target.tangentAngleDeg)
+      ||!Object.is(actual.original.distance,values.distance)
+      ||('curveSide' in target
+        ?!('curveSide' in actual)||actual.curveSide!==target.curveSide||curveSideLiteral(call,newText)?.curveSide!==target.curveSide
+        :!('tangentAngleDeg' in actual)||!('angle' in values)||!Object.is(actual.original.angle,values.angle)||!Object.is(actual.tangentAngleDeg,target.tangentAngleDeg))
+      ||!Object.is(actual.base.x,target.base.x)||!Object.is(actual.base.y,target.base.y)
       ||stationGeometryKey(actual.geometry)!==stationGeometryKey(target.geometry)
       ||actual.origins.some((origin,i)=>!correspondsEdits(before,after,edits,target.origins[i]!,origin)))return false
   }else if(target.operation==='bezier'){
@@ -373,7 +411,7 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
     }
   }else{
     const actual=consumedPolar(inspections??[],call.id,output)
-    if(!actual||!('distance' in values)||!Object.is(actual.from.x,target.from.x)||!Object.is(actual.from.y,target.from.y)
+    if(!actual||!('distance' in values)||!('angle' in values)||!Object.is(actual.from.x,target.from.x)||!Object.is(actual.from.y,target.from.y)
       ||!Object.is(actual.angle,values.angle)||!Object.is(actual.distance,values.distance)
       ||outputs.some(other=>other!==output&&sameReferenceOccurrence(other,output)))return false
   }

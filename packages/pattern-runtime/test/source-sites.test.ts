@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
-import { selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
+import { selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
 import type { Span } from '../src/source-sites.ts'
 
 const sdk = new Map(['binding.ts','geometry.ts','index.ts','development.ts','part-reuse.ts'].map(name =>
@@ -790,4 +790,24 @@ const z=tangentOffset(line,a,{distance:4*2,angle:+45})`
   assert.equal(select('+45')?.literal.role,'angle')
   assert.equal(select('4*2'),undefined)
   assert.equal(select('3'),undefined)
+})
+
+test('curveSide Step selection requires the named call and a literal distance and side',()=>{
+  const text=`import {point,bezier,tangentOffset} from '@nuinuicad/sdk'
+const base=point(5,7.5),line=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
+const side='convex',distance=11
+const a=tangentOffset({line,base,distance:-0,curveSide:"concave"})
+const b=tangentOffset(line,base,{distance:12,curveSide:'convex'})
+const c=tangentOffset({line,base,distance:13,curveSide:side})
+const d=tangentOffset({line,base,distance,curveSide:'convex'})
+const e=tangentOffset({line,base,distance:14,angle:0})`
+  const table=inspect(text)
+  const select=(token:string,source=text)=>{
+    const start=text.indexOf(token,token==='distance'?text.indexOf('const d='):0)
+    assert.ok(start>=0)
+    return selectedCurveSideStepLiteral(table,'entry.ts',source,{start,end:start+token.length})
+  }
+  assert.equal(select('-0')?.literal.value,-0)
+  for(const token of ['12','13','14','"concave"','distance'])assert.equal(select(token),undefined)
+  assert.equal(select('-0',text+' '),undefined)
 })

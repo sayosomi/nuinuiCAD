@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectInstalledDependency, inspectPatternIdentity, inspectNumericDragRoster, inspectBezierDragRoster, inspectBezierDragRosters, selectedBezierDragLiteral, preparePattern, planNumericDragEdits, verifyNumericDragProposal, selectedPolarDragLiteral, selectedTangentDragLiteral, selectedNumericDragLiteral } from '../src/compiler.ts'
+import { inspectInstalledDependency, inspectPatternIdentity, inspectNumericDragRoster, inspectBezierDragRoster, inspectBezierDragRosters, selectedBezierDragLiteral, preparePattern, planNumericDragEdits, verifyNumericDragProposal, selectedPolarDragLiteral, selectedCurveSideStepLiteral, selectedTangentDragLiteral, selectedNumericDragLiteral } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, WorkerReply, ExecutionResult, PreparedPattern } from '../src/contracts.ts'
 import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development'
@@ -1173,6 +1173,89 @@ test('actual bounded distinct station receipts preserve ordinary source inspecti
   assert.ok(receipts.length>0&&receipts.length<n,'some station evidence omitted at independent budget')
   const roster=inspectNumericDragRoster(ordinary.sourceSites!,current,entry,a,before.sourceOutputs!,rows)
   assert.equal(roster.length,receipts.length)
+}))
+
+test('curveSide Step changes only the signed distance on the same native cubic',()=>withCertifiedDragWorker(async({snapshot,page,oracle,onPage})=>{
+  const template=`import {canvas,definePart,point,bezier,tangentOffset} from '@nuinuicad/sdk'
+const Drawing=definePart((_:object)=>{
+  const line=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  const base=point(5,7.5)
+  const tip=tangentOffset({line,base,distance:/*keep*/DIST,curveSide:'SIDE'})
+  return {tip}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+  for(const [raw,side,next] of [['+15','convex','+16'],['-15','concave','-14'],['-1','concave','-0'],['-0','convex','-1'],['0','concave','1'],['3*5','convex',null]] as const){
+    const source=template.replace('DIST',raw).replace('SIDE',side)
+    const current={...snapshot,files:[{path:'entry.ts',text:source}]}
+    const ordinary=await preparePattern(current,entry,auth(current),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(current))
+    const before=await onPage(page,ordinary,{})
+    if(before.status!=='success')assert.fail(JSON.stringify(before))
+    const selected=before.sourceOutputs?.find(o=>o.path.join('.')==='tip')
+    const sites=ordinary.sourceSites,inspections=before.sourceInspections
+    assert.ok(selected&&sites&&inspections)
+    const checkPoint=(result:typeof before,distance:number)=>{
+      const tip=result.canvasGeometry?.find(g=>g.path.join('.')==='tip')
+      assert.ok(tip?.kind==='point'&&Math.abs(tip.point.x-5)<1e-10&&Math.abs(tip.point.y-(7.5+(side==='convex'?distance:-distance)))<1e-10)
+    }
+    checkPoint(before,next?Number(raw):15)
+    assert.ok(!inspections.some(row=>row.tangentMotion))
+    assert.ok(!inspectNumericDragRoster(sites,current,entry,auth(current),before.sourceOutputs!,inspections).length)
+    const request={sites,selected,inspections}
+    await assert.rejects(preparePattern(current,entry,auth(current),{numericDrag:request}),/not certified/)
+    const prepare=(rows=inspections)=>preparePattern(current,entry,auth(current),{numericDrag:{...request,inspections:rows,curveSideStep:true}})
+    const start=source.indexOf('/*keep*/')+8,end=start+raw.length
+    const select=(a:number,b=a)=>selectedCurveSideStepLiteral(sites,'entry.ts',source,{start:a,end:b})
+    assert.equal(select(source.indexOf(side)),undefined)
+    assert.equal(select(end+1),undefined)
+    if(!next){
+      assert.equal(select(start),undefined)
+      await assert.rejects(prepare(),/not certified/)
+      continue
+    }
+    const prepared=await prepare(),target=prepared.curveSideStepTarget
+    assert.ok(target&&!prepared.tangentDragTarget)
+    assert.deepEqual(target.original,{distance:Number(raw)})
+    assert.deepEqual(target.writable,['distance'])
+    assert.equal(target.curveSide,side)
+    assert.equal(target.distance.sourceRole,'distance')
+    for(const hit of [select(start),select(end),select(start,end),select(end-1)])assert.deepEqual(hit,{site:selected.site,literal:target.distance})
+    assert.equal(selectedTangentDragLiteral(sites,'entry.ts',source,{start,end}),undefined)
+    assert.equal(planNumericDragEdits(target,source,{angle:0,distance:1}),undefined)
+    assert.deepEqual(planNumericDragEdits(target,source,target.original),[])
+    const cold=await onPage(page,prepared,target.original)
+    assert.ok(cold.status==='success',JSON.stringify({raw,side,cold}))
+    assert.deepEqual(cold.canvasGeometry,before.canvasGeometry)
+    const values={distance:Number(next)},motion=await onPage(page,prepared,values)
+    if(motion.status!=='success')assert.fail(JSON.stringify(motion))
+    checkPoint(motion,values.distance)
+    const edits=planNumericDragEdits(target,source,values)
+    assert.deepEqual(edits,[{file:'entry.ts',range:{start,end},oldText:raw,newText:next}])
+    const text=source.slice(0,start)+next+source.slice(end)
+    const proposal={...current,revision:'next',files:[{path:'entry.ts',text}]}
+    const fresh=await preparePattern(proposal,entry,auth(proposal),{canvasPreview:true})
+    await oracle.evaluate(a=>window.patternTest.reset(a,5000),auth(proposal))
+    const after=await onPage(oracle,fresh,{})
+    assert.ok(after.status==='success'&&after.sourceInspections)
+    assert.deepEqual(motion.canvasGeometry,after.canvasGeometry)
+    const verify=(rows:typeof inspections)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,text,values,after.sourceOutputs!,rows)
+    const rows=after.sourceInspections
+    assert.ok(verify(rows))
+    assert.ok(!verify(rows.map(r=>r.role==='curveSide'?{...r,value:{kind:'choice',value:side==='convex'?'concave':'convex'}}:r)))
+    assert.ok(!verify(rows.map(r=>r.curveSideInputs?{...r,curveSideInputs:{...r.curveSideInputs,base:r.curveSideInputs.line}}:r)))
+    if(raw==='+15'){
+      await assert.rejects(prepare(inspections.filter(r=>!r.curveSideInputs)),/not certified/)
+      const changeControl=(input:typeof inspections)=>input.map(row=>{
+        if(row.curveSideInputs?.geometry.kind!=='bezier')return row
+        const geometry=structuredClone(row.curveSideInputs.geometry)
+        Object.assign(geometry.segments[0]!.control1,{y:9})
+        return {...row,curveSideInputs:{...row.curveSideInputs,geometry}}
+      })
+      assert.ok(!verify(changeControl(rows)))
+      const forged=await prepare(changeControl(inspections))
+      assert.equal((await onPage(page,forged,target.original)).status,'error')
+    }
+  }
 }))
 
 test('actual tangentOffset drag proves the native tangent, fixed operands and literal Step across overloads',()=>withCertifiedDragWorker(async({text,snapshot,page,oracle,onPage})=>{

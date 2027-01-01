@@ -77,21 +77,23 @@ export function validOffsetInvocationCensus(values:unknown,endpoint=false):value
 }
 export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
   if(!Array.isArray(values)||values.length>10000)return false
-  let chars=0,stationChars=0,tangentChars=0
-  const tangentPaths=new Set<object>()
+  let chars=0,stationChars=0
+  const tangent={paths:new Set<object>(),chars:0},curveSide={paths:new Set<object>(),chars:0}
   const paths=new Set<object>()
   return Array.from(values).every((item:unknown)=>{
-    if(!record(item)||!only(item,['target','role','value','tangentMotion','onLineSource','onLinePath','emptyOrdinals','splitEndpoints','endpointSources','offsetSources','betweenSources','polarLineSources'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
+    if(!record(item)||!only(item,['target','role','value','curveSideInputs','tangentMotion','onLineSource','onLinePath','emptyOrdinals','splitEndpoints','endpointSources','offsetSources','betweenSources','polarLineSources'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
     const target=item.target
-    if(item.tangentMotion!==undefined){
-      const m=item.tangentMotion
-      if(item.role!=='result'||target.projection!=='result'||!record(m)||!only(m,['geometry','line','base','tangentAngleDeg'])
-        ||!validTarget(m.line)||!validTarget(m.base)||!finite(m.tangentAngleDeg)||!record(m.geometry))return false
-      for(const o of [m.line,m.base])tangentChars+=o.site.length+o.instance.length+128+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
-      if(!tangentPaths.has(m.geometry)){
+    if(item.tangentMotion!==undefined||item.curveSideInputs!==undefined){
+      const side=item.curveSideInputs!==undefined
+      if(side&&item.tangentMotion!==undefined)return false
+      const m=side?item.curveSideInputs:item.tangentMotion,budget=side?curveSide:tangent
+      if(item.role!=='result'||target.projection!=='result'||!record(m)||!only(m,side?['geometry','line','base']:['geometry','line','base','tangentAngleDeg'])
+        ||!validTarget(m.line)||!validTarget(m.base)||!side&&!finite(m.tangentAngleDeg)||!record(m.geometry))return false
+      for(const o of [m.line,m.base])budget.chars+=o.site.length+o.instance.length+128+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
+      if(!budget.paths.has(m.geometry)){
         if(!validStationPath(m.geometry))return false
-        tangentPaths.add(m.geometry)
-        tangentChars+=JSON.stringify(m.geometry,(_,v)=>Object.is(v,-0)?'-0':v).length
+        budget.paths.add(m.geometry)
+        budget.chars+=JSON.stringify(m.geometry,(_,v)=>Object.is(v,-0)?'-0':v).length
       }
     }
     if(item.onLinePath!==undefined||item.onLineSource!==undefined){
@@ -136,7 +138,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
       }
     }
     chars+=target.site.length+target.instance.length+item.role.length+128+target.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
-    return chars<=2*1024*1024&&tangentChars<=2*1024*1024&&stationChars<=2*1024*1024
+    return chars<=2*1024*1024&&curveSide.chars<=2*1024*1024&&tangent.chars<=2*1024*1024&&stationChars<=2*1024*1024
   })
 }
 
@@ -155,7 +157,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
   const calls=new Map(sites.calls.map(call=>[call.id,call]))
   const seen=new Set<string>()
   const reverseKinds=new Map<string,{input?:string;result?:string}>()
-  const tangentOffsets=new Map<string,{roles:Set<string>;motion?:boolean;lineKind?:string}>()
+  const tangentOffsets=new Map<string,{roles:Set<string>;motion?:boolean;side?:boolean;lineKind?:string}>()
   const featurePoints=new Map<string,{roles:Set<string>;extreme:boolean}>()
   const extracts=new Map<string,Set<string>>()
   const onLinePoints=new Map<string,Set<string>>()
@@ -262,9 +264,10 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
       const key=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
       const roles=polarLines.get(key)??new Set<string>();roles.add(item.role);polarLines.set(key,roles)
     }
-    if(item.tangentMotion&&(call.operation!=='tangentOffset'
-      ||sourceReferenceKind(calls.get(item.tangentMotion.line.site)?.operation??'',item.tangentMotion.line)!=='path'
-      ||sourceReferenceKind(calls.get(item.tangentMotion.base.site)?.operation??'',item.tangentMotion.base)!=='point'))return false
+    const tangent=item.tangentMotion??item.curveSideInputs
+    if(tangent&&(call.operation!=='tangentOffset'
+      ||sourceReferenceKind(calls.get(tangent.line.site)?.operation??'',tangent.line)!=='path'
+      ||sourceReferenceKind(calls.get(tangent.base.site)?.operation??'',tangent.base)!=='point'))return false
     if(item.onLineSource&&(call.operation!=='onLine'||sourceReferenceKind(calls.get(item.onLineSource.site)?.operation??'',item.onLineSource)!=='path'))return false
     if(call.operation==='onLine'){
       const expected:Readonly<Record<string,string>>={path:'path',from:'choice',ratio:'number',distance:'number',result:'point'}
@@ -311,6 +314,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
       const key=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
       const offset=tangentOffsets.get(key)??{roles:new Set<string>()}
       if(item.tangentMotion)offset.motion=true
+      if(item.curveSideInputs)offset.side=true
       offset.roles.add(item.role)
       if(item.role==='line'&&item.value.kind==='path')offset.lineKind=item.value.pathKind
       tangentOffsets.set(key,offset)
@@ -349,7 +353,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     }
   }
   return [...onLinePoints.values()].every(roles=>roles.size===4&&['path','from','result'].every(role=>roles.has(role))&&roles.has('ratio')!==roles.has('distance'))
-    &&[...polarLines.values()].every(roles=>roles.size===4&&['start','angle','length','result'].every(role=>roles.has(role)))&&[...betweenPoints.values()].every(roles=>roles.size===4&&['start','end','result'].every(role=>roles.has(role))&&roles.has('ratio')!==roles.has('distance'))&&[...splits.values()].every(pair=>pair.roles.size===4&&pair.operandIds.length===2&&pair.operandIds.every(id=>id===pair.near))&&[...extracts.values()].every(roles=>roles.size===4&&['source','left','right','result'].every(role=>roles.has(role)))&&[...featurePoints.values()].every(({roles,extreme})=>roles.size===(extreme?4:3)&&['source','segmentIndex','result'].every(role=>roles.has(role))&&(!extreme||roles.has('direction')))&&[...tangentOffsets.values()].every(({roles,lineKind,motion})=>(!motion||roles.has('angle'))&&roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)&&completeOffsetRosters(sites,values,true)
+    &&[...polarLines.values()].every(roles=>roles.size===4&&['start','angle','length','result'].every(role=>roles.has(role)))&&[...betweenPoints.values()].every(roles=>roles.size===4&&['start','end','result'].every(role=>roles.has(role))&&roles.has('ratio')!==roles.has('distance'))&&[...splits.values()].every(pair=>pair.roles.size===4&&pair.operandIds.length===2&&pair.operandIds.every(id=>id===pair.near))&&[...extracts.values()].every(roles=>roles.size===4&&['source','left','right','result'].every(role=>roles.has(role)))&&[...featurePoints.values()].every(({roles,extreme})=>roles.size===(extreme?4:3)&&['source','segmentIndex','result'].every(role=>roles.has(role))&&(!extreme||roles.has('direction')))&&[...tangentOffsets.values()].every(({roles,lineKind,motion,side})=>(!side||roles.has('curveSide'))&&(!motion||roles.has('angle'))&&roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)&&completeOffsetRosters(sites,values,true)
 }
 
 const unavailableValue=(value:unknown):value is {kind:'unavailable'}=>record(value)&&only(value,['kind'])&&value.kind==='unavailable'
