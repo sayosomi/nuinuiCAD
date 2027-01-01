@@ -48,13 +48,17 @@ function baseReference(node:ts.Expression){
 }
 
 function relative(node:ts.Expression,axis:string){
+  if(ts.isPropertyAccessExpression(node)&&!node.questionDotToken&&node.name.text===axis){
+    const base=baseReference(node.expression)
+    if(base)return {base,bare:true as const}
+  }
   if(!ts.isBinaryExpression(node)||!ts.isPropertyAccessExpression(node.left)||node.left.questionDotToken
     ||node.left.name.text!==axis)return
   const base=baseReference(node.left.expression)
   if(!base)return
   const sign=node.operatorToken.kind
   if(sign!==ts.SyntaxKind.PlusToken&&sign!==ts.SyntaxKind.MinusToken)return
-  return {base,term:node.right,negative:sign===ts.SyntaxKind.MinusToken,operator:node.operatorToken}
+  return {base,bare:false as const,term:node.right,negative:sign===ts.SyntaxKind.MinusToken,operator:node.operatorToken}
 }
 
 export function destinationName(source:ts.SourceFile,checker:ts.TypeChecker,call:ts.CallExpression,to:PointOperation){
@@ -182,6 +186,17 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
   const start=declaration.initializer.getStart()
   const baseSite=table.calls.find(c=>c.file===baseFile&&c.call.start===start&&c.call.end===declaration.initializer!.end)
   if(!baseSite||imported&&baseSite.operation!=='point'||from==='point'&&axes.some(a=>!a||a.base.projection!==projection||checker.getSymbolAtLocation(a.base.root)!==symbol))return
+  // A bare axis introduces a zero displacement, not an arbitrary dynamic
+  // coordinate formula. Match the legacy finite literal point boundary.
+  if(from==='point'&&axes.some(a=>a?.bare)){
+    if(imported||projection!=='result'||baseSite.operation!=='point'||baseSite.arguments.length!==2
+      ||!sdkValue(checker,declaration.initializer.expression,'point'))return
+    for(const role of ['x','y']){
+      const arg=baseSite.arguments.find(a=>a.role===role&&!a.shorthand)
+      const value=arg&&expressionAt(declaration.initializer,arg.value.start)
+      if(!value||!Number.isFinite(literal(value)))return
+    }
+  }
   if(projection!=='result'){
     if(!ts.isIdentifier(declaration.name)||!ts.isBlock(declaration.parent.parent.parent)
       ||!sdkValue(checker,declaration.initializer.expression,baseSite.operation))return
@@ -191,6 +206,7 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
   }
   const numeric=[x,y].map((n,i)=>{
     const axis=from==='point'?axes[i]:undefined
+    if(axis?.bare)return 0
     const value=literal(axis?.term??n)
     return value!==undefined&&axis?.negative?-value:value
   })
@@ -254,7 +270,9 @@ export function rewritePointCall(source:ts.SourceFile,site:CallSite,to:PointOper
       replace(arg.value.start,arg.value.end,lead+prefix+spelling(value))
     }else if(absolute){
       replace(arg.value.start,arg.value.end,lead+spelling(absolute[i]!))
-    }else if(from==='point'&&axis){
+    }else if(from==='point'&&axis?.bare){
+      replace(arg.value.start,arg.value.end,lead+'0')
+    }else if(from==='point'&&axis?.bare===false){
       const wrap=axis.negative&&!ts.isNumericLiteral(axis.term)&&!ts.isIdentifier(axis.term)
       replace(arg.value.start,axis.operator.end,lead+(axis.negative?wrap?'-(':'-':''))
       if(text[axis.operator.end]===' ')replace(axis.operator.end,axis.operator.end+1,'')

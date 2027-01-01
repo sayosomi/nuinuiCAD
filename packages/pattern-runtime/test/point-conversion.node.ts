@@ -890,3 +890,37 @@ test('eligible shared and singleton cannot be combined into a multi-authored rew
     for(const outputs of [[single,sharedPoint],[sharedPoint,single]])assert.equal(search(to,{outputs}),undefined)
   }
 })
+
+
+for(const [call,to,expected] of [
+  ['pt(A.x, A.y + 4)','offset','xy(A, 0, 4)'],
+  ['pt({y: A.y, x: A.x + 3})','offset','xy({from: A, dy: 0, dx: 3})'],
+  ['pt(A.x + 3, A.y)','polar','ray(A, 0, 3)'],
+  ['pt(A.x, A.y)','offset','xy(A, 0, 0)'],
+  ['pt(A /*base*/ .x, A.y + 4)','offset','xy(/*base*/ A, 0, 4)'],
+] as const)test('bare finite literal point axis '+call,async()=>{
+  const {text,old,plan}=await fixture(call)
+  const proposal=plan(to);assert.ok(proposal)
+  const next=await evaluate(proposal.snapshot)
+  assert.deepEqual(next.evidence.geometry,old.evidence.geometry)
+  assert.ok(verifyPointConversion(proposal,next.sites,next.evidence))
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
+})
+
+test('bare coordinate axis refuses changing, projected, imported and mismatched base identities',async()=>{
+  const call='point(A.x, A.y + 4)'
+  const {plan}=await shared(call)
+  assert.equal(plan('offset'),undefined)
+  assert.equal((await endpoint('point(L.start.x, L.start.y + 4)')).plan('offset'),undefined)
+  assert.equal((await fixture('pt(A.x, C.y + 4)')).plan('offset'),undefined)
+  assert.equal((await imported('pt(A.x, A.y + 4)')).plan('offset'),undefined)
+  const text=`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const width=10, A=point(width*2,20), B=${call}
+  return {A,B}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call)
+  assert.equal(planPointConversion(old.sites,snapshot,entry,old.authority,old.evidence,entry.file,{start,end:start+call.length},'offset',wasm),undefined)
+})
