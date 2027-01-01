@@ -49,6 +49,10 @@ result through `PatternSession` with the browser transport and a JSON input
 such as `{}`. The preview still owns its inputs in source. No author syntax
 or Host selection behavior changes.
 
+Module-level Part invocations (including nested record initializers) are not
+certified: deferring an eager callback can incorrectly bypass module
+initialization order. Invoke Parts inside explicit draw callbacks.
+
 The initial subset covers acyclic local `.ts` modules with direct named
 imports, immutable identifier declarations, explicit `definePart({draw})`
 and `canvas({draw})` arrow callbacks, named or flat destructured parameters,

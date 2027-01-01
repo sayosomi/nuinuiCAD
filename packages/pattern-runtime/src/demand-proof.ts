@@ -115,6 +115,13 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       admit(site&&target&&site.call.end===node.end,node)
       const prefix=JSON.stringify(site.id)+','+node.expression.getText(file)+',['
       if(site.operation==='part'){
+        // A top-level Part call can execute its callback before a later
+        // captured module binding is initialized. Deferring it would repair
+        // the ordinary JS initialization order rather than preserve it.
+        // The bounded mode only admits Part calls inside explicit draw callbacks.
+        let lexical:ts.Node=node.parent
+        while(!ts.isArrowFunction(lexical)&&!ts.isSourceFile(lexical))lexical=lexical.parent
+        admit(ts.isArrowFunction(lexical),node)
         admit(ts.isVariableDeclaration(target)&&factory(target,'definePart')&&node.arguments.length===1,node)
         graph.get(owner)!.add(target)
         const arg=node.arguments[0]!

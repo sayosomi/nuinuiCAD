@@ -180,6 +180,24 @@ export const view=canvas({draw:()=>{
   assert.equal(JSON.parse(cold.json).line.start.x,7)
 })
 
+test('module Part call cannot defer an eagerly captured later binding past initialization',async()=>{
+ const declaration='const Early=definePart({draw:()=>({drawing:{p:later}})})\n'
+ const ending='const later=point(1,2)\n'
+ for(const [early,selection] of [['const early=Early({})','early'],['const early={one:Early({})}','early.one']]){
+   const files={...modules,'Face.ts':declaration+early+'\n'+ending+'export const view=canvas({draw:()=>'+selection+'})'}
+   const ordinary=await run(await fixture('Face.ts',false,files))
+   assert.equal(ordinary.status,'success',ordinary.diagnostic)
+   assert.deepEqual(JSON.parse(ordinary.json),{})
+   await assert.rejects(fixture('Face.ts',true,files),/Unsupported selective Canvas expression/)
+ }
+ // Calling through the selected draw after the module initialized preserves
+ // the ordinary capture and still defers the actual module geometry.
+ const files={...modules,'Face.ts':declaration+ending+'export const view=canvas({draw:()=>Early({})})'}
+ const result=await compare('Face.ts',files)
+ assert.deepEqual(JSON.parse(result.json),{p:{x:1,y:2}})
+ assert.equal(result.calls.length,1)
+})
+
 test('module const and escaped helper names keep exact original source sites',async()=>{
   const text=modules['Face.ts'].replace('export const Face',String.raw`const __nuiDem\u0061nd=2
 export const Face`).replace('offset(base,2,0)','offset(/*base*/base,__nuiDemand,0,)')
