@@ -2274,6 +2274,41 @@ const testSourceResidual=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 
+const testQualifiedAbsolute=async()=>{
+  const local=await open('qualified-absolute-local.ts'),initial=local.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic)
+  const geometry=view.geometry,source=await vscode.window.showTextDocument(local,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const start=initial.indexOf('const T=')+6
+  source.selection=new vscode.Selection(local.positionAt(start),local.positionAt(start+1))
+  await cmd('workbench.action.focusActiveEditorGroup')
+  await until(async()=>vscode.window.activeTextEditor===source&&local.getText(source.selection)==='T'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'exact local root target')
+  const version=local.version,expected=initial.replace('point(48,40)','offset(second.edge.end, 13,0)')
+  write({step:'TS qualified absolute Source search'});await cmd('nuinuiCAD.convertPointToXYOffset')
+  await until(()=>local.getText()===expected,'exact visible qualified choice in Source')
+  assert.equal(local.version,version+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,geometry)
+  await sourceUndoOrRedo(local,'undo',()=>local.getText()===initial)
+  await sourceUndoOrRedo(local,'redo',()=>local.getText()===expected)
+  await local.save();await cmd('workbench.action.closeAllEditors')
+  const imported=await open('qualified-absolute-import.ts'),importText=imported.getText(),importVersion=imported.version
+  const childPath=path.join(root,'qualified-absolute-child.ts'),childBefore=fs.readFileSync(childPath,'utf8')
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic);await until(canvasActive,'imported absolute Canvas active')
+  const importedGeometry=view.geometry
+  const pos=name=>{const g=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(g);return {x:view.size.width/2+view.viewport.panX+g.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-g.point.y*view.viewport.zoom}}
+  fs.writeFileSync(path.join(root,'ts-qualified-absolute-position.json'),JSON.stringify({tip:pos('T'),base:pos('right.edge.end')}))
+  write({step:'TS qualified absolute imported target'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='T'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'actual imported absolute root selection')
+  write({step:'TS qualified absolute imported Canvas base'});await cmd('nuinuiCAD.convertPointToAngleDistanceOffset')
+  const polar=importText.replace('point(48,40)','polar(second.edge.end, 0,13)')
+  await until(()=>imported.getText()===polar,'actual chosen imported public segment endpoint')
+  assert.equal(imported.version,importVersion+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,importedGeometry)
+  assert.equal(fs.readFileSync(childPath,'utf8'),childBefore)
+  assert.ok(view.selectedPaths.some(p=>p.join('.')==='T'))
+  await sourceUndoOrRedo(imported,'undo',()=>imported.getText()===importText)
+  await sourceUndoOrRedo(imported,'redo',()=>imported.getText()===polar)
+  write({step:'TS qualified absolute Source and Canvas exact second caller endpoint, downstream geometry and provider unchanged, one native edit and Undo/Redo'})
+  await imported.save();await cmd('workbench.action.closeAllEditors')
+}
+
 const testSharedAbsolute=async()=>{
   const doc=await open('shared-absolute.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0)
@@ -3785,6 +3820,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointOverlap'){await testEndpointOverlap();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideExtracted'){await testExtractedCurveSide();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='qualifiedAbsolute'){await testQualifiedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedAbsolute'){await testSharedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedRelative'){await testSharedRelative();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='importedConvert'){await testImportedConvert();write({pass:true});return}
