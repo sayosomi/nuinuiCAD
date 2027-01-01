@@ -241,7 +241,7 @@ export function conversionOperands(source:ts.SourceFile,program:ts.Program,table
       const arg=baseSite.arguments.find(a=>a.role==='center'),center=arg&&expressionAt(declaration.initializer,arg.value.start)
       if(!center)return
       if(ts.isIdentifier(center)){
-        const owner=checker.getSymbolAtLocation(center)?.valueDeclaration
+        const owner=(ts.isShorthandPropertyAssignment(center.parent)?checker.getShorthandAssignmentValueSymbol(center.parent):checker.getSymbolAtLocation(center))?.valueDeclaration
         if(!owner||!ts.isVariableDeclaration(owner)||owner.getSourceFile()!==source||owner.end>center.getStart()
           ||owner.parent.parent.parent!==declaration.parent.parent.parent||!ts.isVariableDeclarationList(owner.parent)
           ||!(owner.parent.flags&ts.NodeFlags.Const)||!owner.initializer||!ts.isCallExpression(owner.initializer)||!sdkValue(checker,owner.initializer.expression,'point'))return

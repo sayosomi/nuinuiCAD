@@ -1021,7 +1021,7 @@ for(const [call,to,expected] of [
   ['polar(A.center, 0, 3)','point','point(A.center.x + 3, A.center.y + 0)'],
   ['polar(A.center, 0, 3)','offset','offset(A.center, 3, 0)'],
 ] as const)test('direct authored arc center '+call+' to '+to,async()=>{
-  for(const declaration of ['const A=arc(point(10,20),10,0,90)','const A=arc(Center,10,0,90)','const A=through(point(20,20),point(10,30),point(0,20))']){
+  for(const declaration of ['const A=arc(point(10,20),10,0,90)','const A=arc(Center,10,0,90)','const center=point(10,20), A=arc({center,radius:10,startAngle:0,endAngle:90})','const A=through(point(20,20),point(10,30),point(0,20))']){
     const {text,old,plan}=await arcCenter(call,declaration)
     const proposal=plan(to);assert.ok(proposal,declaration)
     assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
