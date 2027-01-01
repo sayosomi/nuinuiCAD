@@ -1,5 +1,7 @@
 import { scalarMeasurementOperands,isTransform } from './source-operation.ts'
 import type { CallSite } from './source-sites.ts'
+import {arrayLimit} from './literal-array-index.ts'
+export {arrayLimit} from './literal-array-index.ts'
 
 type Kind='point'|'path'|'number'
 export type DemandRoles=readonly (readonly [string,Kind])[]
@@ -17,7 +19,6 @@ const fixed:Record<string,Roles>={
   bezierExtremePoint:[['source','path']],bezierBulgePoint:[['source','path']],
   tangentOffset:[['line','path'],['base','point']],intersection:[['line1','path'],['line2','path']],
 }
-export const arrayLimit=256
 // Match SDK consumption order, including knots before the two handles.
 // The count comes from the invocation's own contiguous source-use range.
 const indexed:Record<string,(count:number)=>Roles|undefined>={
@@ -38,14 +39,17 @@ export function demandOperands(op:string):((count:number,second?:string)=>Roles|
   if(scalar)return ()=>Object.entries(scalar) as Roles
 }
 
-// Bounded single Point/Path transform only. The checked actual overload must
-// provide a closed authored geometry roster; opaque options, aggregate or
-// unknown source types do not obtain this selective proof.
-export function demandTransformRoles(call:CallSite):DemandRoles|undefined{
+// Both transform lanes share the exact explicit options roster.
+export function demandTransformOptions(call:CallSite):DemandRoles|undefined{
   if(!isTransform(call.operation))return
-  const roles=call.arguments.map(argument=>argument.role),source=call.arguments.find(argument=>argument.role==='source')?.referenceKind
-  if(!source||roles.includes('input')||roles.includes('options'))return
-  if(call.operation==='mirrorMove')return roles.length===3&&['source','axisPoint1','axisPoint2'].every(role=>roles.includes(role))?[['source',source],['axisPoint1','point'],['axisPoint2','point']]:undefined
+  const roles=call.arguments.map(argument=>argument.role)
+  if(!roles.includes('source')||roles.includes('input')||roles.includes('options'))return
+  if(call.operation==='mirrorMove')return roles.length===3&&['source','axisPoint1','axisPoint2'].every(role=>roles.includes(role))?[["axisPoint1","point"],["axisPoint2","point"]]:undefined
   if(!roles.includes('from')||roles.some(role=>!['source','from','to','angle','scale','mirrorX'].includes(role)))return
-  return [['source',source],['from','point'],...(roles.includes('to')?([['to','point']] as const):[])]
+  return [['from','point'],...(roles.includes('to')?([['to','point']] as const):[])]
+}
+// Bounded single Point/Path transform. Aggregate proof is a separate lane.
+export function demandTransformRoles(call:CallSite):DemandRoles|undefined{
+  const source=call.arguments.find(argument=>argument.role==='source')?.referenceKind,options=demandTransformOptions(call)
+  return source&&options?[['source',source],...options]:undefined
 }

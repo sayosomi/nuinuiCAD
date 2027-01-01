@@ -17,9 +17,10 @@ export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean
 // inspection evidence. Legacy Cartesian consumers only see dragTarget.
 export type SelectivePlan = Readonly<{
   identity:ExecutionIdentity
-  calls:readonly (Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>&{transformRoles?:import('./demand-operands.ts').DemandRoles;transformLocalSources?:Readonly<Record<string,string>>})[]
+  calls:readonly (Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>&{transformRoles?:import('./demand-operands.ts').DemandRoles;aggregateSource?:readonly import('@nuinuicad/sdk/development').AggregateSourceLeaf[];aggregateOptions?:import('./demand-operands.ts').DemandRoles;transformLocalSources?:Readonly<Record<string,string>>})[]
   slots:readonly string[]
   presentationSites?:import('./returned-parts.ts').ReturnedPartSites
+  layerPresentation?:true
   styleRevision?:import('./style-revision.ts').StyleRevisionCertificate
 }>
 export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string; selective?:SelectivePlan; reusable?: true; sourceSites?: SourceSites; canvasPreview?: true; curveSideStepTarget?:CertifiedCurveSideStepTarget; tangentDragTarget?:CertifiedTangentDragTarget; stationDragTarget?:CertifiedStationDragTarget; dragTarget?:CertifiedDragTarget; polarDragTarget?:CertifiedPolarDragTarget; bezierDragTarget?:CertifiedBezierDragTarget }>

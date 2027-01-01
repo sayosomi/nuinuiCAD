@@ -2,7 +2,7 @@ import {acceptComputedReveals,type ComputedReveal} from './computed-reveal.ts'
 import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
-import { acceptReturnedParts, type ReturnedParts, type DrawingStyleProjection } from './returned-parts.ts'
+import { acceptReturnedParts, type ReturnedParts, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
 import { validDemand } from './demand-receipt.ts'
 import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt, readComputedBindingReceipt } from './browser.ts'
 import { completeTransformRosters } from './transform-invocation.ts'
@@ -18,7 +18,7 @@ import { literalRecordMemberKind } from './source-record-shape.ts'
 import type { SourceSites } from './source-sites.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
-import {compatibleStyleProjection,reviseStyleGeometry,reviseStyleProjection,sameStyleScope,verifyStyleRevision} from './style-revision-cache.ts'
+import {compatibleStyleProjection,reviseStyleGeometry,reviseStyleProjection,reviseStyleLayerProjection,sameStyleScope,verifyStyleRevision} from './style-revision-cache.ts'
 import type {StyleRevisionCertificate} from './style-revision.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
@@ -31,8 +31,8 @@ export class PatternSession {
   private active: ExecutionTransport | undefined
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean}|undefined
   private runningIdentity: ExecutionIdentity | undefined
-  private paintCache:{identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection}|undefined
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; sourceSites?: SourceSites; computed?:readonly ComputedReveal[] } | undefined
+  private paintCache:{identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection;layerPlan:boolean;layers?:DrawingLayerProjection}|undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; sourceSites?: SourceSites; computed?:readonly ComputedReveal[] } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number) {
@@ -62,6 +62,11 @@ export class PatternSession {
   selectivePresentation(expected:ExecutionResult){
     this.authorityChanged()
     return this.latest?.result===expected?this.latest.selectivePresentation:undefined
+  }
+  // Read-only Layer occurrence projection; no edit/source authority.
+  selectiveLayerPresentation(expected:ExecutionResult){
+    this.authorityChanged()
+    return this.latest?.result===expected?this.latest.selectiveLayers:undefined
   }
 
   // The selection resolves only against the admitted current evaluation.
@@ -139,7 +144,10 @@ export class PatternSession {
     })
     const retained=this.retained
     const cachedPaint=selective?.styleRevision?this.paintCache:undefined
-    if(selective&&(!preview||sites||pattern.reusable||transientCanvas||!authorized({...identity,trusted:true},selective.identity))){
+    const layerPlan=selective?.layerPresentation===true
+    const layerSites=layerPlan?selective?.presentationSites:undefined
+    const certifiedLayers=!!selective?.presentationSites?.layerPublications?.length||selective?.presentationSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+    if(selective&&(!preview||sites||pattern.reusable||transientCanvas||certifiedLayers&&!layerPlan||layerPlan&&!layerSites||!authorized({...identity,trusted:true},selective.identity))){
       this.stop();return {status:'error',diagnostic:'Invalid selective Canvas authority'}
     }
     const reuse=!!(reusable&&!this.active&&retained&&this.canRun(identity)
@@ -158,17 +166,18 @@ export class PatternSession {
       const stylePlan=selective?.styleRevision
       const inputJson=stylePlan?JSON.stringify(input):undefined
       const styleInput=typeof inputJson==='string'?JSON.parse(inputJson) as unknown:input
-      if(stylePlan&&cachedPaint&&typeof inputJson==='string'&&cachedPaint.inputJson===inputJson
+      if(stylePlan&&cachedPaint&&cachedPaint.layerPlan===layerPlan&&typeof inputJson==='string'&&cachedPaint.inputJson===inputJson
         &&sameStyleScope(this.authority(),cachedPaint.identity)&&sameWasm(cachedPaint.wasm,artifact)
-        &&cachedPaint.plan.geometryKey===stylePlan.geometryKey&&await verifyStyleRevision(stylePlan,identity,bundle)){
+        &&cachedPaint.plan.geometryKey===stylePlan.geometryKey&&await verifyStyleRevision(stylePlan,identity,bundle,layerSites)){
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
         const presentation=reviseStyleProjection(cachedPaint.presentation,cachedPaint.plan,stylePlan)
         const revised=reviseStyleGeometry(cachedPaint.geometry,cachedPaint.frames,cachedPaint.plan,stylePlan)
-        if(presentation&&revised){
+        const layers=revised&&cachedPaint.layers?reviseStyleLayerProjection(cachedPaint.layers,cachedPaint.frames,revised):undefined
+        if(presentation&&revised&&(!cachedPaint.layers||layers)){
           const result={status:'success' as const,value:structuredClone(cachedPaint.value),canvasGeometry:structuredClone(revised.geometry),
             presentationReuse:Object.freeze({geometrySource:cachedPaint.geometrySource,identity,nativeDispatches:0 as const}),...(cachedPaint.warnings?{offsetWarnings:[...cachedPaint.warnings]}:{})}
-          this.paintCache={...cachedPaint,identity,plan:stylePlan,geometry:revised.geometry,frames:revised.frames,presentation:structuredClone(presentation)}
-          this.latest={identity,result,selectivePresentation:presentation}
+          this.paintCache={...cachedPaint,identity,plan:stylePlan,geometry:revised.geometry,frames:revised.frames,presentation:structuredClone(presentation),...(layers?{layers:structuredClone(layers)}:{})}
+          this.latest={identity,result,selectivePresentation:presentation,...(layers?{selectiveLayers:layers}:{})}
           return result
         }
       }
@@ -225,16 +234,16 @@ export class PatternSession {
         this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'&&(selective||result.demand)){
-        let presentation:DrawingStyleProjection|undefined
+        let presentation:DrawingStyleProjection|undefined,layers:DrawingLayerProjection|undefined
         if(!selective||!publication||!result.demand||!result.canvasGeometry||!consumeDemandReceipt(result,publication)
-          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p}))
+          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p},p=>{layers=p}))
           return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
-        if(presentation&&stylePlan&&typeof inputJson==='string'&&compatibleStyleProjection(presentation,stylePlan)&&await verifyStyleRevision(stylePlan,identity,bundle)){
+        if(presentation&&stylePlan&&typeof inputJson==='string'&&compatibleStyleProjection(presentation,stylePlan)&&await verifyStyleRevision(stylePlan,identity,bundle,layerSites)){
           if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
-          this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),frames:structuredClone(result.demand.frames),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation)}
+          this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),frames:structuredClone(result.demand.frames),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation),layerPlan,...(layers?{layers:structuredClone(layers)}:{})}
         }
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
-        this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{})}
+        this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{}),...(layers?{selectiveLayers:layers}:{})}
         return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){

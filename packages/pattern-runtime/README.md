@@ -108,9 +108,27 @@ compiler-proved producer and concrete invocation frame. Public refs and
 projected operands instead rely on this independently observed private
 Worker witness; they are not statically pinned to arbitrary external
 paths. The consistency receipt cannot authenticate a hypothetical fully
-rewritten payload; generic transports remain inadmissible. Opaque transform
-options and aggregate (array, record, Group or Part) transforms remain
-outside this mode. A certified transparent Style on a named record, body
+rewritten payload; generic transports remain inadmissible. Opaque transform options and Group/Part or unproved collection transforms
+remain outside this mode. Direct bounded immutable array/record transforms
+use a checked authored leaf roster (exact local producer/occurrence and
+projection), actual materialized argument and returned object identities,
+canonical unique native members in path-before-point execution order,
+shared options consumed once and explicit alias/projection ownership.
+Retained arc centers follow their original Point producer and actual path
+owner; a separate observed drawing-leaf roster checks serialized member
+identity and cannot be replaced by same-coordinate members.
+A returned local collection may be read by named leaf or bounded literal
+array index, or drawn; ordinary lazy local arrays similarly force only the
+selected element. Dynamic, optional and out-of-range indexes are not
+admitted as valid selective reads;
+this does not authorize ordinary Source edits or arbitrary aggregate inputs.
+Style and Layer can target a genuine transformed named record with a
+closed geometry-only shape, proven by the genuine SDK capture roster
+(including hidden Part/Group identities) and the same certified returned
+occurrence and member resolver as ordinary drawing. Bounded literal indexed
+leaf reads preserve that occurrence. Root arrays, Group/Part mixtures
+and unproved target shapes remain outside this aggregate target lane.
+A certified transparent Style on a named record, body
 or Part in an explicit drawing is projected only when that Part is
 actually drawn; style-only input expressions are not forced for an
 undrawn imported Part. The authored occurrence order and actual target
@@ -121,6 +139,23 @@ the current session; effective paint values are still validated by the
 shared canonical presentation adapter before any display. Ordinary
 returned-Part membership and Source authority remain
 unavailable. Group targets remain outside this bound.
+
+A bounded selective drawing may also use direct literal-name root and
+Part-local Layer declarations and certified `inLayer` applications to named
+bodies, records and Parts using a proved root/local handle or builtin default.
+Root declarations are metadata in the actual executable module graph;
+type-only imports never create a row. Drawn Parts retain their explicit
+empty Layer rows; undrawn Parts used only for public geometry do not execute
+their private declarations or drawing. Source-certified public drawing
+handles have an independently observed publication roster. Metadata
+declarations have their own independently checked census, separate from
+native construction counts. The current session publishes only a read-only
+concrete Layer projection for the same checked drawing, resolved by the
+ordinary occurrence membership adapter, never ordinary returned-Part/Source
+edit authority. Dynamic unproved handles/publications and Group/Part transforms remain
+outside this bound. A literal-only Style revision can
+retain an already validated Layer projection only with its current checked
+compiler proof sealed to the bundle.
 
 A private selective session may reuse its last verified geometry for a
 strictly literal-only Style revision. The type-checked compiler masks only
@@ -134,14 +169,19 @@ The next trusted revision receives a newly mapped presentation-only
 publication (`presentationReuse.nativeDispatches === 0`), not the previous
 demand receipt or any old Source authority. Exact compiler call ordinals
 and independently verified Part frame chains remap paired-path carrier
-site/instance metadata to the current source offsets. Geometry and Style values
-match the fresh ordinary oracle; changing a geometry expression, opaque
+site/instance metadata to the current source offsets. Layer-bearing revisions
+add the exact checked presentation-site proof to the seal, remap Layer
+declarations, applications and published handles from the admitted frame
+chain, and keep the builtin default identity stable. Geometry, Style and Layer
+projection match the fresh ordinary oracle; changing a geometry expression or
+Layer declaration/assignment, opaque
 or shared style value, artifact, input, WASM, dependency, trust or entry
 cannot take this lane. Explicit stop clears its single bounded snapshot.
 Full effective paint still goes through the shared canonical adapter.
 Other selective executions remain fresh and receipts limited to one
 current request; no general cross-generation reuse, Source/Pick or drag
-authority, ordinary returned-Part membership or Layer update contract. Ordinary Canvas and reusable sessions keep their existing
+authority, ordinary returned-Part membership or general cross-revision
+Layer editing contract. Ordinary Canvas and reusable sessions keep their existing
 contracts.
 
 ## Verification
@@ -581,7 +621,8 @@ applications are later than the selected instance's internal contributions.
 Layer declarations and applications issue no native geometry dispatches.
 The canonical projection exposes effective Layer membership and formal
 identity/name selectors. Shared Canvas row/group/view overrides are separate
-from output membership; the real Layer panel and selective Layer execution
-remain follow-up responsibility. Layer-bearing ordinary certified numeric
+from output membership. The registered shared Layer panel uses the ordinary
+checked membership. The internal bounded selective Layer lane above is
+not yet connected to ordinary Canvas Source/Pick authority. Layer-bearing ordinary certified numeric
 previews keep the existing geometry authority; they do not mint new editing
 targets or select non-emitted geometry.

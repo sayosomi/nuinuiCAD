@@ -4736,3 +4736,225 @@ export const view=canvas({draw:()=>Root({})})`
   const raw={rows,census:JSON.stringify(['probe',rows.slice(0,2).map(([path,,obj,evidence])=>[path,obj,evidence]),[[['moved','dot'],2,'point']]])}
   assert.equal(acceptReturnedParts(raw,'probe',sites,{moved:{dot:{x:3,y:5}}},[{path:['moved','dot'],kind:'point',point:{x:3,y:5}}]),undefined)
 })
+
+test('selective local Layer exposes only current read-only membership from actual Chromium Worker',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {layer,inLayer,style,defaultLayer} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({base}:{base:Point})=>{
+ const cut=layer("cut"),unused=layer("unused")
+ const tip=offset(base,5,3)
+ const edge=segment(base,tip),guide=segment(tip,offset(tip,0,5))
+ return {drawing:{edge:inLayer(style(edge,{color:'#123456'}),cut),guide:inLayer(guide,defaultLayer)},refs:{tip}}
+}})
+const Drawing=definePart({draw:()=>{
+ const base=point(0,0)
+ const cold=Piece({base}),left=Piece({base:offset(base,10,0)}),right=Piece({base:offset(base,20,0)})
+ const outside=layer("outside")
+ const link=segment(base,cold.tip)
+ return {drawing:{left,right:inLayer(right,outside),link}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`}
+  const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  assert.ok(selective.selective!.styleRevision?.layerProof,'Layer-bearing certificate seals the exact presentation proof')
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(result.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['left','edge'])),undefined)
+  const layers=await page.evaluate(()=>window.patternTest.selectiveLayerPresentation())
+  assert.ok(layers?.layers)
+  assert.equal(layers.layers.definitions.filter(d=>d.name==='cut').length,2)
+  assert.equal(layers.layers.definitions.filter(d=>d.name==='unused').length,2)
+  assert.equal(result.demand?.counts.layerDeclarations,5)
+  assert.equal(result.demand?.work.filter(w=>selective.selective!.calls.find(c=>c.id===w.site)?.operation==='segment').length,5)
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  if(eager.result.status!=='success')assert.fail(JSON.stringify(eager.result))
+  assert.deepEqual(result.value,eager.result.value)
+  assert.deepEqual(result.canvasGeometry,eager.result.canvasGeometry)
+  const {drawingLayerProjection}=await import('../src/returned-parts.ts')
+  assert.ok(eager.tree?.layers)
+  const eagerProjection=drawingLayerProjection(eager.tree)
+  assert.deepEqual(layers.bodies,eagerProjection.bodies)
+  assert.deepEqual(layers.layers.applications,eager.tree.layers.applications)
+  for(const definition of layers.layers.definitions){
+    assert.deepEqual(definition,eager.tree.layers.definitions.find(row=>row.id===definition.id))
+  }
+  // Old metadata cannot be observed again after permission changes; no
+  // ordinary source edits or generic transport authority are granted.
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),{...selective.selective!.identity,trusted:true})
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
+}))
+
+test('selective imported root Layer and published drawing handles retain the exact current Chromium membership',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,
+    'Face.ts':`
+import {layer} from '@nuinuicad/sdk'
+export const shared=layer("shared")
+export const empty=layer("importEmpty")
+`,
+    'Assembly.ts':`
+import {layer} from '@nuinuicad/sdk'
+export type Marker=number
+export const never=layer("typeOnly")
+`,
+    'Hand.ts':`
+import {layer,inLayer,defaultLayer} from '@nuinuicad/sdk'
+import {shared} from './Face.ts'
+import type {Marker} from './Assembly.ts'
+const rootEmpty=layer("rootEmpty")
+const baseLayer=defaultLayer
+const Piece=definePart({draw:({n}:{n:Marker})=>{
+ const cut=layer("cut")
+ return {drawing:{edge:inLayer(segment(point(n,0),point(n+4,0)),shared),layers:{cut,default:baseLayer}}}
+}})
+const Drawing=definePart({draw:()=>({drawing:{piece:Piece({n:3}),layers:{shared,empty:rootEmpty}}})})
+export const view=canvas({draw:()=>Drawing({})})`}
+  const selected=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...selected.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selected,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const projection=await page.evaluate(()=>window.patternTest.selectiveLayerPresentation())
+  assert.ok(projection?.layers)
+  assert.deepEqual(projection.layers.definitions.map(item=>item.name).sort(),['cut','default','importEmpty','rootEmpty','shared'])
+  assert.equal(projection.layers.published.length,4)
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['piece','edge'])),undefined)
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  if(eager.result.status!=='success')assert.fail(JSON.stringify(eager.result))
+  assert.deepEqual(result.canvasGeometry,eager.result.canvasGeometry)
+  assert.ok(eager.tree?.layers)
+  const {drawingLayerProjection}=await import('../src/returned-parts.ts')
+  assert.deepEqual(projection,drawingLayerProjection(eager.tree))
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),{...selected.selective!.identity,trusted:true})
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
+}))
+
+test('builtin-only published Layer has exact current read-only Worker projection and a sealed Style certificate when needed',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  for(const drawing of ["a:point(1,2),published:defaultLayer","a:style(point(1,2),{color:'#111111'}),published:defaultLayer"]){
+    const files={...modules,'Hand.ts':`
+import {defaultLayer,style} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>({drawing:{${drawing}}})})
+export const view=canvas({draw:()=>Drawing({})})`}
+    const plan=await fixture('Hand.ts',true,files)
+    assert.equal(plan.selective?.layerPresentation,true)
+    assert.equal(!!plan.selective?.styleRevision?.layerProof,drawing.includes('style('))
+    await page.evaluate(a=>window.patternTest.reset(a,5000),{...plan.selective!.identity,trusted:true})
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    const layers=await page.evaluate(()=>window.patternTest.selectiveLayerPresentation())
+    assert.deepEqual(layers?.layers?.published,[{id:'source-layer:builtin:default',path:['published']}])
+    assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+    assert.equal(result.presentationReuse,undefined)
+  }
+  const dynamic={...modules,'Hand.ts':`
+import {defaultLayer} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>({drawing:{a:point(1,2),published:true?defaultLayer:defaultLayer}})})
+export const view=canvas({draw:()=>Drawing({})})`}
+  const plan=await fixture('Hand.ts',true,dynamic)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...plan.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
+  assert.equal(result.status,'error')
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
+}))
+
+test('literal Style revision retains exact current Layer identities and does not recalculate geometry',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,layer,defaultLayer,inLayer,style,transform} from '@nuinuicad/sdk'
+const paint={widthPx:1,color:'#110000'}
+const rootLayer=layer('outer')
+const Piece=definePart({draw:({n}:{n:number})=>{
+ const cut=layer('cut')
+ const edge=style(segment(point(n,0),point(n+4,0)),paint)
+ const guide=segment(point(n,8),point(n+4,8)),moved=transform({guide,alias:guide,points:[point(n,10),point(n+1,10)]},{from:point(n,0),to:point(n,5)})
+ return {drawing:{edge:inLayer(edge,rootLayer),local:inLayer(point(n,4),cut),moved:inLayer(style(moved,paint),cut),picked:moved.points[1],layers:{cut,base:defaultLayer}}}
+}})
+const Drawing=definePart({draw:()=>({drawing:{left:Piece({n:0}),right:Piece({n:10}),rootLayer}})})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'style-layer-revision',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const prepare=(s:PatternSnapshot)=>preparePattern(s,entry,auth(s),{canvasPreview:true,selective:true})
+  const first=await prepare(snapshot)
+  assert.ok(first.selective?.styleRevision,'Layer-bearing literal Style requires a sealed current Layer proof')
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const initial=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:first,wasm})
+  if(initial.status!=='success')assert.fail(JSON.stringify(initial))
+  const before=await page.evaluate(()=>window.patternTest.selectiveLayerPresentation())
+  assert.ok(before?.layers)
+  assert.equal(before.layers.definitions.filter(row=>row.name==='cut').length,2)
+  const changed:PatternSnapshot={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('widthPx:1','widthPx:25').replace('#110000','#123456')} ]}
+  const plan=await prepare(changed)
+  assert.equal(plan.selective!.styleRevision!.geometryKey,first.selective!.styleRevision!.geometryKey)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(changed))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.presentationReuse?.nativeDispatches,0)
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['left','edge'])),undefined)
+  const current=await page.evaluate(()=>({layer:window.patternTest.selectiveLayerPresentation(),style:window.patternTest.selectivePresentation(),traffic:window.patternTest.stats().traffic}))
+  assert.equal(current.traffic.length,1)
+  assert.notDeepEqual(current.layer?.layers?.definitions,before.layers.definitions,'offset-shifted Layer ids must be current')
+  assert.equal(current.layer?.layers?.published.filter(row=>row.id==='source-layer:builtin:default').length,2)
+  const ordinary=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+  const {drawingLayerProjection,drawingStyleProjection}=await import('../src/returned-parts.ts')
+  assert.deepEqual(current.layer,drawingLayerProjection(actual.tree!))
+  assert.deepEqual(current.style,drawingStyleProjection(actual.tree!))
+  assert.deepEqual(result.canvasGeometry,actual.result.canvasGeometry)
+  // An actual Layer change cannot inherit the prior geometry receipt.
+  const layerEdit:PatternSnapshot={...changed,revision:'3',files:[{path:'entry.ts',text:changed.files[0]!.text.replace("layer('outer')","layer('outerChanged')")} ]}
+  const changedLayer=await prepare(layerEdit)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(layerEdit))
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changedLayer,wasm})
+  if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
+  assert.equal(fresh.presentationReuse,undefined)
+  assert.ok(fresh.demand?.counts.constructions)
+  const fourth:PatternSnapshot={...layerEdit,revision:'4',files:[{path:'entry.ts',text:layerEdit.files[0]!.text.replace('widthPx:25','widthPx:30')}]}
+  const correct=await prepare(fourth),tampered=structuredClone(correct)
+  const forged={...tampered,selective:{...tampered.selective!,presentationSites:{...tampered.selective!.presentationSites!,rootLayerSites:[]}}}
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(fourth))
+  const rejected=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:forged,wasm})
+  assert.equal(rejected.status,'error','missing source-certified root Layer cannot be admitted by Style cache')
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
+}))
+
+test('actual selective aggregate Worker retains native members and refuses altered authored roster without Source authority',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {transform,reverse,arc,split} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({n}:{n:number})=>{
+ const from=point(0,0),to=point(10,0),a=point(n,2),edge=segment(a,point(n+4,2)),equal=point(n,2)
+ const unused=transform([point(n,50),point(n,51)],{from,to})
+ const center=point(n,8),round=reverse(arc(center,3))
+ const moved=transform({edge,start:edge.start,alias:edge,points:[a,a,equal],round,center:round.center,centerAlias:center},{from,to})
+ const fromMember=arc(moved.centerAlias,2)
+ const halves=split(edge,point(n+2,2)),fromPair=arc(halves.near.end,1)
+ const later=transform({fromMember,memberCenter:fromMember.center,fromPair,pairCenter:fromPair.center},{from,to})
+ return {drawing:{moved,reversed:reverse(moved.edge),later,picked:moved.points[2]}}
+}})
+const Drawing=definePart({draw:()=>({drawing:{first:Piece({n:1}),second:Piece({n:20})}})})
+export const view=canvas({draw:()=>Drawing({})})`}
+  const selected=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  const authority={...selected.selective!.identity,trusted:true}
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selected,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.demand?.work.filter(row=>row.aggregate).length,4)
+  assert.equal(result.demand?.counts.collectionExtra,8)
+  assert.equal(result.sourceOutputs,undefined);assert.equal(result.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['first','moved','edge'])),undefined)
+  const full=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  if(full.result.status!=='success')assert.fail(JSON.stringify(full.result))
+  assert.deepEqual(result.value,full.result.value);assert.deepEqual(result.canvasGeometry,full.result.canvasGeometry)
+  const forged={...selected,selective:{...selected.selective!,calls:selected.selective!.calls.map(c=>c.aggregateSource?{...c,aggregateSource:c.aggregateSource.slice(0,1)}:c)}}
+  const failed=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:forged,wasm})
+  assert.equal(failed.status,'error')
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['first','moved','edge'])),undefined)
+}))
