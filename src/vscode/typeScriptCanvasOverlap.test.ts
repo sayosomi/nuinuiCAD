@@ -1,7 +1,9 @@
 import * as fillPresentation from '../components/canvasFillPresentation'
 import * as directionArrow from '../components/canvasDirectionArrow'
 import * as hitTesting from '../components/DrawingCanvasHitTest'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { createHash, webcrypto } from 'node:crypto'
+import { PreviewArtifactSender } from './typeScriptPreviewArtifact'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { PreviewViewMessage } from './typeScriptCanvas'
 
@@ -11,6 +13,8 @@ vi.mock('../components/canvasRenderer',()=>({renderCanvasGeometry:paint}))
 vi.mock('./VSCodeCanvasRibbonOverlay',()=>({VSCodeCanvasRibbonOverlay:()=>null}))
 
 let generation=0,epoch=0
+const fixtureWasm=[0,97,115,109,1,0,0,0]
+const artifactSender=new PreviewArtifactSender(createHash('sha256').update(Uint8Array.from(fixtureWasm)).digest('hex'),fixtureWasm)
 const messages:PreviewViewMessage[]=[]
 const host=(data:object)=>act(()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,...data}}))})
 const command=(commandId:string)=>host({type:'canvasCommand',commandId})
@@ -45,6 +49,7 @@ function click(y=300,options:MouseEventInit={}){
   pointer('pointerup',400,y,options)
 }
 beforeAll(async()=>{
+  vi.stubGlobal('crypto',webcrypto)
   vi.stubGlobal('acquireVsCodeApi',()=>({postMessage:(m:PreviewViewMessage)=>messages.push(m)}))
   vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}})
   document.documentElement.dataset.previewNonce='test'
@@ -54,6 +59,8 @@ beforeAll(async()=>{
   Object.defineProperties(canvas,{clientWidth:{value:800,configurable:true},clientHeight:{value:600},getContext:{value:()=>({setTransform:vi.fn()})},hasPointerCapture:{value:()=>false}})
   run.mockResolvedValue({status:'success',canvasGeometry:geometry,sourceOutputs:outputs,sourceUses:[]})
   await act(async()=>{await import('./typeScriptCanvas')})
+  const ready=messages.find(m=>m.type==='ready')
+  expect(artifactSender.ready(ready?.documentId)).toBe(true)
 })
 beforeEach(async()=>{
   generation++
@@ -67,12 +74,32 @@ beforeEach(async()=>{
   })
   await publishFixture()
 })
+// Use the same ordinary seed/reference protocol as the extension host. The
+// Worker result is synthetic here, but byte admission and display receipts are real.
+async function publishPreview(sourceSites:{identity:{sourceFingerprint:string;entry:{file:string;exportName:string}};calls:readonly unknown[]}){
+  const request={generation,sourceFingerprint:sourceSites.identity.sourceFingerprint}
+  artifactSender.invalidate()
+  const artifact=artifactSender.offer(request)!
+  const start=messages.length
+  await act(async()=>{
+    window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',
+      pattern:{entry:sourceSites.identity.entry,sourceFingerprint:request.sourceFingerprint,sourceSites},authority:{},artifact}}))
+    await waitFor(()=>expect(messages.slice(start).find(m=>m.type==='candidate')).toMatchObject({...request,artifactKey:artifact.key}))
+  })
+  host({type:'accept'})
+  const receipt=messages.slice(start).find(m=>m.type==='acceptedDisplay')
+  // Invalid/missing synthetic source output rosters can paint without a
+  // navigation receipt; only an admitted ordinary display confirms bytes.
+  if(receipt){
+    expect(receipt.artifactReceipt).toEqual(artifact.key)
+    expect(artifactSender.confirm(request,receipt.artifactReceipt)).toBe(true)
+  }
+}
 async function publishFixture(){
   messages.length=0
   host({type:'invalidate'})
   host({type:'numericInteraction',epoch:++epoch,enabled:true})
-  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:sites},authority:{},wasm:[]}}))})
-  host({type:'accept'})
+  await publishPreview(sites)
   command('resetCanvasView')
 }
 afterAll(()=>{
@@ -471,8 +498,7 @@ it('does not silently select a front body when an overlapping roster has missing
     generation++
     host({type:'invalidate'})
     run.mockResolvedValueOnce({status:'success',canvasGeometry:geometry,sourceOutputs,sourceUses:[]})
-    await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:sites},authority:{},wasm:[]}}))})
-    host({type:'accept'});command('resetCanvasView');click(280)
+    await publishPreview(sites);command('resetCanvasView');click(280)
     const count=selections().length
     click()
     expect(screen.queryByRole('listbox')).toBeNull()
@@ -546,8 +572,7 @@ it('keeps actual offset and offset-derived joined runs disconnected through scre
     start:segments[0]!.start,end:segments[1]!.end,length:40,closed:false,startTangentAngleDeg:0,endTangentAngleDeg:0}))
   generation++;host({type:'invalidate'})
   run.mockResolvedValueOnce({status:'success',canvasGeometry:bodies,sourceOutputs:[],sourceUses:[]})
-  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:sites},authority:{},wasm:[]}}))})
-  host({type:'accept'});command('resetCanvasView')
+  await publishPreview(sites);command('resetCanvasView')
   rectangle(320,480);selectedPaths(['offsetLine'],['joinedPath'])
   rectangle(415,385);selectedPaths()
   rectangle(455,445);selectedPaths(['offsetLine'],['joinedPath'])
@@ -777,8 +802,7 @@ it('reuses committed geometry, curve samples and draggable resolution across cha
   const sourceSites={...sites,calls:[{id:'A',get operation(){return operation()}}]}
   generation++;host({type:'invalidate'})
   run.mockResolvedValueOnce({status:'success',canvasGeometry:bodies,sourceOutputs:[{...outputs[0],site:'A',path:a}],sourceUses:[]})
-  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites},authority:{},wasm:[]}}))})
-  host({type:'accept'});command('resetCanvasView')
+  await publishPreview(sourceSites);command('resetCanvasView')
   command('toggleCanvasGeometryNames');command('toggleCanvasDirectionArrows');command('toggleCanvasDraggableTargets')
   const request=messages.find(m=>m.type==='draggableRosterRequest')
   const frames=hoverFrames(),sample=vi.spyOn(hitTesting,'sampleBezierCurveScreenPoints')
@@ -946,8 +970,7 @@ it('does not edit a nearby point after an explicit overlapping non-point body ch
   generation++
   host({type:'invalidate'})
   run.mockResolvedValueOnce({status:'success',canvasGeometry:bodies,sourceOutputs:actualOutputs,sourceUses:[],sourceInspections:[]})
-  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:actualSites},authority:{},wasm:[]}}))})
-  host({type:'accept'});command('resetCanvasView')
+  await publishPreview(actualSites);command('resetCanvasView')
   command('toggleCanvasDraggableTargets')
   const request=[...messages].reverse().find(m=>m.type==='bezierRosterRequest')
   expect(request?.type).toBe('bezierRosterRequest')
@@ -999,8 +1022,7 @@ it('sends complete selected pair producer censuses for mouse alternatives and ke
   const target=row('target','path'),split=[row('split','source'),row('split','at'),row('split','source',1),row('split','at',1)],edge=[row('edge','line1'),row('edge','line2')]
   const evidence=[row('unused','line1'),...split,target,row('independent','start'),...edge,row('target','unrelated'),row('unused','line2')]
   run.mockResolvedValueOnce({status:'success',canvasGeometry:bodies,sourceOutputs:candidates,sourceUses:evidence})
-  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:actualSites},authority:{},wasm:[]}}))})
-  host({type:'accept'});command('resetCanvasView')
+  await publishPreview(actualSites);command('resetCanvasView')
   const wanted=[...split,target,...edge]
   host({type:'startReferencePick',request:90,kind:'path',site:'target',role:'path',operation:'reverse'})
   expect(messages.filter(m=>m.type==='keyboardPickRequest').at(-1)).toMatchObject({request:90,uses:wanted})
@@ -1025,8 +1047,7 @@ it('paints certified Style on the exact body alias and preserves it across prese
     {path:['left'],parent:0,start:0,end:1,frames},
     {path:['right'],parent:0,start:1,end:4,frames}
   ],bodies,styles:[{site:'style',ownerPath:['left'],path:first,order:0,properties:{widthPx:0,color:'#ff0000'},members:[0]}]})
-  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:sites},authority:{},wasm:[]}}))})
-  host({type:'accept'})
+  await publishPreview(sites)
   const stroke=paint.mock.lastCall![0].effectiveDrawingModifierStrokes
   expect(stroke.get(JSON.stringify(first))).toEqual({widthPx:0,style:'solid',color:{kind:'fixed',hex:'#ff0000'}})
   expect(stroke.get(JSON.stringify(second))).toBeUndefined()
@@ -1068,8 +1089,7 @@ it('connects the shared Layer panel to current visibility without evaluating or 
   const layerSites={...sites,calls:[...sites.calls,{id:'sample:100',file:'sample',operation:'layer',call:{start:100,end:120},arguments:[],layerDeclaration:{name:'Cut'}},
     {id:'layer-app',file:'sample',operation:'inLayer',call:{start:130,end:150},presentation:{path:first,kind:'body',mode:'inline'}}]}
   returnedParts.mockReturnValueOnce({parts,bodies,layers:{definitions:[{id:'cut',name:'Cut',site:'sample:100',frames:[]}],published:[],applications}})
-  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:layerSites},authority:{},wasm:[]}}))})
-  host({type:'accept'});command('resetCanvasView')
+  await publishPreview(layerSites);command('resetCanvasView')
   const group=screen.getByRole<HTMLInputElement>('checkbox',{name:'Show all layers named Cut'})
   expect(group.checked).toBe(true)
   const evaluations=run.mock.calls.length
@@ -1108,8 +1128,7 @@ it('retains the canonical fill for a hidden Layer across accepted evaluations an
     generation++;host({type:'invalidate'})
     returnedParts.mockReturnValueOnce(tree)
     run.mockResolvedValueOnce({status:'success',canvasGeometry:[structuredClone(shape)],sourceOutputs:[{path,site:'square',projection:'result',frames:[],ordinal:0,instance:'root'}],sourceUses:[]})
-    await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:layerSites},authority:{},wasm:[]}}))})
-    host({type:'accept'})
+    await publishPreview(layerSites)
   }
   await publish()
   const toggle=()=>fireEvent.click(screen.getByRole('checkbox',{name:'Show all layers named Square'}))
@@ -1143,8 +1162,7 @@ it('admits ordinary interior only from the current painted visible frame, withou
     generation++;host({type:'invalidate'})
     returnedParts.mockReturnValueOnce(tree)
     run.mockResolvedValueOnce({status:'success',canvasGeometry:[shape],sourceOutputs:[{path,site:'square',projection:'result',frames:[],ordinal:0,instance:'root'}],sourceUses:[]})
-    await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:layerSites},authority:{},wasm:[]}}))})
-    host({type:'accept'});command('resetCanvasView')
+    await publishPreview(layerSites);command('resetCanvasView')
     if(!paint.mock.lastCall![0].showCanvasFills)command('toggleCanvasFills')
     click()
     expect(highlight()).toEqual(new Set())

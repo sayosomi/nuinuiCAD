@@ -1,5 +1,6 @@
 import {computedRevealAt,type ComputedReveal} from '../../packages/pattern-runtime/src/computed-reveal'
 import {acceptedPointCreationArtifact} from './typeScriptPointCreationProof'
+import {PreviewArtifactReceiver,type PreviewArtifactKey,type PreviewArtifactPayload,type ResolvedPreviewArtifact} from './typeScriptPreviewArtifact'
 import {nativeDragShortcut} from './typeScriptCanvasNativeShortcut'
 import {bindVscodeWebviewEditableFocus} from './webviewEditableFocus'
 import { TypeScriptReferencePick } from './typeScriptReferencePick'
@@ -72,7 +73,7 @@ import './typeScriptCanvas.css'
 
 export type PreviewKeyboardPickCandidate = PickCandidate
 type KeyboardPickAction = 'prime'|'next'|'previous'|'nextOption'|'previousOption'|'apply'
-export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel'|'confirmOverlap';x:number;y:number} | {action:'dragStart'|'dragMove'|'dragEnd';x:number;y:number}
+export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel'|'confirmOverlap'|'losePreviewArtifact';x:number;y:number} | {action:'dragStart'|'dragMove'|'dragEnd';x:number;y:number}
 export type PreviewGridCommand = 'toggleCanvasGrid'|'toggleCanvasGridSnap'|'configureCanvasGrid'
 export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames'|'toggleCanvasGeometryNames'|'toggleCanvasDirectionArrows'|'toggleCanvasFills'
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
@@ -101,8 +102,8 @@ export type PreviewHostMessage =
   | {type:'finishNumericDrag';generation:number;epoch:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;operation:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority}
   | {type:'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number;retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
-  {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
+  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retireArtifact?:true;retainNumericDrag?:number;retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
+  {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;artifact:PreviewArtifactPayload}
 export type PreviewViewMessage =
   | {type:'pointConversionFrame';generation:number;request:number;sourceFingerprint?:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt;selected?:readonly SourceOutput[]}
   | {type:'pointConversionBaseChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string}
@@ -128,10 +129,10 @@ export type PreviewViewMessage =
   | {type:'numericDragVerified';uses?:readonly SourceUse[];generation:number;epoch:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];polarInspections?:PolarInspectionReceipt;geometry?:readonly CanvasGeometry[]}
   | {type:'numericDragBusy';generation:number;epoch:number;request:number}
   | {type:'numericDragCancelled';generation:number;epoch:number;request:number;diagnostic?:string}
-  | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
+  | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string;artifactReceipt?:PreviewArtifactKey} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
   | {type:'layerNavigation';generation:number;sourceFingerprint:string;kind:'definition'|'assignment';targets:readonly CanvasSourceTarget[]}
-  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string;pick?:number;creation?:number} | {type:'rendered';generation:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
+  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready';documentId:string} | {type:'previewArtifactObserved';generation:number;phase:'seed'|'reference'|'workerStart'|'worker'|'confirmed'|'lost';bytes?:number;requests?:number;responses?:number} | {type:'previewArtifactMissing'|'previewArtifactRejected';generation:number;sourceFingerprint:string;key:PreviewArtifactKey} | {type:'candidate';generation:number;sourceFingerprint:string;pick?:number;creation?:number;artifactKey?:PreviewArtifactKey} | {type:'rendered';generation:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
   {type:'ribbonGridCommand';generation:number;commandId:PreviewGridCommand} |
   {type:'ribbonPositionCommit';generation:number;ribbonId:string;x:number;y:number} |
   {type:'selection';generation:number;paths?:CanvasNavigationSelection['paths'];path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport;grid:CanvasGridSettings;size:ViewportSize;display?:CanvasDisplayDefaults}
@@ -144,7 +145,7 @@ bindVscodeWebviewEditableFocus({postMessage:message=>{
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
 const observe=document.documentElement.dataset.previewObservation==='true'
-const send=(m:PreviewViewMessage)=>{if(m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -171,9 +172,16 @@ const context=canvas.getContext('2d')
 if(!context)throw Error('Canvas context unavailable')
 // This panel has one extension-owned geometry artifact. A Pick uses
 // the same bytes as its source preview, with a fresh isolated Worker.
+const previewArtifacts=new PreviewArtifactReceiver(crypto.randomUUID())
 let previewWasm:Uint8Array|undefined
 let authority:ExecutionAuthority|undefined
-const session=new PatternSession(()=>authority??{projectId:'',revision:'',sourceFingerprint:'',entry:{file:'',exportName:''},dependencies:[],trusted:false},()=>new BrowserWorkerTransport(document,nonce),5000)
+let observedPreviewTransport:BrowserWorkerTransport|undefined
+const observedPreviewTraffic=()=>observedPreviewTransport?.traffic
+const session=new PatternSession(()=>authority??{projectId:'',revision:'',sourceFingerprint:'',entry:{file:'',exportName:''},dependencies:[],trusted:false},()=>{
+  const transport=new BrowserWorkerTransport(document,nonce)
+  if(observe)observedPreviewTransport=transport
+  return transport
+},5000)
 let selection=canvasSelection()
 let ranges:ReturnType<typeof createCanvasRanges>|undefined
 type RangeChoices=NonNullable<ReturnType<typeof nextRange>>
@@ -244,6 +252,7 @@ function displayCandidate(owner:PatternSession,result:ExecutionResult,pattern:Pr
     sites:pattern.sourceSites,tree:owner.returnedParts(result),computed:owner.computedReveals(result)}
 }
 let pending:ReturnType<typeof displayCandidate>|undefined
+let stagedPreviewArtifact:{display:ReturnType<typeof displayCandidate>;artifact:ResolvedPreviewArtifact}|undefined
 let navigation:ReturnType<typeof createCanvasNavigation>|undefined
 let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[]}|undefined
 let computedReveals:readonly ComputedReveal[]|undefined
@@ -304,7 +313,7 @@ function visiblePathKeys(){
 let fillProjection:{presentation:TypeScriptDrawingPresentation;geometry:readonly CanvasGeometry[];fills:ReadonlyMap<string,CanvasFillPresentation>}|undefined
 let ordinaryFillFrame:{current:()=>boolean;contains:(id:string,screen:CanvasPosition)=>boolean}|undefined
 let lastDisplay:{generation:number;artifact:Uint8Array;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined}|undefined
-type ActivePick={request:number;
+type ActivePick={request:number;artifact?:Uint8Array;
   verified?:{authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>}
   kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
   previousCursor?:string;
@@ -912,7 +921,7 @@ const chromeObserver=new ResizeObserver(()=>{
 })
 chromeObserver.observe(modeChrome)
 const themeObserver=new MutationObserver(()=>{paint();refreshActiveDragFeedback()});themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined;layerFrame=undefined}selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;stagedPreviewArtifact=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined;layerFrame=undefined}selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -1088,6 +1097,13 @@ window.addEventListener('message',async event=>{
     if(!observe||message.generation!==generation||!message.input)return
     const {x,y,action}=message.input
     if(!Number.isFinite(x)||!Number.isFinite(y))return
+    if(action==='losePreviewArtifact'){
+      // Test-only loss of byte custody. The ambient previewWasm copy remains
+      // present to prove that reference messages cannot fall back to it.
+      previewArtifacts.retire()
+      send({type:'previewArtifactObserved',generation,phase:'lost'})
+      return
+    }
     const r=canvas.getBoundingClientRect(),cx=r.left+x,cy=r.top+y
     if(action==='cancel'||action==='confirmOverlap')canvas.dispatchEvent(new KeyboardEvent('keydown',{key:action==='cancel'?'Escape':'Enter',cancelable:true}))
     else if(action==='fit')runViewportCommand('fitDrawing')
@@ -1243,22 +1259,29 @@ window.addEventListener('message',async event=>{
     const provisional=message.provisionalGeneration!==undefined
     const retained=provisional&&lastDisplay?.generation===message.provisionalGeneration?lastDisplay:undefined
     const data=provisional?retained?.data:navigationData
-    if(!data)return
+    const accepted=provisional?retained:lastDisplay?.generation===generation&&lastDisplay.data===data?lastDisplay:undefined
+    if(!data||accepted?.data!==data){send({type:'referencePickCancelled',generation,request:message.request!});return}
     if(retained){geometry=retained.geometry;presentation=retained.presentation;layerFrame=retained.layer;if(!provisionalDisplay)viewport=retained.viewport;provisionalDisplay=true;selection=canvasSelection()}
     retireRange()
-    retireTemporaryReveal();activePick={request:message.request!,kind:message.kind,site:message.site,role:message.role,operation:message.operation,claimed:false,provisional,data,priorSelection:selection}
+    retireTemporaryReveal();activePick={request:message.request!,kind:message.kind,site:message.site,role:message.role,operation:message.operation,claimed:false,provisional,data,artifact:accepted.artifact,priorSelection:selection}
     openReferencePick(activePick);return
   }
   if(message.type==='verifyReferencePick'||message.type==='verifyReferenceCopy'){
     const pick=activePick,copy=activeCopy,isCopy=message.type==='verifyReferenceCopy'
     if(message.generation!==generation||proofSession||!message.pattern||!message.authority)return
-    const artifact=message.type==='verifyReferencePick'?previewWasm:
-      'wasm' in message&&Array.isArray(message.wasm)?Uint8Array.from(message.wasm):undefined
-    if(!artifact)return
     if(isCopy){
       if(!copy||copy.claimed||copy.request!==message.request||copy.selection!==selection.single||pick)return
       copy.claimed=true
     }else if(!pick?.claimed||pick.request!==message.request)return
+    // Provisional Pick has independent custody of the previous accepted
+    // frame's exact artifact. An ordinary diagnostic retires preview
+    // transfer bytes, not that independently certified predecessor.
+    const artifact=message.type==='verifyReferencePick'?pick?.artifact:
+      'wasm' in message&&Array.isArray(message.wasm)?Uint8Array.from(message.wasm):undefined
+    if(!artifact){
+      send({type:isCopy?'referenceCopyVerified':'referencePickVerified',generation,request:message.request,sourceFingerprint:message.pattern.sourceFingerprint})
+      return
+    }
     const proofAuthority=message.authority,currentGeneration=generation
     const proof=new PatternSession(()=>proofAuthority,()=>new BrowserWorkerTransport(document,nonce),5000)
     proofSession=proof;status.textContent='Verifying reference…'
@@ -1335,6 +1358,14 @@ window.addEventListener('message',async event=>{
     return
   }
   if(message.type==='invalidate'){
+    if(message.retireArtifact){
+      previewArtifacts.retire();previewWasm=undefined;lastDisplay=undefined
+    }else{
+      previewArtifacts.invalidate()
+      // Source/compiler failures do not change the confirmed runtime bytes.
+      // A failed frame supplies no ordinary execution or navigation authority.
+      if(message.diagnostic)previewWasm=undefined
+    }
     stopConversionProof()
     const reuse=message.retainPick
     const verified=reuse&&message.generation===generation+1&&activePick?.claimed&&activePick.request===reuse.request
@@ -1378,6 +1409,8 @@ window.addEventListener('message',async event=>{
   if(message.type==='accept'){
     if(message.generation!==generation||!pending)return
     const current=pending;pending=undefined
+    const candidateArtifact=stagedPreviewArtifact?.display===current?stagedPreviewArtifact.artifact:undefined
+    stagedPreviewArtifact=undefined
     if(current.result.status==='cancelled')return
     if(current.result.status==='error'){report(current.result.diagnostic);return}
     commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections}),...(current.result.bindingInspections===undefined?{}:{bindingInspections:current.result.bindingInspections})}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
@@ -1394,23 +1427,43 @@ window.addEventListener('message',async event=>{
     ranges=tree?createCanvasRanges(tree,geometry,site=>sites?.calls.some(call=>call.id===site&&call.operation==='part')??false,shown):undefined
     status.textContent=pointCreation?pointCreationText():current.name;diagnostic.textContent=current.result.offsetWarnings?.join('\n')??'';paint()
     if(navigationData){
-      lastDisplay={generation,artifact:current.artifact,geometry,data:navigationData,viewport,presentation,layer:layerFrame}
-      send({type:'acceptedDisplay',generation,sourceFingerprint:navigationData.sites.identity.sourceFingerprint})
+      const artifactReceipt=candidateArtifact&&previewArtifacts.accept(candidateArtifact)
+      if(candidateArtifact&&!artifactReceipt){
+        // An unexpected mutation/loss of the ordinary artifact receipt
+        // cannot become a future Pick predecessor, even if the completed
+        // Worker result used its own validated snapshot.
+        lastDisplay=undefined;previewWasm=undefined;previewArtifacts.retire()
+      }else lastDisplay={generation,artifact:current.artifact,geometry,data:navigationData,viewport,presentation,layer:layerFrame}
+      send({type:'acceptedDisplay',generation,sourceFingerprint:navigationData.sites.identity.sourceFingerprint,...(artifactReceipt?{artifactReceipt}:{})})
       bezierAcceptedGeneration=generation;refreshBezierRoster()
       if(showDraggableTargets)requestDraggableRoster()
     }
     send({type:'rendered',generation,selectedPaths:selection.paths,grid,viewName:current.name,paths:geometry.map(item=>[...item.path]),geometry,viewport,size:size(),...(current.result.offsetWarnings?{warnings:current.result.offsetWarnings}:{})})
     return
   }
-  if(message.type!=='preview'||!message.pattern||!message.authority||!Array.isArray(message.wasm)||message.generation!==generation||startedGeneration===generation)return
+  if(message.type!=='preview'||!message.pattern||!message.authority||message.artifact?.key?.documentId!==previewArtifacts.documentId||message.generation!==generation||startedGeneration===generation)return
+  const current=generation,sourceFingerprint=message.pattern.sourceFingerprint
+  const resolution=await previewArtifacts.resolve(message.artifact)
+  if(current!==generation||startedGeneration===generation||resolution.kind==='obsolete')return
+  if(resolution.kind!=='resolved'){
+    if(resolution.kind==='invalid'){
+      previewArtifacts.retire();previewWasm=undefined;lastDisplay=undefined
+      send({type:'previewArtifactRejected',generation,sourceFingerprint,key:message.artifact.key})
+      report('Canvas geometry artifact could not be admitted: '+resolution.reason)
+    }else send({type:'previewArtifactMissing',generation,sourceFingerprint,key:message.artifact.key})
+    return
+  }
   startedGeneration=generation
   const retained=commitDisplay?geometry:undefined;clear(pointCreation?pointCreationText():retained?'Applying drag…':undefined,retained,commitDisplayRequest);authority=message.authority
-  const current=generation
-  const artifact=previewWasm=Uint8Array.from(message.wasm)
-  const result=await session.run(message.pattern,artifact,{})
+  previewWasm=resolution.artifact.bytes
+  observedPreviewTransport=undefined
+  if(observe)send({type:'previewArtifactObserved',generation,phase:'workerStart'})
+  const result=await session.run(message.pattern,previewWasm,{})
   if(current!==generation||result.status==='cancelled')return
-  pending=displayCandidate(session,result,message.pattern,artifact)
-  send({type:'candidate',generation,sourceFingerprint:message.pattern.sourceFingerprint})
+  if(observe)send({type:'previewArtifactObserved',generation,phase:'worker',...observedPreviewTraffic()})
+  pending=displayCandidate(session,result,message.pattern,resolution.artifact.bytes)
+  stagedPreviewArtifact={display:pending,artifact:resolution.artifact}
+  send({type:'candidate',generation,sourceFingerprint,artifactKey:resolution.artifact.key})
 })
 const screen=(event:MouseEvent)=>{const rect=canvas.getBoundingClientRect();return{x:event.clientX-rect.left,y:event.clientY-rect.top}}
 function reportInteraction(){if(observe)send({type:'interaction',generation,viewport,grid,size:size(),display})}
@@ -2075,4 +2128,4 @@ canvas.addEventListener('keydown',event=>{
   }
 })
 window.addEventListener('pagehide',()=>{stopConversionProof();const mode=pointCreation;pointCreation=undefined;mode?.proof?.stop();if(mode?.pointer&&canvas.hasPointerCapture(mode.pointer.id))canvas.releasePointerCapture(mode.pointer.id);hover.clear(true);hoverRoot.unmount();clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();modeRoot.unmount();temporaryRevealRoot.unmount();session.stop();observer.disconnect();chromeObserver.disconnect();themeObserver.disconnect();overlap.dispose();ribbonRoot.unmount();layerPanelRoot.unmount();rectangleRoot.unmount();dragFeedbackRoot.unmount();displayRoot.unmount()})
-paint();send({type:'ready'})
+paint();send({type:'ready',documentId:previewArtifacts.documentId})
