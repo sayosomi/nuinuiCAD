@@ -1089,3 +1089,38 @@ export const view=canvas({draw:()=>Drawing({})})`
   }
   assert.ok(pB)
 })
+
+test('ordinary preparation derives exact Canvas entries and markers from its own Program without changing executable proof',async()=>{
+  const text=`import {canvas,definePart,point,segment,pick as slot} from '@nuinuicad/sdk'
+import {x} from './part.ts'
+const Part=definePart(()=>{
+  const a=point(x,2)
+  const shadow={point:()=>a}
+  const ordinary=segment(a,shadow.point())
+  const draft=segment(a,slot.point())
+  return {a,ordinary,draft}
+})
+export const view=canvas({draw:()=>Part({})})
+export const alternate=canvas({draw:()=>Part({})})`
+  const entry={file:'entry.ts',exportName:'view'}
+  const snapshot={projectId:'shared-entry',revision:'one',files:[{path:'entry.ts',text},{path:'part.ts',text:'export const x=9'}],dependencies:[]}
+  const identity=inspectPatternIdentity(snapshot,entry),authority={...identity,trusted:true}
+  let markers:readonly import('../src/source-sites.ts').ArgumentSite[]=[]
+  const entries=inspectCanvasEntries(snapshot,entry.file,args=>{markers=args})
+  const seen:import('../src/compiler.ts').CanvasSourceDiscovery[]=[]
+  const fresh=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+  const shared=await preparePattern(snapshot,entry,authority,{canvasPreview:true,onCanvasDiscovery:data=>seen.push(data)})
+  assert.deepEqual(shared,fresh)
+  assert.deepEqual(seen,[{file:entry.file,sourceFingerprint:identity.sourceFingerprint,entries,markers}])
+  assert.deepEqual(entries,['alternate','view'])
+  assert.equal(markers.length,1)
+  assert.equal(text.slice(markers[0]!.value.start,markers[0]!.value.end),'slot.point()')
+  const changed={...snapshot,revision:'two',files:snapshot.files.map(f=>f.path===entry.file?{...f,text:text.replace('export const alternate','const alternate')}:f)}
+  const changedIdentity=inspectPatternIdentity(changed,entry)
+  await preparePattern(changed,entry,{...changedIdentity,trusted:true},{canvasPreview:true,onCanvasDiscovery:data=>seen.push(data)})
+  assert.notEqual(seen[1]!.sourceFingerprint,seen[0]!.sourceFingerprint)
+  assert.deepEqual(seen[1]!.entries,['view'])
+  const missing={...changed,revision:'three',files:changed.files.map(f=>f.path===entry.file?{...f,text:f.text.replace('export const view','const view')}:f)}
+  await assert.rejects(()=>preparePattern(missing,entry,{...inspectPatternIdentity(missing,entry),trusted:true},{canvasPreview:true,onCanvasDiscovery:data=>seen.push(data)}),/not an explicit Canvas/)
+  assert.equal(seen.length,2,'invalid entry does not publish a shared discovery result')
+})

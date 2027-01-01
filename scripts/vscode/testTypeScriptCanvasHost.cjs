@@ -4544,6 +4544,53 @@ const testCommandBoundary=async()=>{
   write({step:'actual Source shortcut initial Open then Reveal, ordinary TS refusal, no duplicate Canvas',revealed,passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testEntryDiscoveryReuse=async()=>{
+  const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  const doc=await open('hand.ts')
+  await until(async()=>{const c=await state();return c.source===doc.uri.toString()&&c.settled&&c.available},'initial explicit source entry')
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0)
+  assert.ok(!first.diagnostic)
+  await until(canvasActive,'actual initial Canvas focus')
+  await cmd('workbench.action.focusFirstEditorGroup')
+  await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  await until(async()=>{const c=await state();return vscode.window.activeTextEditor?.document===doc&&c.source===doc.uri.toString()&&c.available&&c.settled?c:undefined},'current source tab and entry availability before edit')
+  const sharedBefore=(await state()).entryDiscoveryCounts.shared
+  const original=doc.getText(),changed=original.replace('point(24,14)','point(25,14)')
+  assert.notEqual(changed,original)
+  await replace(doc,changed)
+  const updated=await renderedAfter(first.generation);assert.ok(!updated.diagnostic)
+  assert.deepEqual(updated.geometry.find(g=>g.path.join('.')==='upper').point,{x:25,y:14})
+  await until(async()=>{const c=await state();return c.entryDiscoveryCounts.shared>sharedBefore&&c.source===doc.uri.toString()&&c.settled&&c.available?c:undefined},'actual current root availability shares ordinary compiler discovery')
+  // A native edit can advance document.version yet reconstruct identical
+  // text. Require a newly derived receipt, never the prior-version roster.
+  // If ordinary compilation publishes a new generation, sharing its new
+  // roster is valid; otherwise discovery must perform its independent check.
+  const prior=await state(),priorVersion=doc.version,sameText=doc.getText()
+  // VS Code elides a replacement with identical text. Move one indentation
+  // space past the other as two nonidentical changes in one native edit.
+  const indentation=sameText.indexOf('  const upper')
+  assert.ok(indentation>=0)
+  const sameEdit=new vscode.WorkspaceEdit()
+  sameEdit.delete(doc.uri,new vscode.Range(doc.positionAt(indentation),doc.positionAt(indentation+1)))
+  sameEdit.insert(doc.uri,doc.positionAt(indentation+2),' ')
+  const changeEvents=[]
+  const changeWatch=vscode.workspace.onDidChangeTextDocument(event=>{if(event.document===doc)changeEvents.push({version:event.document.version,changes:event.contentChanges.length})})
+  try{assert.equal(await vscode.workspace.applyEdit(sameEdit),true)}finally{changeWatch.dispose()}
+  assert.equal(doc.getText(),sameText)
+  assert.ok(doc.version>priorVersion)
+  const freshDiscovery=await until(async()=>{const c=await state();return c.source===doc.uri.toString()&&c.settled&&c.available&&(c.entryDiscoveryCounts.independent>prior.entryDiscoveryCounts.independent||c.entryDiscoveryCounts.shared>prior.entryDiscoveryCounts.shared)?c:undefined},'same-text new document version freshly checked')
+  if(freshDiscovery.entryDiscoveryCounts.shared>prior.entryDiscoveryCounts.shared){
+    const witness=freshDiscovery.entryDiscoveryCounts.lastShared
+    assert.equal(witness.version,doc.version)
+    assert.ok(witness.generation>updated.generation)
+  }
+  write({step:'same-text edit rechecked',versionBefore:priorVersion,versionAfter:doc.version,changeEvents,discovery:freshDiscovery.entryDiscoveryCounts})
+  await replace(doc,original)
+  await renderedAfter(updated.generation)
+  write({step:'current exact shared compiler entry roster after native edit; identical-text new-version refusal',pass:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testCommandMatrix=async(menu=false)=>{
   const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
   const stateOf=(doc,available,reveal)=>async()=>{const c=await state();return c.source===doc.uri.toString()&&c.settled&&c.available===available&&c.reveal===reveal?c:undefined}
@@ -4761,6 +4808,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='intersection'){await testIntersection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineDistance'){await testLineDistance();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='entryDiscoveryReuse'){await testEntryDiscoveryReuse();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commandBoundary'){await testCommandBoundary();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commandMatrix'){await testCommandMatrix();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commandMenu'){await testCommandMatrix(true);write({pass:true});return}
@@ -4909,7 +4957,16 @@ exports.run=async()=>{try{
     const result=await until(async()=>{const v=await observation();return v?.type==='rendered'&&v.viewName===name?v:undefined},'selected preview '+name);
     assert.ok(!result.diagnostic);assert.deepEqual(result.geometry.find(g=>g.path.join('.')==='marker').point,{x,y:2});return result;
   };
-  const firstView=await selectPreview(false,'first',11);const secondView=await selectPreview(true,'second',22);write({step:'multiple explicit preview selection',firstView,secondView});
+  const beforeChoice=multi.getText()
+  await vscode.window.showTextDocument(multi,{viewColumn:vscode.ViewColumn.One})
+  const staleOpen=cmd('nuinuiCAD.openCanvas')
+  await until(async()=>{const e=await cmd('nuinuiCAD.testTsCanvasDiscovery');return e?.join()==='first,second'},'native preview roster before stale choice')
+  const stalePanelCount=panels('nuinuiCAD.tsCanvas')
+  await replace(multi,beforeChoice.replace('export const first','const first'))
+  await cmd('workbench.action.acceptSelectedQuickOpenItem');await staleOpen
+  assert.equal(panels('nuinuiCAD.tsCanvas'),stalePanelCount,'changed entry cannot reuse initial preview choice')
+  await replace(multi,beforeChoice)
+  const firstView=await selectPreview(false,'first',11);const secondView=await selectPreview(true,'second',22);write({step:'multiple explicit preview selection including stale roster rejection',firstView,secondView});
   await cmd('workbench.action.closeAllEditors');
   const navDoc=await open('navigation.ts');await cmd('nuinuiCAD.openCanvas');
   const navView=await renderedAfter(0);assert.ok(!navView.diagnostic,navView.diagnostic);
