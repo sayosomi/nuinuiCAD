@@ -156,10 +156,12 @@ const testSelectiveMotion=async()=>{
   await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
   const run=async(name,target,before,expectedVersion,cancel,stale=false)=>{
     if(stale)await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
-    const holdNative=target==='tip'&&!cancel&&!stale&&process.env.NUI_TS_MOTION_HOLD_NATIVE==='1'
+    const rejectNative=target==='tip'&&!cancel&&!stale&&process.env.NUI_TS_MOTION_REJECT_NATIVE==='1'
+    const holdNative=target==='tip'&&!cancel&&!stale&&(rejectNative||process.env.NUI_TS_MOTION_HOLD_NATIVE==='1')
     if(holdNative)await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
     const origin=view.geometry.find(g=>g.path.join('.')===target).point
     const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    const previousPublications=(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents.filter(e=>e==='private-drag:verified-publication').length
     write({step:name,x:view.size.width/2+view.viewport.panX+origin.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-origin.y*view.viewport.zoom})
     const frame=await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.find(o=>o.type==='numericDragFrame'&&o.geometry?.some(g=>g.path.join('.')===target&&g.point.y>origin.y))},name+' actual retained frame')
     assert.equal(frame.selectiveNativeCalls,3)
@@ -212,13 +214,15 @@ const testSelectiveMotion=async()=>{
       const held=await until(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.heldResult?.result&&c.commandEvents.includes('private-drag:awaiting-native-result')?c:undefined},'actual private candidate awaits held native success')
       assert.equal(held.heldResult.after,doc.version)
       assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='rendered'&&o.generation>view.generation),'candidate must not publish before native success')
-      await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)
+      await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false,rejectNative)
     }
     const accepted=await renderedAfter(view.generation)
     write({step:name+' final native source and accepted frame observation',sourceMs,canvasMs:Date.now()-release,held:holdNative})
     const context=await cmd('nuinuiCAD.testTsCanvasCommandContext')
-    assert.ok(context.commandEvents.includes('private-drag:verified-publication'),'actual private candidate acceptance')
-    assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='previewArtifactObserved'&&o.generation===accepted.generation&&o.phase==='workerStart'),'no second ordinary preview Worker after verified private edit')
+    const finalHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
+    const work=finalHistory.some(o=>o.type==='previewArtifactObserved'&&o.generation===accepted.generation&&o.phase==='workerStart')
+    assert.equal(work,rejectNative,rejectNative?'native rejection must rebuild actual source':'no second ordinary preview Worker after verified private edit')
+    assert.equal(context.commandEvents.filter(e=>e==='private-drag:verified-publication').length,previousPublications+(rejectNative?0:1),'actual private candidate acceptance only after native success')
     assert.equal(accepted.selectiveNativeCalls,3);assert.ok(!accepted.diagnostic)
     const y=accepted.geometry.find(g=>g.path.join('.')===target).point.y
     assert.ok(Math.abs(y-(origin.y+36/view.viewport.zoom))<0.11)

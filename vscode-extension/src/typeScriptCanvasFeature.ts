@@ -239,10 +239,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     busy?.()
     return true
   }
-  let barrier:{owner:PreviewSession;claimed:boolean;release?:()=>void}|undefined
+  let barrier:{owner:PreviewSession;claimed:boolean;release?:(reject:boolean)=>void}|undefined
   let heldResult:{session:number;id:number;operation:string;before:number;after:number;result:boolean}|undefined
-  const setHoldNativeResult=(hold:boolean)=>{
-    barrier?.release?.()
+  const setHoldNativeResult=(hold:boolean,reject=false)=>{
+    barrier?.release?.(context.extensionMode===vscode.ExtensionMode.Test&&reject===true)
     heldResult=undefined
     const owner=hold&&context.extensionMode===vscode.ExtensionMode.Test?activeCanvas():undefined
     barrier=owner?{owner,claimed:false}:undefined
@@ -750,7 +750,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         return writes.submit(write,async result=>{
           if(disposed||gate!==barrier)return
           heldResult={session:token,id,operation,before,after:doc.version,result}
-          await new Promise<void>(resolve=>{gate.release=resolve})
+          await new Promise<void>((resolve,reject)=>{gate.release=failed=>failed?reject(Error('Test native result rejection')):resolve()})
         })
       }
       let pendingDraggableRoster:{raw:Extract<PreviewViewMessage,{type:'draggableRosterRequest'}>;paths?:readonly (readonly string[])[];sending?:boolean;retryOnVisible?:boolean}|undefined
@@ -1649,7 +1649,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericDragPrepared',generation,request:request.id})
           if(request.step){
             clearStepWatchdog(request.step);postStep(request.step,{type:'prepareNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,wasm,...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{}),...(pattern.bezierDragTarget?{bezierZeros:bezierTargetZeros(pattern.bezierDragTarget)}:{}),...(pattern.stationDragTarget?{stationReceipt:stationTargetReceipt(pattern.stationDragTarget)}:{}),...(pattern.tangentDragTarget?{tangentReceipt:tangentTargetReceipt(pattern.tangentDragTarget)}:{}),...(pattern.curveSideStepTarget?{curveSideReceipt:curveSideStepReceipt(pattern.curveSideStepTarget)}:{})});settleStep(request)
-          }else post({type:'prepareNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,wasm,...(request.selectiveMotion?{selectiveCartesian:target as CertifiedDragTarget}:{}),...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{}),...(pattern.bezierDragTarget?{bezierZeros:bezierTargetZeros(pattern.bezierDragTarget)}:{}),...(pattern.stationDragTarget?{stationReceipt:stationTargetReceipt(pattern.stationDragTarget)}:{}),...(pattern.tangentDragTarget?{tangentReceipt:tangentTargetReceipt(pattern.tangentDragTarget)}:{}),...(pattern.curveSideStepTarget?{curveSideReceipt:curveSideStepReceipt(pattern.curveSideStepTarget)}:{})})
+          }else post({type:'prepareNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,...(request.selectiveMotion?{selectiveCartesian:target as CertifiedDragTarget}:{wasm}),...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{}),...(pattern.bezierDragTarget?{bezierZeros:bezierTargetZeros(pattern.bezierDragTarget)}:{}),...(pattern.stationDragTarget?{stationReceipt:stationTargetReceipt(pattern.stationDragTarget)}:{}),...(pattern.tangentDragTarget?{tangentReceipt:tangentTargetReceipt(pattern.tangentDragTarget)}:{}),...(pattern.curveSideStepTarget?{curveSideReceipt:curveSideStepReceipt(pattern.curveSideStepTarget)}:{})})
         }catch(error){
           if(step)stepObservation(step.id,'prepare failed: '+message(error))
           if(!dragCurrent(request)){finishDrag(request);return}
@@ -1737,7 +1737,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             const motion=request.selectiveMotion,role=motion&&(motion.role==='x'||motion.role==='dx'?'dx':'dy')
             const zero=(n:number)=>Object.is(n,-0)?'-0' as const:n
             if(motion&&(!role||edits.length!==1||!('dx' in values)||!('dx' in target.original))){finishDrag(request);return}
-            post({type:'verifyNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,wasm,
+            post({type:'verifyNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,...(motion?{}:{wasm}),
               ...(motion&&role&&'dx' in values&&'dx' in target.original?{selectiveEdit:{edit:edits[0]!,role:motion.role,original:zero(target.original[role]),value:zero(values[role])}}:{})})
           }
         }catch(error){finishDrag(request,'Numeric drag: '+message(error))}
@@ -1781,9 +1781,19 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         // edit API, not a file WorkspaceEdit which bypasses editor read-only
         // state. Pointer edits may target a separate, non-focused document.
         const step=request.step
-        const applied=await submit(step?'step':'pointer',doc,()=>step?step.editor.edit(builder=>{
-          for(const edit of proposal.edits)builder.replace(new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end)),edit.newText)
-        },{undoStopBefore:true,undoStopAfter:true}):vscode.workspace.applyEdit(change))
+        let applied:boolean
+        try{
+          applied=await submit(step?'step':'pointer',doc,()=>step?step.editor.edit(builder=>{
+            for(const edit of proposal.edits)builder.replace(new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end)),edit.newText)
+          },{undoStopBefore:true,undoStopAfter:true}):vscode.workspace.applyEdit(change))
+        }catch(error){
+          // Document observation may already have retired pendingDrag. A
+          // rejected native completion is never a publication permit: discard
+          // the candidate and rebuild from the current actual source.
+          if(privateDragCommit===commit){schedule();return}
+          if(expectedDragCommit===commit)expectedDragCommit=undefined
+          throw error
+        }
         if(commit.privateReuse){
           if(applied)commit.nativeDone=true
           if(privateDragCommit===commit){
