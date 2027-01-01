@@ -19,6 +19,10 @@ exports.run=async()=>{
  const phase=async(name,withCanvas)=>{
   const ed=await focus()
   await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.step&&c.nativeStep&&(!withCanvas||c.reveal)},'actual native numeric Source context')
+  // The native key burst and exact resource-scoped Open eligibility have
+  // different lifetimes. Discovery must settle for the edited version without
+  // blocking the stock Source editing route during the burst.
+  await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.settled&&c.entrySources.includes(doc.uri.toString())},'current resource entry receipt before keys')
   const changes=[],versions=new Set()
   const d=vscode.workspace.onDidChangeTextDocument(e=>{
    if(e.document!==doc||versions.has(doc.version))return
@@ -38,6 +42,7 @@ exports.run=async()=>{
    },'native Source ordinary Canvas publication',12000)
    const result={event:'phase-result',phase:name,initial:0,final:value(),changes,input,render,finished:Date.now()}
    write(result)
+   await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.settled&&c.entrySources.includes(doc.uri.toString())},'current resource entry receipt after native edits')
    return result
   }finally{d.dispose()}
  }
