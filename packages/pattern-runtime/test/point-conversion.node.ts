@@ -1240,3 +1240,23 @@ test('qualified Part coordinate axes cannot rebind to an equal point in the firs
     uses:uses.filter(u=>u.target.instance!==removed)
   }),undefined)
 })
+
+
+test('qualified source conversion preserves direct downstream root point and line uses',async()=>{
+  const snapshot=qualifiedSnapshot('point(second.Anchor.x + 3, second.Anchor.y + 0)')
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('return {second,first,T}',
+    'const same=point(33,40), dependent=offset(T,1,0), line=segment(T,point(90,90))\n  return {second,first,T,same,dependent,line}')
+  const {old,plan}=await qualified(snapshot)
+  const proposal=plan('offset');assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.deepEqual(evidence.geometry,old.evidence.geometry)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const same=evidence.outputs.find(o=>o.path.join('.')==='same')!,dependent=evidence.outputs.find(o=>o.path.join('.')==='dependent')!
+  const u=evidence.uses.find(u=>u.target.site===dependent.site&&u.role==='from')!
+  assert.ok(u.input)
+  const forged={...evidence,uses:evidence.uses.map(x=>x===u?{...x,input:{...u.input!,site:same.site,frames:same.frames,instance:same.instance,ordinal:same.ordinal}}:x)}
+  assert.equal(verifyPointConversion(proposal,sites,forged),undefined)
+  const approximate=qualifiedSnapshot('offset(second.Anchor, 0, 4)',true)
+  approximate.files[0]!.text=approximate.files[0]!.text.replace('return {second,first,T}','const dependent=offset(T,1,0)\n  return {second,first,T,dependent}')
+  assert.equal((await qualified(approximate)).plan('polar'),undefined)
+})

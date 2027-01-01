@@ -100,20 +100,25 @@ export function qualifiedOwners(source:ts.SourceFile,program:ts.Program,table:So
   for(const c of table.calls){
     if(c.operation==='part'||c.id===site.id)continue
     const inChild=c.file===provider.fileName.slice(AUTHOR.length)&&c.call.start>=child.getStart()&&c.call.end<=child.end
-    if(!inChild&&(c.file!==file||c.call.start<parent.getStart()||c.call.end>parent.end||c.operation!=='point'))return
-    if(!['point','segment','bezier'].includes(c.operation)||c.operation==='point'&&c.arguments.length!==2)return
+    if(!inChild&&(c.file!==file||c.call.start<parent.getStart()||c.call.end>parent.end))return
+    if(!(inChild?['point','segment','bezier']:['point','offset','segment','bezier']).includes(c.operation)
+      ||c.operation==='point'&&c.arguments.length!==2||c.operation==='offset'&&c.arguments.length!==3)return
     const part=inChild?inner:outer,pub=publication(part,c)
     const inline=part.object.properties.find(p=>ts.isPropertyAssignment(p)&&p.initializer.getStart()===c.call.start&&p.initializer.end===c.call.end)
     const key=pub?.key??inline?.name?.getText()
     const inputs=[]
     if(c.operation!=='point'){
       for(const arg of c.arguments){
-        if(arg.role!=='start'&&arg.role!=='end'){
-          if(c.operation!=='bezier'||!['startAngle','startLength','endAngle','endLength'].includes(arg.role))return
-          continue
+        const expectedInput=c.operation==='offset'?arg.role==='from':arg.role==='start'||arg.role==='end'
+        if(!expectedInput){
+          if(c.operation==='offset'&&['dx','dy'].includes(arg.role)||c.operation==='bezier'&&['startAngle','startLength','endAngle','endLength'].includes(arg.role))continue
+          return
         }
         const binding=arg.definition&&table.bindings?.find(b=>b.file===c.file&&equal(b.name,arg.definition!.range))
-        const input=table.calls.find(v=>v.file===c.file&&v.operation==='point'&&equal(v.call,binding?.initializer??arg.value))
+        // The edited root point remains the same authored declaration after
+        // a relative rewrite. Direct ordinary downstream consumers can use
+        // it, without admitting arbitrary other origin chains or nested Parts.
+        const input=table.calls.find(v=>v.file===c.file&&(v.operation==='point'||!inChild&&v.id===site.id)&&equal(v.call,binding?.initializer??arg.value))
         if(!input)return
         inputs.push({role:arg.role,site:input.id})
       }
@@ -168,6 +173,13 @@ export function qualifiedEvidence(q:QualifiedOwners,e:PointConversionEvidence,si
       if(call.operation==='point'){
         if(result?.kind!=='point'||!equal(read('x'),{kind:'number',value:result.point.x})
           ||!equal(read('y'),{kind:'number',value:result.point.y}))return
+      }else if(call.operation==='offset'){
+        if(result?.kind!=='point'||inputs.length!==1||inputs[0]!.role!=='from')return
+        const input={...occurrence,site:inputs[0]!.site},from=read('from'),dx=read('dx'),dy=read('dy')
+        if(from?.kind!=='point'||dx?.kind!=='number'||dy?.kind!=='number'||!equal(valueOf(input,'result'),from)
+          ||!equal(operands.get(slot(occurrence,'from')),{target:occurrence,role:'from',input})
+          ||!equal(result.point,{x:from.point.x+dx.value,y:from.point.y+dy.value}))return
+        uses++
       }else{
         if(result?.kind!=='path'||result.pathKind!==call.operation||inputs.length!==2)return
         if(call.arguments.some(a=>a.role!=='start'&&a.role!=='end'&&read(a.role)?.kind!=='number'))return
