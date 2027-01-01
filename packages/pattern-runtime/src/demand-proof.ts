@@ -1,4 +1,5 @@
-import { arrayLimit, demandOperands, demandTransformRoles } from './demand-operands.ts'
+import { arrayLimit, demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
+import {proveDirectAggregateSource,type AggregateSourceLeaf} from './demand-aggregate-proof.ts'
 import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer } from './source-sites.ts'
@@ -23,6 +24,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const graph=new Map<Dependency,Set<Dependency>>()
   const slots=new Set<string>()
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
+  const aggregateTransforms=new Map<string,readonly AggregateSourceLeaf[]>()
   let usesBuiltinLayer=false
   for(const file of program.getSourceFiles()){
     const path=authorPath(file.fileName)
@@ -70,6 +72,16 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       return type.isUnion()?type.types.every(primitive):!!(type.flags&(ts.TypeFlags.StringLike|ts.TypeFlags.NumberLike
         |ts.TypeFlags.BooleanLike|ts.TypeFlags.Null|ts.TypeFlags.Undefined))
     }
+    function argumentExpression(root:ts.CallExpression,span:{start:number;end:number}){
+      let value:ts.Expression|undefined
+      function locate(node:ts.Node){
+        if(node.getStart(file)>span.start||node.end<span.end)return
+        if(ts.isExpression(node)&&node.getStart(file)===span.start&&node.end===span.end)value=node
+        ts.forEachChild(node,locate)
+      }
+      locate(root)
+      return value
+    }
     // The operand's authored direct local construction has the same
     // concrete frame as this call. Follow immutable local aliases only;
     // parameters, public refs and projections use independent runtime evidence.
@@ -78,13 +90,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         while(!ts.isArrowFunction(node)&&!ts.isSourceFile(node))node=node.parent
         return node
       }
-      let value:ts.Expression|undefined
-      function locate(node:ts.Node){
-        if(node.getStart(file)>span.start||node.end<span.end)return
-        if(ts.isExpression(node)&&node.getStart(file)===span.start&&node.end===span.end)value=node
-        ts.forEachChild(node,locate)
-      }
-      locate(root)
+      let value=argumentExpression(root,span)
       const seen=new Set<ts.Node>()
       while(value&&!seen.has(value)){
         seen.add(value)
@@ -193,17 +199,24 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         }else operand=emit(properties!)
         return helper+'.'+site.operation+'('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(value!,emit(value!))+','+memo(properties!,operand)+','+JSON.stringify({path:proof.path,kind:proof.kind,order:site.call.end,standalone:proof.mode==='statement'})+')'
       }
-      admit(ts.isFunctionDeclaration(target)&&(isTransform(site.operation)?demandTransformRoles(site):demandOperands(site.operation)),node)
+      let aggregate:readonly AggregateSourceLeaf[]|undefined
+      if(isTransform(site.operation)&&!demandTransformRoles(site)){
+        const operand=site.arguments.find(a=>a.role==='source')
+        const source=operand&&argumentExpression(node,operand.value)
+        aggregate=source&&demandTransformOptions(site)?proveDirectAggregateSource(checker,node,source,calls):undefined
+        if(aggregate)aggregateTransforms.set(site.id,aggregate)
+      }
+      admit(ts.isFunctionDeclaration(target)&&(isTransform(site.operation)?demandTransformRoles(site)||aggregate:demandOperands(site.operation)),node)
       if(isTransform(site.operation)){
         const local:Record<string,string>={}
-        for(const [role] of demandTransformRoles(site)!){
+        for(const [role] of (aggregate?demandTransformOptions(site):demandTransformRoles(site))!){
           const argument=site.arguments.find(a=>a.role===role)!
           const producer=directLocalProducer(node,argument.value)
           if(producer)local[role]=producer
         }
         transformLocalSources.set(site.id,local)
       }
-      return helper+'.call('+prefix+node.arguments.map(emit).join(',')+'])'
+      return helper+(aggregate?'.aggregateCall(':'.call(')+prefix+node.arguments.map(emit).join(',')+']'+(aggregate?','+JSON.stringify(aggregate):'')+')'
     }
     function variable(node:ts.VariableDeclaration,top:boolean):string{
       const init=node.initializer
@@ -298,5 +311,5 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   }
   for(const node of graph.keys())visit(node)
   const hasLayer=usesBuiltinLayer||!!sites.layerPublications?.length||sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
-  return {files,sites,slots:[...slots],transformLocalSources,hasLayer,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
+  return {files,sites,slots:[...slots],transformLocalSources,aggregateTransforms,hasLayer,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
 }

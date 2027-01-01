@@ -3,6 +3,7 @@ import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget } from './source-inspection.ts'
 import { demandOperands } from './demand-operands.ts'
 import { nativeSequence } from './demand-native.ts'
+import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
 import { validScalarUse } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
@@ -33,7 +34,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   if((certifiedLayers&&!plan.layerPresentation)||plan.layerPresentation&&!layerSites)return false
   const counts=receipt.counts
   if(!validSpreadAngleCensus(receipt.angles)||!counts||counts.parts!==receipt.frames.length||counts.constructions!==receipt.work.length
-    ||counts.attempts!==receipt.work.length)return false
+    ||counts.attempts!==receipt.work.length||(counts.collectionExtra!==undefined&&(!Number.isSafeInteger(counts.collectionExtra)||counts.collectionExtra<0)))return false
   const calls=new Map(plan.calls.map(site=>[site.id,site]))
   const frames=new Map<string,DemandReceipt['frames'][number]>()
   const parents=new Map<string,string>()
@@ -100,7 +101,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   const transformCounts=new Map<string,number>()
   for(const row of receipt.work)if(row&&isTransform(calls.get(row.site)?.operation??''))transformCounts.set(row.site,(transformCounts.get(row.site)??0)+1)
   const centers=new Map<string,SourceOccurrence>()
-  const pathKey=(o:SourceOccurrence)=>JSON.stringify([o.instance,o.site,resultProjection(o.projection)])
+  const pathKey=(o:SourceOccurrence)=>JSON.stringify([o.instance,o.site,resultProjection(o.projection),...(isTransform(calls.get(o.site)?.operation??'')&&o.member!==undefined?[o.member]:[])])
   const generated=(o:SourceOccurrence)=>o.projection==='center'&&
     (o.splitId!==undefined||['extendTrim','reverse'].includes(calls.get(o.site)!.operation))
   // Match actual consumed geometry objects, including Path projections,
@@ -108,7 +109,9 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   function kind(input:SourceOccurrence){
     const producer=work.get(JSON.stringify([input.instance,input.site]))
     if(!producer)return
-    if(producer.members){
+    if(producer.aggregate){
+      if(!producer.aggregate.members.some(member=>sameReferenceOccurrence({...input,projection:'result'},member.output)))return
+    }else if(producer.members){
       if(!producer.members.some(member=>sameReferenceOccurrence(input,member)))return
     }else if(!sameReferenceOccurrence({...input,projection:'result'},producer.origin))return
     if(generated(input)){
@@ -124,13 +127,24 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   const roster=receipt.inputs.slice()
   const sequence=nativeSequence()
   let memberId=0
-  let next=0,dispatches=0,angleIndex=0
+  let next=0,dispatches=0,angleIndex=0,collectionExtra=0
   for(const row of receipt.work){
     if(!row)return false
     const {site,instance,origin,native,consumer}=row
     const operation=calls.get(site)?.operation
     const trans=!!operation&&isTransform(operation)
     const roles=operation&&Number.isSafeInteger(row.inputCount)&&(trans?calls.get(site)?.transformRoles:demandOperands(operation)?.(row.inputCount,receipt.inputs[next+1]?.role))
+    const aggregatePlan=calls.get(site)?.aggregateSource,aggregate=row.aggregate
+    if(aggregatePlan||aggregate){
+      const occurrence=JSON.stringify([instance,site])
+      if(work.has(occurrence)||!validConsumer(consumer))return false
+      const checked=validateAggregateDemandRow({row,call:calls.get(site),calls,frames,parents,inputs:receipt.inputs,next,
+        invocationCount:transformCounts.get(site),kind,validOccurrence,pathKey,sequence})
+      if(!checked)return false
+      next=checked.next;collectionExtra+=checked.extra
+      for(const [key,center] of checked.centers)centers.set(key,center)
+      dispatches+=native.length;work.set(occurrence,row);continue
+    }
     const projections=operation==='split'?halves:operation==='edge'?edge:operation==='corner'?corner:undefined
     if(!operation||!roles||roles.length!==row.inputCount||trans&&(origin.member!==undefined||sourceReferenceKind(operation,origin)!==roles[0]?.[1])||!validTarget(origin,true)||!validResultKind(operation,origin)||origin.site!==site||origin.instance!==instance
       ||origin.projection!==(projections?.[0]??(sourceProducesScalar(operation)?'scalar':'result'))||origin.ordinal!==0||!validConsumer(consumer)
@@ -229,7 +243,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     work.set(key,row)
   }
   if(counts.dispatches!==dispatches||counts.disposals!==sequence.disposals()
-    ||angleIndex!==receipt.angles.length||next!==receipt.inputs.length)return false
+    ||angleIndex!==receipt.angles.length||next!==receipt.inputs.length||(counts.collectionExtra??0)!==collectionExtra)return false
   if(!completeConstructionUseRosters(plan,roster)||!Array.isArray(receipt.pairPaths))return false
   let pairIndex=0
   const pending=new Map<string,SourceOccurrence>()

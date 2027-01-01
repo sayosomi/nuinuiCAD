@@ -4,12 +4,8 @@ import {demandOperands,demandTransformRoles,arrayLimit} from './demand-operands.
 import {isTransform,sourceProducesScalar} from './source-operation.ts'
 import {nameIsSafe} from './reuse-proof.ts'
 
-export type AggregateSourceLeaf=Readonly<{
-  path:readonly string[]
-  kind:'point'|'path'
-  site:string
-  projection:'result'|'start'|'end'|'center'
-}>
+import type {AggregateSourceLeaf} from '@nuinuicad/sdk/development'
+export type {AggregateSourceLeaf} from '@nuinuicad/sdk/development'
 
 // Direct, immutable closed array/record source for an aggregate transform.
 // This is compiler evidence only: the runtime must independently witness

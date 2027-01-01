@@ -5,13 +5,19 @@ import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, Sou
 const MAX_EVIDENCE=2*1024*1024
 type Cell = {read:()=>unknown}
 type Fields = Record<string,Cell>
-type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];inputCount:number;consumer:number}
+export type AggregateSourceLeaf=Readonly<{path:readonly string[];kind:'point'|'path';site:string;projection:'result'|'start'|'end'|'center'}>
+export type AggregateTransformEvidence=Readonly<{
+  leaves:readonly Readonly<{path:readonly string[];source:SourceOccurrence;output:SourceOccurrence}>[]
+  members:readonly Readonly<{source:SourceOccurrence;output:SourceOccurrence}>[]
+  options:readonly SourceOccurrence[]
+}>
+type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
 type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 export type DemandReceipt = {
-  counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number;layerDeclarations?:number}
+  counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number;layerDeclarations?:number;collectionExtra?:number}
   angles:readonly SpreadAngleInvocation[]
   id:string;identity:string;root:string
   frames:SourceFrame[];work:Work[];reads:Read[];branches:Branch[]
@@ -29,12 +35,14 @@ export function createDemand(context:{
   pair:(value:object,fn:(...args:never[])=>unknown)=>object[]|undefined
   presentation?:(site:string,fn:(...args:never[])=>unknown,args:never[],proof:PresentationProof)=>unknown
   geometry:(value:object)=>boolean
+  pathParts:(value:object)=>readonly (readonly ['start'|'end'|'center',object])[]|undefined
   layer:(value:object)=>boolean
   transformOperands?:(fn:(...args:never[])=>unknown,values:unknown[])=>unknown[]|undefined
   drawing:(value:object)=>object
   trace:(site:string,fn:(...args:never[])=>unknown,args:never[])=>unknown
 }){
   const pairs=new WeakSet<object>()
+  const aggregateRecords=new WeakSet<object>()
   const arrays=new WeakMap<object,readonly Cell[]>()
   const records=new WeakMap<object,Fields>()
   const parts=new WeakMap<object,Fields>()
@@ -91,17 +99,17 @@ export function createDemand(context:{
       const item=fields[key]!.read()
       if(publicRecords.has(value)){
         if(item&&typeof item==='object'&&records.has(item))publicRecords.add(item)
-        else if(!item||typeof item!=='object'||!context.geometry(item)&&!pairs.has(item))finite(item,'Part ref')
+        else if(!item||typeof item!=='object'||!context.geometry(item)&&!pairs.has(item)&&!aggregateRecords.has(item))finite(item,'Part ref')
       }
       return item
     }
-    if((pairs.has(value)||context.geometry(value))&&Object.hasOwn(value,key))return Reflect.get(value,key)
+    if((pairs.has(value)||aggregateRecords.has(value)||context.geometry(value))&&Object.hasOwn(value,key))return Reflect.get(value,key)
     throw Error('Unsupported selective member: '+key)
   }
   function materialize(value:unknown,drawing:boolean,depth=0):unknown{
     current()
     if(depth>128)throw Error('Selective drawing depth exceeded')
-    if(!value||typeof value!=='object'||context.geometry(value)||pairs.has(value))return value
+    if(!value||typeof value!=='object'||context.geometry(value)||pairs.has(value)||aggregateRecords.has(value))return value
     if(context.layer(value))return value
     const elements=arrays.get(value)
     if(elements&&!drawing)return Object.freeze(elements.map(item=>materialize(item.read(),false,depth+1)))
@@ -251,11 +259,96 @@ export function createDemand(context:{
         return value
       }finally{owner.native=undefined}
     },
+    aggregateCall(site:string,fn:(...args:never[])=>unknown,args:unknown[],proof:readonly AggregateSourceLeaf[]){
+      const values=args.map(arg=>materialize(arg,false))
+      const owner=current(),instance=selectiveInstance(),native:string[]=[]
+      const first=selectiveUseCount(),operands=context.transformOperands?.(fn,values)
+      if(!operands||!proof.length||proof.length>256)throw Error('Invalid selective aggregate operands')
+      // Observe actual data leaves without invoking author getters or forcing
+      // any additional cell. The compiler's closed path roster is checked
+      // against the materialized source and again against the actual result.
+      function leaves(value:unknown,containers?:object[]){
+        const rows:{path:string[];value:object}[]=[],active=new Set<object>()
+        function walk(item:unknown,path:string[]){
+          current()
+          if(!item||typeof item!=='object'||path.length>32||rows.length>=256)throw Error('Invalid aggregate geometry leaf')
+          if(context.geometry(item)){rows.push({path,value:item});return}
+          if(active.has(item))throw Error('Cyclic aggregate geometry')
+          const array=Array.isArray(item),proto=Object.getPrototypeOf(item)
+          if(proto!==(array?Array.prototype:Object.prototype))throw Error('Invalid aggregate container')
+          const keys=Reflect.ownKeys(item),names=array?Array.from({length:item.length},(_,i)=>String(i)):keys
+          if(!names.length||names.length>256||array&&keys.length!==names.length+1)throw Error('Invalid aggregate container members')
+          active.add(item)
+          containers?.push(item)
+          for(const name of names){
+            if(typeof name!=='string')throw Error('Invalid aggregate field')
+            const slot=Object.getOwnPropertyDescriptor(item,name)
+            if(!slot?.enumerable||!('value' in slot))throw Error('Invalid aggregate accessor or hole')
+            walk(slot.value,[...path,name])
+          }
+          active.delete(item)
+        }
+        walk(value,[])
+        return rows
+      }
+      const source=leaves(operands[0])
+      if(source.length!==proof.length)throw Error('Incomplete authored aggregate roster')
+      function origin(value:unknown){
+        const result=selectiveOrigin(value,first)
+        if(!result||result.projection==='scalar')throw Error('Missing aggregate geometry evidence')
+        current(JSON.stringify(result).length)
+        return result
+      }
+      const authored=source.map((row,i)=>{
+        const expected=proof[i]!,actual=origin(row.value),kind=context.pathParts(row.value)?'path':'point'
+        if(JSON.stringify(row.path)!==JSON.stringify(expected.path)||kind!==expected.kind||actual.site!==expected.site||actual.instance!==instance||actual.projection!==expected.projection||actual.member!==undefined||actual.splitId!==undefined)throw Error('Wrong authored aggregate leaf identity')
+        return actual
+      })
+      const options=operands.slice(1).map(origin)
+      owner.attempts++
+      owner.native=native
+      try{
+        const result=context.trace(site,fn,values as never[])
+        const containers:object[]=[]
+        const output=leaves(result,containers)
+        if(output.length!==source.length)throw Error('Incomplete transformed aggregate roster')
+        const selected=new Map<object,object>(),reverse=new Map<object,object>()
+        const rows=source.map((row,i)=>{
+          const next=output[i]!
+          if(JSON.stringify(row.path)!==JSON.stringify(next.path)||selected.has(row.value)&&selected.get(row.value)!==next.value||reverse.has(next.value)&&reverse.get(next.value)!==row.value)throw Error('Wrong transformed aggregate alias')
+          selected.set(row.value,next.value);reverse.set(next.value,row.value)
+          return {path:row.path,source:authored[i]!,output:origin(next.value)}
+        })
+        const projections=new Set<object>()
+        for(const [original,copy] of selected){
+          const path=context.pathParts(original)
+          if(!path)continue
+          const transformed=context.pathParts(copy)
+          if(!transformed||transformed.length!==path.length)throw Error('Wrong transformed aggregate path kind')
+          for(const [role,point] of path){
+            if(!selected.has(point))continue
+            if(projections.has(point)||selected.get(point)!==transformed.find(row=>row[0]===role)?.[1])throw Error('Wrong aggregate projection owner')
+            projections.add(point)
+          }
+        }
+        const members=[...selected].filter(([input])=>!projections.has(input)).map(([input,output],member)=>{
+          const a=origin(input),b=origin(output)
+          if(b.site!==site||b.instance!==instance||b.member!==member||b.projection!=='result')throw Error('Missing ordered aggregate member receipt')
+          return {source:a,output:b}
+        })
+        if(!members.length||!native.length)throw Error('Missing aggregate native work')
+        const root=members[0]!.output,keys=selectiveOperands(first)
+        current(keys.reduce((n,key)=>n+key.length,0)+JSON.stringify(rows).length)
+        owner.work.push({site,instance,native,operands:keys,origin:root,aggregate:{leaves:rows,members,options},inputCount:keys.length,consumer:owner.consumer})
+        for(const container of containers)aggregateRecords.add(container)
+        return result
+      }finally{owner.native=undefined}
+    },
     receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown):DemandReceipt{
       const {root,work,reads,frames,branches,attempts,dispatches,disposals,declaredLayers}=current()
       if(!root||!id||!partDrawings.has(root))throw Error('Missing selective root')
-      const {angles,parts:partCount,constructions,layerDeclarations}=selectiveCensus()
-      const counts={parts:partCount,constructions,attempts,dispatches,disposals,...(layerDeclarations?{layerDeclarations}:{})}
+      const {angles,parts:partCount,constructions,layerDeclarations,collectionExtra}=selectiveCensus()
+      const counts={parts:partCount,constructions,attempts,dispatches,disposals,...(layerDeclarations?{layerDeclarations}:{}),...(collectionExtra?{collectionExtra}:{})}
       if(layerDeclarations!==declaredLayers||counts.parts!==frames.length||counts.constructions!==work.length||attempts!==work.length
         ||dispatches!==work.reduce((n,row)=>n+row.native.length,0)
         ||disposals!==Number(work.some(row=>row.native.includes('nativePathInit'))))

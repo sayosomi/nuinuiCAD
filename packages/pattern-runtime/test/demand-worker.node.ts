@@ -1091,8 +1091,8 @@ export const view=canvas({draw:()=>Drawing({})})`))
 
 })
 
-test('aggregate sources and opaque transform options remain outside the bounded selective contract',async()=>{
-  for(const expr of ['transform({a,b},{from:a})','transform(a,opts)','mirrorMove([a,b],a,b)']){
+test('unproved aggregate sources and opaque transform options remain outside the bounded selective contract',async()=>{
+  for(const expr of ['transform({...{a,b}},{from:a})',"transform({['a']:a,b},{from:a})",'transform({a,b},opts)','transform(a,opts)','mirrorMove([a,,b],a,b)']){
     const files=hand(`
 import {transform,mirrorMove} from '@nuinuicad/sdk'
 const Hand=definePart({draw:()=>{
@@ -1103,6 +1103,83 @@ const Hand=definePart({draw:()=>{
 export const view=canvas({draw:()=>Hand({})})`)
     await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective Canvas/,expr)
   }
+})
+
+test('selective aggregate transform verifies source identities, distinct members, aliases and path projections',async()=>{
+  const files=hand(`
+import {transform,reverse} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({n}:{n:number})=>{
+ const from=point(0,0),to=point(10,0),a=point(n,2),b=point(n+4,2),edge=segment(a,b),equal=point(n,2)
+ const cold=transform([point(n,50),point(n,51)],{from,to})
+ const moved=transform({edge,start:edge.start,alias:edge,points:[a,a,equal]},{from,to})
+ const reversed=reverse(moved.edge)
+ return {drawing:{moved,reversed}}
+}})
+const Drawing=definePart({draw:()=>({drawing:{first:Piece({n:1}),second:Piece({n:20})}})})
+export const view=canvas({draw:()=>Drawing({})})`)
+  const r=await compare('Hand.ts',files)
+  const rows=r.demand.work.filter(w=>w.aggregate),value=JSON.parse(r.json)
+  assert.equal(rows.length,2);assert.equal(rows[0]!.site,rows[1]!.site);assert.notEqual(rows[0]!.instance,rows[1]!.instance)
+  assert.equal(r.demand.counts.collectionExtra,4)
+  assert.equal(r.eagerCalls.filter(c=>c.op==='transform').length,4)
+  assert.equal(r.calls.filter(c=>c.op==='transform').length,2,'cold aggregate does not construct')
+  assert.deepEqual(value.first.moved.edge.start,{x:11,y:2});assert.deepEqual(value.second.moved.edge.start,{x:30,y:2})
+  assert.deepEqual(value.first.reversed.start,{x:15,y:2})
+  for(const row of rows){
+    const proof=row.aggregate!,leaves=proof.leaves
+    assert.equal(proof.members.length,3)
+    assert.deepEqual(proof.members.map(m=>m.output.member),[0,1,2])
+    assert.deepEqual(leaves.map(l=>[l.path.join('.'),l.output.member,l.output.projection]),[
+      ['edge',0,'result'],['start',0,'start'],['alias',0,'result'],['points.0',1,'result'],['points.1',1,'result'],['points.2',2,'result']])
+    assert.equal(row.native.filter(op=>op==='transformPoint').length,2)
+  }
+  const validate=(mutate:(d:typeof r.demand)=>void)=>{const d=structuredClone(r.demand);mutate(d);assert.equal(validDemand(r.plan,d,'test',r.canvasGeometry,value),false)}
+  const get=(d:typeof r.demand)=>d.work.find(w=>w.aggregate)!
+  validate(d=>{const w=get(d);w.aggregate={...w.aggregate!,leaves:w.aggregate!.leaves.slice(1)}})
+  validate(d=>{const w=get(d);w.aggregate={...w.aggregate!,members:w.aggregate!.members.slice(0,2)}})
+  validate(d=>{get(d).native.push('transformPoint');d.counts.dispatches++})
+  validate(d=>{d.counts.collectionExtra=0})
+  validate(d=>{const w=get(d);w.aggregate={...w.aggregate!,leaves:w.aggregate!.leaves.map(l=>l.path.join('.')==='points.2'?{...l,output:w.aggregate!.leaves[3]!.output}:l)}})
+  validate(d=>{const w=get(d);w.aggregate={...w.aggregate!,leaves:w.aggregate!.leaves.map(l=>l.path.join('.')==='start'?{...l,output:w.aggregate!.leaves[3]!.output}:l)}})
+  validate(d=>{const [w,z]=d.work.filter(w=>w.aggregate);w!.aggregate={...w!.aggregate!,options:z!.aggregate!.options}})
+  const wrongPlan={...r.plan,calls:r.plan.calls.map(c=>c.id===rows[0]!.site?{...c,aggregateSource:c.aggregateSource!.slice(0,2)}:c)}
+  assert.equal(validDemand(wrongPlan,r.demand,'test',r.canvasGeometry,value),false)
+  const wrongOptions={...r.plan,calls:r.plan.calls.map(c=>c.id===rows[0]!.site?{...c,aggregateOptions:[]}:c)}
+  assert.equal(validDemand(wrongOptions,r.demand,'test',r.canvasGeometry,value),false)
+})
+
+test('selective mirror aggregate validates ordered array members and native alias dedup',async()=>{
+  const r=await compare('Hand.ts',hand(`
+import {mirrorMove} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(10,0),standalone=point(4,3),path=segment(point(0,2),point(10,2))
+ const flipped=mirrorMove([standalone,path,path.end,standalone],a,b)
+ return {drawing:{flipped}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const row=r.demand.work.find(w=>w.aggregate)!
+  assert.equal(row.aggregate!.members.length,2)
+  assert.deepEqual(row.aggregate!.members.map(m=>[m.output.member,m.output.resultKind??m.output.pathKind]),[[0,'point'],[1,'segment']])
+  assert.equal(row.native.at(-1),'transformPoint','native paths precede standalone points even when authored order differs')
+  assert.deepEqual(JSON.parse(r.json).flipped[2],{x:10,y:-2})
+})
+
+test('selective aggregate preserves native retained and ordinary path kinds in one call',async()=>{
+  const r=await compare('Hand.ts',hand(`
+import {transform,arc,bezier,offsetLine,polyline,join} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(10,0),c=point(20,0),to=point(5,3)
+ const line=segment(a,b),curve=bezier(b,c,{startAngle:20,endAngle:-20,startLength:3,endLength:3})
+ const round=arc(point(40,0),5),fold=polyline([point(0,20),point(10,22),point(16,20)]),compound=join([line,curve]),seam=offsetLine([line],2)
+ const moved=transform({line,curve,round,fold,compound,seam},{from:a,to})
+ return {drawing:{moved}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const row=r.demand.work.find(w=>w.aggregate)!
+  assert.deepEqual(row.aggregate!.members.map(m=>m.output.pathKind),['segment','bezier','arc','polyline','joinedPath','offsetLine'])
+  assert.ok(row.native.includes('nativePathTransform'))
+  assert.ok(row.native.includes('ordinaryDerive'))
+  assert.equal(row.aggregate!.members.length,6)
 })
 
 test('selective transforms can consume paired paths, exact transformed centers and another transformed result',async()=>{
@@ -1576,4 +1653,19 @@ test('aggregate native sequence accounts for distinct path members before standa
   assert.equal(initial().checkTransforms('transform',members,[...expected,'transformPoint']),false)
   assert.equal(initial().checkTransforms('transform',members.slice(0,2),expected),false)
   assert.equal(initial().checkTransforms('transform',[{key:key('bad'),kind:'segment',input:'missing:result'}],expected),false)
+})
+
+test('aggregate result Style and Layer target is held until a concrete presentation proof exists',async()=>{
+  const files=hand(`
+import {transform,style,layer,inLayer} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const cut=layer('cut'),a=point(0,0),b=point(10,0),line=segment(a,b)
+ const moved=transform({line,edge:line.end,points:[a,a]},{from:a,to:b})
+ return {drawing:{moved:inLayer(style(moved,{color:'#123456'}),cut),layers:{cut}}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+  await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective Canvas/)
+  const ordinary=await run(await fixture('Hand.ts',false,files))
+  assert.equal(ordinary.status,'error')
+  assert.match(ordinary.diagnostic??'',/Style requires a certified drawing occurrence/)
 })

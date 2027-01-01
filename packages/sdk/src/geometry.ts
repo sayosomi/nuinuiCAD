@@ -2169,6 +2169,11 @@ export const demand=createDemand({
     }
   },
   geometry:value=>points.has(value)||paths.has(value),
+  pathParts(value){
+    if(!paths.has(value))return
+    const path=value as Path
+    return [['start',path.start],['end',path.end],...(path.kind==='arc'?[['center',(path as Arc).center] as const]:[])] as const
+  },
   layer:value=>layerHandles.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.

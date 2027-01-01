@@ -108,9 +108,17 @@ compiler-proved producer and concrete invocation frame. Public refs and
 projected operands instead rely on this independently observed private
 Worker witness; they are not statically pinned to arbitrary external
 paths. The consistency receipt cannot authenticate a hypothetical fully
-rewritten payload; generic transports remain inadmissible. Opaque transform
-options and aggregate (array, record, Group or Part) transforms remain
-outside this mode. A certified transparent Style on a named record, body
+rewritten payload; generic transports remain inadmissible. Opaque transform options and Group/Part or unproved collection transforms
+remain outside this mode. Direct bounded immutable array/record transforms
+use a checked authored leaf roster (exact local producer/occurrence and
+projection), actual materialized argument and returned object identities,
+canonical unique native members in path-before-point execution order,
+shared options consumed once and explicit alias/projection ownership.
+A returned local collection may be read by named/indexed leaf or drawn;
+this does not authorize ordinary Source edits or arbitrary aggregate inputs.
+Applying Style or Layer directly to an aggregate result remains outside the
+certified presentation target lane until its concrete target proof is added.
+A certified transparent Style on a named record, body
 or Part in an explicit drawing is projected only when that Part is
 actually drawn; style-only input expressions are not forced for an
 undrawn imported Part. The authored occurrence order and actual target
@@ -134,8 +142,8 @@ declarations have their own independently checked census, separate from
 native construction counts. The current session publishes only a read-only
 concrete Layer projection for the same checked drawing, resolved by the
 ordinary occurrence membership adapter, never ordinary returned-Part/Source
-edit authority. Dynamic unproved handles/publications, Group or aggregate
-transforms remain outside this bound. A literal-only Style revision can
+edit authority. Dynamic unproved handles/publications and Group/Part transforms remain
+outside this bound. A literal-only Style revision can
 retain an already validated Layer projection only with its current checked
 compiler proof sealed to the bundle.
 
