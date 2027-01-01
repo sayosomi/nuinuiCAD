@@ -466,3 +466,30 @@ of ordinary station/curve-side evidence in the private read lane.
 The real Host `NUI_TS_SELECTIVE_STATION=onLine|tangent` private read checks
 native inspection Copy, actual geometry-argument Pick/UndoRedo and stale
 held proof; ordinary station and tangent drag remain separate scenarios.
+
+## Direct path-feature Source observations (#3763)
+
+The private read/complete geometry-argument Pick lane now includes
+`intersection`, `commonTangent`, `bezierExtremePoint`, `bezierBulgePoint`.
+The bounded materialized constructor witness uses a single exact shape table
+for the numeric roles and typed choices (including boolean extensions,
+intersection and segment indices, direction, tangent kind/side) of the
+admitted direct operations. The SDK reuses the constructor's canonical
+argument parsers and captures these values only in observed demand. The
+validator derives the inspection roster from the existing geometry-use
+contract plus witnessed number/choice roles and checks the actual consumed
+Path summary and occurrence, result kind and visible result. A common tangent
+also agrees with the same serialized native segment measurements. There is no
+second geometry calculation and no scalar/coordinate-derived reference identity
+or broader private motion eligibility.
+
+Actual Chromium tests cover default and extended intersections, two indexed
+circle crossings, angular Bezier extremes and bulge, a common tangent, exact
+option/boolean/role corruption (including sparse input), true repeated public
+Part members and an unused failing intersection that is never demanded. A
+coincident different Path can be picked without changing the result, but its
+actual occurrence cannot be substituted by the former Path in the proof.
+Actual Host `NUI_TS_SELECTIVE_FEATURE=1` exercises the feature fixture,
+native inspection Copy, F12/Reveal, complete intersection-path Pick (result
+moves, original line stays), Undo/Redo, and stale held proof refusal; the
+ordinary engine and private Cartesian motion gate stay separate.

@@ -3,6 +3,7 @@ import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence }
 import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import { demandOperands } from './demand-operands.ts'
+import {validPrivateConstructionInputs} from './demand-construction-inputs.ts'
 import { nativeSequence } from './demand-native.ts'
 import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
 import { validScalarUse,matchingScalarLedgers,matchingSpreadAngles,completeScalarRosters } from './scalar-invocation.ts'
@@ -146,23 +147,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(!row)return false
     const {site,instance,origin,native,consumer}=row
     const operation=calls.get(site)?.operation
-    const observedConstruction=!!plan.sourceObservationSites&&(operation==='polar'||operation==='between'||operation==='polarLine'||operation==='onLine'||operation==='tangentOffset')
-    if(observedConstruction){
-      const numbers=row.constructionNumbers
-      const curved=operation==='tangentOffset'&&Object.hasOwn(row,'constructionChoices')
-      if(!Array.isArray(numbers)||numbers.length!==(operation==='between'||operation==='onLine'||curved?1:2)||Object.keys(numbers).length!==numbers.length)return false
-      const roles=operation==='between'||operation==='onLine'?[numbers[0]?.role]:operation==='tangentOffset'?curved?['distance']:['distance','angle']:['angle',operation==='polar'?'distance':'length']
-      if((operation==='between'||operation==='onLine')&&roles[0]!=='distance'&&roles[0]!=='ratio')return false
-      for(let i=0;i<numbers.length;i++){
-        const number=numbers[i]
-        if(!number||!Object.hasOwn(numbers,i)||Object.keys(number).length!==2||!Object.hasOwn(number,'role')||!Object.hasOwn(number,'value')||number.role!==roles[i]||!Number.isFinite(number.value))return false
-      }
-    }else if(Object.hasOwn(row,'constructionNumbers'))return false
-    if(observedConstruction&&(operation==='onLine'||operation==='tangentOffset'&&Object.hasOwn(row,'constructionChoices'))){
-      const choices=row.constructionChoices,choice=choices?.[0]
-      if(!Array.isArray(choices)||choices.length!==1||Object.keys(choices).length!==1||!choice||Object.keys(choice).length!==2||!Object.hasOwn(choice,'role')||!Object.hasOwn(choice,'value'))return false
-      if(operation==='onLine'?choice.role!=='from'||(choice.value!=='start'&&choice.value!=='end'):choice.role!=='curveSide'||(choice.value!=='convex'&&choice.value!=='concave'))return false
-    }else if(Object.hasOwn(row,'constructionChoices'))return false
+    if(!validPrivateConstructionInputs(row,operation,!!plan.sourceObservationSites))return false
     const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
     if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
     if(observesScalar&&operation==='lineAngle'){
@@ -510,10 +495,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
         continue
       }
-      if(row.constructionNumbers?.some(number=>{const observed=roles?.get(number.role);return observed?.kind!=='number'||!Object.is(observed.value,number.value)})||row.constructionChoices?.some(choice=>{const observed=roles?.get(choice.role);return observed?.kind!=='choice'||observed.value!==choice.value}))return false
+      if(row.constructionNumbers?.some(number=>{const observed=roles?.get(number.role);return observed?.kind!=='number'||!Object.is(observed.value,number.value)})||row.constructionChoices?.some(choice=>{const observed=roles?.get(choice.role);return observed?.kind!==(typeof choice.value==='boolean'?'boolean':'choice')||observed.value!==choice.value}))return false
       const vertices=operation==='polyline'||operation==='bezier'?demandOperands(operation)?.(row.inputCount):undefined
       const handles=operation==='bezier'&&vertices?['startAngle','startLength','endAngle','endLength',...Array.from({length:vertices.length-2},(_,i)=>['angle','incoming','outgoing'].map(role=>'intermediates['+i+'].'+role)).flat()]:[]
-      const expected=operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='polar'?['from','angle','distance','result']:operation==='between'?['start','end',roles?.has('ratio')?'ratio':'distance','result']:operation==='onLine'?['path','from',roles?.has('ratio')?'ratio':'distance','result']:operation==='tangentOffset'?['line','base','distance',roles?.has('curveSide')?'curveSide':'angle','result']:operation==='polarLine'?['start','angle','length','result']:operation==='segment'?['start','end','result']:operation==='arc'?['center','radius','startAngle','endAngle','direction','result']:operation==='through'?['point1','point2','point3','startAngle','endAngle','result']:
+      const constructed=row.constructionNumbers&&operation&&demandOperands(operation)?.(row.inputCount)
+      const expected=constructed?[...constructed.map(([role])=>role),...row.constructionNumbers!.map(n=>n.role),...(row.constructionChoices??[]).map(choice=>choice.role),'result']:
+        operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:operation==='arc'?['center','radius','startAngle','endAngle','direction','result']:operation==='through'?['point1','point2','point3','startAngle','endAngle','result']:
         vertices?[...vertices.map(([role])=>role),...(operation==='polyline'?['closed']:handles),'result']:[]
       if(!roles||roles.size!==expected.length||!expected.every(role=>roles.has(role)))return false
       // The coordinate/offset/segment kernels preserve signed-zero operands
@@ -527,14 +514,13 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         const from=roles.get('from'),dx=roles.get('dx'),dy=roles.get('dy')
         if(from?.kind!=='point'||dx?.kind!=='number'||dy?.kind!=='number'||result?.kind!=='point'
           ||!Object.is(result.point.x,from.point.x+dx.value)||!Object.is(result.point.y,from.point.y+dy.value))return false
-      }else if(operation==='polar'){
-        if(roles.get('from')?.kind!=='point'||roles.get('angle')?.kind!=='number'||roles.get('distance')?.kind!=='number'||result?.kind!=='point')return false
-      }else if(operation==='between'){
-        if(roles.get('start')?.kind!=='point'||roles.get('end')?.kind!=='point'||(roles.get('ratio')??roles.get('distance'))?.kind!=='number'||result?.kind!=='point')return false
-      }else if(operation==='onLine'){
-        if(roles.get('path')?.kind!=='path'||roles.get('from')?.kind!=='choice'||(roles.get('ratio')??roles.get('distance'))?.kind!=='number'||result?.kind!=='point')return false
-      }else if(operation==='tangentOffset'){
-        if(roles.get('line')?.kind!=='path'||roles.get('base')?.kind!=='point'||roles.get('distance')?.kind!=='number'||(roles.has('curveSide')?roles.get('curveSide')?.kind!=='choice':roles.get('angle')?.kind!=='number')||result?.kind!=='point')return false
+      }else if(operation==='polar'||operation==='between'||operation==='onLine'||operation==='tangentOffset'||operation==='intersection'||operation==='bezierExtremePoint'||operation==='bezierBulgePoint'){
+        // The exact materialized option shape and ordinary Source role
+        // domain have already been checked. Native use rows below match
+        // consumed geometry by its actual occurrence and summary.
+        if(result?.kind!=='point')return false
+      }else if(operation==='commonTangent'){
+        if(result?.kind!=='path'||result.pathKind!=='segment')return false
       }else if(operation==='polarLine'){
         const start=roles.get('start')
         if(start?.kind!=='point'||roles.get('angle')?.kind!=='number'||roles.get('length')?.kind!=='number'||result?.kind!=='path'||result.pathKind!=='segment'||!samePoint(result.start,start.point))return false
@@ -606,6 +592,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(item.kind==='segment'){
         const inspectedPath=inspected.get(originKey(output))?.get('result')
         if(inspectedPath?.kind!=='path'||inspectedPath.pathKind!=='segment'||!samePoint(inspectedPath.start,item.start)||!samePoint(inspectedPath.end,item.end))return false
+        if(calls.get(output.site)?.operation==='commonTangent'){
+          const native=canvasValueAtPath(value,output.path)
+          if(!native||typeof native!=='object')return false
+          const selected=native as Record<string,unknown>
+          if(selected.kind!=='segment'||selected.length!==inspectedPath.length||selected.startAngleDeg!==inspectedPath.startAngleDeg||selected.endAngleDeg!==inspectedPath.endAngleDeg)return false
+        }
       }else if(item.kind==='polyline'){
         const id=originKey(output),witness=polylines.get(id),path=inspected.get(id)?.get('result')
         if(!witness||path?.kind!=='path'||path.pathKind!=='polyline'||item.closed!==witness.closed||item.reverseSum||

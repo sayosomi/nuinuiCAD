@@ -5941,3 +5941,106 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.ok(ordinarySide.curveSideInputs,'ordinary curve-side motion evidence stays present')
   reject({...receipt,sourceObservation:{...observation,inspections:observation.inspections.map(row=>row.target.site===tangent.id&&row.role==='result'?{...row,tangentMotion:ordinaryOffset.tangentMotion!}:row)}})
 }))
+
+test('private intersection tangent and Bezier feature observations prove actual path occurrence and option roles',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,arc,bezier,intersection,commonTangent,bezierExtremePoint,bezierBulgePoint} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(-10,0),b=point(10,0),c=point(0,-10),d=point(0,10)
+  const horizontal=segment(a,b),vertical=segment(c,d),twin=segment(c,d)
+  const shortened=segment(point(0,2),point(0,8))
+  const cross=intersection(horizontal,vertical)
+  const extension=intersection({line1:horizontal,line2:shortened,extensions:true})
+  const first=arc(point(0,0),5,{startAngle:0,endAngle:360})
+  const second=arc(point(30,0),5,{startAngle:0,endAngle:360})
+  const crossing1=intersection(horizontal,first,{index:0}),crossing2=intersection(horizontal,first,{index:1})
+  const tangent=commonTangent(first,second,{kind:'external',side:'left'})
+  const curve=bezier(a,b,{startAngle:90,endAngle:270,startLength:10,endLength:10})
+  const extreme=bezierExtremePoint(curve,{direction:90,segmentIndex:0})
+  const bulge=bezierBulgePoint(curve)
+  return {drawing:{horizontal,vertical,twin,shortened,cross,extension,first,second,crossing1,crossing2,tangent,curve,extreme,bulge}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-path-features',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,observation=receipt.sourceObservation!,outputs=observedSourceOutputs(receipt)!
+  const get=(name:string)=>result.canvasGeometry!.find(row=>row.path.join('.')===name)
+  const pointAt=(name:string,x:number,y:number)=>{const g=get(name);assert.ok(g?.kind==='point'&&Math.abs(g.point.x-x)<1e-8&&Math.abs(g.point.y-y)<1e-8,JSON.stringify(g))}
+  pointAt('cross',0,0);pointAt('extension',0,0);pointAt('extreme',0,7.5);pointAt('bulge',0,7.5)
+  const crossings=['crossing1','crossing2'].map(get);assert.ok(crossings.every(g=>g?.kind==='point'&&Math.abs(Math.abs(g.point.x)-5)<1e-8&&Math.abs(g.point.y)<1e-8));assert.ok(crossings[0]?.kind==='point'&&crossings[1]?.kind==='point'&&Math.abs(Math.abs(crossings[0].point.x-crossings[1].point.x)-10)<1e-8)
+  const tangent=get('tangent');assert.ok(tangent?.kind==='segment'&&Math.abs(tangent.start.x)<1e-8&&Math.abs(tangent.end.x-30)<1e-8&&Math.abs(Math.abs(tangent.start.y)-5)<1e-8&&Math.abs(tangent.start.y-tangent.end.y)<1e-8)
+  const intersectionSites=sites.calls.filter(site=>site.operation==='intersection'),cross=intersectionSites[0]!
+  const extension=receipt.work.find(row=>row.site===intersectionSites[1]!.id)!,tangentWork=receipt.work.find(row=>sites.calls.find(site=>site.id===row.site)?.operation==='commonTangent')!
+  assert.deepEqual(extension.constructionChoices,[{role:'extensions',value:true}]);assert.deepEqual(tangentWork.constructionNumbers,[])
+  const reject=(candidate:typeof receipt)=>assert.equal(validDemand(pattern.selective!,candidate,receipt.id,result.canvasGeometry!,result.value),false)
+  reject({...receipt,work:receipt.work.map(row=>row===extension?{...row,constructionChoices:[{role:'extensions',value:false}]}:row)})
+  reject({...receipt,work:receipt.work.map(row=>row===tangentWork?{...row,constructionChoices:[{role:'kind',value:'external'},{role:'side',value:'right'}]}:row)})
+  reject({...receipt,sourceObservation:{...observation,inspections:observation.inspections.map(row=>row.target.site===extension.site&&row.role==='extensions'?{...row,value:{kind:'boolean',value:false}}:row)}})
+  const feature=receipt.work.find(row=>sites.calls.find(site=>site.id===row.site)?.operation==='bezierExtremePoint')!
+  reject({...receipt,work:receipt.work.map(row=>row===feature?{...row,constructionNumbers:[{role:'direction',value:90},{role:'segmentIndex',value:1}]}:row)})
+  reject({...receipt,sourceObservation:{...observation,inspections:observation.inspections.map(row=>row.target.site===tangentWork.site&&row.role==='result'&&row.value.kind==='path'?{...row,value:{...row.value,length:row.value.length+1}}:row)}})
+  const malformed=new Array<{role:string;value:number}>(2);malformed[1]={role:'segmentIndex',value:0}
+  reject({...receipt,work:receipt.work.map(row=>row===feature?{...row,constructionNumbers:malformed}:row)})
+  const twin=outputs.find(row=>row.path.join('.')==='twin')!,vertical=outputs.find(row=>row.path.join('.')==='vertical')!
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),cross.id,'line2','twin','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,cross,'line2',twin))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,cross,'line2',vertical),false)
+  assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const full=await run(ordinary)
+  if(full.status!=='success')assert.fail(JSON.stringify(full))
+  assert.deepEqual(full.value,result.value);assert.deepEqual(full.canvasGeometry,result.canvasGeometry)
+}))
+
+test('private path-feature public bindings distinguish repeated Part and unused failing construction',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,segment,arc,bezier,intersection,commonTangent,bezierExtremePoint,bezierBulgePoint} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0)
+  const curve=bezier(a,b,{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  const extreme=bezierExtremePoint(curve,90),bulge=bezierBulgePoint(curve,{segmentIndex:0})
+  const first=arc(a,2,{startAngle:0,endAngle:360}),second=arc(b,2,{startAngle:0,endAngle:360})
+  const edge=commonTangent(first,second,'external','left')
+  const unused=intersection(segment(a,b),segment(a,b))
+  return {drawing:{curve,extreme,bulge,first,second,edge},refs:{extreme,edge,unused}}
+}})`
+  const text=`import {canvas,definePart,segment} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart({draw:()=>{
+  const first=Piece({}),second=Piece({})
+  const one=segment(first.extreme,first.edge.end),two=segment(second.extreme,second.edge.end)
+  return {drawing:{first,second,one,two}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-path-feature-parts',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  assert.equal(receipt.counts.constructions,18)
+  assert.ok(!receipt.work.some(row=>sites.calls.find(site=>site.id===row.site)?.operation==='intersection'))
+  assert.ok(!receipt.sourceObservation!.bindings.some(row=>row.binding.members.includes('unused')))
+  const first=outputs.find(row=>row.path.join('.')==='first.edge.end')!,second=outputs.find(row=>row.path.join('.')==='second.edge.end')!
+  assert.ok(first&&second&&first.instance!==second.instance&&first.site===second.site)
+  const consumer=sites.calls.find(site=>site.operation==='segment'&&site.file==='entry.ts')!
+  assert.ok(referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',consumer.call.start,second,receipt.inputs).some(choice=>choice.expression==='second.edge.end'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),consumer.id,'end','second.edge.end','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,consumer,'end',second))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,consumer,'end',first),false)
+  assert.deepEqual(result.canvasGeometry,next.canvasGeometry)
+}))

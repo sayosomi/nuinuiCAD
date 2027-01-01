@@ -1336,17 +1336,27 @@ export function intersection(input:IntersectionInput):Point
 export function intersection<O extends IntersectionOptions>(line1:Path,line2:Path,options?:CheckedAngularOptions<O,IntersectionOptions>):Point
 export function intersection(line1:Path,line2:Path,index:number,extensions?:boolean):Point
 export function intersection(input:unknown,...rest:unknown[]):Point{
-  const named=rest.length===0
-  const o=named?objectRecord(input,['line1','line2'],['index','extensions']):positionalOrNamedOptions(rest.slice(1),['index','extensions'])
-  const inputs=captureInputs(),first=named?o.line1:input,second=named?o.line2:rest[0]
-  const line1=nativePathInput(first,inputs,'line1'),line2=nativePathInput(second,inputs,'line2')
-  if(first===second)throw new TypeError('Cannot intersect the same constructed Path twice')
-  const indexValue=Object.hasOwn(o,'index')?o.index:undefined,index=measuredNumber(indexValue===undefined?0:indexValue,'index',inputs)
-  if(!Number.isSafeInteger(index)||index<0)throw new TypeError('Intersection index must be a non-negative safe integer')
-  const extensionValue=Object.hasOwn(o,'extensions')?o.extensions:undefined,extensions=extensionValue===undefined?false:extensionValue
-  if(typeof extensions!=='boolean')throw new TypeError('extensions must be boolean')
+  const args=intersectionArguments(input,rest),inputs=captureInputs()
+  const line1=nativePathInput(args.first,inputs,'line1'),line2=nativePathInput(args.second,inputs,'line2')
+  if(args.first===args.second)throw new TypeError('Cannot intersect the same constructed Path twice')
+  const index=intersectionIndex(args.options,inputs),extensions=intersectionExtensions(args.options)
   if(inputs&&sourceInspectionActive())inputs.push({role:'extensions',value:extensions})
   return retainInputs(pointResult(construct('intersection',{line1,line2,index,extensions})),inputs)
+}
+function intersectionArguments(input:unknown,rest:readonly unknown[]){
+  const named=rest.length===0
+  const o=named?objectRecord(input,['line1','line2'],['index','extensions']):positionalOrNamedOptions(rest.slice(1),['index','extensions'])
+  return {first:named?o.line1:input,second:named?o.line2:rest[0],options:o}
+}
+function intersectionIndex(o:Record<string,unknown>,inputs?:ConsumedInput[]):number{
+  const indexValue=Object.hasOwn(o,'index')?o.index:undefined,index=measuredNumber(indexValue===undefined?0:indexValue,'index',inputs)
+  if(!Number.isSafeInteger(index)||index<0)throw new TypeError('Intersection index must be a non-negative safe integer')
+  return index
+}
+function intersectionExtensions(o:Record<string,unknown>):boolean{
+  const extensionValue=Object.hasOwn(o,'extensions')?o.extensions:undefined,extensions=extensionValue===undefined?false:extensionValue
+  if(typeof extensions!=='boolean')throw new TypeError('extensions must be boolean')
+  return extensions
 }
 function featureSegmentIndex(o:Record<string,unknown>,inputs?:ConsumedInput[]):number{
   const raw=Object.hasOwn(o,'segmentIndex')?o.segmentIndex:undefined
@@ -1359,27 +1369,33 @@ export function bezierExtremePoint(input:BezierExtremeInput):Point
 export function bezierExtremePoint(source:Path,direction:number,segmentIndex?:number):Point
 export function bezierExtremePoint<O extends BezierExtremeOptions>(source:Path,options:CheckedAngularOptions<O,BezierExtremeOptions>):Point
 export function bezierExtremePoint(input:unknown,...rest:unknown[]):Point{
+  const args=bezierExtremeArguments(input,rest),inputs=captureInputs()
+  const source=nativePathInput(args.source,inputs,'source')
+  const direction=measuredNumber(args.options.direction,'direction',inputs),segmentIndex=featureSegmentIndex(args.options,inputs)
+  return retainInputs(pointResult(construct('bezierExtremePoint',{source,direction,segmentIndex})),inputs)
+}
+function bezierExtremeArguments(input:unknown,rest:readonly unknown[]){
   const named=rest.length===0
   if(rest.length>2)throw new TypeError('Too many Bezier feature arguments')
   const o=named?objectRecord(input,['source','direction'],['segmentIndex']):
     rest.length===1&&typeof rest[0]==='object'&&rest[0]!==null?objectRecord(rest[0],['direction'],['segmentIndex']):
       {direction:rest[0],segmentIndex:rest[1]}
-  const inputs=captureInputs()
-  const source=nativePathInput(named?o.source:input,inputs,'source')
-  const direction=measuredNumber(o.direction,'direction',inputs),segmentIndex=featureSegmentIndex(o,inputs)
-  return retainInputs(pointResult(construct('bezierExtremePoint',{source,direction,segmentIndex})),inputs)
+  return {source:named?o.source:input,options:o}
 }
 /** Maximum unsigned deviation of the selected cubic from its endpoint chord. */
 export function bezierBulgePoint(input:BezierBulgeInput):Point
 export function bezierBulgePoint(source:Path,segmentIndex?:number):Point
 export function bezierBulgePoint<O extends BezierFeatureOptions>(source:Path,options:CheckedAngularOptions<O,BezierFeatureOptions>):Point
 export function bezierBulgePoint(input:unknown,...rest:unknown[]):Point{
+  const args=bezierBulgeArguments(input,rest),inputs=captureInputs()
+  const source=nativePathInput(args.source,inputs,'source'),segmentIndex=featureSegmentIndex(args.options,inputs)
+  return retainInputs(pointResult(construct('bezierBulgePoint',{source,segmentIndex})),inputs)
+}
+function bezierBulgeArguments(input:unknown,rest:readonly unknown[]){
   // A real constructed Path passed alone selects the default segment.
   const named=rest.length===0&&!(typeof input==='object'&&input!==null&&paths.has(input))
   const o=named?objectRecord(input,['source'],['segmentIndex']):positionalOrNamedOptions(rest,['segmentIndex'])
-  const inputs=captureInputs()
-  const source=nativePathInput(named?o.source:input,inputs,'source'),segmentIndex=featureSegmentIndex(o,inputs)
-  return retainInputs(pointResult(construct('bezierBulgePoint',{source,segmentIndex})),inputs)
+  return {source:named?o.source:input,options:o}
 }
 function tangentOffsetArguments(input:unknown,rest:readonly unknown[]){
   const named=rest.length===0
@@ -1426,17 +1442,24 @@ export function commonTangent(input:CommonTangentInput):Segment
 export function commonTangent(first:Path,second:Path,kind:TangentKind,side:TangentSide):Segment
 export function commonTangent<O extends CommonTangentOptions>(first:Path,second:Path,options:CheckedAngularOptions<O,CommonTangentOptions>):Segment
 export function commonTangent(input:unknown,...rest:unknown[]):Segment{
+  const args=commonTangentArguments(input,rest),inputs=captureInputs()
+  const first=consumePath(args.first,inputs,'first'),second=consumePath(args.second,inputs,'second')
+  const {kind,side}=commonTangentChoices(args.options)
+  if(inputs&&sourceInspectionActive())inputs.push({role:'kind',value:kind},{role:'side',value:side})
+  const operands={first:nativePathCarrier(first),second:nativePathCarrier(second),kind,side}
+  const result=pathResult('segment',objectRecord(construct('commonTangent',operands),pathFields))
+  // Certified arc carriers borrow their owners' native tokens until lazy issuance.
+  return retainInputs(recordDirectOrdinaryOrigin(result,{kind:'primitive',construction:{op:'commonTangent',...operands},owners:[first,second]}),inputs)
+}
+function commonTangentArguments(input:unknown,rest:readonly unknown[]){
   const o=rest.length===2?objectRecord(rest[1],['kind','side']):namedOrPositional(input,rest,['first','second','kind','side'])
-  const inputs=captureInputs()
-  const first=consumePath(rest.length===2?input:o.first,inputs,'first'),second=consumePath(rest.length===2?rest[0]:o.second,inputs,'second')
+  return {first:rest.length===2?input:o.first,second:rest.length===2?rest[0]:o.second,options:o}
+}
+function commonTangentChoices(o:Record<string,unknown>):{kind:TangentKind;side:TangentSide}{
   const kind=o.kind,side=o.side
   if(kind!=='external'&&kind!=='internal')throw new TypeError('kind must be external or internal')
   if(side!=='left'&&side!=='right')throw new TypeError('side must be left or right')
-  if(inputs&&sourceInspectionActive())inputs.push({role:'kind',value:kind},{role:'side',value:side})
-  const args={first:nativePathCarrier(first),second:nativePathCarrier(second),kind,side}
-  const result=pathResult('segment',objectRecord(construct('commonTangent',args),pathFields))
-  // Certified arc carriers borrow their owners' native tokens until lazy issuance.
-  return retainInputs(recordDirectOrdinaryOrigin(result,{kind:'primitive',construction:{op:'commonTangent',...args},owners:[first,second]}),inputs)
+  return {kind,side}
 }
 /** Euclidean distance between two points in mm. */
 export function distance(point1:Point,point2:Point):number
@@ -2207,6 +2230,10 @@ export const demand=createDemand({
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
   constructionInputs(fn,values){
+    if(fn===intersection){const args=intersectionArguments(values[0],values.slice(1));return {numbers:[{role:'index',value:intersectionIndex(args.options)}],choices:[{role:'extensions',value:intersectionExtensions(args.options)}]}}
+    if(fn===bezierExtremePoint){const args=bezierExtremeArguments(values[0],values.slice(1));return {numbers:[{role:'direction',value:finite(args.options.direction,'direction')},{role:'segmentIndex',value:featureSegmentIndex(args.options)}]}}
+    if(fn===bezierBulgePoint){const args=bezierBulgeArguments(values[0],values.slice(1));return {numbers:[{role:'segmentIndex',value:featureSegmentIndex(args.options)}]}}
+    if(fn===commonTangent){const args=commonTangentArguments(values[0],values.slice(1)),{kind,side}=commonTangentChoices(args.options);return {numbers:[],choices:[{role:'kind',value:kind},{role:'side',value:side}]}}
     if(fn===tangentOffset){
       const args=tangentOffsetArguments(values[0],values.slice(1)),distance={role:'distance',value:finite(args.options.distance,'distance')},placement=tangentOffsetMode(args.options)
       return placement.kind==='angle'?{numbers:[distance,{role:'angle',value:finite(placement.angle,'angle')}]}:{numbers:[distance],choices:[{role:'curveSide',value:placement.side}]}

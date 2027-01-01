@@ -13,7 +13,7 @@ export type AggregateTransformEvidence=Readonly<{
 }>
 type ScalarSelectors=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end'}>
 type ConstructionNumber=Readonly<{role:string;value:number}>
-type ConstructionChoice=Readonly<{role:string;value:string}>
+type ConstructionChoice=Readonly<{role:string;value:string|boolean}>
 type Work = {constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
@@ -346,7 +346,7 @@ export function createDemand(context:{
         const scalarSelectors=scalarResult===undefined?undefined:context.scalarSelectors?.(fn,values)
         if(scalarResult!==undefined)current(32+(scalarSelectors?48:0))
         const constructionInputs=owner.observeSource?context.constructionInputs?.(fn,values):undefined
-        if(constructionInputs)current(constructionInputs.numbers.reduce((n,row)=>n+row.role.length+32,0)+(constructionInputs.choices?.reduce((n,row)=>n+row.role.length+row.value.length+32,0)??0))
+        if(constructionInputs)current(constructionInputs.numbers.reduce((n,row)=>n+row.role.length+32,0)+(constructionInputs.choices?.reduce((n,row)=>n+row.role.length+(typeof row.value==='string'?row.value.length:5)+32,0)??0))
         owner.work.push({site,instance,native,operands,origin,...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
