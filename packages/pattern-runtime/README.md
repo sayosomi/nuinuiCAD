@@ -344,6 +344,18 @@ The `--indexed-relative` registered Host verifies exact Source conversions,
 coincident siblings, subsequent source move of the selected member,
 standard assertion syntax, independent-index refusal and native Undo/Redo.
 
+Common-base conversion also permits multiple ordinary constant coordinate
+points in one private root to share a prior direct published Part point or
+ordinary segment/simple Bezier endpoint. Every target must resolve that same
+caller/member/projection at its own lexical position; a later caller cannot
+enter the intersection. The request-local native roster and fresh proposal
+verify all targets, their operands and downstream results together.
+Approximate polar witnesses are retained in selection order and explicitly
+confirmed before the one native edit. Shared targets, nested, omitted or
+dynamic publications remain held. `--qualified-multi` exercises the physical
+Canvas base pick with two selected points, exact second caller endpoint,
+unchanged provider/downstream geometry, and one native Undo/Redo.
+
 ## Projected fixed-operand motion proof (#3634)
 
 Run the native-only explicit Node Worker fixture with the same locked geometry WASM used by the extension preview:
