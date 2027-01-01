@@ -54,6 +54,28 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
 export function siteAfterEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],site:string):string|undefined{
   const old=before.calls.find(c=>c.id===site)
   if(!old)return undefined
+  const range=movedCall(old,edits)
+  if(!range)return
+  const {start,end}=range
+  const matches=after.calls.filter(c=>c.file===old.file&&c.operation===old.operation&&c.call.start===start&&c.call.end===end)
+  return matches.length===1?matches[0]!.id:undefined
+}
+
+// Roster verification maps every authored call through the same edit set.
+export function indexCallsAfterEdits(after:SourceSites,edits:readonly ArgumentEdit[]){
+  const key=(call:CallSite,range=call.call)=>JSON.stringify([call.file,call.operation,range.start,range.end])
+  const index=new Map<string,string|undefined>()
+  for(const call of after.calls){
+    const id=key(call)
+    index.set(id,index.has(id)?undefined:call.id)
+  }
+  return (old:CallSite)=>{
+    const range=movedCall(old,edits)
+    return range&&index.get(key(old,range))
+  }
+}
+
+function movedCall(old:CallSite,edits:readonly ArgumentEdit[]){
   const local=edits.filter(e=>e.file===old.file).sort((a,b)=>a.range.start-b.range.start)
   function move(position:number,endBoundary=false){
     let delta=0
@@ -68,8 +90,7 @@ export function siteAfterEdits(before:SourceSites,after:SourceSites,edits:readon
   }
   const start=move(old.call.start),end=move(old.call.end,true)
   if(start===undefined||end===undefined)return undefined
-  const matches=after.calls.filter(c=>c.file===old.file&&c.operation===old.operation&&c.call.start===start&&c.call.end===end)
-  return matches.length===1?matches[0]!.id:undefined
+  return {start,end}
 }
 export function correspondsEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],old:SourceInvocation,next:SourceInvocation){
   return siteAfterEdits(before,after,edits,old.site)===next.site&&old.member===next.member&&old.ordinal===next.ordinal&&old.projection===next.projection
