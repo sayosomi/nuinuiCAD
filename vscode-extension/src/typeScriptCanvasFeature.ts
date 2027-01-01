@@ -1,4 +1,5 @@
 import * as vscode from 'vscode'
+import type {PointConversionOffer} from './typeScriptPointConversionRefactor'
 import { sameReferenceOccurrence } from '../../packages/pattern-runtime/src/source-occurrence'
 import { nativeShowQuickPick } from './nativeQuickInput'
 import { publishableResult } from './evaluationResultPresentation'
@@ -104,7 +105,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     canClearSelection:()=>boolean
     canSelectInstance:()=>boolean
     canSelectBelongingRange:()=>boolean
-    canCreatePoint:()=>boolean;creatingPoint:()=>boolean;createPoint:()=>void;pointConversionOffer:(editor:vscode.TextEditor)=>PointOperation|undefined;convertPoint:(editor:vscode.TextEditor|undefined,to:PointOperation)=>void
+    canCreatePoint:()=>boolean;creatingPoint:()=>boolean;createPoint:()=>void;pointConversionOffer:(editor:vscode.TextEditor)=>PointConversionOffer|undefined;convertPoint:(editor:vscode.TextEditor|undefined,to:PointOperation)=>void
     grid:(settings:CanvasGridSettings)=>void
     ribbon:()=>void
     dispose:()=>void;active:()=>boolean;canReveal:(doc:vscode.TextDocument)=>boolean;reveal:(editor:vscode.TextEditor)=>void;inspect:(editor:vscode.TextEditor)=>void;definition:()=>void;pick:(editor:vscode.TextEditor)=>void;copy:()=>void;step:(editor:vscode.TextEditor,direction:1|-1)=>void}
@@ -670,14 +671,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           !doc.isClosed&&doc.version===request.version&&editor.selections.length===1&&
           doc.offsetAt(editor.selection.anchor)===request.anchor&&doc.offsetAt(editor.selection.active)===request.active&&current()
       }
-      const pointConversionOffer=(editor:vscode.TextEditor):PointOperation|undefined=>{
+      const pointConversionOffer=(editor:vscode.TextEditor):PointConversionOffer|undefined=>{
         if(!published?.sites||published!==lastAccepted||!panel.visible||!current()||editor.document.isClosed)return
         const doc=editor.document,file=relative(root,canonicalPath(doc.uri)).split(sep).join('/')
         if(published.snapshot.files.find(f=>f.path===file)?.text!==doc.getText())return
         const selection={start:doc.offsetAt(editor.selection.start),end:doc.offsetAt(editor.selection.end)}
         const site=compiler.pointConversionSourceSite(published.sites,file,selection)
         const op=site?.operation
-        return op==='point'||op==='offset'||op==='polar'?op:undefined
+        return op==='point'||op==='offset'||op==='polar'?{operation:op,fingerprint:published.sourceFingerprint,generation,session:key}:undefined
       }
       const requestPointConversion=(origin:vscode.TextEditor|undefined,to:PointOperation)=>{
         finishPointConversion()

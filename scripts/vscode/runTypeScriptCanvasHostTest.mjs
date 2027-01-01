@@ -864,6 +864,7 @@ try{
         await clickPoint('second',['Shift'])
       }
       await waitCommandStep('TS base '+action)
+      if(!action.startsWith('multi'))await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
       const polar=action==='decline'||action==='visible'
       await window.keyboard.press((process.platform==='darwin'?'Control+Shift+':'Control+Shift+Alt+')+(polar?'p':'y'))
       const input=palette.locator('.quick-input-box input').first()

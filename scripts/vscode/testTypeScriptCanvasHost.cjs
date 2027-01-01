@@ -1922,6 +1922,7 @@ const testSourceConvert=async()=>{
   const originalGeometry=view.geometry
   const select=async(name)=>{
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await cmd('workbench.action.focusActiveEditorGroup')
     const start=doc.getText().indexOf('const '+name+'=')+'const '.length
     assert.ok(start>=0)
     editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+name.length))
@@ -1957,7 +1958,12 @@ const testSourceConvert=async()=>{
   await direct('b','convertPointToXYOffset','CAD.point(base.x + dx, base.y - 2)','CAD.offset(base, dx, -2)','key')
   await direct('c','convertPointToAngleDistanceOffset','CAD.point({x: base.x + 3, y: base.y + 0})','CAD.polar({from: base, angle: 0, distance: 3})','key')
   await direct('e','convertPointToXYOffset','CAD.polar({from:base, angle:0, distance:-4})','CAD.offset({from:base, dx:-4, dy:-0})')
-  await direct('f','convertPointToCoordinate','CAD.polar(base, 0, 4)','CAD.point(base.x + 4, base.y + 0)')
+  const action=(await refactorActions('f')).find(a=>a.command.arguments[0].to==='point')
+  assert.ok(action);const actionVersion=doc.version,actionExpected=text.replace('CAD.polar(base, 0, 4)','CAD.point(base.x + 4, base.y + 0)')
+  await cmd(action.command.command,...action.command.arguments)
+  await until(()=>doc.getText()===actionExpected,'actual registered Refactor action writes expected source')
+  assert.equal(doc.version,actionVersion+1);view=await renderedAfter(view.generation);text=doc.getText()
+  assert.deepEqual(view.geometry,originalGeometry);write({step:'Current registered Source Refactor executes exact conversion'})
   await select('d');const before=text,version=doc.version
   // The registered command returns after creating the asynchronous proof.
   const waitConfirmation=async(history,step)=>{
