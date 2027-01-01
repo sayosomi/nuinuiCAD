@@ -656,3 +656,7 @@ export function pointConversionBaseCandidates(table:SourceSites,snapshot:Pattern
   if(!authorized(authority,identityFor(snapshot,entry,sources)))return
   return baseChoices(table,snapshot,sources,readSdk(),accepted,selection,to,module)
 }
+
+// Menu availability is a cheap projection of an already accepted source table;
+// executing a conversion still requires its complete native evidence receipt.
+export { selectedCall as pointConversionSourceSite } from './point-conversion.ts'
