@@ -6,6 +6,7 @@ import ts from 'typescript'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer } from './source-sites.ts'
 import {isTransform} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
+import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
 import type { ExecutionIdentity, SelectiveSourcePublicPath } from './contracts.ts'
 
 function admit(condition:unknown,node:ts.Node):asserts condition{
@@ -27,6 +28,8 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
   const aggregateTransforms=new Map<string,readonly AggregateSourceLeaf[]>()
   const publicSourcePaths:SelectiveSourcePublicPath[]=[]
+  const possibleEdges:PartEdge[]=[],geometryOwners=new Map<string,string>()
+  let staticRoot:string|undefined,activeOwner:string|undefined
   let usesBuiltinLayer=false
   for(const file of program.getSourceFiles()){
     const path=authorPath(file.fileName)
@@ -220,6 +223,13 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       const site=calls.get(node.getStart(file)),target=declaration(node.expression)
       admit(site&&target&&site.call.end===node.end,node)
       const prefix=JSON.stringify(site.id)+','+node.expression.getText(file)+',['
+      if(observeSource&&activeOwner){
+        if(site.operation==='part'){
+          const definition=site.definition
+          admit(definition&&site.explicitPart,node)
+          possibleEdges.push({from:activeOwner,to:definition.file+':part:'+definition.range.start,site:site.id})
+        }else geometryOwners.set(site.id,activeOwner)
+      }
       if(site.operation==='part'){
         // A top-level Part call can execute its callback before a later
         // captured module binding is initialized. Deferring it would repair
@@ -308,6 +318,11 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           }
         }
       }
+      const priorOwner=activeOwner
+      if(observeSource){
+        activeOwner=path+':'+(part?'part':'canvas')+':'+node.name.getStart(file)
+        if(!part&&path===identity.entry.file&&node.name.text===identity.entry.exportName)staticRoot=activeOwner
+      }
       const body=callback.body,locals:string[]=[]
       let result:ts.Expression
       if(ts.isBlock(body)){
@@ -332,7 +347,9 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           &&result.properties.every(p=>p.name&&['"drawing"','"refs"'].includes(key(p.name))),result)
         if(observeSource)publicPaths(node,callback,result)
       }
-      return prefix+init.expression.getText(file)+'({draw:('+input+')=>{'+locals.join('\n')+'return '+expression(result,node)+';}});'
+      const emitted=prefix+init.expression.getText(file)+'({draw:('+input+')=>{'+locals.join('\n')+'return '+expression(result,node)+';}});'
+      activeOwner=priorOwner
+      return emitted
     }
     for(const stmt of file.statements){
       if(ts.isImportDeclaration(stmt)){
@@ -367,5 +384,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   }
   for(const node of graph.keys())visit(node)
   const hasLayer=usesBuiltinLayer||!!sites.layerPublications?.length||sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
-  return {files,sites,slots:[...slots],publicSourcePaths,transformLocalSources,aggregateTransforms,hasLayer,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
+  if(observeSource&&!staticRoot)throw Error('Missing static selective Canvas topology')
+  const uniqueSourceGeometryPaths=staticRoot?uniqueStaticGeometryPaths(staticRoot,possibleEdges,geometryOwners):new Map<string,readonly string[]>()
+  return {files,sites,slots:[...slots],publicSourcePaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
 }

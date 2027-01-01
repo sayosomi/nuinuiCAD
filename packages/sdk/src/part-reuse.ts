@@ -1135,7 +1135,7 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
         chars+=receipt.instance.length+receipt.site.length+receipt.frames.reduce((n,frame)=>n+frame.instance.length+frame.site.length,0)+path.reduce((n,k)=>n+k.length,0)
         if(outputs.length>=10000||chars>2*1024*1024)source.disabled=true
         else {
-          const bindings=indexed?.get(current)
+          const bindings=captureObservedBindings?undefined:indexed?.get(current)
           // Count copied receipt bytes for each rendered alias independently.
           if(bindings)outputBindingChars+=bindings.reduce((n,b)=>n+b.binding.length+b.instance.length+b.frames.reduce((m,f)=>m+f.instance.length+f.site.length,0)+b.members.reduce((m,k)=>m+k.length,0),0)
           if(outputBindingChars>2*1024*1024)source.bindingOverflow=true

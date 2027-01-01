@@ -24,6 +24,7 @@ export type SelectivePlan = Readonly<{
   // Private incomplete Source observation; never ordinary Source authority.
   sourceObservationSites?:SourceSites
   sourcePublicPaths?:readonly SelectiveSourcePublicPath[]
+  sourceUniquePaths?:readonly Readonly<{site:string;frames:readonly string[]}>[]
   layerPresentation?:true
   styleRevision?:import('./style-revision.ts').StyleRevisionCertificate
 }>

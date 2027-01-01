@@ -1,3 +1,4 @@
+import {observedSourceOutputs} from '../src/demand-source-observation.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -135,6 +136,35 @@ test('resolved public binding observations do not force unused drawing, refs or 
   assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:[]}},'test',observed.canvasGeometry),false)
 })
 
+test('static write census excludes a second potential Part execution even if demand leaves it unread',async()=>{
+  const baseline=await fixture('Hand.ts',true,undefined,true)
+  const text=modules['Hand.ts'].replace('return Hand({start:body.seam.joint,again:body.alias.joint,extra:point(91,0)})','const unread=Hand({start:body.seam.joint,again:body.alias.joint,extra:point(92,0)})\n  return Hand({start:body.seam.joint,again:body.alias.joint,extra:point(91,0)})')
+  const alternative=await fixture('Hand.ts',true,{...modules,'Hand.ts':text},true)
+  const first=await run(baseline),second=await run(alternative)
+  assert.equal(first.status,'success',first.diagnostic)
+  assert.equal(second.status,'success',second.diagnostic)
+  checkHand(first.calls);checkHand(second.calls)
+  assert.deepEqual(first.canvasGeometry,second.canvasGeometry)
+  assert.ok(baseline.selective&&first.demand&&alternative.selective&&second.demand)
+  assert.ok(validDemand(baseline.selective,first.demand,'test',first.canvasGeometry))
+  assert.ok(validDemand(alternative.selective,second.demand,'test',second.canvasGeometry))
+  const site=first.calls.at(-1)!.site
+  assert.equal(site,second.calls.at(-1)!.site)
+  assert.ok(baseline.selective.sourceUniquePaths?.some(row=>row.site===site))
+  assert.ok(!alternative.selective.sourceUniquePaths?.some(row=>row.site===site))
+})
+
+test('bounded explicit Part Source observation preserves demanded work',async()=>{
+  const filesFor=(count:number)=>({'Hand.ts':`const Unit=definePart({draw:({x}:{x:number})=>{const a=point(x,0);const b=offset(a,1,2);const c=offset(a,2,3);const line=segment(b,c);return {drawing:{a,b,c,line}}}})\nconst Drawing=definePart({draw:()=>({drawing:{${Array.from({length:count},(_,i)=>`u${i}:Unit({x:${i*4}})`).join(',')}}})})\nexport const view=canvas({draw:()=>Drawing({})})` } as unknown as typeof modules)
+  const files=filesFor(64),pattern=await fixture('Hand.ts',true,files,true)
+  const baseline=await run(await fixture('Hand.ts',true,files)),observed=await run(pattern)
+  assert.equal(baseline.status,'success',baseline.diagnostic);assert.equal(observed.status,'success',observed.diagnostic)
+  assert.deepEqual(observed.calls,baseline.calls);assert.equal(observed.calls.length,256)
+  assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
+  assert.ok(pattern.selective&&observed.demand?.sourceObservation)
+  assert.ok(validDemand(pattern.selective,observed.demand,'test',observed.canvasGeometry))
+})
+
 test('rendered direct line retains exact binding and endpoint projections in the private packet',async()=>{
   const text=modules['Hand.ts'].replace('return {drawing:{line:segment(again,end)}}','const line=segment(again,end)\n  return {drawing:{line}}')
   const files={...modules,'Hand.ts':text},prepared=await fixture('Hand.ts',true,files,true),baseline=await run(await fixture('Hand.ts',true,files)),observed=await run(prepared)
@@ -142,13 +172,12 @@ test('rendered direct line retains exact binding and endpoint projections in the
   assert.deepEqual(observed.calls,baseline.calls)
   assert.ok(observed.demand?.sourceObservation&&prepared.selective)
   assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry))
-  const output=observed.demand.sourceObservation.outputs
+  const output=observedSourceOutputs(observed.demand)!
   for(const [path,member] of [[['line'],[]],[['line','start'],['start']],[['line','end'],['end']]] as const){
     const row=output.find(row=>JSON.stringify(row.path)===JSON.stringify(path))
     assert.ok(row?.bindings?.some(binding=>JSON.stringify(binding.members)===JSON.stringify(member)))
   }
-  const first=output[0]!,altered=[{...first,bindings:[]},...output.slice(1)]
-  assert.equal(validDemand(prepared.selective,{...observed.demand,sourceObservation:{...observed.demand.sourceObservation,outputs:altered}},'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(prepared.selective,{...observed.demand,sourceObservation:{...observed.demand.sourceObservation,bindings:observed.demand.sourceObservation.bindings.slice(1)}},'test',observed.canvasGeometry),false)
 })
 
 test('same-coordinate public references remain separate observed origins and unread aliases stay cold',async()=>{
@@ -192,7 +221,7 @@ test('same-coordinate public references remain separate observed origins and unr
   assert.equal(validDemand(plan,fabricated,'test',observed.canvasGeometry),false)
   assert.equal(validDemand(plan,baseReceipt,'test',observed.canvasGeometry),false)
   assert.equal(validDemand(pattern.selective!,receipt,'test',observed.canvasGeometry),false)
-  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,outputs:sourceObservation.outputs.slice(1)}},'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,{...receipt,outputs:receipt.outputs.slice(1)},'test',observed.canvasGeometry),false)
 })
 
 const hand=(text:string)=>({...modules,'Hand.ts':text})

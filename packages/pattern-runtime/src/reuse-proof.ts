@@ -2,6 +2,7 @@ import ts from 'typescript'
 import { posix } from 'node:path'
 import type { Entry } from './contracts.ts'
 import { sourcePath } from './dependencies.ts'
+import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
 
 type Kind = 'value' | 'part' | 'function' | 'geometry' | 'definePart' | 'canvas' | 'canvasView' | 'presentation' | 'styleValue' | 'layerDeclaration' | 'layerPresentation'
 type Module = {
@@ -16,7 +17,6 @@ type Module = {
   edits: ReuseEdit[]
 }
 type ReuseEdit = Readonly<{at:number;text:string}>
-type PartEdge = Readonly<{from:string;to:string;site:string}>
 export type ReusableCanvasProof = Readonly<{
   edits: ReadonlyMap<string, readonly ReuseEdit[]>
   // The original compiler call-site IDs, never runtime frame strings.
@@ -309,26 +309,9 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
     }
     supported([...modules.values()].some(m=>[...m.bindings.values()].includes('part')))
     const edits=new Map([...modules].map(([path,module])=>[path,module.edits] as const))
-    const uniqueGeometryPaths=new Map<string,readonly string[]>()
-    if(canvasMode){
-      const root=selected.canvasIds.get(entry.exportName);supported(root)
-      // Saturate multiplicity through every reachable call-site edge.
-      // A separate invocation of a parent also makes all its descendants
-      // ambiguous. Refuse cycles and bounded overgrowth instead of
-      // interpreting dynamic runtime identity from source text.
-      const paths=new Map<string,readonly string[]|null>()
-      const outgoing=new Map<string,PartEdge[]>()
-      for(const edge of edges){const group=outgoing.get(edge.from)??[];group.push(edge);outgoing.set(edge.from,group)}
-      let visited=0
-      const visit=(owner:string,path:readonly string[],ancestors:ReadonlySet<string>)=>{
-        supported(!ancestors.has(owner)&&++visited<=10000&&path.length<=128)
-        if(paths.has(owner))paths.set(owner,null)
-        else paths.set(owner,path)
-        for(const edge of outgoing.get(owner)??[])visit(edge.to,[...path,edge.site],new Set([...ancestors,owner]))
-      }
-      visit(root,[],new Set())
-      for(const [site,owner] of geometry){const path=paths.get(owner);if(path)uniqueGeometryPaths.set(site,path)}
-    }
+    const root=canvasMode?selected.canvasIds.get(entry.exportName):undefined
+    if(canvasMode)supported(root)
+    const uniqueGeometryPaths=root?uniqueStaticGeometryPaths(root,edges,geometry):new Map<string,readonly string[]>()
     return {edits,uniqueGeometryPaths}
   } catch { return undefined }
 }

@@ -7,7 +7,7 @@ import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
 import { validScalarUse } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
-import { sameReferenceOccurrence, sameSourceFrame } from './source-occurrence.ts'
+import { sameReferenceOccurrence, sameSourceFrame, exactOccurrenceKey } from './source-occurrence.ts'
 import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, exactSelectiveLayerPublications, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
 
 const halves=['near','near.start','near.end','far','far.start','far.end']
@@ -29,7 +29,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
-  if((plan.sourceObservationSites!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourcePublicPaths!==undefined)!==(receipt.sourceObservation!==undefined))return false
+  if((plan.sourceObservationSites!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourcePublicPaths!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourceUniquePaths!==undefined)!==(receipt.sourceObservation!==undefined))return false
   const layerSites=plan.presentationSites
   const certifiedLayers=!!layerSites?.layerPublications?.length||layerSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
   if((certifiedLayers&&!plan.layerPresentation)||plan.layerPresentation&&!layerSites)return false
@@ -315,7 +315,17 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(!sites||!packet)return !sites&&!packet
     if(JSON.stringify(sites.identity)!==JSON.stringify(plan.identity)||sites.calls.length!==plan.calls.length
       ||sites.calls.some(site=>!['part','point','offset','segment'].includes(site.operation)||calls.get(site.id)?.operation!==site.operation)
-      ||!Array.isArray(packet.bindings)||packet.bindings.length>10000||!Array.isArray(packet.outputs)||packet.outputs.length!==receipt.outputs.length)return false
+      ||!Array.isArray(packet.bindings)||packet.bindings.length>10000)return false
+    const uniqueSites=new Set<string>()
+    const workBySite=new Map<string,DemandReceipt['work'][number][]>()
+    for(const row of receipt.work){const group=workBySite.get(row.site)??[];group.push(row);workBySite.set(row.site,group)}
+    for(const row of plan.sourceUniquePaths??[]){
+      if(!row||!calls.has(row.site)||uniqueSites.has(row.site)||!Array.isArray(row.frames)||row.frames.length>128
+        ||row.frames.some(site=>calls.get(site)?.operation!=='part'))return false
+      uniqueSites.add(row.site)
+      const actual=workBySite.get(row.site)??[]
+      if(actual.length>1||actual.some(work=>JSON.stringify(work.origin.frames.map(frame=>frame.site))!==JSON.stringify(row.frames)))return false
+    }
     const declared=new Map(sites.bindings?.map(binding=>[binding.id,binding])??[])
     const span=(file:string,start:number,end:number)=>JSON.stringify([file,start,end])
     const definitions=new Map(sites.calls.map(call=>[span(call.file,call.call.start,call.call.end),call]))
@@ -328,16 +338,13 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       if(previous!==undefined&&previous!==read.cell)return false
       group.cells.add(read.cell);group.instances.set(read.instance,read.cell);readSlots.set(read.slot,group)
     }
-    const originKey=(origin:SourceOccurrence)=>JSON.stringify([origin.site,origin.instance,origin.ordinal,origin.projection,origin.resultKind,origin.pathKind,origin.splitId,origin.member,origin.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
+    const originKey=exactOccurrenceKey
     const byOrigin=new Map<string,import('@nuinuicad/sdk/development').BindingReference[]>()
     const exactFrames=(instance:string,observed:SourceOccurrence['frames'])=>Array.isArray(observed)&&observed.length<=128
       &&instance===(observed.at(-1)?.instance??'entry')&&observed.every((frame,i)=>{
         const exact=frame&&frames.get(frame.instance)
         return !!exact&&sameSourceFrame(exact,frame)&&parents.get(frame.instance)===(observed[i-1]?.instance??'entry')
       })
-    const sameBinding=(a:import('@nuinuicad/sdk/development').BindingReference,b:import('@nuinuicad/sdk/development').BindingReference)=>
-      a.binding===b.binding&&a.instance===b.instance&&a.ordinal===b.ordinal&&a.count===b.count&&a.totalCount===b.totalCount
-      &&a.frames.length===b.frames.length&&a.frames.every((frame,i)=>!!frame&&sameSourceFrame(frame,b.frames[i]!))&&JSON.stringify(a.members)===JSON.stringify(b.members)
     const definitionKey=(definition:import('./source-sites.ts').Definition)=>JSON.stringify([definition.file,definition.range.start,definition.range.end])
     const publicKey=(definition:import('./source-sites.ts').Definition,members:readonly string[])=>JSON.stringify([definitionKey(definition),members])
     const publicPaths=new Map<string,import('./contracts.ts').SelectiveSourcePublicPath>()
@@ -460,15 +467,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       if(binding.geometry&&(!kind(binding.geometry)||!byOrigin.get(originKey(binding.geometry))?.some(reference=>reference.binding===binding.binding&&reference.instance===binding.instance&&reference.ordinal===binding.ordinal&&!reference.members.length)))return false
     }
     if(expectedInspections.size)return false
-    return packet.outputs.every((selected,index)=>{
-      if(!selected)return false
-      const {bindings,path,...origin}=selected,base=receipt.outputs[index]!
-      if(!validOccurrence(origin)||!sameReferenceOccurrence(origin,base)||JSON.stringify(path)!==JSON.stringify(base.path))return false
-      const expected=byOrigin.get(originKey(base))??[]
-      if(bindings===undefined)return expected.length===0
-      if(!Array.isArray(bindings)||bindings.length!==expected.length)return false
-      return bindings.every((binding,i)=>!!binding&&Array.isArray(binding.members)&&Array.isArray(binding.frames)&&sameBinding(binding,expected[i]!))
-    })
+    return true
   }
   const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length&&validObservationStructure()
   if(complete&&validatedPresentation)onPresentation?.(validatedPresentation)

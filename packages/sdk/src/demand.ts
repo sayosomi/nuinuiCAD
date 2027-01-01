@@ -17,7 +17,7 @@ type PendingPresentation={order:number;apply:()=>void}
 type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 // Private observed evidence is not a complete ordinary Source receipt.
-export type DemandSourceObservation=Readonly<{bindings:readonly SourceBindingObservation[];outputs:readonly SourceOutput[];inspections:readonly SourceInspection[];bindingInspections:readonly BindingInspection[]}>
+export type DemandSourceObservation=Readonly<{bindings:readonly SourceBindingObservation[];inspections:readonly SourceInspection[];bindingInspections:readonly BindingInspection[]}>
 export type DemandReceipt = {
   counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number;layerDeclarations?:number;collectionExtra?:number}
   angles:readonly SpreadAngleInvocation[]

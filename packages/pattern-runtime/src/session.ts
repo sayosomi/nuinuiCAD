@@ -17,6 +17,7 @@ import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCens
 import { literalRecordMemberKind } from './source-record-shape.ts'
 import type { SourceSites } from './source-sites.ts'
 import {canvasSourceLocation,createCanvasNavigation} from './canvas-navigation.ts'
+import {observedSourceOutputs} from './demand-source-observation.ts'
 import type { CanvasNavigationSelection } from './canvas-navigation.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
@@ -262,7 +263,7 @@ export class PatternSession {
         }
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
         const observation=result.demand.sourceObservation
-        const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:structuredClone(observation.outputs),inspections:structuredClone(observation.bindingInspections)}:undefined
+        const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:structuredClone(observedSourceOutputs(result.demand)!),inspections:structuredClone(observation.bindingInspections)}:undefined
         this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{}),...(layers?{selectiveLayers:layers}:{}),...(navigation?{selectiveReadNavigation:navigation}:{})}
         return result
       }
