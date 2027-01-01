@@ -2,6 +2,7 @@ import { checkReturnedParts } from './returned-parts.ts'
 import assert from 'node:assert/strict'
 import type { SourceOutput } from '@nuinuicad/sdk/development'
 import { createServer } from 'node:http'
+import { Worker } from 'node:worker_threads'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -4245,3 +4246,123 @@ export const view=canvas({draw:()=>Root({})})`
   assert.equal(again.presentationReuse?.nativeDispatches,0)
   assert.deepEqual(again.canvasGeometry,oracle.canvasGeometry)
 }))
+
+
+const computedRevealFixture=`import {canvas,definePart,point,offset,segment,arc,bezier,polyline,join,offsetLine} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const a=point(0,0),shown=point(15,25)
+ const hidden=offset(a,15,25)
+ const hiddenLine=segment(a,hidden)
+ const hiddenArc=arc(a,10,{startAngle:0,endAngle:90,direction:'counterclockwise'})
+ const hiddenCurve=bezier(a,hidden,{startAngle:0,startLength:5,endAngle:90,endLength:7})
+ const hiddenPolyline=polyline([a,point(8,11),hidden])
+ const hiddenJoined=join([segment(a,point(8,11)),segment(point(8,11),hidden)])
+ const hiddenOffset=offsetLine([segment(a,point(10,0))],3)
+ const alias=hidden,aliasCurve=hiddenCurve
+ return {a,shown}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+
+test('real private Worker computed Reveal keeps unreturned geometry separate from ordinary Source authority',()=>withSourceWorker(async page=>{
+  const text=computedRevealFixture
+  const snapshot:PatternSnapshot={projectId:'computed-reveal',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.deepEqual(result.canvasGeometry?.map(g=>g.path),[['a'],['shown']])
+  assert.deepEqual(result.sourceOutputs?.map(g=>g.path),[['a'],['shown']])
+  const reveals=await page.evaluate(()=>window.patternTest.computedReveals())
+  assert.ok(reveals,JSON.stringify({sites:pattern.sourceSites?.bindings,inspections:result.sourceInspections}))
+  assert.deepEqual(reveals.map(r=>[r.name,r.geometry.kind]),[['hidden','point'],['hiddenLine','segment'],['hiddenArc','arc'],['hiddenCurve','bezier'],['hiddenPolyline','polyline'],['hiddenJoined','joinedPath'],['hiddenOffset','offsetLine'],['alias','point'],['aliasCurve','bezier']])
+  assert.deepEqual(reveals[0]!.geometry,{path:[],kind:'point',point:{x:15,y:25}})
+  const nameOffset=text.indexOf('hidden=offset')
+  const {computedRevealAt}=await import('../src/computed-reveal.ts')
+  assert.equal(computedRevealAt(pattern.sourceSites!,reveals,'entry.ts',nameOffset)?.name,'hidden')
+  assert.equal(computedRevealAt(pattern.sourceSites!,reveals,'entry.ts',text.indexOf('shown=point')),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['hidden'])),undefined)
+  // Actual result geometry is identical to an independent preview explicitly
+  // returning the same authored values. Only membership has changed.
+  const all={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('return {a,shown}','return {a,shown,hidden,hiddenLine,hiddenArc,hiddenCurve,hiddenPolyline,hiddenJoined,hiddenOffset,alias,aliasCurve}')}]}
+  const full=await preparePattern(all,entry,auth(all),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(all))
+  assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
+  const displayed=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:full,wasm})
+  if(displayed.status!=='success')assert.fail(JSON.stringify(displayed))
+  for(const row of reveals)assert.deepEqual({...displayed.canvasGeometry!.find(g=>g.path.join('.')===row.name)!,path:[]},row.geometry)
+  assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
+  // Repeated instances of one declaration cannot be silently reduced to one.
+  const repeatedText=text.replace('export const view=canvas({draw:()=>Drawing({})})','const Root=definePart(()=>({left:Drawing({}),right:Drawing({})})); export const view=canvas({draw:()=>Root({})})')
+  const repeated={...snapshot,revision:'3',files:[{path:'entry.ts',text:repeatedText}]}
+  const repeat=await preparePattern(repeated,entry,auth(repeated),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(repeated))
+  const repeats=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:repeat,wasm})
+  assert.equal(repeats.status,'success',JSON.stringify(repeats))
+  assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
+}))
+
+
+test('calculation-only Reveal captures actual hidden SDK values with no extra native dispatch and rejects malformed rows',async()=>{
+  const snapshot:PatternSnapshot={projectId:'computed-reveal-native-probe',revision:'1',dependencies:[],files:[{path:'entry.ts',text:computedRevealFixture}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const run=async(capture:boolean)=>{
+    let bundle=pattern.bundle.replace('const output = wasm.nui_geometry_run()', 'dispatches++; $&')
+    assert.ok(bundle.includes('dispatches++; const output'))
+    if(!capture){
+      const marker='function computedBindingReveals(source, emitted, capture, stringify) {'
+      assert.ok(bundle.includes(marker))
+      bundle=bundle.replace(marker,marker+' return;')
+    }
+    const worker=new Worker(`
+      const {parentPort}=require('node:worker_threads');let dispatches=0;
+      globalThis.self={origin:'null',addEventListener(_,start){
+        parentPort.once('message',data=>start({data,ports:[{
+          close(){},postMessage(reply){parentPort.postMessage({...reply,dispatches})}
+        }]}))
+      }};
+      ${bundle}`,{eval:true,execArgv:[]})
+    const timer=setTimeout(()=>void worker.terminate(),10000)
+    try{
+      return await new Promise<import('../src/contracts.ts').WorkerReply&{dispatches:number;computedBindings?:import('@nuinuicad/sdk/development').ComputedBindingReveal[]} >((resolve,reject)=>{
+        worker.once('error',reject).once('message',resolve).once('exit',()=>reject(Error('Worker exited')))
+        worker.postMessage({wasm:Uint8Array.from(wasm),exportName:'view',requestId:1,publication:'computed-test',maxResultChars:2000000})
+      })
+    }finally{clearTimeout(timer);await worker.terminate()}
+  }
+  const actual=await run(true),baseline=await run(false)
+  assert.equal(actual.status,'success',JSON.stringify(actual));assert.equal(baseline.status,'success')
+  if(actual.status!=='success'||baseline.status!=='success')assert.fail('native probe failed')
+  assert.ok(actual.dispatches>0)
+  assert.equal(actual.dispatches,baseline.dispatches)
+  assert.deepEqual(actual.canvasGeometry,baseline.canvasGeometry)
+  assert.deepEqual(actual.sourceOutputs,baseline.sourceOutputs)
+  assert.equal(baseline.computedBindings,undefined)
+  const raw=actual.computedBindings!
+  assert.equal(raw.length,9)
+  const {acceptComputedReveals}=await import('../src/computed-reveal.ts')
+  const accept=(rows:unknown,inspections=actual.sourceInspections,outputs=actual.sourceOutputs)=>acceptComputedReveals(rows,pattern.sourceSites!,inspections,outputs,actual.bindingInspections)
+  assert.equal(accept(raw)?.length,9)
+  assert.equal(acceptComputedReveals(raw,pattern.sourceSites!,actual.sourceInspections,actual.sourceOutputs,[]),undefined,'alias receipt must match independent binding inspection')
+  for(const bad of [[...raw,raw[0]],raw.map((row,i)=>i?row:{...row,callCount:2}),raw.map((row,i)=>i?row:{...row,bindingCount:2}),raw.map((row,i)=>i?row:{...row,valueJson:'{"x":123,"y":456}'})])assert.equal(accept(bad),undefined)
+  const arc=raw.find(r=>r.geometry.kind==='arc')!,curve=raw.find(r=>r.geometry.kind==='bezier')!
+  assert.ok(arc.geometry.kind==='arc'&&curve.geometry.kind==='bezier')
+  const center={x:100,y:100}
+  const {validCanvasGeometry}=await import('../src/canvas-geometry.ts')
+  const forgedArc={...arc,geometry:{...arc.geometry,center},producerGeometry:{...arc.geometry,center},valueJson:JSON.stringify({...JSON.parse(arc.valueJson),center})}
+  assert.ok(validCanvasGeometry(JSON.parse(forgedArc.valueJson),[forgedArc.geometry]))
+  assert.equal(accept(raw.map(row=>row===arc?forgedArc:row)),undefined,'independent source inspection rejects altered Arc center')
+  const forgedCurve={...curve,geometry:{...curve.geometry,segments:curve.geometry.segments.map((s,i)=>i?s:{...s,control1:{x:100,y:100}})}}
+  assert.ok(validCanvasGeometry(JSON.parse(curve.valueJson),[forgedCurve.geometry]))
+  assert.equal(accept(raw.map(row=>row===curve?forgedCurve:row)),undefined,'independent actual producer geometry rejects altered Bezier control')
+  const poly=raw.find(r=>r.geometry.kind==='polyline')!
+  assert.ok(poly.geometry.kind==='polyline')
+  const forgedPolyline={...poly,geometry:{...poly.geometry,segments:poly.geometry.segments.map((s,i)=>i===0?{...s,end:center}:i===1?{...s,start:center}:s)}}
+  assert.ok(validCanvasGeometry(JSON.parse(poly.valueJson),[forgedPolyline.geometry]))
+  assert.equal(accept(raw.map(row=>row===poly?forgedPolyline:row)),undefined,'independent actual producer geometry rejects changed interior polyline')
+
+  assert.equal(accept(raw,actual.sourceInspections!.filter(row=>row.target.site!==raw[0]!.origin.site)),undefined)
+  assert.equal(accept(raw,actual.sourceInspections,[...actual.sourceOutputs!,{...raw[0]!.origin,path:['forged']}]),undefined)
+  const replay=new PatternSession(()=>auth(snapshot),()=>({run:async()=>({...actual,value:JSON.parse((actual as unknown as {json:string}).json)}),dispose(){}}),5000)
+  const reply=await replay.run(pattern,Uint8Array.from(wasm),{})
+  assert.equal(replay.computedReveals(reply),undefined,'generic transport cannot mint private computed geometry')
+})

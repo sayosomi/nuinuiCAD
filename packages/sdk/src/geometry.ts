@@ -2,7 +2,7 @@ import { createDemand } from './demand.ts'
 import { namedTargetMembers, normalizeNamedTarget } from './named-target.ts'
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordPresentationApplication, rememberPresentationSnapshot, transientPresentationActive, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordPresentationApplication, rememberPresentationSnapshot, transientPresentationActive, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection, recordComputedGeometryProducer } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -2370,6 +2370,7 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   if(transformed)recordGeometryInvocation(value as TransformSource,'transform')
   if(fn===between)recordGeometryInvocation(value as Point,'between')
   if(typeof value==='object'&&value!==null){
+    recordComputedGeometryProducer(site,value,geometryEvidence)
     const inputs=consumedInputs.get(value)
     if(inputs){
       recordConsumedInputs(value,inputs,transformed,fn)

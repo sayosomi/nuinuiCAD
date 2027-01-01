@@ -8,8 +8,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--style-visibility','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--nested-record|--style-nested|--style-visibility|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const selectedScenario=scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--style-visibility','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--nested-record|--style-nested|--style-visibility|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const selectedScenario=scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -644,6 +645,24 @@ const Drawing=definePart(()=>{
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
+writeFileSync(join(workspace,'computed-reveal.ts'),`import {canvas,definePart,point,offset,segment,arc,bezier,polyline,join,offsetLine} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const anchor=point(0,0),shown=point(15,25)
+ const hidden=offset(anchor,15,25)
+ const spare=point(30,15)
+ const target=point(34,16)
+ const hiddenLine=segment(anchor,hidden)
+ const hiddenArc=arc(anchor,10,{startAngle:0,endAngle:90,direction:'counterclockwise'})
+ const hiddenCurve=bezier(anchor,hidden,{startAngle:0,startLength:5,endAngle:90,endLength:7})
+ const hiddenPolyline=polyline([anchor,point(8,11),hidden])
+ const hiddenJoined=join([segment(anchor,point(8,11)),segment(point(8,11),hidden)])
+ const hiddenOffset=offsetLine([segment(anchor,point(10,0))],3)
+ const alias=hidden,aliasCurve=hiddenCurve
+ const a=point(5,15),b=point(10,15),consumer=segment(a,b)
+ return {anchor,shown,target,consumer}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'copy-identity.ts'),`import {canvas,definePart,point,segment,group,transform} from '@nuinuicad/sdk'
 const Piece=definePart(()=>{
   const edge=segment(point(0,0),point(5,0))
@@ -1162,6 +1181,8 @@ try{
     assert.ok(await path.evaluate(el=>el.points[0].x)>positions[0].x+15,'Space drag pans the drawing')
     assert.equal(await selected.textContent(),'other','pan preserves the previous draft reference')
     await confirm.click({timeout:4000})
+    await waitCommandStep('Native fresh Path returned to Source before Tab')
+    await window.keyboard.press('Tab')
     await waitCommandStep('Native fresh Point shortcut')
     await pressPick()
     const point=shape('c')
@@ -1968,6 +1989,33 @@ try{
     await overlay.waitFor({state:'detached'})
     await pixel('style visibility restored paint',true);barrier('visible')
     await verifyGlobalHiddenPointReveal(frame)
+  }
+  if(testScenario==='computedReveal'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const overlay=frame.locator('canvas[data-immutable-geometry-reveal]')
+    const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])').first()
+    const barrier=name=>writeFileSync(join(workspace,'computed-'+name),'ok')
+    for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
+      await waitCommandStep('computed reveal '+name)
+      await overlay.waitFor({state:'visible'})
+      await frame.locator('text[data-immutable-geometry-reveal-name]').getByText(name,{exact:true}).waitFor()
+      assert.equal(await overlay.evaluate(el=>getComputedStyle(el).pointerEvents),'none')
+      const count=await overlay.evaluate(el=>Array.from(el.getContext('2d').getImageData(0,0,el.width,el.height).data).filter((value,index)=>index%4===3&&value>32).length)
+      assert.ok(count>12,'actual native computed geometry marker/path painted '+name)
+      barrier(name)
+    }
+    await waitCommandStep('computed active Pick ready')
+    await overlay.waitFor({state:'detached'});barrier('pick-ready')
+    await waitCommandStep('computed Pick rejected')
+    await waitCommandStep('computed visible Pick and Undo')
+    await waitCommandStep('computed reveal escape')
+    await overlay.waitFor({state:'visible'})
+    await canvas.focus();await window.keyboard.press('Escape')
+    await overlay.waitFor({state:'detached'});barrier('escape')
+    await waitCommandStep('computed reveal revision')
+    await overlay.waitFor({state:'visible'});barrier('revision')
+    await waitCommandStep('computed revision cleared')
+    await overlay.waitFor({state:'detached'});barrier('revision-cleared')
   }
   if(testScenario==='copyIdentity'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

@@ -65,6 +65,7 @@ const host = {
   occurrence: (path:readonly string[],evaluation?:number) => session.sourceOccurrence(path,evaluation),
   selectivePresentation:()=>session.result&&session.selectivePresentation(session.result),
   membership:()=>session.result&&session.returnedParts(session.result),
+  computedReveals:()=>session.result&&session.computedReveals(session.result),
   stop: () => session.stop(),
   stats: () => ({ latest: session.result, traffic: transports.map(t => t.traffic), frames: document.querySelectorAll('iframe').length }),
 }

@@ -57,6 +57,7 @@ self.addEventListener('message', async (event) => {
   const recording = __NUI_SOURCE_RECORDING__;
   const canvasPreview = __NUI_CANVAS_PREVIEW__;
   const dragTarget = __NUI_DRAG_TARGET__;
+  const computedBindings = __NUI_COMPUTED_BINDINGS__;
   const { wasm, exportName } = event.data;
   let entry;
   let running = false;
@@ -87,7 +88,7 @@ self.addEventListener('message', async (event) => {
         geometry.push(item);
         return item.kind;
       } : undefined;
-      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,("expressionRole" in dragTarget||"geometryKey" in dragTarget||dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview&&!selective?sourceBindingLeaves:undefined,(recording&&canvasPreview||selectivePresentation)?event.data.publication:undefined,canvasPreview) : {json:stringify(value)};
+      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,("expressionRole" in dragTarget||"geometryKey" in dragTarget||dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview&&!selective?sourceBindingLeaves:undefined,(recording&&canvasPreview||selectivePresentation)?event.data.publication:undefined,canvasPreview,computedBindings.length?{candidates:computedBindings,geometry:canvasGeometry}:undefined) : {json:stringify(value)};
       if (serialized.returned && capture) {
         try {
           const groups = capture.finish(geometry,serialized.returned,stringify);
@@ -100,7 +101,7 @@ self.addEventListener('message', async (event) => {
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       if (!persistent || evaluation.fallback) disposeNativePathReferences();
-      post({status:'success',requestId,json,demand:selective?demand.receipt(event.data.publication,__NUI_DEMAND_ID__,serialized.outputs,serialized.uses,serialized.pairPaths,selectivePresentation?serialized.returned:undefined):undefined,bezierEvidence:evaluation.bezier,consumed:evaluation.consumed,stepOperands:evaluation.stepOperands,polarEvidence:evaluation.polar,returnedParts:selective?undefined:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview&&!selective?serialized.uses:undefined,sourceInspections:canvasPreview&&!selective?serialized.inspections:undefined,bindingInspections:canvasPreview&&!selective?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview&&!selective?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview&&!selective?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview&&!selective?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview&&!selective?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview&&!selective?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      post({status:'success',requestId,json,demand:selective?demand.receipt(event.data.publication,__NUI_DEMAND_ID__,serialized.outputs,serialized.uses,serialized.pairPaths,selectivePresentation?serialized.returned:undefined):undefined,bezierEvidence:evaluation.bezier,consumed:evaluation.consumed,stepOperands:evaluation.stepOperands,polarEvidence:evaluation.polar,returnedParts:selective?undefined:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview&&!selective?serialized.uses:undefined,sourceInspections:canvasPreview&&!selective?serialized.inspections:undefined,bindingInspections:canvasPreview&&!selective?serialized.bindingInspections:undefined,computedBindings:canvasPreview&&!selective?serialized.computedBindings:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview&&!selective?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview&&!selective?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview&&!selective?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview&&!selective?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview&&!selective?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent || evaluation.fallback) close();
     } catch(error) {
       try { disposeNativePathReferences(); } catch {}
@@ -111,7 +112,7 @@ self.addEventListener('message', async (event) => {
   try {
     if (self.origin !== 'null') throw new Error('Isolated Worker requires an opaque origin');
     initializeGeometryWasm(await WebAssembly.compile(wasm));
-    if(recording||canvasPreview)beginSourceEvaluation(canvasPreview);
+    if(recording||canvasPreview)beginSourceEvaluation(canvasPreview,computedBindings.flatMap(c=>'site' in c?[c.site]:[]));
     if(selective)demand.begin();
     const author = await import('nui:entry');
     entry = author[exportName];
@@ -305,6 +306,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
     .replace('__NUI_REUSABLE__',String(certified!==undefined))
     .replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined))
     .replace('__NUI_CANVAS_PREVIEW__',String(options.canvasPreview===true))
+    .replace('__NUI_COMPUTED_BINDINGS__',JSON.stringify(sites&&!dragTarget?sites.bindings?.flatMap(b=>b.computed?[{binding:b.id,...('site' in b.computed?{site:b.computed.site}:{alias:true}),kind:b.computed.kind}]:[])??[]:[]))
     .replace(/__NUI_DRAG_TARGET__|__NUI_DEMAND_ID__/g,key=>key==='__NUI_DRAG_TARGET__'?embeddedDrag:JSON.stringify(demandPlan?JSON.stringify(identity):''))
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',

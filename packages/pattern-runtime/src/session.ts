@@ -1,9 +1,10 @@
+import {acceptComputedReveals,type ComputedReveal} from './computed-reveal.ts'
 import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts, type DrawingStyleProjection } from './returned-parts.ts'
 import { validDemand } from './demand-receipt.ts'
-import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt } from './browser.ts'
+import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt, readComputedBindingReceipt } from './browser.ts'
 import { completeTransformRosters } from './transform-invocation.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
@@ -31,7 +32,7 @@ export class PatternSession {
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean}|undefined
   private runningIdentity: ExecutionIdentity | undefined
   private paintCache:{identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection}|undefined
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; sourceSites?: SourceSites } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; sourceSites?: SourceSites; computed?:readonly ComputedReveal[] } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number) {
@@ -43,6 +44,11 @@ export class PatternSession {
     // Retire an observed stale result, not just an in-flight response.
     this.authorityChanged()
     return this.latest?.result
+  }
+
+  computedReveals(expected:ExecutionResult){
+    this.authorityChanged()
+    return this.latest?.result===expected?this.latest.computed:undefined
   }
 
   returnedParts(expected:ExecutionResult) {
@@ -183,6 +189,7 @@ export class PatternSession {
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
       if(result.status==='success'&&result.presentationReuse!==undefined)throw Error('Invalid transport presentation-reuse claim')
       const receipt=publication&&result.status==='success'?readReturnedPartReceipt(result,publication):undefined
+      const computedReceipt=publication&&result.status==='success'?readComputedBindingReceipt(result,publication):undefined
       if(result.status==='success'&&result.offsetWarnings!==undefined&&(!preview||!validOffsetWarnings(result.offsetWarnings))){
         const failure={status:'error',diagnostic:'Invalid offset warning receipt'} as const
         this.latest={identity,result:failure};return failure
@@ -282,7 +289,8 @@ export class PatternSession {
         const membership=id&&result.canvasGeometry
           ?acceptReturnedParts(receipt,id,sites,result.value,result.canvasGeometry):undefined
         if(styled&&!membership)throw Error('Style occurrence proof unavailable')
-        this.latest={identity,result,sourceSites:sites,...(membership?{membership}:{})}
+        const computed=preview&&!transientCanvas?acceptComputedReveals(computedReceipt,sites,result.sourceInspections,result.sourceOutputs,result.bindingInspections):undefined
+        this.latest={identity,result,sourceSites:sites,...(membership?{membership}:{}),...(computed?.length?{computed}:{})}
       }else if(result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
         const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
         this.latest={identity,result:ordinary}

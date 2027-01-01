@@ -551,3 +551,18 @@ geometry with its name, without changing visibility or the ordinary selection
 when the full target is hidden. Esc, a new Reveal and source replacement
 retire the overlay. The internal selective and literal-only reuse contracts
 above remain separate from ordinary Source authority and the actual Host path.
+
+### Calculation-only temporary Reveal
+
+For current ordinary Canvas evaluations, an immutable direct SDK geometry
+binding, or a same-file/same-frame immutable alias verified by its independent
+binding inspection, can produce an optional bounded non-emitted Reveal
+receipt. The actual constructor and binding rosters must each establish one
+execution, their full producer identity must agree, and actual native shape
+custody and source result inspection must match the serialized genuine value.
+The private browser channel pins the receipt to the exact current publication.
+No extra geometry dispatch, ordinary output path, membership, hit, Pick,
+copy, drag, or edit authority is created. Ambiguous repeated producers and
+unsupported references fail closed. The shared temporary overlay retires on
+Escape, selection/display/mode, next Reveal or invalidation; normal Canvas
+geometry and Source remain unchanged.

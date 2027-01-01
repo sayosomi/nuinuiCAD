@@ -3485,6 +3485,62 @@ const testStyleVisibility=async()=>{
   write({step:'Style visible false/true, hidden overlay names/no selection, Escape and exact hit PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testComputedReveal=async()=>{
+  const doc=await open('computed-reveal.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0)
+  assert.ok(!view.diagnostic);assert.deepEqual(view.paths.map(p=>p.join('.')),['anchor','shown','target','consumer','consumer.start','consumer.end'])
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'computed-'+name)),'actual computed Reveal '+name)
+  const click=(v,x,y)=>{const px=v.size.width/2+v.viewport.panX+x*v.viewport.zoom,py=v.size.height/2+v.viewport.panY-y*v.viewport.zoom;assert.ok(px>0&&px<v.size.width&&py>0&&py<v.size.height,'actual on-screen point');return cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:px,y:py})}
+  await click(view,0,0)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='anchor'},'computed prior ordinary anchor')
+  let lastRequest
+  const reveal=async name=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=doc.getText().indexOf(name+'=')
+    assert.ok(at>=0)
+    editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+name.length))
+    await cmd('nuinuiCAD.revealInCanvas')
+    const receipt=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.request!==lastRequest&&o.computedName===name?o:undefined},'actual computed Reveal '+name)
+    lastRequest=receipt.request
+    assert.deepEqual(receipt.paths,[]);assert.deepEqual(receipt.selectedPaths,[['anchor']])
+    await until(canvasActive,'computed Reveal focus')
+  }
+  for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
+    await reveal(name);write({step:'computed reveal '+name});await barrier(name)
+    assert.equal(doc.getText(),original)
+  }
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=original.indexOf('consumer=segment(a,b)')+'consumer=segment(a,'.length
+  editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+1))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'computed active Pick focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'computed active Pick ready')
+  write({step:'computed active Pick ready'});await barrier('pick-ready')
+  await click(ready,30,15)
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='noHit'},'non-emitted Point denied by ordinary active Pick')
+  assert.equal(doc.getText(),original);write({step:'computed Pick rejected'})
+  await click(ready,34,16)
+  await confirmPick(ready)
+  const picked=original.slice(0,at)+'target'+original.slice(at+1)
+  await until(()=>doc.getText()===picked,'ordinary visible Point exact Pick')
+  await renderedAfter(view.generation)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'computed native Undo reopen')
+  view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='consumer')?.end.x===10?o:undefined},'computed Undo exact render')
+  await click(view,0,0)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='anchor'},'restore computed prior anchor')
+  write({step:'computed visible Pick and Undo'})
+  await reveal('hidden');write({step:'computed reveal escape'});await barrier('escape')
+  await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='point(0,0)','computed Escape preserves ordinary anchor F12')
+  await reveal('hiddenCurve');write({step:'computed reveal revision'});await barrier('revision')
+  const changed=original.replace('offset(anchor,15,25)','offset(anchor,16,26)')
+  await replace(doc,changed)
+  view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+  write({step:'computed revision cleared'});await barrier('revision-cleared')
+  assert.equal(view.geometry.find(g=>g.path.join('.')==='shown').point.x,15)
+  assert.equal(doc.getText(),changed)
+  await cmd('workbench.action.closeAllEditors')
+}
 const testNestedRecord=async()=>{
   const doc=await open('nested-record.ts'),original=doc.getText()
   const selectReturn=async()=>{
@@ -3924,8 +3980,8 @@ const testPathPick=async()=>{
   await draft()
   write({step:'Native fresh Path retry'})
   await until(()=>doc.getText().includes('freshLength=pathDistance(other,a, )')&&vscode.window.activeTextEditor?.document===doc,'Canvas menu and Confirm change only the Path slot')
-  await cmd('jumpToNextSnippetPlaceholder')
-  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)===' ','native Tab moves from Path to Point')
+  write({step:'Native fresh Path returned to Source before Tab'})
+  await until(()=>{const editor=vscode.window.activeTextEditor;return editor?.document===doc&&doc.getText(editor.selection)===' '&&doc.offsetAt(editor.selection.start)===doc.getText().indexOf('freshLength=pathDistance(other,a, )')+'freshLength=pathDistance(other,a,'.length},'physical Tab moves from Path to exact Point slot')
   write({step:'Native fresh Point shortcut'})
   await until(()=>doc.getText().includes('freshLength=pathDistance(other,a,c)'),'Enter confirms Point')
   view=await renderedAfter(view.generation);assert.ok(!view.diagnostic,view.diagnostic)
@@ -4262,6 +4318,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='computedReveal'){await testComputedReveal();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();write({pass:true});return}
   if(['nestedRecord','styleNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
