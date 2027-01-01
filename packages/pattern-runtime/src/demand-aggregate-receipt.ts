@@ -40,19 +40,20 @@ export function validateAggregateDemandRow({row,call,calls,frames,parents,inputs
   const keyOf=(o:SourceOccurrence)=>JSON.stringify([o.instance,o.site,o.ordinal,o.projection,o.member,o.splitId])
   // A direct arc or retained reverse can share its original center Point.
   // The prior validated constructor ledger, not coordinates or a synthetic
-  // arc-site projection, owns that reference.
+  // arc-site projection, owns that reference, including a prior collection
+  // or pair member. Other direct leaves cannot acquire these member IDs.
   function matchesProducer(input:SourceOccurrence,expected:NonNullable<Call['aggregateSource']>[number]){
     if(expected.projection==='center'){
       const center=priorCenter(instance,expected.site)
       return !!center&&sameReferenceOccurrence(input,center)
     }
-    return input.site===expected.site&&input.instance===instance&&input.projection===expected.projection
+    return input.site===expected.site&&input.instance===instance&&input.projection===expected.projection&&input.member===undefined&&input.splitId===undefined
   }
   const leafPaths=new Set<string>()
   for(const [i,leaf] of aggregate.leaves.entries()){
     const expected=aggregatePlan[i]!
     if(!leaf||!expected||Object.keys(leaf).length!==3||!Array.isArray(leaf.path)||!leaf.path.length||leaf.path.length>32||!leaf.path.every((k:unknown)=>typeof k==='string')||JSON.stringify(leaf.path)!==JSON.stringify(expected.path)||
-      !validOccurrence(leaf.source)||kind(leaf.source)!==expected.kind||!matchesProducer(leaf.source,expected)||leaf.source.member!==undefined||leaf.source.splitId!==undefined||
+      !validOccurrence(leaf.source)||kind(leaf.source)!==expected.kind||!matchesProducer(leaf.source,expected)||
       !currentOutput(leaf.output)||sourceReferenceKind(operation,leaf.output)!==expected.kind)return undefined
     const path=JSON.stringify(leaf.path)
     if(leafPaths.has(path))return undefined

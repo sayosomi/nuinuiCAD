@@ -310,7 +310,13 @@ export function createDemand(context:{
       }
       const authored=source.map((row,i)=>{
         const expected=proof[i]!,actual=origin(row.value),kind=context.pathParts(row.value)?'path':'point'
-        if(JSON.stringify(row.path)!==JSON.stringify(expected.path)||kind!==expected.kind||(expected.projection==='center'?owner.pathCenters.get(JSON.stringify([instance,expected.site]))!==row.value:actual.site!==expected.site||actual.instance!==instance||actual.projection!==expected.projection)||actual.member!==undefined||actual.splitId!==undefined)throw Error('Wrong authored aggregate leaf identity')
+        // A retained center's canonical object can itself be a previously
+        // constructed collection or pair member. Admit only that exact
+        // prior center; other direct leaves retain the original restrictions.
+        const matches=expected.projection==='center'
+          ?owner.pathCenters.get(JSON.stringify([instance,expected.site]))===row.value
+          :actual.site===expected.site&&actual.instance===instance&&actual.projection===expected.projection&&actual.member===undefined&&actual.splitId===undefined
+        if(JSON.stringify(row.path)!==JSON.stringify(expected.path)||kind!==expected.kind||!matches)throw Error('Wrong authored aggregate leaf identity')
         return actual
       })
       const options=operands.slice(1).map(origin)
