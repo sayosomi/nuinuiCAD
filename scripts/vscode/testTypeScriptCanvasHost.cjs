@@ -3575,8 +3575,31 @@ const testIntersection=async()=>{
 }
 const testPathPick=async()=>{
   const doc=await open('path-pick.ts')
-  await cmd('nuinuiCAD.openCanvas')
-  let view=await renderedAfter(0);assert.ok(!view.diagnostic,view.diagnostic)
+  const insertSnippet=async text=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
+    const at=doc.positionAt(doc.getText().indexOf('  return {'))
+    assert.ok(await editor.insertSnippet(new vscode.SnippetString(text),new vscode.Range(at,at),{keepWhitespace:true}))
+    await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===' ','native selected placeholder')
+    return editor
+  }
+  const lengthSnippet='  const freshLength=pathDistance(${1: },a,${2: })\n'
+  // A first Worker result overtaken by the snippet never became a
+  // displayed drawing. It cannot authorize a Pick, even after release.
+  const original=doc.getText()
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  try{
+    await cmd('nuinuiCAD.openCanvas')
+    await until(async()=>(await observation())?.type==='candidate','first drawing awaiting acceptance')
+    await insertSnippet(lengthSnippet)
+  }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
+  const unavailable=await renderedAfter(0)
+  assert.ok(unavailable.diagnostic);assert.deepEqual(unavailable.paths,[])
+  const incomplete=doc.getText()
+  await cmd('nuinuiCAD.pickReferenceFromCanvas')
+  assert.equal(vscode.window.activeTextEditor?.document,doc)
+  assert.equal(doc.getText(),incomplete)
+  await cmd('undo');await until(()=>doc.getText()===original,'restore source for first drawing')
+  let view=await renderedAfter(unavailable.generation);assert.ok(!view.diagnostic,view.diagnostic)
   const shape=(name)=>view.geometry.find(g=>g.path.join('.')===name)
   const select=async(marker,delta=0)=>{
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
@@ -3641,14 +3664,33 @@ const testPathPick=async()=>{
   await pick('/* keep */ other,3')
   assert.deepEqual(shape('positional').point,{x:0,y:3})
   // Fresh positional, named and mixed Path slots with actual native snippets.
-  const snippet=async(text)=>{
-    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
-    const at=doc.positionAt(doc.getText().indexOf('  return {'))
-    assert.ok(await editor.insertSnippet(new vscode.SnippetString(text),new vscode.Range(at,at),{keepWhitespace:true}))
-    await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===' ','native selected placeholder')
+  const snippet=async text=>{
+    const editor=await insertSnippet(text)
     await draft()
+    return editor
   }
-  await snippet('  const freshPos=onLine(${1: },4)\n')
+  const cancelUnwritten=async editor=>{
+    const original=doc.getText(),selection=editor.selection
+    const started=await ready()
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'cancel',x:0,y:0})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).some(o=>o.type==='referencePickStatus'&&o.request===started.request&&o.status==='finished'),'fresh Path cancellation')
+    const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
+    assert.equal(doc.getText(),original)
+    assert.ok(source.selection.isEqual(selection))
+    return source
+  }
+  const previous=doc.getText()
+  const positional=await snippet('  const freshPos=onLine(${1: },4)\n')
+  const inserted=doc.getText()
+  const source=await cancelUnwritten(positional)
+  // Keep the same Canvas open. Hold publication so even a slow native
+  // Undo/Redo cannot accidentally grant a replacement predecessor.
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  try{
+    await cmd('undo');await until(()=>doc.getText()===previous,'live Canvas snippet Undo')
+    await cmd('redo');await until(()=>doc.getText()===inserted&&doc.getText(source.selection)===' ','live Canvas snippet Redo')
+    await draft()
+  }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
   await pick('freshPos=onLine(other,4)')
   await snippet('  const freshNamed=onLine({path: ${1: },ratio:.25})\n')
   await pick('freshNamed=onLine({path: other,ratio:.25})')
@@ -3656,7 +3698,9 @@ const testPathPick=async()=>{
   await pick('freshMixed=onLine(other,{distance:5})')
   // New scalar multi-slot snippet must consume Path and Point in the same
   // final execution, not accept a partial synthetic value.
-  await snippet('  const freshLength=pathDistance(${1: },a,${2: })\n')
+  const lengthEditor=await insertSnippet(lengthSnippet)
+  await cancelUnwritten(lengthEditor)
+  await draft()
   await pick('freshLength=pathDistance(other,a, )',5,5,false)
   await cmd('jumpToNextSnippetPlaceholder')
   await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)===' ','native Tab moves from Path to Point')

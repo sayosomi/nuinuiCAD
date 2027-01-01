@@ -968,6 +968,9 @@ try{
   const window=await app.firstWindow({timeout:15000});
   const control=await window.context().newCDPSession(window);
   await control.send('Emulation.setFocusEmulationEnabled',{enabled:true});
+  if(testScenario==='pathPick'){
+    await window.getByText(/No drawing is available for Pick yet\.|参照元の図形がまだありません。/).first().waitFor({state:'visible',timeout:30000})
+  }
   if(testScenario==='commandBoundary'){
     for(const step of ['TS Open chord ready','TS Reveal chord ready']){
       const deadline=Date.now()+15000
