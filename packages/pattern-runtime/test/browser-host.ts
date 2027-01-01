@@ -4,6 +4,13 @@ import { BrowserWorkerTransport } from '../src/browser.ts'
 import { PatternSession } from '../src/session.ts'
 import type { ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
+// CDP serializing each byte as a JS number is very expensive. This is
+// exclusively test-harness delivery; the product still receives a new
+// owned Uint8Array with the original bytes for every actual invocation.
+type FixtureArtifact = readonly number[] | string
+function decodeFixtureArtifact(wasm:FixtureArtifact):Uint8Array<ArrayBuffer> {
+  return typeof wasm==='string'?Uint8Array.from(atob(wasm),char=>char.charCodeAt(0)):Uint8Array.from(wasm)
+}
 let authority: ExecutionAuthority
 let session: PatternSession
 let transports: BrowserWorkerTransport[] = []
@@ -18,9 +25,16 @@ function reset(next: ExecutionAuthority, timeoutMs: number) {
   }, timeoutMs)
 }
 const host = {
-  parts: async (pattern:PreparedPattern,wasm:number[],matching=true)=>{
+  fixtureArtifactProof: async (encoded:string)=>{
+    const first=decodeFixtureArtifact(encoded),second=decodeFixtureArtifact(encoded)
+    const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',second))].map(byte=>byte.toString(16).padStart(2,'0')).join('')
+    const magic=second[0]
+    first[0]=magic===255?0:255
+    return {byteLength:second.byteLength,digest,independent:first[0]!==second[0]&&second[0]===magic}
+  },
+  parts: async (pattern:PreparedPattern,wasm:FixtureArtifact,matching=true)=>{
     const actual=new BrowserWorkerTransport(document)
-    return captureParts(pattern,Uint8Array.from(wasm),matching?actual:{
+    return captureParts(pattern,decodeFixtureArtifact(wasm),matching?actual:{
       run(...args){args[0]+='\n// Different compiled artifact';return actual.run(...args)},
       dispose:()=>actual.dispose()
     })
@@ -28,10 +42,10 @@ const host = {
   reset,
   authority: (next: ExecutionAuthority) => { authority = next }, // delayed notification control
   notifyAuthority: (next: ExecutionAuthority) => { authority = next; session.authorityChanged() },
-  run: (pattern: PreparedPattern, wasm: number[], input: unknown) => session.run(pattern, Uint8Array.from(wasm), input),
-  fresh: async (pattern: PreparedPattern, wasm: number[], input: unknown) => {
+  run: (pattern: PreparedPattern, wasm: FixtureArtifact, input: unknown) => session.run(pattern, decodeFixtureArtifact(wasm), input),
+  fresh: async (pattern: PreparedPattern, wasm: FixtureArtifact, input: unknown) => {
     const independent=new PatternSession(()=>authority,()=>new BrowserWorkerTransport(document),5000)
-    try{return await independent.run(pattern,Uint8Array.from(wasm),input)}
+    try{return await independent.run(pattern,decodeFixtureArtifact(wasm),input)}
     finally{independent.stop()}
   },
   runMutatingArtifact: (pattern: PreparedPattern, wasm: number[], input:unknown, lastByte:number) => {
@@ -54,11 +68,11 @@ const host = {
   // This is a trusted test harness, not a second authored execution entry.
   // The supplied bundle imports the real SDK development initialization to
   // observe private native lifetime without exposing handles to pattern code.
-  nativeReferenceProbe: async (bundle:string,wasm:number[],inputs:unknown[])=>{
+  nativeReferenceProbe: async (bundle:string,wasm:FixtureArtifact,inputs:unknown[])=>{
     const transport=new BrowserWorkerTransport(document)
     try{
       const values=[]
-      for(const input of inputs)values.push(await transport.run(bundle,Uint8Array.from(wasm),'probe',input,true))
+      for(const input of inputs)values.push(await transport.run(bundle,decodeFixtureArtifact(wasm),'probe',input,true))
       return {values,traffic:transport.traffic}
     }finally{transport.dispose()}
   },

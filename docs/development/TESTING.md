@@ -67,6 +67,25 @@ code, configuration, generated artifacts, or runtime behavior,
 lint, parity, or Rust suites for such changes unless the Task explicitly
 requires them.
 
+## Full Node shard balancing
+
+The six normal Full Node jobs may opt in to the weighted Vitest sequencer with
+`NUINUICAD_WEIGHTED_FULL_NODE=1`. It changes only the assignment of already
+discovered `TestSpecification` objects to the requested shard. It preserves
+each project/pool/path identity exactly once, keeps Vitest's normal sorting,
+setup and environments, and is not used for changed-test, parity, lifecycle,
+benchmark or dedicated runtime executions.
+
+The checked-in `scripts/ci/full-node-shard-weights.json` is a scheduling hint
+with provenance from actual protected CI JUnit per-file durations, not a
+correctness criterion or a performance gate. Unmeasured and new files receive
+a conservative default weight and still execute. Stale entries do not add
+tests; malformed weights, duplicate discovered identities or invalid shard
+boundaries fail explicitly. Update weights from a fresh complete protected CI
+census when the suite changes materially. Compare actual wall-clock, longest
+job and total runner time with the same full case roster; estimated time sums
+alone are not evidence that CI became faster.
+
 ## Runtime publication evidence for edits
 
 The production evaluator is Rust. Keep cross-kernel parity verification as
