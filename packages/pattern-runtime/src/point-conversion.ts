@@ -11,7 +11,8 @@ import { projectedSummary, resultReceiptKey } from './scalar-invocation.ts'
 import { sourceProducesPath, sourceReferenceKind } from './source-operation.ts'
 import { validInspectionSites } from './source-inspection.ts'
 import { hasSharedOwner, sharedOwners, sharedRoster } from './shared-conversion.ts'
-import { admissible, conversionSource } from './conversion-source.ts'
+import { qualifiedEvidence, type QualifiedOwners } from './qualified-conversion.ts'
+import { admissible, conversionOperands, conversionSource } from './conversion-source.ts'
 import type { PointOperation } from './conversion-source.ts'
 
 export type { PointOperation }
@@ -22,6 +23,7 @@ export type PointConversionPlan=Readonly<{
   requiresConfirmation:boolean; polar:Change['polar']
 }>
 const receipts=new WeakMap<PointConversionPlan,{
+  qualified:QualifiedOwners|undefined; patchedOwners:QualifiedOwners|undefined
   shared:ReturnType<typeof sharedOwners>; selected:SourceOutput
   before:SourceSites; accepted:PointConversionEvidence; site:CallSite; base:CallSite; projection:BaseProjection; expected:SourceSites; snapshot:PatternSnapshot
 }>()
@@ -101,11 +103,13 @@ export function originPublication(accepted:PointConversionEvidence,base:CallSite
   return {path:output?.path}
 }
 
-export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite,projection:BaseProjection='result'){
+export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite,projection:BaseProjection='result',qualified?:QualifiedOwners){
   if(!Array.isArray(e.outputs)||!Array.isArray(e.uses)||!Array.isArray(e.geometry)
     ||!validInspectionSites(table,e.inspections))return
   const outputs:readonly SourceOutput[]=e.outputs.filter(o=>o.site===site.id),selected=outputs[0]
-  const result=singlePoint(e,site.id),origin=conversionOrigin(e,base,projection,table)
+  const lane=qualified?qualifiedEvidence(qualified,e,site):e
+  if(!lane)return
+  const result=singlePoint(e,site.id),origin=conversionOrigin(lane,base,projection,table)
   if(!selected||outputs.length!==1||!result||!origin||!sameReferenceOccurrence(selected,result.occurrence)
     ||!selected.path.length||!selected.frames.length||selected.frames.some(f=>{
       const part=table.calls.find(c=>c.id===f.site&&c.operation==='part')
@@ -119,7 +123,7 @@ export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:Cal
   const uses=e.uses.filter(u=>u.target.site===site.id),use=uses[0]
   const rows=e.inspections.filter(r=>r.target.site===site.id)
   if(rows.length!==site.arguments.length+1||rows.some(r=>!sameReferenceOccurrence(r.target,selected)))return
-  if(base.file!==site.file){
+  if(!qualified&&base.file!==site.file){
     const baseRows=e.inspections.filter(r=>r.target.site===base.id)
     if(origin.occurrence.frames.length||baseRows.length!==3||baseRows.some(r=>!sameReferenceOccurrence(r.target,origin.occurrence))
       ||e.uses.some(u=>u.target.site===base.id))return
@@ -128,7 +132,7 @@ export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:Cal
       if(value?.kind!=='number'||!Object.is(value.value,origin.point[axis]))return
     }
   }
-  if(projection!=='result'||base.file!==site.file){
+  if(!qualified&&(projection!=='result'||base.file!==site.file)){
     const binding=table.bindings?.find(b=>b.file===base.file&&equal(b.initializer,base.call))
     if(!binding||projection!=='result'&&!equal(selected.frames,origin.occurrence.frames)
       ||!originPublication(e,base,projection,origin,binding.id))return
@@ -207,23 +211,28 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   if(!equal(before,analyzeProgramSites(before.identity,program,true)))return
   const change=conversionSource(source,program,before,site,to,module)
   if(!change)return
-  const {baseSite:base,projection,edits,next,polar}=change
+  const {baseSite:base,projection,edits,next,polar,qualified}=change
+  if(qualified&&polar?.requiresConfirmation&&!qualified.exclusiveTarget)return
   const multi=hasSharedOwner(source,before,site)
   // Shared alias binding multiplicities need their own complete receipt.
-  if(multi&&change.aliased)return
+  if(multi&&(qualified||change.aliased))return
   const shared=multi&&projection==='result'?sharedOwners(source,program.getTypeChecker(),before,site,base):undefined
   if(multi&&!shared)return
   const selected=shared?sharedRoster(shared,before,accepted,site,base,polar,observed):
-    evidenceFor(before,accepted,site,base,projection)?.selected
+    evidenceFor(before,accepted,site,base,projection,qualified)?.selected
   if(!selected||observed&&!equal(selected,observed))return
   if(projection!=='result'&&rootCall(source,before,program.getTypeChecker())?.site.id!==selected.frames[0]?.site)return
-  if((projection!=='result'||polar?.requiresConfirmation)&&!exclusiveConversionOwners(program,before,selected))return
+  if((qualified||projection!=='result'||polar?.requiresConfirmation)&&!exclusiveConversionOwners(program,before,selected))return
   sources.set(file,next)
   const patched=createProgram(sources,sdk,before.identity.entry.file),updated=patched.getSourceFile(AUTHOR+file)
   if(!updated||patched.getSyntacticDiagnostics(updated).length||patched.getSemanticDiagnostics(updated).length)return
   const expected=analyzeProgramSites({...before.identity,sourceFingerprint:sourceFingerprint(sources)},patched,true)
   const target=expected.calls.find(c=>c.file===file&&c.call.start===site.call.start)
   if(target?.operation!==to||target.arguments.length!==(to==='point'?2:3))return
+  const operands=qualified&&conversionOperands(updated,patched,expected,target)
+  const patchedOwners=operands?.qualified
+  if(qualified&&(!patchedOwners||patchedOwners.caller.site!==qualified.caller.site
+    ||patchedOwners.base.id!==base.id||operands?.projection!==projection))return
   const sharedAfter=shared&&sharedOwners(updated,patched.getTypeChecker(),expected,target,base)
   if(shared&&!sharedAfter)return
   for(const edit of edits){Object.freeze(edit.range);Object.freeze(edit)}
@@ -233,7 +242,7 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   const candidate={...snapshot,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
   const plan=Object.freeze({snapshot:candidate,edits:Object.freeze(edits),to,selected,
     requiresConfirmation:polar?.requiresConfirmation??false,polar})
-  receipts.set(plan,structuredClone({shared:sharedAfter,selected,before,accepted,site,base,projection,expected,snapshot:candidate}))
+  receipts.set(plan,structuredClone({qualified,patchedOwners,shared:sharedAfter,selected,before,accepted,site,base,projection,expected,snapshot:candidate}))
   return plan
 }
 
@@ -257,7 +266,7 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
     if(!selected||!verifyConversionRoster(before,after,edits,accepted,actual,[{site,target}],true))return
     return actual.outputs.find(o=>o.site===target.id&&equal(o.path,receipt.selected.path))
   }
-  const old=evidenceFor(before,accepted,site,base,projection),next=evidenceFor(after,actual,target,origin,projection)
+  const old=evidenceFor(before,accepted,site,base,projection,receipt.qualified),next=evidenceFor(after,actual,target,origin,projection,receipt.patchedOwners)
   if(!old||!next||!equal(old.base,next.base)||!equal(old.selected.path,next.selected.path))return
   const p=plan.polar
   if(p){
@@ -269,7 +278,7 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
     if(!equal(old.point,coordinates(p.original))||!equal(next.point,coordinates(p.proposed))
       ||!admissible(old.point.x,next.point.x)||!admissible(old.point.y,next.point.y))return
   }else if(!equal(old.point,next.point))return
-  if(verifyConversionRoster(before,after,edits,accepted,actual,[{site,target,selected:next.selected,point:next.point}],projection!=='result'||base.file!==site.file))return next.selected
+  if(verifyConversionRoster(before,after,edits,accepted,actual,[{site,target,selected:next.selected,point:next.point}],!!receipt.qualified||projection!=='result'||base.file!==site.file))return next.selected
 }
 
 // A shared exact rewrite has no geometry exceptions. Singleton conversions

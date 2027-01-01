@@ -2,7 +2,7 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import ts from 'typescript'
 import type { SourceOutput, SourceInvocation } from '@nuinuicad/sdk/development'
 import { rootCall } from './coordinate-point.ts'
-import { sdkValue } from './source-sites.ts'
+import { sdkValue, unwrapReturnExpression } from './source-sites.ts'
 import type { CallSite, SourceSites } from './source-sites.ts'
 import type { PointConversionEvidence, PointConversionPlan } from './point-conversion.ts'
 import { validInspectionSites } from './source-inspection.ts'
@@ -14,11 +14,13 @@ function constants(statement:ts.Statement){
 }
 
 // Accept only a straight-line Part ending in one direct record publication.
-function bodyOf(call:ts.CallExpression,checker:ts.TypeChecker){
+export function bodyOf(call:ts.CallExpression,checker:ts.TypeChecker,concise=false){
   const fn=call.arguments[0]
-  if(!fn||!(ts.isArrowFunction(fn)||ts.isFunctionExpression(fn))||!ts.isBlock(fn.body))return
-  const statements=fn.body.statements,last=statements.at(-1)
-  if(!last||!ts.isReturnStatement(last)||!last.expression||!ts.isObjectLiteralExpression(last.expression))return
+  if(!fn||!(ts.isArrowFunction(fn)||ts.isFunctionExpression(fn)))return
+  const statements=ts.isBlock(fn.body)?fn.body.statements:[],last=statements.at(-1)
+  const object=last&&ts.isReturnStatement(last)?last.expression:
+    concise&&!ts.isBlock(fn.body)?unwrapReturnExpression(fn.body):undefined
+  if(!object||!ts.isObjectLiteralExpression(object))return
   const declarations=new Map<number,ts.VariableDeclaration>()
   for(const statement of statements.slice(0,-1)){
     const list=constants(statement)
@@ -29,7 +31,7 @@ function bodyOf(call:ts.CallExpression,checker:ts.TypeChecker){
     }
   }
   const published=new Map<ts.Symbol,string>()
-  for(const prop of last.expression.properties){
+  for(const prop of object.properties){
     if(!(ts.isPropertyAssignment(prop)||ts.isShorthandPropertyAssignment(prop))||!ts.isIdentifier(prop.name))return
     const symbol=ts.isShorthandPropertyAssignment(prop)?checker.getShorthandAssignmentValueSymbol(prop):
       ts.isIdentifier(prop.initializer)?checker.getSymbolAtLocation(prop.initializer):undefined
@@ -37,7 +39,7 @@ function bodyOf(call:ts.CallExpression,checker:ts.TypeChecker){
     if(published.has(symbol))return
     published.set(symbol,prop.name.text)
   }
-  return {declarations,published}
+  return {declarations,published,object}
 }
 
 // Decide from the containing declaration even if an entire occurrence
@@ -119,7 +121,7 @@ export function sharedOwners(source:ts.SourceFile,checker:ts.TypeChecker,table:S
 }
 
 type Owners=NonNullable<ReturnType<typeof sharedOwners>>
-function frame(parent:string,definition:number,site:string){
+export function frame(parent:string,definition:number,site:string){
   const component=definition+':'+site
   return {site,definition,ordinal:0,instance:parent+'/'+component.length+':'+component+'#0'}
 }

@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { qualifiedOwners } from './qualified-conversion.ts'
 import { polarConversionWitness } from '@nuinuicad/sdk/development'
 import { AUTHOR, programReferenceExpressions, sdkValue } from './source-sites.ts'
 import type { CallSite, SourceSites, ArgumentEdit } from './source-sites.ts'
@@ -41,10 +42,16 @@ export function literal(node:ts.Expression):number|undefined{
 }
 
 function baseReference(node:ts.Expression){
-  if(ts.isIdentifier(node))return {root:node,projection:'result' as const}
-  if(!ts.isPropertyAccessExpression(node)||node.questionDotToken||!ts.isIdentifier(node.expression))return
-  const projection=node.name.text
-  if(projection==='start'||projection==='end'||projection==='center')return {root:node.expression,projection} as const
+  if(ts.isIdentifier(node))return {root:node,projection:'result' as const,member:undefined}
+  if(!ts.isPropertyAccessExpression(node)||node.questionDotToken||!ts.isIdentifier(node.name))return
+  const projection=node.name.text,receiver=node.expression
+  if(ts.isIdentifier(receiver)){
+    if(projection==='start'||projection==='end'||projection==='center')return {root:receiver,projection,member:undefined} as const
+    return {root:receiver,projection:'result' as const,member:projection}
+  }
+  if((projection==='start'||projection==='end')&&ts.isPropertyAccessExpression(receiver)&&!receiver.questionDotToken
+    &&ts.isIdentifier(receiver.expression)&&ts.isIdentifier(receiver.name))
+    return {root:receiver.expression,projection,member:receiver.name.text} as const
 }
 
 function relative(node:ts.Expression,axis:string){
@@ -122,7 +129,7 @@ function completeImports(program:ts.Program,source:ts.SourceFile){
   return !!entry&&visit(entry)&&done.has(source)
 }
 
-function importedPoint(program:ts.Program,symbol:ts.Symbol){
+function importedConstructor(program:ts.Program,symbol:ts.Symbol,operation:'point'|'definePart'){
   const checker=program.getTypeChecker()
   const binding=symbol.declarations?.[0]
   if(!binding||symbol.declarations?.length!==1||!ts.isImportSpecifier(binding)||binding.isTypeOnly
@@ -134,7 +141,7 @@ function importedPoint(program:ts.Program,symbol:ts.Symbol){
   const target=checker.getAliasedSymbol(symbol),decl=target.valueDeclaration
   if(target.declarations?.length!==1||!decl||!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name)
     ||decl.name.text!==(binding.propertyName??binding.name).text||!decl.initializer||!ts.isCallExpression(decl.initializer)
-    ||!sdkValue(checker,decl.initializer.expression,'point'))return
+    ||!sdkValue(checker,decl.initializer.expression,operation))return
   // sdkValue also follows local const aliases. Here require the constructor
   // itself to come directly from the SDK import.
   const callee=decl.initializer.expression
@@ -150,11 +157,10 @@ function importedPoint(program:ts.Program,symbol:ts.Symbol){
   return decl
 }
 
-export function conversionSource(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
-  to:PointOperation,module?:WebAssembly.Module){
+export function conversionOperands(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite){
   const checker=program.getTypeChecker()
   const from=site.operation as PointOperation,file=site.file
-  if(from===to||!Object.hasOwn(roles,to)||!Object.hasOwn(roles,from)||site.arguments.length!==(from==='point'?2:3))return
+  if(!Object.hasOwn(roles,from)||site.arguments.length!==(from==='point'?2:3))return
   function locate(node:ts.Node):ts.CallExpression|undefined{
     if(node.pos>site.call.start||node.end<site.call.end)return
     if(ts.isCallExpression(node)&&node.getStart()===site.call.start&&node.end===site.call.end)return node
@@ -162,8 +168,6 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
   }
   const call=locate(source)
   if(!call||!sdkValue(checker,call.expression,from))return
-  const callee=destinationName(source,checker,call,to)
-  if(!callee)return
   const args=roles[from].map(role=>site.arguments.find(a=>a.role===role))
   const first=args[0],second=args[1]
   if(!first||!second)return
@@ -177,8 +181,25 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
   const {root:base,projection}=reference
   const symbol=ts.isShorthandPropertyAssignment(base.parent)?checker.getShorthandAssignmentValueSymbol(base.parent):checker.getSymbolAtLocation(base)
   const imported=!!symbol&&(symbol.flags&ts.SymbolFlags.Alias)!==0
+  if(from==='point'&&axes.some(a=>!a||a.base.projection!==projection||a.base.member!==reference.member
+    ||checker.getSymbolAtLocation(a.base.root)!==symbol))return
+  const operands={call,first,second,x,y,axes,base,projection}
+  if(reference.member){
+    if(imported||!symbol||from==='point'&&axes.some(a=>a?.bare))return
+    const receiver=symbol.valueDeclaration
+    if(!receiver||!ts.isVariableDeclaration(receiver)||!ts.isIdentifier(receiver.name)
+      ||!receiver.initializer||!ts.isCallExpression(receiver.initializer)||!ts.isIdentifier(receiver.initializer.expression)
+      ||receiver.end>site.call.start||receiver.getSourceFile()!==source)return
+    const childSymbol=checker.getSymbolAtLocation(receiver.initializer.expression)
+    if(!childSymbol)return
+    const child=childSymbol.flags&ts.SymbolFlags.Alias?importedConstructor(program,childSymbol,'definePart'):childSymbol.valueDeclaration
+    if(!child||!ts.isVariableDeclaration(child))return
+    const qualified=qualifiedOwners(source,program,table,site,{receiver,childSymbol,child,member:reference.member,projection})
+    if(qualified)return {...operands,qualified,baseSite:qualified.base,aliased:false,member:reference.member}
+    return
+  }
   if(imported&&projection!=='result')return
-  const authored=imported?importedPoint(program,symbol):symbol?.valueDeclaration
+  const authored=imported?importedConstructor(program,symbol,'point'):symbol?.valueDeclaration
   let declaration=authored
   // A direct local immutable identifier alias preserves the same Point
   // identity. Keep its authored spelling; resolve the terminal SDK producer
@@ -202,8 +223,7 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
   const baseFile=declaration.getSourceFile().fileName.slice(AUTHOR.length)
   const start=declaration.initializer.getStart()
   const baseSite=table.calls.find(c=>c.file===baseFile&&c.call.start===start&&c.call.end===declaration.initializer!.end)
-  if(!baseSite||(imported||aliased)&&baseSite.operation!=='point'||aliased&&!sdkValue(checker,declaration.initializer.expression,'point')
-    ||from==='point'&&axes.some(a=>!a||a.base.projection!==projection||checker.getSymbolAtLocation(a.base.root)!==symbol))return
+  if(!baseSite||(imported||aliased)&&baseSite.operation!=='point'||aliased&&!sdkValue(checker,declaration.initializer.expression,'point'))return
   // A bare axis introduces a zero displacement, not an arbitrary dynamic
   // coordinate formula. Match the legacy finite literal point boundary.
   if(from==='point'&&axes.some(a=>a?.bare)){
@@ -235,6 +255,18 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
     const resolve=programReferenceExpressions(table,program,file,site.call.start)
     if(!binding||!resolve?.([{binding:binding.id,members:[projection]}]).some(r=>r.sequentialInitialization))return
   }
+  return {...operands,baseSite,aliased,qualified:undefined,member:undefined}
+}
+
+export function conversionSource(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
+  to:PointOperation,module?:WebAssembly.Module){
+  const from=site.operation as PointOperation
+  if(from===to||!Object.hasOwn(roles,to))return
+  const operands=conversionOperands(source,program,table,site)
+  if(!operands)return
+  const {call,first,second,x,y,axes,base,projection,baseSite,aliased,qualified,member}=operands
+  const callee=destinationName(source,program.getTypeChecker(),call,to)
+  if(!callee)return
   const numeric=[x,y].map((n,i)=>{
     const axis=from==='point'?axes[i]:undefined
     if(axis?.bare)return 0
@@ -248,10 +280,10 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
     if(!polar)return
   }
   // Removed ranges retain their comments separately. Copy only the tokens.
-  const name=base.getText()+(projection==='result'?'':'.'+projection)
+  const name=base.getText()+(member?'.'+member:'')+(projection==='result'?'':'.'+projection)
   const edits=rewritePointCall(source,site,to,callee,first,second,x,y,name,polar,axes)
   if(!edits)return
-  return {edits,next:applyConversionEdits(source.text,edits),baseSite,projection,polar,aliased}
+  return {edits,next:applyConversionEdits(source.text,edits),baseSite,projection,polar,aliased,qualified}
 }
 
 export function applyConversionEdits(text:string,edits:readonly ArgumentEdit[]){
