@@ -3360,6 +3360,81 @@ const testCartesian=async()=>{
   write({step:'TS Cartesian Shift initial/release, fixed-axis no-edit, independent literal axes, absolute grid snap, cancel/blur and Step burst Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testNestedRecord=async()=>{
+  const doc=await open('nested-record.ts'),original=doc.getText()
+  const selectReturn=async()=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=doc.getText().indexOf('return {cutting')+8
+    editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at))
+    await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'named record Canvas focused')
+  }
+  const click=(v,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:v.size.width/2+v.viewport.panX+x*v.viewport.zoom,y:v.size.height/2+v.viewport.panY-y*v.viewport.zoom})
+  const geometry=(v,name)=>v.geometry.find(g=>g.path.join('.')===name)
+  await selectReturn()
+  let view=await renderedAfter(0);assert.ok(!view.diagnostic,view.diagnostic)
+  await click(view,20,0)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='cutting.outline.top'},'direct literal Path hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='cutting.outline.top')},'direct nested generic Copy')
+  await until(canvasActive,'nested F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='segment(point(10,0),point(30,0))','nested producer F12')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='cutting.outline.top')},'nested producer Reveal')
+  const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=original.indexOf('consumer=segment(a,b)')+'consumer=segment(a,'.length
+  source.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+1))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'nested endpoint Pick focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'nested Pick ready')
+  await click(ready,30,0)
+  const updated=original.slice(0,at)+'cutting.outline.top.end'+original.slice(at+1)
+  await until(()=>doc.getText()===updated,'exact nested endpoint write')
+  view=await renderedAfter(view.generation);assert.deepEqual(geometry(view,'consumer').end,{x:30,y:0})
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===updated)
+  await selectReturn()
+  view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&geometry(o,'consumer')?.end.x===30?o:undefined},'current nested render')
+  await click(view,20,30)
+  write({step:'nested public overlapping instances'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='other.cutting.outline.top'},'second coincident public Part selected')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='other.cutting.outline.top')},'second nested public Copy')
+  await until(canvasActive,'imported nested F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document.fileName.endsWith('nested-piece.ts')&&vscode.window.activeTextEditor.document.getText(vscode.window.activeTextEditor.selection)==='segment(point(10,30),point(30,30))','imported nested producer F12')
+  write({step:'nested literal Copy/Pick/F12/Reveal/UndoRedo and coincident public instance Copy/F12 PASS'})
+  await cmd('workbench.action.closeAllEditors')
+  // A standalone ordinary preview exercises the existing certified numeric
+  // path: no new edit authority from an explicit/public Part or demand mode.
+  const numeric=await open('nested-numeric.ts'),initial=numeric.getText(),version=numeric.version
+  await cmd('nuinuiCAD.openCanvas');let frame=await renderedAfter(0);assert.ok(!frame.diagnostic)
+  const tip=geometry(frame,'box.notches.tip').point
+  const pointer=(dx=0,dy=0)=>({x:frame.size.width/2+frame.viewport.panX+(tip.x+dx)*frame.viewport.zoom,y:frame.size.height/2+frame.viewport.panY-(tip.y+dy)*frame.viewport.zoom})
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...pointer()})
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...pointer(2,-2)})
+  const moved=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'?o:undefined},'nested direct numeric transient frame')
+  assert.equal(numeric.version,version);assert.equal(numeric.getText(),initial)
+  const actual=moved.geometry.find(g=>g.path.join('.')==='box.notches.tip').point
+  assert.ok(Math.abs(actual.x-14)<1e-8&&Math.abs(actual.y-8)<1e-8)
+  const dragged=initial.replace('point(12, 10)',`point(${actual.x}, ${actual.y})`)
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...pointer(2,-2)})
+  await until(()=>numeric.getText()===dragged,'nested direct one native drag write')
+  assert.equal(numeric.version,version+1)
+  frame=await renderedAfter(frame.generation)
+  assert.deepEqual(geometry(frame,'box.notches.tip').point,actual)
+  const stepEditor=await vscode.window.showTextDocument(numeric,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const yOffset=dragged.indexOf(`point(${actual.x}, ${actual.y})`)+`point(${actual.x}, `.length
+  stepEditor.selection=new vscode.Selection(numeric.positionAt(yOffset),numeric.positionAt(yOffset+String(actual.y).length))
+  const stepped=dragged.replace(`point(${actual.x}, ${actual.y})`,`point(${actual.x}, ${actual.y+1})`)
+  const stepVersion=numeric.version
+  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await until(()=>numeric.getText()===stepped,'nested direct Step')
+  assert.equal(numeric.version,stepVersion+1)
+  await sourceUndoOrRedo(numeric,'undo',()=>numeric.getText()===dragged)
+  await sourceUndoOrRedo(numeric,'undo',()=>numeric.getText()===initial)
+  await sourceUndoOrRedo(numeric,'redo',()=>numeric.getText()===dragged)
+  await sourceUndoOrRedo(numeric,'redo',()=>numeric.getText()===stepped)
+  write({step:'nested ordinary direct point drag/Step/UndoRedo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testCopyIdentity=async()=>{
   const doc=await open('copy-identity.ts'),original=doc.getText()
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
@@ -4025,6 +4100,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='nestedRecord'){await testNestedRecord();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();await testAggregateTransform();write({pass:true});return}

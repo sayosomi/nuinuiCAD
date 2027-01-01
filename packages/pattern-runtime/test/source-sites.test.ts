@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
+import { analyzeCanvasSourceSites, analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
 import { selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
 import type { Span } from '../src/source-sites.ts'
 
@@ -812,4 +812,34 @@ const e=tangentOffset({line,base,distance:14,angle:0})`
   assert.equal(select("'convex'")?.literal.role,'curveSide')
   for(const token of ['12','13','14','concave','distance'])assert.equal(select(token),undefined)
   assert.equal(select('-0',text+' '),undefined)
+})
+
+test('nested record authority recognizes loop targets and only direct SDK group selection wrappers',()=>{
+  const check=(use:string)=>{
+    const text=`import {canvas,point,segment,group} from '@nuinuicad/sdk'
+function draw(){
+ const a=point(0,0),b=point(2,0),other=segment(a,b)
+ const cutting={outline:{top:segment(a,b)}}
+ ${use}
+ return {cutting}
+}
+export const view=canvas({draw})`
+    const files=[{path:'entry.ts',text}]
+    const identity=inspectPatternIdentity({projectId:'nested-record-test',revision:'1',files,dependencies:[]},{file:'entry.ts',exportName:'view'})
+    const table=analyzeCanvasSourceSites(identity,new Map(files.map(f=>[f.path,f.text])),sdk)
+    return table.bindings?.find(binding=>text.slice(binding.name.start,binding.name.end)==='cutting')?.recordLiteral
+  }
+  for(const use of ['group(cutting)','group([cutting])','group([{inside:cutting}])','group({inside:cutting})']){
+    assert.ok(check(use),use)
+  }
+  for(const use of [
+    'for(cutting.outline.top of [other]){}',
+    'for([cutting.outline.top] of [[other]]){}',
+    'for({top:cutting.outline.top} of [{top:other}]){}',
+    'for(cutting.outline.top in {}){}',
+    'const alias=[cutting];group(alias)',
+    'group([{...{},inside:cutting}])',
+    'group([{["inside"]:cutting}])',
+    'group([{get unrelated(){return other},inside:cutting}])',
+  ])assert.equal(check(use),undefined,use)
 })
