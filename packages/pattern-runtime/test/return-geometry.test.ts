@@ -70,14 +70,15 @@ test('inline block comment remains intact when adding a missing field',()=>{
   assert.equal(apply(text,edits),text.replace('a /* note */ }','a, /* note */ b }'))
 })
 
-test('canonical immutable aliases cannot duplicate already returned geometry or each other',()=>{
-  for(const expression of ['a','alias2','a as Point','a!','(a)']){
-    const text=`import {definePart,point,type Point} from '@nuinuicad/sdk'
+// Each source expression is an independent compiler snapshot and proposal.
+// Keep the normal per-case deadline rather than accumulating ten compiler
+// programs under one deadline in a busy CI shard.
+test.each(['a','alias2','a as Point','a!','(a)'])('canonical immutable aliases cannot duplicate already returned geometry or each other: %s',expression=>{
+  const text=`import {definePart,point,type Point} from '@nuinuicad/sdk'
 const Demo=definePart(()=>{const a=point(0,0),alias=a,alias2=alias,b=point(1,1),same=b; return {chosen:${expression}}})`
-    const {snapshot,offset}=setup(text)
-    assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
-    assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['b','same']),undefined)
-  }
+  const {snapshot,offset}=setup(text)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['b','same']),undefined)
 })
 
 test('aliases do not launder invalid or late producers and assertions are not authority',()=>{
