@@ -191,10 +191,23 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(output.splitId!==undefined&&receipt.pairPaths[pairIndex++]!==JSON.stringify([output.path,output.splitId,output.site,output.instance,output.ordinal,output.projection]))return false
     const item=geometry[index]
     if(!item||!Array.isArray(path))return false
-    if(item.kind==='arc'){
-      const center=centers.get(pathKey(output))
-      if(!center)return false
-      pending.set(JSON.stringify([...path,'center']),center)
+    if(item.kind!=='point'){
+      // The rendered endpoint belongs to this exact displayed occurrence,
+      // not merely any same-coordinate member of this or another call.
+      const producer=work.get(JSON.stringify([output.instance,output.site]))
+      if(!producer)return false
+      for(const role of ['start','end'] as const){
+        const endpoint=producer.members
+          ?producer.members.find(member=>member.projection===output.projection+'.'+role)
+          :{...occurrence,projection:role}
+        if(!endpoint)return false
+        pending.set(JSON.stringify([...path,role]),endpoint)
+      }
+      if(item.kind==='arc'){
+        const center=centers.get(pathKey(output))
+        if(!center)return false
+        pending.set(JSON.stringify([...path,'center']),center)
+      }
     }
     const key=JSON.stringify(path)
     if(displayed.has(key))return false

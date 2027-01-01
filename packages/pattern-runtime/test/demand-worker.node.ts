@@ -980,3 +980,37 @@ export const view=canvas({draw:()=>Hand({})})`))
     assert.equal(validDemand(result.plan,{...result.demand,outputs:outputs.filter((_,i)=>i!==left)},'test',geometry.filter((_,i)=>i!==left)),false,a+' missing')
   }
 })
+
+test('displayed path endpoint evidence cannot be swapped with a coincident sibling',async()=>{
+  const result=await compare('Hand.ts',multi(`
+  const halves=split(base,point(10,0))
+  const side=segment(point(20,-4),point(20,20))
+  const meet=edge(base,'end',side,'start')
+  const ordinaryA=segment(point(30,0),point(40,0))
+  const ordinaryB=segment(point(40,0),point(50,0))
+  return {drawing:{halves,meet,ordinaryA,ordinaryB}}`))
+  const {outputs,pairPaths}=result.demand
+  const geometry=result.canvasGeometry
+  const at=(path:string)=>outputs.findIndex(o=>o.path.join('.')===path)
+  const ledger=(rows:typeof outputs)=>rows.filter(o=>o.splitId!==undefined).map(o=>JSON.stringify([o.path,o.splitId,o.site,o.instance,o.ordinal,o.projection]))
+  assert.deepEqual(ledger(outputs),pairPaths)
+  for(const [a,b] of [['halves.near.end','halves.far.start'],['meet.first.end','meet.second.start'],['ordinaryA.end','ordinaryB.start']] as const){
+    const left=at(a),right=at(b)
+    assert.ok(left>=0&&right>=0)
+    const one=geometry[left]!,two=geometry[right]!
+    assert.ok(one.kind==='point'&&two.kind==='point')
+    assert.deepEqual(one.point,two.point)
+    // Coordinated substitution changes all replicated identity carriers,
+    // while retaining the original displayed path and exactly equal geometry.
+    const swapped=outputs.map((o,i)=>i===left?{...outputs[right]!,path:o.path}:i===right?{...outputs[left]!,path:o.path}:o)
+    const changedGeometry=geometry.map((row,i)=>{
+      if(i!==left&&i!==right)return row
+      const output=swapped[i]!
+      if(output.splitId===undefined)return row
+      return {...row,pairOccurrence:JSON.stringify([output.splitId,output.site,output.instance,output.ordinal,output.projection,output.pathKind])}
+    })
+    assert.equal(validDemand(result.plan,{...result.demand,outputs:swapped,pairPaths:ledger(swapped)},'test',changedGeometry),false,a)
+    const missing=outputs.filter((_,i)=>i!==left)
+    assert.equal(validDemand(result.plan,{...result.demand,outputs:missing,pairPaths:ledger(missing)},'test',geometry.filter((_,i)=>i!==left)),false,a+' missing')
+  }
+})
