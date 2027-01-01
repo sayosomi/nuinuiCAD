@@ -1391,6 +1391,12 @@ textarea {
   font-size: var(--vscode-font-size, 13px);
 }
 
+/* Preserve the shared panel's local layout/disclosure during an evaluation,
+   without displaying or enabling the preceding TS publication. */
+.ts-layer-panel-unavailable > .canvas-layer-panel {
+  display: none;
+}
+
 /* Keep the legacy binding group's width independent of its disclosure. */
 .canvas-layer-panel:has(.canvas-layer-binding-group) {
   width: min(160px, calc(100% - 24px));

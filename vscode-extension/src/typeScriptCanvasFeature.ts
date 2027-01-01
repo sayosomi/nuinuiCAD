@@ -27,6 +27,7 @@ import type { VscodeWebviewPresentation } from '../../src/vscode/webviewPresenta
 import { canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../../src/state/canvasDisplayDefaults'
 import {steppedCurveSide,decodePolarInspections,restoreMotionZeros,targetZeros,restoreBezierMotionZeros,bezierTargetZeros,stationTargetReceipt,restoreStationMotion,tangentTargetReceipt,curveSideStepReceipt,restoreCurveSideStepMotion} from '../../src/vscode/typeScriptDragTransport'
 import type { PreviewCanvasCommand, PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
+import {typeScriptLayerNavigationLocations} from '../../src/vscode/typeScriptLayerNavigation'
 
 type DragValues=NumericDragValues|PolarDragValues|BezierDragValues|CurveSideStepValues|StationDragValues
 type DragRole='curveSide'|keyof NumericDragValues|keyof PolarDragValues|keyof BezierDragValues|keyof StationDragValues
@@ -1752,6 +1753,35 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }
         await vscode.window.showTextDocument(doc,{viewColumn:editor.viewColumn??sourceColumn,preserveFocus:false,preview:false})
       }
+      let layerNavigationSequence=0
+      const receiveLayerNavigation=async(raw:Extract<PreviewViewMessage,{type:'layerNavigation'}>)=>{
+        const captured=published,request=++layerNavigationSequence
+        const isCurrent=()=>request===layerNavigationSequence&&published===captured&&lastAccepted===captured&&raw.generation===generation
+          &&raw.sourceFingerprint===captured?.sourceFingerprint&&panel.active&&!pendingPick&&!pendingCopy&&!pendingDrag&&!pendingStep&&!pointCreation&&!expectedDragCommit&&current(false)
+        if(!captured?.sites||!isCurrent())return
+        const locations=typeScriptLayerNavigationLocations(captured.sites,raw.kind,raw.targets)
+        if(!locations)return
+        try{
+          // Same named Layer can denote distinct declarations or assignments.
+          // No source edit or geometry command is authorized by this chooser.
+          const options=locations.map(location=>{
+            const source=captured.snapshot.files.find(file=>file.path===location.file)?.text
+            if(source===undefined||location.range.end>source.length)throw Error('Layer source changed')
+            const lines=source.slice(0,location.range.start).split(/\r\n|\n|\r/)
+            return {label:location.file+':'+lines.length+':'+(lines.at(-1)!.length+1),location}
+          })
+          const chosen=options.length===1?options[0]:await nativeShowQuickPick(options,{
+            placeHolder:vscode.env.language.startsWith('ja')?'レイヤーの参照先を選択':'Choose Layer source location'
+          })
+          if(!chosen||!options.includes(chosen)||!isCurrent())return
+          const location=chosen.location,file=regular(resolve(root,...location.file.split('/')),root)
+          const targetDocument=await vscode.workspace.openTextDocument(vscode.Uri.file(file))
+          if(!isCurrent()||location.range.start<0||location.range.end<=location.range.start||location.range.end>targetDocument.getText().length)return
+          const range=new vscode.Range(targetDocument.positionAt(location.range.start),targetDocument.positionAt(location.range.end))
+          const column=vscode.window.visibleTextEditors.find(editor=>editor.document===targetDocument)?.viewColumn??sourceColumn
+          await vscode.window.showTextDocument(targetDocument,{viewColumn:column,selection:range,preview:false})
+        }catch(error){if(isCurrent())void vscode.window.showErrorMessage('Canvas Layer: '+message(error))}
+      }
       const receiveNavigation=async(raw:Extract<PreviewViewMessage,{type:'navigation'}>)=>{
         const request=pendingNavigation
         if(!request||request.id!==raw.request||raw.generation!==generation||!requestCurrent(request))return
@@ -1974,6 +2004,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }else if(!disposed&&raw?.type==='inspectionResult'){
           if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)
           void receiveInspection(raw).catch(()=>{if(pendingInspection?.id===raw.request)pendingInspection=undefined})
+        }else if(!disposed&&raw?.type==='layerNavigation'){
+          if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)
+          void receiveLayerNavigation(raw)
         }else if(!disposed&&raw?.type==='navigation'){
           if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
           void receiveNavigation(raw)

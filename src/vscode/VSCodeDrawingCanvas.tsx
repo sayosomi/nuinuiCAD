@@ -125,7 +125,7 @@ import {
 } from "./coordinatePointConversionPick";
 import { vscodeWebviewApi } from "./vscodeWebviewApiContext";
 import type { VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocumentRuntimeTransport";
-import { canvasLayerSourceDefault, projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
+import { canvasLayerSourceDefault, changeCanvasLayerViewOverrides, projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { CanvasLayerPanel } from "../components/CanvasLayerPanel";
 import {
   canvasModalCanvasCommandAllowed,
@@ -1182,18 +1182,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const changeLayerView = useCallback((rows: readonly CanvasLayerRow[], visible?: boolean) => {
       if (!postLayerViewUpdate || layerViewSourceRevision === undefined) return;
       const current = useCadUiStore.getState().canvasLayerViewOverrides;
-      const next = new Map(current);
-      let changed = false;
-      for (const row of rows) {
-        const sourceVisible = canvasLayerSourceDefault(row);
-        if (typeof sourceVisible !== "boolean") continue;
-        if (visible === undefined || visible === sourceVisible) changed = next.delete(row.id) || changed;
-        else if (current.get(row.id)?.visible !== visible || current.get(row.id)?.sourceVisible !== sourceVisible) {
-          next.set(row.id, { rowId: row.id, sourceVisible, visible });
-          changed = true;
-        }
-      }
-      if (changed) postLayerViewUpdate(next, layerViewSourceRevision, usableLayerGraphRevision);
+      const next = changeCanvasLayerViewOverrides(current, rows, visible);
+      if (next !== current) postLayerViewUpdate(next, layerViewSourceRevision, usableLayerGraphRevision);
     }, [postLayerViewUpdate, layerViewSourceRevision, usableLayerGraphRevision]);
     const generatedSelectionSubject = useCadUiStore(state => state.selectionSubject);
     // A verified identity-only graph can arrive after the local Rust frame.
