@@ -92,8 +92,8 @@ const titleFor = (key: "extract" | "inline" | "replace" | "xy" | "angle-distance
       extract: "Moduleを抽出",
       inline: "Module instanceをインライン化",
       replace: "ジオメトリ参照を置換",
-      xy: "XYオフセット…",
-      "angle-distance": "角度と距離のオフセット…"
+      xy: "XYオフセットに変換…",
+      "angle-distance": "角度と距離のオフセットに変換…"
     }[key];
   }
   return {

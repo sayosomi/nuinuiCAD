@@ -787,7 +787,7 @@ describe("VS Code extension manifest command contributions", () => {
     }
   });
 
-  it("preserves concise canonical English and Japanese labels on static Webview commands", async () => {
+  it("preserves canonical Palette titles and concise static Webview menu labels", async () => {
     const manifest = await readManifest();
     const english = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, unknown>;
     const japanese = JSON.parse(await readFile(packageNlsJaPath, "utf8")) as Record<string, unknown>;
@@ -817,9 +817,11 @@ describe("VS Code extension manifest command contributions", () => {
       const japaneseTitle = resolveNlsToken(command!.title, japanese);
       const coordinatePointTitle = commandId === "nuinuiCAD.createFreePointAtPointer";
       expect(englishTitle).toBe(coordinatePointTitle ? `nuinuiCAD: ${englishShortTitle}` : englishShortTitle);
-      expect(japaneseTitle).toBe(coordinatePointTitle ? `nuinuiCAD: ${japaneseShortTitle}` : japaneseShortTitle);
+      const japanesePaletteTitle = commandId === "nuinuiCAD.convertPointToXYOffset" ? "XYオフセットに変換…"
+        : commandId === "nuinuiCAD.convertPointToAngleDistanceOffset" ? "角度と距離のオフセットに変換…" : japaneseShortTitle;
+      expect(japaneseTitle).toBe(coordinatePointTitle ? `nuinuiCAD: ${japanesePaletteTitle}` : japanesePaletteTitle);
       expect(`${command!.category}: ${englishTitle}`).toBe(coordinatePointTitle ? `nuinuiCAD: ${englishTitle}` : `nuinuiCAD: ${englishShortTitle}`);
-      expect(`${command!.category}: ${japaneseTitle}`).toBe(coordinatePointTitle ? `nuinuiCAD: ${japaneseTitle}` : `nuinuiCAD: ${japaneseShortTitle}`);
+      expect(`${command!.category}: ${japaneseTitle}`).toBe(coordinatePointTitle ? `nuinuiCAD: ${japaneseTitle}` : `nuinuiCAD: ${japanesePaletteTitle}`);
       expect(shortTitle).toBe(`%command.${commandId.replace("nuinuiCAD.", "")}.shortTitle%`);
       expect(resolveNlsToken(shortTitle!, english)).toBe(englishShortTitle);
       expect(resolveNlsToken(shortTitle!, japanese)).toBe(japaneseShortTitle);

@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
   language: "en",
   activeTextEditor: null as TestEditor | null,
   writable: true,
-  canvasActive: false
+  canvasActive: false,
+  tsProvider: undefined as vscode.CodeActionProvider | undefined
 }));
 
 vi.mock("vscode", () => {
@@ -28,6 +29,14 @@ vi.mock("vscode", () => {
         return mocks.activeTextEditor;
       }
     },
+    languages: {
+      registerCodeActionsProvider: (_selector: unknown, provider: vscode.CodeActionProvider) => {
+        mocks.tsProvider = provider;
+        return { dispose: () => { mocks.tsProvider = undefined; } };
+      }
+    },
+    commands: { registerCommand: () => ({ dispose: () => undefined }) },
+    Disposable: { from: (...items: vscode.Disposable[]) => ({ dispose: () => items.forEach(item => item.dispose()) }) },
     workspace: {
       fs: {
         isWritableFileSystem: () => mocks.writable
@@ -56,7 +65,7 @@ type TestDocument = {
   version: number;
   languageId: string;
   fileName: string;
-  uri: { scheme: string; toString: () => string };
+  uri: { scheme: string; fsPath: string; toString: () => string };
   getText: () => string;
   offsetAt: (position: { line: number; character: number }) => number;
 };
@@ -82,7 +91,7 @@ const documentFor = (
   version: 1,
   languageId,
   fileName,
-  uri: { scheme, toString: () => `${scheme}://${fileName}` },
+  uri: { scheme, fsPath: fileName, toString: () => `${scheme}://${fileName}` },
   getText: () => "nui 1\n",
   offsetAt: () => 0
 });
@@ -116,9 +125,37 @@ afterEach(() => {
   mocks.activeTextEditor = null;
   mocks.writable = true;
   mocks.canvasActive = false;
+  mocks.tsProvider = undefined;
 });
 
 describe("VS Code Refactor Code Action provider", () => {
+  it.each([
+    ["en", ["nuinuiCAD: XY Offset…", "nuinuiCAD: Angle-Distance Offset…"]],
+    ["ja", ["nuinuiCAD: XYオフセットに変換…", "nuinuiCAD: 角度と距離のオフセットに変換…"]]
+  ] as const)("uses the canonical conversion titles in actual TS Source Refactor actions (%s)", async (language, titles) => {
+    const { registerTypeScriptPointConversionRefactor } = await import("./typeScriptPointConversionRefactor");
+    mocks.language = language;
+    const document = documentFor("/tmp/refactor.ts", "file", "typescript");
+    const editor = editorFor(document);
+    mocks.activeTextEditor = editor;
+    const convert = vi.fn(() => true);
+    const registration = registerTypeScriptPointConversionRefactor(
+      () => ({ operation: "point", fingerprint: "test-current", generation: 1, session: "test" }),
+      convert
+    );
+    try {
+      const actions = await mocks.tsProvider!.provideCodeActions(
+        document as unknown as vscode.TextDocument,
+        editor.selection as unknown as vscode.Range,
+        { only: "refactor.rewrite" as unknown as vscode.CodeActionKind } as vscode.CodeActionContext,
+        { isCancellationRequested: false } as vscode.CancellationToken
+      ) as vscode.CodeAction[];
+      expect(actions.map(action => action.title)).toEqual(titles);
+      expect(convert).not.toHaveBeenCalled();
+    } finally {
+      registration.dispose();
+    }
+  });
   it("constructs every Source CodeAction only in the shared actionFor factory", () => {
     const path = "vscode-extension/src/refactorCodeActionProvider.ts";
     const source = readFileSync(path, "utf8");
@@ -173,8 +210,8 @@ describe("VS Code Refactor Code Action provider", () => {
       ["Inline Module Instance", "Module instanceをインライン化", "refactor.inline", "nuinuiCAD.inlineModuleInstance"],
       ["Move to Another Namespace…", "別の名前空間へ移動…", "refactor.move", "nuinuiCAD.moveElementToGroup"],
       ["Replace Geometry References", "ジオメトリ参照を置換", "refactor.rewrite", "nuinuiCAD.replaceGeometryReferences"],
-      ["XY Offset…", "XYオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
-      ["Angle-Distance Offset…", "角度と距離のオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],
+      ["XY Offset…", "XYオフセットに変換…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
+      ["Angle-Distance Offset…", "角度と距離のオフセットに変換…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],
       ["Convert Point to Coordinate", "座標点に変換", "refactor.rewrite", "nuinuiCAD.convertPointToCoordinate"],
       ["Convert Geometry to Const", "constに変換", "refactor.rewrite", "nuinuiCAD.convertGeometryToConst"],
       ["Convert Const to Drawable Geometry", "描画ジオメトリに変換", "refactor.rewrite", "nuinuiCAD.convertConstToDrawableGeometry"],
