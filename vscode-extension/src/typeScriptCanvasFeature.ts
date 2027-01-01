@@ -1546,6 +1546,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             if(args?.some(a=>selectionStart===selectionEnd?a.value.start<=selectionStart&&selectionStart<=a.value.end:
               a.value.start===selectionStart&&a.value.end===selectionEnd)){
               queuedMarker={editor,version:editor.document.version,selection:editor.selection,fingerprint:identity.sourceFingerprint}
+              noteCommand('pick:marker-queued')
               return
             }
           }

@@ -4424,7 +4424,9 @@ export const view=canvas({draw:()=>Piece({})})`
   const mixed=await evaluate(`import {canvas,definePart,point,bezier,between,pick} from '@nuinuicad/sdk'
 const Piece=definePart(()=>{
   const a=point(0,0), b=point(20,0), twin=point(20,0)
-  const curveOpts={startAngle:0,startLength:2,endAngle:0,endLength:2}
+  const k=point(10,5)
+  const curveOpts={startAngle:0,startLength:2,endAngle:0,endLength:2,
+    intermediates:[{point:k,angle:0,incoming:1,outgoing:1}]}
   const stationOpts={ratio:.5}
   const curve=bezier(a,pick.point(),curveOpts)
   const station=between(a,pick.point(),stationOpts)
@@ -4432,7 +4434,7 @@ const Piece=definePart(()=>{
 })
 export const view=canvas({draw:()=>Piece({})})`)
   const curved=await choose(mixed,'bezier(a,','b')
-  assert.ok(curved.geometry.some(g=>g.path.join('.')==='curve'))
+  assert.ok(curved.geometry.some(g=>g.path.join('.')==='curve'&&g.kind==='bezier'&&g.segments.length===2))
   const both=await choose(curved,'between(a,','b')
   assert.ok(both.geometry.some(g=>g.kind==='point'&&g.path.join('.')==='station'&&g.point.x===10))
   assert.equal(both.text,mixed.text.replaceAll('pick.point()','b'))

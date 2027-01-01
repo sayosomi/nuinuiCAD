@@ -21,7 +21,8 @@ Include a marker point whose position depends on this distance.
    dependent point stay unavailable. No placeholder or stale geometry
    becomes a pick target, a measured value or an export.
 2. Start on either marker using a caret or a snippet selection and the
-   first Option/Alt+Enter. Verify both orders. Show the target, compatible
+   first Option/Alt+Enter. Prove that the shortcut reaches the extension
+   before accepting the first drawing. Verify both orders. Show the target, compatible
    candidates, pointer cursor, hover and provisional selection on Canvas.
    Resolve overlaps at the click location. Confirm only the chosen slot
    with Enter or the Canvas button. Preserve all other source text.
@@ -53,12 +54,16 @@ Include a marker point whose position depends on this distance.
    strings, unrelated objects and conventional SDK calls stay unchanged.
 8. A parent that reads a missing edge with a fallback coordinate must
    never render the fallback as a candidate. Reject an unproven public
-   use or a suspended getter before producing the drawing. A private
+   use, including indexed namespace access, or a suspended getter
+   before producing the drawing. Include implicit reads inside nested
+   named SDK calls such as `segment(point(coords), pick.point())`. A private
    drawing may omit a member while keeping its public references intact.
 9. Select the endpoint in `bezier(a, pick.point(), opts)` and
    `between(a, pick.point(), opts)` with plain local options. Check the
    leading, interior and terminal caret positions and the exact selection.
    Only the endpoint changes. The options variable grants no field edits.
+   Repeat with a constructed point in the intermediate knots and verify
+   that both cubic segments are present after confirmation.
 
 Keep incomplete ordinary TypeScript, unresolved dependencies and genuine
 errors distinguishable from intentional markers. Test independent errors,

@@ -31,14 +31,16 @@ Use direct SDK arguments in a local `const` inside a `definePart` drawing
 body and return explicit drawing members. While a call waits, choose
 named, already initialized geometry with a unique binding. The preview
 withholds pending declarations and their dependents. A callback part
-that returns unfinished members must be local and called directly by
+that returns unfinished members must be a local top-level constant called directly by
 `canvas({ draw: () => Piece({}) })`. For shared parts use an explicit
 private `drawing` and keep the public `refs` complete. A preview that
 could expose a missing member to author code is rejected.
 
 You can select the endpoint in `bezier(a, pick.point(), opts)` or
 `between(a, pick.point(), opts)` when `opts` is a local plain data
-object used only as SDK options. Its fields stay untouched. Conditions,
+object used only as SDK options. Its fields stay untouched. Intermediate
+knots in that record may reference directly constructed SDK points.
+Record aliases, potentially observable reads in nested calls, conditions,
 callbacks, arbitrary functions and unverified property reads such as
 author getters cannot be safely suspended. Ordinary execution outside
 the preview fails on an unassigned marker. Empty

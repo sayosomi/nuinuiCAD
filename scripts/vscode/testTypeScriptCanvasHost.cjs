@@ -321,9 +321,21 @@ const testPickMarkers=async()=>{
     await until(()=>fs.existsSync(path.join(root,'marker-'+id)),'marker decorations '+id)
     assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
   }
-  await cmd('nuinuiCAD.openCanvas')
-  await select('pick.path()')
-  write({step:'first marker shortcut'})
+  // Establish native Source routing independently of renderer speed.
+  // Do not admit even the first Worker result until the actual key has
+  // reached the extension and the unchanged invocation is queued.
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  try{
+    await cmd('nuinuiCAD.openCanvas')
+    await select('pick.path()')
+    await until(async()=>vscode.window.activeTextEditor?.document===doc&&
+      (await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'marker Source owns the shortcut')
+    write({step:'first marker shortcut'})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents.includes('pick:marker-queued'),'first real shortcut queued')
+    assert.equal(doc.getText(),initial)
+    assert.equal(doc.version,version)
+    write({step:'first marker queued before first accepted drawing'})
+  }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
   const partial=initial.replace('pick.path()','other')
   await until(()=>doc.getText()===partial,'only the selected marker changed')
   assert.equal(doc.version,version+1)
@@ -400,7 +412,9 @@ const testPickMarkers=async()=>{
   assert.ok(!update.geometry.some(g=>g.path[0]==='edge'))
   assert.equal(reopened.getText(),moved)
   assert.equal(vscode.window.activeTextEditor,live)
-  const mixed=moved.replace('offset, pick','offset, bezier, pick').replace('  return { a,',`  const opts = { startAngle: 0, startLength: 2, endAngle: 0, endLength: 2 }
+  const mixed=moved.replace('offset, pick','offset, bezier, pick').replace('  return { a,',`  const k = point(10, 5)
+  const opts = { startAngle: 0, startLength: 2, endAngle: 0, endLength: 2,
+    intermediates: [{ point: k, angle: 0, incoming: 1, outgoing: 1 }] }
   const curve = bezier(a, pick.point(), opts)
   return { curve, a,`)
   await replace(reopened,mixed)
@@ -409,6 +423,7 @@ const testPickMarkers=async()=>{
   write({step:'mixed options marker shortcut'})
   await until(()=>reopened.getText()===mixed.replace('bezier(a, pick.point(), opts)','bezier(a, c, opts)'),'only the curve endpoint changed')
   const curve=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path[0]==='curve')?o:undefined},'mixed curve rendered')
+  assert.equal(curve.geometry.find(g=>g.path[0]==='curve').segments.length,2)
   assert.ok(!curve.geometry.some(g=>g.path[0]==='edge'))
   write({step:'marker themes, cold start, save, Undo/Redo, cancellation, reopen, dependent release, snippet Tab, live updates and mixed endpoint PASS'})
 }

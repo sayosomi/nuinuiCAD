@@ -48,10 +48,27 @@ export function pendingPickProjection(
     const call=ts.isPropertyAssignment(p)&&p.name.getText()==='draw'?p.parent.parent:p
     return ts.isCallExpression(call)&&isPart(call.expression)?call:undefined
   }
+  const symbol=(id:ts.Identifier)=>ts.isShorthandPropertyAssignment(id.parent)
+    ?checker.getShorthandAssignmentValueSymbol(id.parent):checker.getSymbolAtLocation(id)
+  const module=checker.getSymbolAtLocation(source)
+  const exports=new Set(module?checker.getExportsOfModule(module).map(s=>s.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(s):s):[])
+  const published=(s:ts.Symbol)=>!module||exports.has(s)
+  const uses=new Map<ts.Symbol,ts.Identifier[]>()
+  const references=(s:ts.Symbol,name:ts.Node)=>(uses.get(s)??[]).filter(n=>n!==name)
+  function localConst(d:ts.Declaration):d is ts.VariableDeclaration & {initializer:ts.Expression;name:ts.Identifier}{
+    return ts.isVariableDeclaration(d)&&ts.isIdentifier(d.name)&&!!d.initializer&&d.getSourceFile()===source&&
+      ts.isVariableDeclarationList(d.parent)&&!!(d.parent.flags&ts.NodeFlags.Const)&&ts.isVariableStatement(d.parent.parent)&&
+      (ts.isSourceFile(d.parent.parent.parent)||ts.isBlock(d.parent.parent.parent))
+  }
   function collect(node:ts.Node){
-    if(ts.isVariableDeclaration(node)&&node.initializer&&ts.isIdentifier(node.name)
-      &&ts.isVariableDeclarationList(node.parent)&&node.parent.flags&ts.NodeFlags.Const
-      &&ts.isVariableStatement(node.parent.parent)&&ts.isBlock(node.parent.parent.parent)
+    if(ts.isIdentifier(node)){
+      const s=symbol(node)
+      if(s){
+        const list=uses.get(s)??[]
+        list.push(node);uses.set(s,list)
+      }
+    }
+    if(ts.isVariableDeclaration(node)&&localConst(node)&&ts.isBlock(node.parent.parent.parent)
       &&partBody(node.parent.parent.parent)){
       const body=node.parent.parent.parent
       const group=roots.get(body)??new Set()
@@ -60,8 +77,6 @@ export function pendingPickProjection(
     ts.forEachChild(node,collect)
   }
   collect(source)
-  const symbol=(id:ts.Identifier)=>ts.isShorthandPropertyAssignment(id.parent)
-    ?checker.getShorthandAssignmentValueSymbol(id.parent):checker.getSymbolAtLocation(id)
   // A callback Part publishes its drawing to callers. A missing member
   // could be observed by optional access, destructuring, reflection or a
   // fallback in a parent. Only project a public result that flows straight
@@ -69,10 +84,9 @@ export function pendingPickProjection(
   function requireCanvasOnly(definition:ts.CallExpression){
     const decl=definition.parent
     const fail=(n:ts.Node)=>unsupported(file,n,'cannot hide a public member used outside the Canvas draw callback')
-    if(!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name)||!ts.isVariableDeclarationList(decl.parent)||
-      !(decl.parent.flags&ts.NodeFlags.Const))return fail(definition)
-    const name=decl.name,part=symbol(name),module=checker.getSymbolAtLocation(source)
-    if(!part||!module||checker.getExportsOfModule(module).some(s=>(s.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(s):s)===part))return fail(decl)
+    if(!ts.isVariableDeclaration(decl)||!localConst(decl)||decl.parent.parent.parent!==source)return fail(definition)
+    const part=symbol(decl.name)
+    if(!part||published(part))return fail(decl)
     function terminal(call:ts.CallExpression){
       let result:ts.Node=call
       while(ts.isParenthesizedExpression(result.parent))result=result.parent
@@ -86,59 +100,90 @@ export function pendingPickProjection(
       return ts.isIdentifier(prop.name)&&prop.name.text==='draw'&&ts.isObjectLiteralExpression(record)&&record.properties.length===1&&
         ts.isCallExpression(owner)&&owner.arguments[0]===record&&isCanvas(owner.expression)
     }
-    function visitUse(n:ts.Node){
-      if(ts.isIdentifier(n)&&n!==name&&symbol(n)===part){
-        const call=n.parent
-        if(!ts.isCallExpression(call)||call.expression!==n||!terminal(call))fail(n)
-      }
-      ts.forEachChild(n,visitUse)
+    const consumers=references(part,decl.name)
+    if(!consumers.length)return fail(decl)
+    for(const ref of consumers){
+      const call=ref.parent
+      if(!ts.isCallExpression(call)||call.expression!==ref||!terminal(call))fail(ref)
     }
-    visitUse(source)
   }
-  // Only the immutable SDK result of a direct construction can be
-  // traversed while suspended. A structural type does not prove that
-  // reading a property cannot run author code.
-  function safeMember(node:ts.PropertyAccessExpression){
-    let base:ts.Expression=node
+  // Omission must be safe for the entire initializer. A nested SDK call
+  // can read an input object or array even without a property access in
+  // the author expression. Check all arguments by value, including named
+  // input, options and nested records. No cast proves data ownership.
+  const markerStarts=new Set(targets.flatMap(t=>t.arguments.filter(a=>a.marker).map(a=>a.value.start)))
+  function unwrap(e:ts.Expression){
+    while(ts.isParenthesizedExpression(e)||ts.isAsExpression(e)||ts.isTypeAssertionExpression(e)||
+      ts.isSatisfiesExpression(e)||ts.isNonNullExpression(e))e=e.expression
+    return e
+  }
+  function construction(e:ts.Expression):e is ts.CallExpression{
+    if(!ts.isCallExpression(e)||e.getSourceFile()!==source)return false
+    const call=byStart.get(e.getStart())
+    return !!call&&call.call.end===e.end&&call.operation!=='part'&&call.operation!=='style'
+  }
+  // An existing immutable SDK result is safe to read. Its construction
+  // itself may only be skipped after proving its own inputs separately.
+  function constructed(e:ts.Expression,seen=new Set<ts.Symbol>()):boolean{
+    e=unwrap(e)
+    if(!ts.isIdentifier(e))return construction(e)
+    const s=symbol(e),d=s?.valueDeclaration
+    if(!s||seen.has(s)||!d||!localConst(d))return false
+    seen.add(s)
+    return constructed(d.initializer,seen)
+  }
+  function member(e:ts.PropertyAccessExpression){
+    let base:ts.Expression=e
     while(ts.isPropertyAccessExpression(base)){
       if(!['start','end','center','x','y','length'].includes(base.name.text))return false
-      base=base.expression
+      base=unwrap(base.expression)
     }
-    if(ts.isIdentifier(base)){
-      const decl=symbol(base)?.valueDeclaration
-      if(!decl||!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name)||!decl.initializer||
-        !ts.isVariableDeclarationList(decl.parent)||!(decl.parent.flags&ts.NodeFlags.Const))return false
-      base=decl.initializer
+    return constructed(base)&&safe(base)
+  }
+  // Container bindings must originate in a closed local literal. An
+  // alias, mutation, call into author code or export can install getters.
+  const primitive=(e:ts.Expression)=>!!(checker.getTypeAtLocation(e).flags&
+    (ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike|ts.TypeFlags.Undefined))
+  const checked=new Map<ts.Symbol,boolean>()
+  function binding(id:ts.Identifier):boolean{
+    const value=symbol(id)
+    if(!value)return false
+    const known=checked.get(value)
+    if(known!==undefined)return known
+    checked.set(value,false)
+    const decl=value.valueDeclaration
+    let ok:boolean
+    if(decl&&localConst(decl)){
+      const init=unwrap(decl.initializer)
+      if(constructed(init))ok=true
+      else if(ts.isArrayLiteralExpression(init)||ts.isObjectLiteralExpression(init)){
+        ok=!published(value)&&references(value,decl.name).every(ref=>{
+          const call=ref.parent
+          return ts.isCallExpression(call)&&construction(call)&&call.arguments.some(arg=>arg===ref)
+        })&&safe(init)
+      }else ok=primitive(init)||ts.isPropertyAccessExpression(init)&&member(init)
+    }else{
+      // A primitive local input cannot supply a record or an accessor.
+      ok=primitive(id)
     }
-    if(!ts.isCallExpression(base)||base.getSourceFile()!==source)return false
-    const call=byStart.get(base.getStart())
-    return call&&call.call.end===base.end&&call.operation!=='part'&&call.operation!=='style'
+    checked.set(value,ok)
+    return ok
   }
-  // Object-form options can themselves carry accessors. Require local
-  // data properties, with no intervening alias, mutation or escaping use.
-  function dataOnly(expr:ts.Expression):boolean{
-    if(ts.isAsExpression(expr)||ts.isSatisfiesExpression(expr)||ts.isParenthesizedExpression(expr))return dataOnly(expr.expression)
-    if(ts.isArrayLiteralExpression(expr))return expr.elements.every(e=>!ts.isSpreadElement(e)&&dataOnly(e))
-    if(ts.isObjectLiteralExpression(expr))return expr.properties.every(p=>ts.isShorthandPropertyAssignment(p)?dataOnly(p.name):
-      ts.isPropertyAssignment(p)&&!ts.isComputedPropertyName(p.name)&&p.name.getText()!=='__proto__'&&dataOnly(p.initializer))
-    return !!(checker.getTypeAtLocation(expr).flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike|ts.TypeFlags.Undefined))
+  function safe(expression:ts.Expression):boolean{
+    const e=unwrap(expression)
+    if(ts.isCallExpression(e))return markerStarts.has(e.getStart())||construction(e)&&e.arguments.every(safe)
+    if(ts.isIdentifier(e))return binding(e)
+    if(ts.isPropertyAccessExpression(e))return member(e)
+    if(ts.isArrayLiteralExpression(e))return e.elements.every(safe)
+    if(ts.isObjectLiteralExpression(e))return e.properties.every(p=>ts.isShorthandPropertyAssignment(p)?
+      !p.objectAssignmentInitializer&&binding(p.name):
+      ts.isPropertyAssignment(p)&&!ts.isComputedPropertyName(p.name)&&p.name.text!=='__proto__'&&safe(p.initializer))
+    if(ts.isPrefixUnaryExpression(e))return e.operator!==ts.SyntaxKind.PlusPlusToken&&e.operator!==ts.SyntaxKind.MinusMinusToken&&safe(e.operand)
+    if(ts.isBinaryExpression(e))return e.operatorToken.kind<ts.SyntaxKind.FirstAssignment&&safe(e.left)&&safe(e.right)
+    if(ts.isConditionalExpression(e))return safe(e.condition)&&safe(e.whenTrue)&&safe(e.whenFalse)
+    return ts.isNumericLiteral(e)||ts.isStringLiteralLike(e)||e.kind===ts.SyntaxKind.TrueKeyword||
+      e.kind===ts.SyntaxKind.FalseKeyword||e.kind===ts.SyntaxKind.NullKeyword
   }
-  function safeOptions(id:ts.Identifier){
-    const value=symbol(id),decl=value?.valueDeclaration
-    if(!decl||!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name)||!ts.isVariableDeclarationList(decl.parent)||
-      !(decl.parent.flags&ts.NodeFlags.Const)||decl.getSourceFile()!==source||!decl.initializer||
-      !dataOnly(decl.initializer))return false
-    const escapes=(n:ts.Node):boolean=>{
-      if(ts.isIdentifier(n)&&n!==decl.name&&symbol(n)===value){
-        const parent=n.parent
-        return !ts.isCallExpression(parent)||!byStart.get(parent.getStart())?.arguments.some(a=>
-          a.role==='options'&&a.value.start===n.getStart()&&a.value.end===n.end)
-      }
-      return !!ts.forEachChild(n,escapes)
-    }
-    return !escapes(source)
-  }
-  const markerStarts=new Set(targets.flatMap(t=>t.arguments.filter(a=>a.marker).map(a=>a.value.start)))
   for(const [body,declarations] of roots){
     const blocked=new Set<ts.Symbol>()
     const heldNames=new Set<number>()
@@ -150,29 +195,7 @@ export function pendingPickProjection(
       const direct=byStart.get(span.start)
       const target=direct?.call.end===span.end?direct:undefined
       if(!target?.arguments.some(a=>a.marker)&&!depends(init))continue
-      const check=(node:ts.Node)=>{
-        if(ts.isCallExpression(node)){
-          if(markerStarts.has(node.getStart()))return
-          const call=byStart.get(node.getStart())
-          if(!call||call.call.end!==node.end||call.operation==='part'||call.operation==='style')return unsupported(file,node)
-          for(const arg of node.arguments){
-            if(call.arguments.some(a=>a.role==='options'&&a.value.start===arg.getStart())&&(!ts.isIdentifier(arg)||!safeOptions(arg)))
-              unsupported(file,arg,'require plain local options without getters or mutation')
-            check(arg)
-          }
-          return
-        }
-        if(ts.isElementAccessExpression(node)||ts.isPropertyAccessExpression(node)&&!safeMember(node))
-          unsupported(file,node,'cannot suspend a property read with unverified effects')
-        if(ts.isFunctionLike(node)||ts.isClassExpression(node)||ts.isComputedPropertyName(node)||ts.isNewExpression(node)||ts.isSpreadElement(node)||ts.isSpreadAssignment(node)||
-          ts.isAwaitExpression(node)||ts.isTaggedTemplateExpression(node)||ts.isDeleteExpression(node)||
-          ts.isPostfixUnaryExpression(node)||ts.isPrefixUnaryExpression(node)&&
-            (node.operator===ts.SyntaxKind.PlusPlusToken||node.operator===ts.SyntaxKind.MinusMinusToken)||
-          ts.isBinaryExpression(node)&&node.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&node.operatorToken.kind<=ts.SyntaxKind.LastAssignment)
-          unsupported(file,node)
-        ts.forEachChild(node,check)
-      }
-      check(init)
+      if(!safe(init))unsupported(file,init,'cannot suspend this expression without proving its inputs and property reads are safe')
       const operands:PendingPick['operands'][number][]=[]
       // A partial selection must still evaluate its exact reference at
       // this lexical position in the Worker. Never run the held operation.

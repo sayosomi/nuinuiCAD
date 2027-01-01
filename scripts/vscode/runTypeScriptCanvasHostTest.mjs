@@ -2741,7 +2741,10 @@ try{
     for(const [step,name] of [['first marker shortcut','other'],['reopened point marker shortcut','c'],
       ['inserted marker queued','other'],['tab to point marker shortcut','c'],['mixed options marker shortcut','c']]){
       await waitCommandStep(step,30000)
-      if(step!=='inserted marker queued')await window.keyboard.press('Alt+Enter')
+      if(step!=='inserted marker queued'){
+        await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
+        await window.keyboard.press('Alt+Enter')
+      }
       const shape=frame.locator("[data-pick-id='"+JSON.stringify([name])+"']").first()
       await shape.waitFor({state:'attached',timeout:10000})
       const position=await shape.evaluate(el=>el.points?{x:(el.points[1].x+el.points[2].x)/2,y:(el.points[1].y+el.points[2].y)/2}:{x:el.cx.baseVal.value,y:el.cy.baseVal.value})
