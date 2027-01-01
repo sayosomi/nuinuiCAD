@@ -643,7 +643,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       // The graph and entry roster may have changed during native QuickPick.
       // Revalidate the selected declaration against the current confined graph.
       const confirmationSnapshot=snapshot('open-confirmation')
-      if(!compiler.inspectCanvasEntries(confirmationSnapshot,entryFile).includes(selected)||
+      // The initial roster is compiler-owned and was derived from the exact
+      // confined source bytes. Re-read the graph at confirmation; if any
+      // bytes changed, refuse rather than reclassify a different choice.
+      // The packaged SDK/compiler are unchanged within this runtime.
+      if(!entries.includes(selected)||
         compiler.inspectPatternIdentity(initial,{file:entryFile,exportName:selected}).sourceFingerprint!==
           compiler.inspectPatternIdentity(confirmationSnapshot,{file:entryFile,exportName:selected}).sourceFingerprint)return
       noteCommand('open:creating-panel')
