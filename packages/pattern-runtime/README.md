@@ -255,6 +255,17 @@ spelling and checks the module-scope occurrence in both Canvas publications.
 Re-exports, indirect aliases, cycles and imported endpoints are excluded.
 This does not add imported candidates to absolute base selection.
 
+An existing relative dependency may also be converted once at its authored
+site when two or more distinct unconditional calls instantiate one private
+same-file child Part under an exclusively owned root. Each target and base
+must be directly returned in every statically counted instance. The fresh
+proof checks the exact frame and binding roster, every old and new operand,
+and all published geometry including downstream station/tangent metadata.
+The same authored rewrite is exact for all occurrences; shared approximate
+polar, new absolute dependencies, exported or unobserved owners, repeated
+loop sites and incomplete or ambiguous publications are excluded. This is a
+registered Source conversion, not a new Canvas multi-target base chooser.
+
 ## Projected fixed-operand motion proof (#3634)
 
 Run the native-only explicit Node Worker fixture with the same locked geometry WASM used by the extension preview:
