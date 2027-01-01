@@ -189,7 +189,7 @@ function requestDraggableRoster(){
 }
 function toggleDraggableTargets(){
   if(activeDrag)return
-  clearPendingPointer()
+  retireTemporaryReveal();clearPendingPointer()
   showDraggableTargets=!showDraggableTargets
   requestDraggableRoster()
   paint()
@@ -616,7 +616,7 @@ const displayCommandSetting:Record<PreviewDisplayCommand,keyof CanvasDisplayDefa
 }
 function toggleDisplay(command:PreviewDisplayCommand){
   if(activeDrag)return
-  clearPendingPointer()
+  retireTemporaryReveal();clearPendingPointer()
   const key=displayCommandSetting[command]
   if(key==='showCanvasPoints')retireRange()
   display={...display,[key]:!display[key]}

@@ -1068,6 +1068,14 @@ try{
     await overlay.waitFor({state:'detached'})
     await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
     writeFileSync(join(workspace,'hidden-point-reveal-cleared'),'ok')
+    await waitCommandStep('hidden point revealed again for display change')
+    await overlay.waitFor({state:'visible'})
+    await preview.locator('[data-command-id="toggleCanvasPointNames"]').click()
+    await overlay.waitFor({state:'detached'})
+    await preview.locator('[data-command-id="toggleCanvasPointNames"][aria-pressed="true"]').waitFor()
+    await preview.locator('[data-command-id="toggleCanvasPointNames"]').click()
+    await preview.locator('[data-command-id="toggleCanvasPointNames"][aria-pressed="false"]').waitFor()
+    writeFileSync(join(workspace,'hidden-point-display-change-cleared'),'ok')
   }
   const uncoveredBlank=async canvas=>{
     // Select a real uncovered blank Canvas location outside all displayed
