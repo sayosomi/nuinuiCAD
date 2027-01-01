@@ -4550,9 +4550,17 @@ const testCommandBoundary=async()=>{
   const updated=await renderedAfter(first.generation);assert.ok(!updated.diagnostic)
   assert.deepEqual(updated.geometry.find(g=>g.path.join('.')==='upper').point,{x:25,y:14})
   await until(async()=>{const c=await state();return c.entryDiscoveryCounts.shared>sharedBefore&&c.source===doc.uri.toString()&&c.settled&&c.available?c:undefined},'actual current root availability shares ordinary compiler discovery')
+  // An identical-text native edit can advance document.version without
+  // invalidating the accepted geometry generation. It must acquire a new
+  // UI discovery receipt rather than reuse a previous-version roster.
+  const prior=await state(),priorVersion=doc.version
+  await replace(doc,doc.getText())
+  assert.ok(doc.version>priorVersion)
+  await until(async()=>{const c=await state();return c.entryDiscoveryCounts.independent>prior.entryDiscoveryCounts.independent&&c.source===doc.uri.toString()&&c.settled&&c.available?c:undefined},'same-text new document version independently checked')
+  assert.equal((await state()).entryDiscoveryCounts.shared,prior.entryDiscoveryCounts.shared)
   await replace(doc,original)
   await renderedAfter(updated.generation)
-  write({step:'current exact shared compiler entry roster after native edit',pass:true})
+  write({step:'current exact shared compiler entry roster after native edit; identical-text new-version refusal',pass:true})
   await cmd('workbench.action.closeAllEditors')
 }
 const testCommandMatrix=async(menu=false)=>{

@@ -642,15 +642,17 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const reader=canvasSourceReader(document,compiler)
       const {root,canonicalPath,entryFile,snapshot}=reader
       let generation=0,numericEpoch=0
-      const initial=snapshot('discovery')
+      const initialVersion=document.version,initial=snapshot('discovery')
       const entries=compiler.inspectCanvasEntries(initial,entryFile);noteCommand('open:entries:'+entries.length)
       if(context.extensionMode===vscode.ExtensionMode.Test)discovered=entries
       if(!entries.length){void vscode.window.showInformationMessage('This TypeScript source has no explicit Canvas preview.');return}
       const selected=entries.length===1?entries[0]:await nativeShowQuickPick([...entries],{placeHolder:'Select a Canvas preview'})
-      if(!selected||!currentTarget()){noteCommand('open:choice-target-rejected');return}
+      if(!selected||!currentTarget()||document.version!==initialVersion){noteCommand('open:choice-target-rejected');return}
       // The graph and entry roster may have changed during native QuickPick.
       // Revalidate the selected declaration against the current confined graph.
-      const confirmationSnapshot=snapshot('open-confirmation')
+      const confirmationReader=canvasSourceReader(document,compiler)
+      if(confirmationReader.root!==root||confirmationReader.entryFile!==entryFile)return
+      const confirmationSnapshot=confirmationReader.snapshot('open-confirmation')
       // The initial roster is compiler-owned and was derived from the exact
       // confined source bytes. Re-read the graph at confirmation; if any
       // bytes changed, refuse rather than reclassify a different choice.
@@ -669,10 +671,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       let disposed=false,ready=false,retired=false,timer:ReturnType<typeof setTimeout>|undefined
       // One small derived roster from the current ordinary generation. The
       // caller always supplies a fresh, confined snapshot for comparison.
-      let rootDiscovery:{generation:number;data:CanvasSourceDiscovery}|undefined
+      let rootDiscovery:{generation:number;version:number;data:CanvasSourceDiscovery}|undefined
       const discoveryFor=(doc:vscode.TextDocument,source:PatternSnapshot,file:string)=>{
         if(disposed||retired||!vscode.workspace.isTrusted||doc!==document||doc.isClosed||source.projectId!==root||file!==entry.file||
-          rootDiscovery?.generation!==generation||rootDiscovery.data.file!==file)return undefined
+          rootDiscovery?.generation!==generation||rootDiscovery.version!==doc.version||rootDiscovery.data.file!==file)return undefined
         const identity=compiler.inspectPatternIdentity(source,entry)
         return identity.sourceFingerprint===rootDiscovery.data.sourceFingerprint?rootDiscovery.data:undefined
       }
@@ -850,7 +852,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         try{
           if(disposed||!ready||id!==generation||retired||pendingPick?.draft||freshLedger)return
           if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
-          const current=snapshot(String(id))
+          const sourceVersion=document.version,current=snapshot(String(id))
           refreshPickSources()
           const identity=compiler.inspectPatternIdentity(current,entry)
           attempted={snapshot:current,identity}
@@ -860,8 +862,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(showVerifiedDraft(current,identity))return
           const authority={...identity,trusted:true}
           const pattern=await compiler.preparePattern(current,entry,authority,{canvasPreview:true,onCanvasDiscovery:data=>{
-            if(!disposed&&!retired&&vscode.workspace.isTrusted&&id===generation&&data.file===entry.file&&data.sourceFingerprint===identity.sourceFingerprint)
-              rootDiscovery={generation:id,data}
+            if(!disposed&&!retired&&vscode.workspace.isTrusted&&id===generation&&document.version===sourceVersion&&data.file===entry.file&&data.sourceFingerprint===identity.sourceFingerprint)
+              rootDiscovery={generation:id,version:sourceVersion,data}
           }})
           if(disposed||id!==generation||pendingPick?.draft||freshLedger)return
           if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
