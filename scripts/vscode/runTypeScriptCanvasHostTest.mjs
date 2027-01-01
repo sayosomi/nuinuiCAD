@@ -2862,10 +2862,22 @@ try{
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])')
     for(const [step,name] of [['first marker shortcut','other'],['reopened point marker shortcut','c'],
       ['inserted marker queued','other'],['tab to point marker shortcut','c'],['mixed options marker shortcut','c']]){
+      if(step==='tab to point marker shortcut'){
+        await waitCommandStep('inserted path ready for native Tab')
+        await window.keyboard.press('Tab')
+      }
       await waitCommandStep(step,30000)
       if(step!=='inserted marker queued'){
         await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
         await window.keyboard.press('Alt+Enter')
+      }
+      if(step==='tab to point marker shortcut'){
+        await waitCommandStep('point marker candidates held')
+        // Keep the panel visible but interrupt focus while the first reply
+        // is pending. Candidates must appear without another key or click.
+        await canvas.evaluate(el=>{el.focus();el.blur()})
+        assert.equal(await canvas.evaluate(el=>el.ownerDocument.activeElement===el),false)
+        writeFileSync(join(workspace,'marker-focus-shift'),'ok')
       }
       const shape=frame.locator("[data-pick-id='"+JSON.stringify([name])+"']").first()
       await shape.waitFor({state:'attached',timeout:10000})

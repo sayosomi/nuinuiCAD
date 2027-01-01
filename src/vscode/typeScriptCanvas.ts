@@ -1939,11 +1939,18 @@ window.addEventListener('keyup',event=>{
 const cancelFocusedGesture=()=>{
   cancelCreationPointer();hover.clear()
   overlap.cancel()
+  const interrupted=activePick?.keyboard&&!activePick.keyboard.items&&!activePick.baseCandidates?activePick:undefined
   clearSpacePan();cancelQueuedKeyboardPick()
   if(activePick&&!activePick.baseCandidates){
     activePick.menu=undefined;activePick.hover=undefined;activePick.pendingClick=undefined
     renderReferencePick(activePick)
   }
+  // Focus can leave the canvas while the panel is still visible. Drop
+  // pending gestures and their roster, then restore only the highlights
+  // with a new request after focusout/blur have settled.
+  if(interrupted)requestAnimationFrame(()=>{
+    if(activePick===interrupted&&!interrupted.claimed&&!interrupted.keyboard)requestKeyboardPick('prime')
+  })
   if(drag){clearPendingPointer();if(activeDrag&&!activeDrag.released)resetNumericDrag(true,true)}
 }
 viewportElement.addEventListener('focusout',event=>{

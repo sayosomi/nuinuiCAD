@@ -372,6 +372,7 @@ const testPickMarkers=async()=>{
   const at=partial.indexOf('pick.point()')
   editor.selection=new vscode.Selection(reopened.positionAt(at),reopened.positionAt(at+12))
   await cmd('nuinuiCAD.openCanvas')
+  await until(canvasActive,'reopened Canvas activated before switching back to Source')
   await vscode.window.showTextDocument(reopened,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   // Explicit native Source activation after reopening the Canvas. Opening the
   // panel and showing the editor are asynchronous native focus operations.
@@ -399,8 +400,9 @@ const testPickMarkers=async()=>{
   }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
   write({step:'inserted marker queued'})
   const one=before.replace('  return {','  const pickedLength = pathDistance(other, a, pick.point())\n  return {')
-  await until(()=>reopened.getText()===one&&vscode.window.activeTextEditor===live,'inserted path confirmed')
-  await cmd('jumpToNextSnippetPlaceholder')
+  await until(async()=>reopened.getText()===one&&vscode.window.activeTextEditor===live&&
+    !(await observation())?.panelActive,'inserted path confirmed and focus returned to Source')
+  write({step:'inserted path ready for native Tab'})
   await until(()=>reopened.getText(live.selection)==='pick.point()'&&reopened.offsetAt(live.selection.start)===one.lastIndexOf('pick.point()'),'next native marker')
   const final=one.replace('pickedLength = pathDistance(other, a, pick.point())','pickedLength = pathDistance(other, a, c)')
   const moved=final.replace('point(0, 20)','point(0, 30)')
@@ -409,7 +411,14 @@ const testPickMarkers=async()=>{
   // old frame nor its receipts may become the new drawing.
   await cmd('nuinuiCAD.testTsCanvasHold',true)
   try{
-    write({step:'tab to point marker shortcut'})
+    const roster=action=>cmd('nuinuiCAD.testTsCanvasKeyboardRoster',action)
+    await roster('hold')
+    try{
+      write({step:'tab to point marker shortcut'})
+      await until(async()=>await roster('count')>=1,'point candidates held during focus transition')
+      write({step:'point marker candidates held'})
+      await until(()=>fs.existsSync(path.join(root,'marker-focus-shift')),'focus left the canvas before candidates arrived')
+    }finally{await roster('release-all')}
     await until(()=>reopened.getText()===final,'inserted point confirmed')
     const held=await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.pick?o:undefined},'verified marker publication held')
     await until(()=>vscode.window.activeTextEditor===live,'back in Source')
