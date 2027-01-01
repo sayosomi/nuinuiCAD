@@ -737,3 +737,71 @@ nativeCase("fits visible named Layer text without changing collapsed or narrow C
     await panelToggle.click();
     await rowToggle.waitFor({state:"hidden"});
   }, 15_000);
+
+nativeCase("TypeScript view-only Layer individual, group, assignment and reset preserve native focus", `
+  import { useState } from "react";
+  import { createRoot } from "react-dom/client";
+  import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
+  import { resolveCanvasLayerRows,changeCanvasLayerViewOverrides } from "./src/model/canvasLayerPresentation";
+  const root=document.getElementById("root");
+  const log=value=>root.dataset.choices=(root.dataset.choices??"")+value+" ";
+  function Surface(){
+    const [overrides,setOverrides]=useState(new Map());
+    const rows=["left","right"].map(id=>({id,name:"cut",label:id+".cut",isDefault:false,
+      sourceVisible:true,effectiveSourceVisible:true,sourceReadOnly:true,viewOnlyTarget:true,
+      definition:{documentId:"piece.ts",statementId:"piece.ts:1",nameRange:{from:1,to:4}},assignmentSites:["piece.ts:20"]}));
+    const view=resolveCanvasLayerRows(rows,new Map(),overrides,()=>true);
+    const group=view.namedGroups[0];
+    const change=(which,visible)=>setOverrides(current=>changeCanvasLayerViewOverrides(current,which,visible));
+    return <div id="viewport" tabIndex={0} className="canvas-viewport"><CanvasLayerPanel
+      {...view} sourceEdits viewOnly
+      onToggle={id=>{const row=view.layers.find(r=>r.id===id);change([row],!row.viewVisible);}}
+      onNamedToggle={()=>change(group.rows,group.state!=="on")}
+      onResetToModuleDefault={id=>change(view.layers.filter(r=>r.id===id))}
+      onNamedReset={()=>change(group.rows)}
+      onLayerAssignment={target=>log("assignment:"+("rows" in target?target.name:target.id))}
+      onLayerDefinition={target=>log("definition:"+("rows" in target?target.name:target.id))}
+      onMouseToggleComplete={()=>document.getElementById("viewport").focus()}
+    /></div>;
+  }
+  createRoot(root).render(<Surface/>);
+`,
+  single({viewport:{width:960,height:540}}, `<!doctype html><html lang="en"><style>${stylesheet}
+    body{margin:0} .canvas-viewport{width:900px;height:480px;position:relative}
+  </style><div id="root"></div></html>`),async page=>{
+    const panel=page.getByRole("group",{name:"Canvas layer visibility"});
+    const group=panel.getByRole("checkbox",{name:"Show all layers named cut"});
+    await panel.getByRole("button",{name:"Individual layers for cut"}).click();
+    const left=panel.getByRole("checkbox",{name:"Show layer left.cut"});
+    const right=panel.getByRole("checkbox",{name:"Show layer right.cut"});
+    await left.click();
+    expect(await left.isChecked()).toBe(false);
+    expect(await right.isChecked()).toBe(true);
+    expect(await group.evaluate(input=>(input as HTMLInputElement).indeterminate)).toBe(true);
+    expect(await page.locator("#viewport").evaluate(el=>document.activeElement===el)).toBe(true);
+    await group.press("Space");
+    expect(await left.isChecked()).toBe(true);
+    expect(await right.isChecked()).toBe(true);
+    expect(await group.evaluate(el=>document.activeElement===el)).toBe(true);
+    await group.press("Space");
+    expect(await left.isChecked()).toBe(false);
+    expect(await right.isChecked()).toBe(false);
+    await left.press("Shift+F10");
+    const assignment=page.getByRole("menuitem",{name:"Go to Layer Assignment"});
+    await assignment.waitFor();
+    const definition=page.getByRole("menuitem",{name:"Go to Layer Definition"});
+    expect(await definition.evaluate(el=>document.activeElement===el)).toBe(true);
+    await definition.press("ArrowDown");
+    expect(await assignment.evaluate(el=>document.activeElement===el)).toBe(true);
+    await assignment.press("Enter");
+    expect(await page.locator("#root").getAttribute("data-choices")).toBe("assignment:left ");
+    await left.press("Shift+F10");
+    await page.getByRole("menuitem",{name:"Restore Source visibility for left.cut"}).press("Enter");
+    expect(await left.isChecked()).toBe(true);
+    expect(await right.isChecked()).toBe(false);
+    expect(await left.evaluate(el=>document.activeElement===el)).toBe(true);
+    await group.press("Shift+F10");
+    await page.getByRole("menuitem",{name:"Restore Source visibility for cut"}).press("Enter");
+    expect(await left.isChecked()).toBe(true);
+    expect(await right.isChecked()).toBe(true);
+  },25_000);
