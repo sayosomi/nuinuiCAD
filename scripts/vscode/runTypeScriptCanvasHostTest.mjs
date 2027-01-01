@@ -74,7 +74,7 @@ const Root=definePart(()=>{
   const a=point(1 + 2,0)
   const b=point({x:3 * (/*keep*/ 2),y:10})
   const c=point(10 - 2,20)
-  const d=offset(a,{dx:2 * -1,dy:30})
+  const d=offset({from:a,dx:2 * -1,dy:30})
   const e=point(1-0,40)
   const f=point(10 / 1,50)
   const g=point(variable + 2,60)
