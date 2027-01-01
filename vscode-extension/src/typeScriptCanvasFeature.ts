@@ -300,6 +300,20 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     // particular no Canvas occurrence, rendered result, Worker, or delayed
     // fallback may gate this plain numeric route.
     if(editor!==vscode.window.activeTextEditor)return
+    const doc=editor.document,version=doc.version,selection=editor.selection
+    // Explicit registered CAD commands are callable even when their menu
+    // enablement is false. Do not apply a CAD command to ordinary TypeScript.
+    // A genuine matching session admits dependency sources; otherwise require
+    // a current entry receipt or freshly inspect the confined graph.
+    if(!matching(doc).length&&!currentEntryReceipt(editor)?.available){
+      try{
+        const {compiler}=await getRuntime()
+        if(editor!==vscode.window.activeTextEditor||doc.isClosed||doc.version!==version||
+          !editor.selection.isEqual(selection)||!vscode.workspace.isTrusted)return
+        const reader=canvasSourceReader(doc,compiler)
+        if(!compiler.inspectCanvasEntries(reader.snapshot('native-source-step'),reader.entryFile).length)return
+      }catch{return}
+    }
     const numeric=authoredNumericSource(editor)
     if(numeric){
       nativeStepQuiet.set(editor.document,{version:editor.document.version,start:numeric.start,end:numeric.end,until:Date.now()+160})

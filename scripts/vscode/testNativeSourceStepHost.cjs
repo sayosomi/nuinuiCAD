@@ -7,6 +7,14 @@ exports.run=async()=>{
  assert.equal(vscode.env.language,'ja');const ext=vscode.extensions.getExtension('yosomi.nuinuicad');assert(ext);await ext.activate()
  const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'return.ts')))
  const original=doc.getText()
+ // Manifest enablement alone is not execution-time admission. Directly invoke
+ // the registered CAD command on a trusted ordinary TypeScript number.
+ const plain=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'plain.ts')))
+ const ordinary=await vscode.window.showTextDocument(plain,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+ const plainText=plain.getText(),plainNumber=plainText.indexOf('1')
+ ordinary.selection=new vscode.Selection(plain.positionAt(plainNumber),plain.positionAt(plainNumber))
+ await cmd('nuinuiCAD.stepSourceValueForward')
+ assert.equal(plain.getText(),plainText,'ordinary TypeScript is not a CAD Source Step target')
  const value=()=>/base: point\((-?\d+), 0\)/.exec(doc.getText())?.[1]
  const focus=async()=>{
   const e=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
