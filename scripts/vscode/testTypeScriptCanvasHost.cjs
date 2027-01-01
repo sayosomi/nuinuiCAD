@@ -3003,6 +3003,147 @@ const testSourceConvert=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 
+const testPreviewArtifact=async()=>{
+  const doc=await open('preview-artifact.ts')
+  const dependency=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'preview-width.ts')))
+  const evidence=async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='previewArtifactObserved')
+  const checkFrame=async(view,x,deliveries)=>{
+    assert.ok(view.geometry,JSON.stringify(view))
+    assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='tip').point,{x,y:0})
+    assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='edge').end,{x,y:0})
+    const rows=(await evidence()).filter(o=>o.generation===view.generation)
+    assert.deepEqual(rows.filter(o=>o.phase==='seed'||o.phase==='reference').map(o=>o.phase),deliveries)
+    assert.ok(rows.filter(o=>o.phase==='seed').every(o=>o.bytes===fs.statSync(path.join(__dirname,'../../vscode-extension/dist/pattern-runtime/geometry.wasm')).size))
+    assert.ok(rows.filter(o=>o.phase==='reference').every(o=>o.bytes===0))
+    assert.equal(rows.filter(o=>o.phase==='workerStart').length,1)
+    assert.deepEqual(rows.filter(o=>o.phase==='worker').map(o=>[o.requests,o.responses]),[[1,1]])
+    assert.equal(rows.filter(o=>o.phase==='confirmed').length,1)
+    return rows
+  }
+  const initialStart=Date.now()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0)
+  const initialRows=await checkFrame(view,40,['seed'])
+  write({step:'preview artifact initial',elapsed:Date.now()-initialStart,rows:initialRows})
+  const edit=async(target,from,to,x,deliveries)=>{
+    const version=target.version,offset=target.getText().indexOf(from)
+    assert.ok(offset>=0)
+    const change=new vscode.WorkspaceEdit()
+    change.replace(target.uri,new vscode.Range(target.positionAt(offset),target.positionAt(offset+from.length)),to)
+    const start=Date.now();assert.equal(await vscode.workspace.applyEdit(change),true);const sourceMs=Date.now()-start
+    assert.equal(target.version,version+1)
+    view=await renderedAfter(view.generation)
+    const canvasMs=Date.now()-start
+    const rows=await checkFrame(view,x,deliveries)
+    write({step:'preview artifact source edit',sourceMs,canvasMs,x,rows})
+  }
+  await edit(doc,'dx=30','dx=31',41,['reference'])
+  await edit(doc,'dx=31','dx=32',42,['reference'])
+  await edit(doc,'dx=32','dx=33',43,['reference'])
+  await edit(dependency,'width=10','width=12',45,['reference'])
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'losePreviewArtifact',x:0,y:0})
+  await until(async()=>(await evidence()).some(o=>o.generation===view.generation&&o.phase==='lost'),'actual renderer byte custody lost')
+  await edit(doc,'dx=33','dx=34',46,['reference','seed'])
+  // Retain the real Canvas while proving that the native workbench
+  // Undo/Redo command is routed to the Source editor, not the webview.
+  const undoRedo=async(operation,expected)=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+    await until(()=>panels('nuinuiCAD.tsCanvas')===1&&vscode.window.activeTextEditor===editor
+      &&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri?.fsPath===doc.uri.fsPath,'Source active and Canvas retained')
+    await cmd('workbench.action.focusActiveEditorGroup')
+    const prior=editor.selection
+    await cmd('editor.action.selectAll')
+    await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===doc.getText(),'actual native Source routing')
+    editor.selection=prior
+    await cmd(operation)
+    await until(expected,'actual native editor '+operation)
+  }
+  const undoGeneration=view.generation
+  await undoRedo('undo',()=>doc.getText().includes('dx=33'))
+  view=await renderedAfter(undoGeneration);await checkFrame(view,45,['reference'])
+  const redoGeneration=view.generation
+  await undoRedo('redo',()=>doc.getText().includes('dx=34'))
+  view=await renderedAfter(redoGeneration);await checkFrame(view,46,['reference'])
+  // The existing VS Code developer command really recreates the webview
+  // document in the same panel, rather than clearing a cache in a mock.
+  const prior=view.generation
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'Canvas active before native webview reload')
+  await cmd('workbench.action.webview.reloadWebviewAction')
+  view=await renderedAfter(prior);await checkFrame(view,46,['seed'])
+  await edit(doc,'dx=34','dx=35',47,['reference'])
+  // Lose the exact pending artifact token between the real Worker result
+  // and native acceptance. Geometry is still the validated Worker result;
+  // it must not become a future Pick predecessor or confirm artifact bytes.
+  const lostPrior=view.generation
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  try{
+    const offset=doc.getText().indexOf('dx=35')
+    assert.ok(offset>=0)
+    const change=new vscode.WorkspaceEdit()
+    change.replace(doc.uri,new vscode.Range(doc.positionAt(offset),doc.positionAt(offset+5)),'dx=36')
+    assert.equal(await vscode.workspace.applyEdit(change),true)
+    const held=await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.generation>lostPrior?o:undefined},'real Worker candidate awaiting native acceptance')
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'losePreviewArtifact',x:0,y:0})
+    await until(async()=>(await evidence()).some(o=>o.generation===held.generation&&o.phase==='lost'),'pending artifact custody lost')
+  }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
+  view=await renderedAfter(lostPrior)
+  assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='tip').point,{x:48,y:0})
+  const lostRows=(await evidence()).filter(o=>o.generation===view.generation)
+  assert.deepEqual(lostRows.filter(o=>o.phase==='seed'||o.phase==='reference').map(o=>[o.phase,o.bytes]),[['reference',0]])
+  assert.deepEqual(lostRows.filter(o=>o.phase==='worker').map(o=>[o.requests,o.responses]),[[1,1]])
+  assert.equal(lostRows.filter(o=>o.phase==='confirmed').length,0)
+  await edit(doc,'dx=36','dx=37',49,['seed'])
+  write({step:'actual ordinary acceptance with lost artifact custody does not confirm bytes; next edit reseeds PASS'})
+  const all=await evidence()
+  assert.equal(all.filter(o=>o.phase==='workerStart').length,all.filter(o=>o.phase==='worker').length)
+  write({step:'ordinary preview immutable artifact: initial, explicit source/dependency edits, loss recovery, native Undo/Redo and actual same-panel reload PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
+const testPreviewArtifactDraft=async()=>{
+  const doc=await open('fresh-pick.ts')
+  await cmd('nuinuiCAD.openCanvas');const original=await renderedAfter(0)
+  assert.ok(!original.diagnostic)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
+  const startText=doc.getText()
+  const draftText=startText.replace('  return {a,b,c,front,items}','  const diagnosticDraft=segment( , )\n  return {a,b,c,front,items}')
+  assert.notEqual(draftText,startText)
+  // Publish a real ordinary syntax failure before granting any draft
+  // selection. This retires ordinary artifact custody, not the exact
+  // accepted predecessor used by the subsequently certified Pick.
+  const away=doc.positionAt(0)
+  editor.selection=new vscode.Selection(away,away)
+  await replace(doc,draftText);editor.selection=new vscode.Selection(away,away)
+  const failed=await renderedAfter(original.generation)
+  assert.ok(failed.diagnostic);assert.deepEqual(failed.paths,[])
+  write({step:'ordinary compile diagnostic precedes provisional Pick',diagnostic:failed.diagnostic,generation:failed.generation})
+  const pick=async(needle,name,expected)=>{
+    const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
+    const offset=doc.getText().indexOf(needle)+needle.length
+    assert.ok(offset>=needle.length)
+    const blank=doc.positionAt(offset)
+    source.selection=new vscode.Selection(blank,doc.positionAt(offset+1))
+    assert.equal(doc.getText(source.selection),' ')
+    await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'provisional Pick activates Canvas after ordinary diagnostic')
+    const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'actual provisional Pick ready')
+    const point=original.geometry.find(g=>g.path.join('.')===name).point
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+point.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-point.y*ready.viewport.zoom})
+    await confirmPick(ready)
+    await until(()=>doc.getText().includes(expected),'verified provisional Pick after diagnostic')
+    await until(()=>vscode.window.activeTextEditor?.document===doc,'actual Source after Pick')
+  }
+  await pick('diagnosticDraft=segment(','a','diagnosticDraft=segment(a, )')
+  await pick('diagnosticDraft=segment(a,','b','diagnosticDraft=segment(a,b)')
+  const final=await renderedAfter(failed.generation)
+  assert.ok(!final.diagnostic);assert.deepEqual(final.geometry,original.geometry)
+  const history=await cmd('nuinuiCAD.testTsCanvasHistory')
+  assert.ok(history.some(o=>o.type==='referenceDraftDisplay'&&o.predecessor===original.generation))
+  const acceptedArtifact=history.filter(o=>o.type==='previewArtifactObserved'&&o.generation===final.generation)
+  assert.deepEqual(acceptedArtifact.filter(o=>o.phase==='seed'||o.phase==='reference').map(o=>[o.phase,o.bytes]),[['reference',0]])
+  assert.deepEqual(acceptedArtifact.filter(o=>o.phase==='worker').map(o=>[o.requests,o.responses]),[[1,1]])
+  write({step:'ordinary diagnostic then two exact provisional Pick native edits and ordinary rendering PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testPointCreateAnchor=async()=>{
   const doc=await open('point-create-anchor.ts'),initial=doc.getText()
   const editor=vscode.window.activeTextEditor
@@ -4637,6 +4778,8 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='importedConvert'){await testImportedConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceResidual'){await testSourceResidual();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceConvert'){await testSourceConvert();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='previewArtifactDraft'){await testPreviewArtifactDraft();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='previewArtifact'){await testPreviewArtifact();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateMenu'){await testPointCreateMenu();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateAnchor'){await testPointCreateAnchor();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreate'){await testPointCreate();write({pass:true});return}
