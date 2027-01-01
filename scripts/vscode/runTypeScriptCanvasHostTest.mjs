@@ -2739,7 +2739,7 @@ try{
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])')
     for(const [step,name] of [['first marker shortcut','other'],['reopened point marker shortcut','c'],
-      ['inserted marker queued','other'],['tab to point marker shortcut','c']]){
+      ['inserted marker queued','other'],['tab to point marker shortcut','c'],['mixed options marker shortcut','c']]){
       await waitCommandStep(step,30000)
       if(step!=='inserted marker queued')await window.keyboard.press('Alt+Enter')
       const shape=frame.locator("[data-pick-id='"+JSON.stringify([name])+"']").first()

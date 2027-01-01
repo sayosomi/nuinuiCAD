@@ -51,6 +51,14 @@ Include a marker point whose position depends on this distance.
    marker has a stronger outline and the hint stays out of source text.
    After confirmation the resolved expression loses its frame. Comments,
    strings, unrelated objects and conventional SDK calls stay unchanged.
+8. A parent that reads a missing edge with a fallback coordinate must
+   never render the fallback as a candidate. Reject an unproven public
+   use or a suspended getter before producing the drawing. A private
+   drawing may omit a member while keeping its public references intact.
+9. Select the endpoint in `bezier(a, pick.point(), opts)` and
+   `between(a, pick.point(), opts)` with plain local options. Check the
+   leading, interior and terminal caret positions and the exact selection.
+   Only the endpoint changes. The options variable grants no field edits.
 
 Keep incomplete ordinary TypeScript, unresolved dependencies and genuine
 errors distinguishable from intentional markers. Test independent errors,

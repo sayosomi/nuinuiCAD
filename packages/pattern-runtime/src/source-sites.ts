@@ -423,7 +423,12 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
       }
     } else if(!referenceArray(expression,expected,parameter.name))result.push(argument(checker, parameter.name, expected, expression,undefined,undefined,isEndpointChoice(op,parameter.name)))
   }
-  return opaque ? result.map(a=>({...a,kind:'expression'})) : result
+  // Variable options have no individually editable fields. Independently
+  // resolved positional references still have exact author ranges, both
+  // before and after replacing a marker. Keep all other opaque roles closed.
+  return opaque ? result.map(a=>a.kind==='reference'&&a.referenceKind&&
+    call.arguments.some(e=>e.getStart()===a.value.start&&e.end===a.value.end)
+    ?a:{...a,kind:'expression'}) : result
 }
 
 // This table is revision-owned, not derived from rendered coordinates or
@@ -522,7 +527,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
     }
     visit(file)
     if(bindingsEnabled)pendingPicks.push(...pendingPickProjection(checker,file,path,calls.slice(initialCount),
-      e=>!!sdkValue(checker,e,'definePart'),bindings))
+      e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'canvas'),bindings))
     if(calls.length!==initialCount||bindings.length!==initialBindings){
       let name='__nuiTraceSourceCall'
       // TypeScript normalizes escaped identifier spelling. Text searching

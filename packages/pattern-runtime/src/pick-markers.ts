@@ -23,9 +23,9 @@ export function markerKind(expression:ts.Expression,resolve:(e:ts.Expression)=>t
 
 const range=(n:ts.Node)=>({start:n.getStart(),end:n.end})
 const inside=(outer:Span,inner:Span)=>outer.start<=inner.start&&outer.end>=inner.end
-const unsupported=(file:string,n:ts.Node):never=>{
+const unsupported=(file:string,n:ts.Node,reason='require an independent const construction in a part with explicit returned members'):never=>{
   throw Error(file+':'+(n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line+1)+
-    ' — Pick markers require an independent const construction in a part with explicit returned members.')
+    ' — Pick markers '+reason+'.')
 }
 
 // This is a projection of the checked author program for Canvas only. It
@@ -33,7 +33,7 @@ const unsupported=(file:string,n:ts.Node):never=>{
 // conditions, callbacks, opaque calls, mutations or a public drawing.
 export function pendingPickProjection(
   checker:ts.TypeChecker,source:ts.SourceFile,file:string,calls:readonly CallSite[],
-  isPart:(e:ts.Expression)=>boolean,bindings:BindingSite[]
+  isPart:(e:ts.Expression)=>boolean,isCanvas:(e:ts.Expression)=>boolean,bindings:BindingSite[]
 ): PendingPick[] {
   const targets=calls.filter(c=>c.arguments.some(a=>a.marker))
   if(!targets.length)return []
@@ -43,10 +43,10 @@ export function pendingPickProjection(
   const roots=new Map<ts.Block,Set<ts.VariableDeclaration>>()
   function partBody(block:ts.Block){
     const fn=block.parent
-    if(!ts.isArrowFunction(fn)&&!ts.isFunctionExpression(fn))return false
+    if(!ts.isArrowFunction(fn)&&(!ts.isFunctionExpression(fn)||fn.name))return undefined
     const p=fn.parent
     const call=ts.isPropertyAssignment(p)&&p.name.getText()==='draw'?p.parent.parent:p
-    return ts.isCallExpression(call)&&isPart(call.expression)
+    return ts.isCallExpression(call)&&isPart(call.expression)?call:undefined
   }
   function collect(node:ts.Node){
     if(ts.isVariableDeclaration(node)&&node.initializer&&ts.isIdentifier(node.name)
@@ -62,6 +62,82 @@ export function pendingPickProjection(
   collect(source)
   const symbol=(id:ts.Identifier)=>ts.isShorthandPropertyAssignment(id.parent)
     ?checker.getShorthandAssignmentValueSymbol(id.parent):checker.getSymbolAtLocation(id)
+  // A callback Part publishes its drawing to callers. A missing member
+  // could be observed by optional access, destructuring, reflection or a
+  // fallback in a parent. Only project a public result that flows straight
+  // into an SDK Canvas. An explicit Part has a separate private drawing.
+  function requireCanvasOnly(definition:ts.CallExpression){
+    const decl=definition.parent
+    const fail=(n:ts.Node)=>unsupported(file,n,'cannot hide a public member used outside the Canvas draw callback')
+    if(!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name)||!ts.isVariableDeclarationList(decl.parent)||
+      !(decl.parent.flags&ts.NodeFlags.Const))return fail(definition)
+    const name=decl.name,part=symbol(name),module=checker.getSymbolAtLocation(source)
+    if(!part||!module||checker.getExportsOfModule(module).some(s=>(s.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(s):s)===part))return fail(decl)
+    function terminal(call:ts.CallExpression){
+      let result:ts.Node=call
+      while(ts.isParenthesizedExpression(result.parent))result=result.parent
+      const parent=result.parent
+      const fn=ts.isReturnStatement(parent)&&ts.isBlock(parent.parent)?parent.parent.parent:parent
+      if(!ts.isArrowFunction(fn)&&!ts.isFunctionExpression(fn)&&!ts.isMethodDeclaration(fn))return false
+      if(ts.isFunctionExpression(fn)&&fn.name)return false
+      const prop=ts.isMethodDeclaration(fn)?fn:fn.parent
+      if(!ts.isPropertyAssignment(prop)&&!ts.isMethodDeclaration(prop))return false
+      const record=prop.parent,owner=record.parent
+      return ts.isIdentifier(prop.name)&&prop.name.text==='draw'&&ts.isObjectLiteralExpression(record)&&record.properties.length===1&&
+        ts.isCallExpression(owner)&&owner.arguments[0]===record&&isCanvas(owner.expression)
+    }
+    function visitUse(n:ts.Node){
+      if(ts.isIdentifier(n)&&n!==name&&symbol(n)===part){
+        const call=n.parent
+        if(!ts.isCallExpression(call)||call.expression!==n||!terminal(call))fail(n)
+      }
+      ts.forEachChild(n,visitUse)
+    }
+    visitUse(source)
+  }
+  // Only the immutable SDK result of a direct construction can be
+  // traversed while suspended. A structural type does not prove that
+  // reading a property cannot run author code.
+  function safeMember(node:ts.PropertyAccessExpression){
+    let base:ts.Expression=node
+    while(ts.isPropertyAccessExpression(base)){
+      if(!['start','end','center','x','y','length'].includes(base.name.text))return false
+      base=base.expression
+    }
+    if(ts.isIdentifier(base)){
+      const decl=symbol(base)?.valueDeclaration
+      if(!decl||!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name)||!decl.initializer||
+        !ts.isVariableDeclarationList(decl.parent)||!(decl.parent.flags&ts.NodeFlags.Const))return false
+      base=decl.initializer
+    }
+    if(!ts.isCallExpression(base)||base.getSourceFile()!==source)return false
+    const call=byStart.get(base.getStart())
+    return call&&call.call.end===base.end&&call.operation!=='part'&&call.operation!=='style'
+  }
+  // Object-form options can themselves carry accessors. Require local
+  // data properties, with no intervening alias, mutation or escaping use.
+  function dataOnly(expr:ts.Expression):boolean{
+    if(ts.isAsExpression(expr)||ts.isSatisfiesExpression(expr)||ts.isParenthesizedExpression(expr))return dataOnly(expr.expression)
+    if(ts.isArrayLiteralExpression(expr))return expr.elements.every(e=>!ts.isSpreadElement(e)&&dataOnly(e))
+    if(ts.isObjectLiteralExpression(expr))return expr.properties.every(p=>ts.isShorthandPropertyAssignment(p)?dataOnly(p.name):
+      ts.isPropertyAssignment(p)&&!ts.isComputedPropertyName(p.name)&&p.name.getText()!=='__proto__'&&dataOnly(p.initializer))
+    return !!(checker.getTypeAtLocation(expr).flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike|ts.TypeFlags.Undefined))
+  }
+  function safeOptions(id:ts.Identifier){
+    const value=symbol(id),decl=value?.valueDeclaration
+    if(!decl||!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name)||!ts.isVariableDeclarationList(decl.parent)||
+      !(decl.parent.flags&ts.NodeFlags.Const)||decl.getSourceFile()!==source||!decl.initializer||
+      !dataOnly(decl.initializer))return false
+    const escapes=(n:ts.Node):boolean=>{
+      if(ts.isIdentifier(n)&&n!==decl.name&&symbol(n)===value){
+        const parent=n.parent
+        return !ts.isCallExpression(parent)||!byStart.get(parent.getStart())?.arguments.some(a=>
+          a.role==='options'&&a.value.start===n.getStart()&&a.value.end===n.end)
+      }
+      return !!ts.forEachChild(n,escapes)
+    }
+    return !escapes(source)
+  }
   const markerStarts=new Set(targets.flatMap(t=>t.arguments.filter(a=>a.marker).map(a=>a.value.start)))
   for(const [body,declarations] of roots){
     const blocked=new Set<ts.Symbol>()
@@ -78,8 +154,17 @@ export function pendingPickProjection(
         if(ts.isCallExpression(node)){
           if(markerStarts.has(node.getStart()))return
           const call=byStart.get(node.getStart())
-          if(!call||call.operation==='part'||call.operation==='style')unsupported(file,node)
-        }else if(ts.isFunctionLike(node)||ts.isNewExpression(node)||ts.isSpreadElement(node)||ts.isSpreadAssignment(node)||
+          if(!call||call.call.end!==node.end||call.operation==='part'||call.operation==='style')return unsupported(file,node)
+          for(const arg of node.arguments){
+            if(call.arguments.some(a=>a.role==='options'&&a.value.start===arg.getStart())&&(!ts.isIdentifier(arg)||!safeOptions(arg)))
+              unsupported(file,arg,'require plain local options without getters or mutation')
+            check(arg)
+          }
+          return
+        }
+        if(ts.isElementAccessExpression(node)||ts.isPropertyAccessExpression(node)&&!safeMember(node))
+          unsupported(file,node,'cannot suspend a property read with unverified effects')
+        if(ts.isFunctionLike(node)||ts.isClassExpression(node)||ts.isComputedPropertyName(node)||ts.isNewExpression(node)||ts.isSpreadElement(node)||ts.isSpreadAssignment(node)||
           ts.isAwaitExpression(node)||ts.isTaggedTemplateExpression(node)||ts.isDeleteExpression(node)||
           ts.isPostfixUnaryExpression(node)||ts.isPrefixUnaryExpression(node)&&
             (node.operator===ts.SyntaxKind.PlusPlusToken||node.operator===ts.SyntaxKind.MinusMinusToken)||
@@ -127,17 +212,31 @@ export function pendingPickProjection(
         result.push({file,range:range(member),omitMember:true,operands:[]})
       }
     }
+    const definition=partBody(body)!
+    const explicit=ts.isObjectLiteralExpression(definition.arguments[0]!)
+    let publicOmission=false
     function prove(node:ts.Node){
       if(removed.has(node))return
       if(ts.isVariableDeclaration(node)&&declarations.has(node)){prove(node.initializer!);return}
       if(ts.isReturnStatement(node)&&node.parent===body&&node.expression&&ts.isObjectLiteralExpression(node.expression)){
-        omitUnavailable(node.expression)
+        if(explicit){
+          for(const property of node.expression.properties){
+            if(!depends(property))continue
+            if(!ts.isPropertyAssignment(property)||!ts.isIdentifier(property.name)||property.name.text!=='drawing'||
+              !ts.isObjectLiteralExpression(property.initializer))return unsupported(file,property)
+            omitUnavailable(property.initializer)
+          }
+        }else if(depends(node.expression)){
+          publicOmission=true
+          omitUnavailable(node.expression)
+        }
         return
       }
       if(ts.isIdentifier(node)&&blocked.has(symbol(node)!))unsupported(file,node)
       ts.forEachChild(node,prove)
     }
     prove(body)
+    if(publicOmission)requireCanvasOnly(definition)
   }
   for(const t of targets)if(!result.some(r=>r.site===t.id))throw Error(file+': unsupported Pick marker location')
   return result

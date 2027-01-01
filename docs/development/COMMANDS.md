@@ -82,6 +82,10 @@ the same Canvas interaction. If the preview is still opening, retain only
 the invocation for the unchanged source and selection. Never reuse a
 candidate from an earlier preview.
 
+A separate plain options variable leaves the independently resolved
+positional reference available. It grants no edits inside the options.
+Reject a partial drawing when a missing public member could be observed
+by another part or an omitted expression might invoke an author getter.
 Within a supported part the current Canvas includes independent geometry
 while multiple definitions wait for references. Confirm one marker per
 editor edit, in either order. For a suspended call require an observed

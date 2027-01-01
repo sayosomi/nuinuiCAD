@@ -400,7 +400,17 @@ const testPickMarkers=async()=>{
   assert.ok(!update.geometry.some(g=>g.path[0]==='edge'))
   assert.equal(reopened.getText(),moved)
   assert.equal(vscode.window.activeTextEditor,live)
-  write({step:'marker themes, cold start, save, Undo/Redo, cancellation, reopen, dependent release, snippet Tab and live updates PASS'})
+  const mixed=moved.replace('offset, pick','offset, bezier, pick').replace('  return { a,',`  const opts = { startAngle: 0, startLength: 2, endAngle: 0, endLength: 2 }
+  const curve = bezier(a, pick.point(), opts)
+  return { curve, a,`)
+  await replace(reopened,mixed)
+  const end=mixed.lastIndexOf('pick.point()')+'pick.point()'.length
+  live.selection=new vscode.Selection(reopened.positionAt(end),reopened.positionAt(end))
+  write({step:'mixed options marker shortcut'})
+  await until(()=>reopened.getText()===mixed.replace('bezier(a, pick.point(), opts)','bezier(a, c, opts)'),'only the curve endpoint changed')
+  const curve=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path[0]==='curve')?o:undefined},'mixed curve rendered')
+  assert.ok(!curve.geometry.some(g=>g.path[0]==='edge'))
+  write({step:'marker themes, cold start, save, Undo/Redo, cancellation, reopen, dependent release, snippet Tab, live updates and mixed endpoint PASS'})
 }
 
 const testKeyboardPick=async()=>{

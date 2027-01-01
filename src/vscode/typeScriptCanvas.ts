@@ -606,6 +606,7 @@ const data=()=>{
   return {points,lines,curves,arcs,polylines,joinedPaths,offsetLines,ids,paths}
 }
 const size=()=>({width:canvas.clientWidth,height:canvas.clientHeight})
+let lastDrawingFit:Viewport|undefined
 function fitBelowPickControls(pick:ActivePick,force=false){
   if(pick.baseCandidates)return false
   const bounds=drawingBounds(visibleGeometry(),{showPoints:display.showCanvasPoints||pick.kind==='point'})
@@ -616,7 +617,7 @@ function fitBelowPickControls(pick:ActivePick,force=false){
   const rowHeight=modeChrome.querySelector('strong')?.offsetHeight??0
   const stack=Array.from(ribbons).reduce((sum,row,i)=>sum+row.offsetHeight+(i?VSCODE_CANVAS_RIBBON_GAP:FLOATING_RIBBON_MARGIN),0)
   const top=modeChrome.offsetHeight+rowHeight+stack
-  const next=fitPickViewport(bounds,size(),viewport,top,force)
+  const next=fitPickViewport(bounds,size(),viewport,top,force,lastDrawingFit)
   if(!next)return false
   if(!force)pick.fitted={before:viewport,during:next}
   viewport=next
@@ -628,7 +629,10 @@ const fitDrawing=(ids?:ReadonlySet<string>)=>{
   if(!bounds)return
   // Reveal caps magnification. Full Fit uses the shared padding without a cap.
   const next=fitCanvasViewportToBounds({bounds,size:size(),currentZoom:viewport.zoom,...(ids?{maxZoom:MAX_CANVAS_ZOOM}:{})})
-  if(next)viewport=next
+  if(next){
+    viewport=next
+    if(!ids)lastDrawingFit=next
+  }
 }
 function visibleClickMembers(mode:ReturnType<typeof rectangleUpdateMode>){
   if(mode==='replace')return undefined
@@ -1137,7 +1141,7 @@ window.addEventListener('message',async event=>{
     flushSync(()=>renderReferencePick(pick))
     fitBelowPickControls(pick)
     requestKeyboardPick('prime')
-    paint();send({type:'referencePickStatus',generation,request:message.request!,status:'ready',viewport,size:size()});return
+    paintViewport();send({type:'referencePickStatus',generation,request:message.request!,status:'ready',viewport,size:size()});return
   }
   if(message.type==='verifyReferencePick'||message.type==='verifyReferenceCopy'){
     const pick=activePick,copy=activeCopy,isCopy=message.type==='verifyReferenceCopy'

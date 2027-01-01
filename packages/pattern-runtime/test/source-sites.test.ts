@@ -880,3 +880,63 @@ export const view=canvas({draw:()=>Piece({})})`
   }
   assert.ok(inspect(text.replace('const note=', 'const note:number=')).hasAuthorDiagnostics)
 })
+
+function markerTable(body:string,tail='export const view=canvas({draw:()=>Piece({})})'){
+  const text=`import {canvas,definePart,point,segment,bezier,between,pick} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
+  const a=point(0,0), b=point(20,0)
+  ${body}
+})
+${tail}`
+  const files=[{path:'entry.ts',text}]
+  const identity=inspectPatternIdentity({projectId:'pick',revision:'1',files,dependencies:[]},{file:'entry.ts',exportName:'view'})
+  return analyzeCanvasSourceSites(identity,new Map([['entry.ts',text]]),sdk)
+}
+
+test('pending Pick never exposes a missing public member to another part or alias',()=>{
+  const body='const edge=segment(a,pick.point()); return {a,b,edge}'
+  const parent=`const Outer=definePart(()=>{
+    const piece=Piece({})
+    const flag=point(piece.edge?.end.x ?? 999,3)
+    const next=segment(flag,pick.point())
+    return {piece,flag,next}
+  })
+  export const view=canvas({draw:()=>Outer({})})`
+  assert.throws(()=>markerTable(body,parent),/Pick marker/)
+  assert.throws(()=>markerTable(body,'const Alias=Piece; '+parent.replace('piece=Piece','piece=Alias')),/Pick marker/)
+  assert.throws(()=>markerTable(body,'const publicPart={Piece}; '+parent.replace('piece=Piece','piece=publicPart.Piece')),/Pick marker/)
+  assert.throws(()=>markerTable(body,'export {Piece}; export const view=canvas({draw:()=>Piece({})})'),/Pick marker/)
+  assert.ok(markerTable(body,'export const view=canvas({draw:()=>{return Piece({})}})').pendingPicks)
+})
+
+test('pending Pick refuses observable property reads before dropping an initializer',()=>{
+  for(const read of ['left.p', "left['p']", '(left as {p:typeof a}).p']){
+    assert.throws(()=>markerTable(`let x=0
+      const left={get p(){x++;return a}}
+      const c=segment(${read},pick.point())
+      const m=point(x,0)
+      return {a,b,c,m}`),/Pick marker/)
+  }
+  assert.throws(()=>markerTable('let x=0; const opts={get ratio(){x++;return .5}}; const m=between(a,pick.point(),opts); return {a,b,m}'),/Pick marker/)
+  assert.throws(()=>markerTable('const opts={ratio:.5}; const alias=opts; const m=between(a,pick.point(),opts); return {a,b,m}'),/Pick marker/)
+  assert.ok(markerTable('const s=segment(a,b); const e=segment(s.end,pick.point()); return {a,b,s,e}').pendingPicks)
+})
+
+test('pending Pick keeps a mixed endpoint addressable without exposing variable option fields',async()=>{
+  const {referencePickArgument}=await import('../src/source-sites.ts')
+  for(const [op,opts] of [['bezier','{startAngle:0,startLength:2,endAngle:0,endLength:2}'],['between','{ratio:.5}']] as const){
+    const table=markerTable(`const opts=${opts}; const c=${op}(a,pick.point(),opts); return {a,b,c}`)
+    assert.equal(table.hasAuthorDiagnostics,undefined)
+    const call=table.calls.find(c=>c.operation===op)!
+    const endpoint=call.arguments.find(a=>a.marker)!
+    const {start,end}=endpoint.value
+    for(const pos of [start,start+2,end]){
+      assert.equal(referencePickArgument(table,table.identity,'entry.ts',{start:pos,end:pos})?.argument.role,'end')
+    }
+    assert.equal(referencePickArgument(table,table.identity,'entry.ts',{start,end})?.argument.role,'end')
+    const options=call.arguments.find(a=>a.role==='options')!
+    assert.equal(options.kind,'expression')
+    assert.equal(referencePickArgument(table,table.identity,'entry.ts',options.value),undefined)
+    assert.deepEqual(call.arguments.map(a=>a.role),['start','end','options'])
+  }
+})

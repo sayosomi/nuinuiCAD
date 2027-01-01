@@ -4420,4 +4420,37 @@ export const view=canvas({draw:()=>Piece({})})`
   const first=await choose(dependent,'edge,a,','b')
   const resolved=await choose(first,'segment(a,','b')
   assert.ok(resolved.geometry.some(g=>g.path.join('.')==='marker'))
+
+  const mixed=await evaluate(`import {canvas,definePart,point,bezier,between,pick} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
+  const a=point(0,0), b=point(20,0), twin=point(20,0)
+  const curveOpts={startAngle:0,startLength:2,endAngle:0,endLength:2}
+  const stationOpts={ratio:.5}
+  const curve=bezier(a,pick.point(),curveOpts)
+  const station=between(a,pick.point(),stationOpts)
+  return {a,b,twin,curve,station}
+})
+export const view=canvas({draw:()=>Piece({})})`)
+  const curved=await choose(mixed,'bezier(a,','b')
+  assert.ok(curved.geometry.some(g=>g.path.join('.')==='curve'))
+  const both=await choose(curved,'between(a,','b')
+  assert.ok(both.geometry.some(g=>g.kind==='point'&&g.path.join('.')==='station'&&g.point.x===10))
+  assert.equal(both.text,mixed.text.replaceAll('pick.point()','b'))
+
+  const shared=`import {canvas,definePart,point,segment,offset,pick} from '@nuinuicad/sdk'
+const Child=definePart({draw:()=>{
+  const a=point(10,0), b=point(20,0)
+  const edge=segment(a,pick.point())
+  return {drawing:{a,b,edge},refs:{a}}
+}})
+const Parent=definePart(()=>{
+  const piece=Child({})
+  const mark=offset(piece.a,2,3)
+  return {piece,mark}
+})
+export const view=canvas({draw:()=>Parent({})})`
+  const child=await evaluate(shared)
+  assert.ok(child.geometry.some(g=>g.kind==='point'&&g.path.join('.')==='mark'&&g.point.x===12))
+  assert.ok(!child.geometry.some(g=>g.path.includes('edge')))
+  await assert.rejects(()=>evaluate(shared.replace('refs:{a}', 'refs:{a,edge}')),/Pick marker/)
 }))
