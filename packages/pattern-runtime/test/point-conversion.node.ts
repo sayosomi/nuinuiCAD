@@ -1648,3 +1648,36 @@ test('qualified multi saved Bezier endpoint keeps the provider and both downstre
   assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.map(o=>o.path),[['T'],['U']])
   assert.equal(verifyBaseConversion(plan,sites,old.evidence),undefined)
 })
+
+for(const [call,to,expected] of [
+  ['point(Base.x + 3, Base.y + h)','offset','offset(Base, 3, h)'],
+  ['offset(Base, 3, h)','point','point(Base.x + 3, Base.y + h)'],
+  ['point(Base.x + 3, Base.y + 0)','polar','polar(Base, 0, 3)'],
+  ['polar(Base, 0, 3)','point','point(Base.x + 3, Base.y + 0)'],
+  ['offset(Base, 3, 0)','polar','polar(Base, 0, 3)'],
+  ['polar(Base, 0, 3)','offset','offset(Base, 3, 0)'],
+] as const)test('shared direct Point parameter '+call+' to '+to,async()=>{
+  const text=`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+const Child=definePart(({Base,h}:{Base:Point,h:number})=>{
+  const Target=${call}
+  const D=offset(Target,1,0)
+  return {Target,D}
+})
+const Root=definePart(()=>{
+  const P=point(10,20), Q=point(30,40), Twin=point(30,40)
+  const first=Child({Base:P,h:4})
+  const second=Child({Base:Q,h:8})
+  return {P,Q,Twin,first,second}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call),targets=old.evidence.outputs.filter(o=>o.path[1]==='Target')
+  assert.equal(targets.length,2)
+  const proposal=planPointConversion(old.sites,snapshot,entry,old.authority,old.evidence,entry.file,{start,end:start+call.length},to,wasm,targets[1])
+  assert.ok(proposal)
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
+  const next=await publication(proposal.snapshot)
+  assert.deepEqual(next.evidence.geometry,old.evidence.geometry)
+  assert.deepEqual(verifyPointConversion(proposal,next.sites,next.evidence)?.path,['second','Target'])
+})
