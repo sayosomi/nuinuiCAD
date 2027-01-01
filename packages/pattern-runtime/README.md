@@ -229,9 +229,10 @@ Subtraction must round-trip including zero signs. Polar uses Y-up degrees,
 zero angle at coincidence and the direct conversion's native tolerance and sign
 checks. Approximation additionally requires a private exclusive root Part
 returned directly by draw and no target reads outside its direct returned
-member. Computed references, aliases as bases, nested member
-expressions, repeated occurrences, cross-Part choices and multi-Part
-approximation remain outside this proof. The Node WASM fixtures above cover
+member. The ordinary lane excludes computed references, aliases as bases,
+nested member expressions, repeated occurrences, cross-Part choices and
+multi-Part approximation; the separately bounded Part cases below do not
+expand those ordinary admissions. The Node WASM fixtures above cover
 the package boundary only. Registered commands, search, visual picking and
 editor transactions require separate Host evidence.
 
@@ -253,7 +254,7 @@ directly export a top-level `const` initialized by the SDK `point` constructor.
 Both axes must use the same import binding. The compiler preserves its local
 spelling and checks the module-scope occurrence in both Canvas publications.
 Re-exports, indirect aliases, cycles and imported endpoints are excluded.
-This does not add imported candidates to absolute base selection.
+This does not add imported top-level Point candidates to absolute base selection.
 
 An existing relative dependency may also be converted once at its authored
 site when two or more distinct unconditional calls instantiate one private
@@ -297,7 +298,33 @@ geometry are verified, including direct downstream root offset/line uses.
 Approximation additionally requires private exclusive target with no external
 reader. Indirect or hidden members, arbitrary nested or split structures,
 shared targets and broader unproved module/producer rosters remain excluded.
-This does not add qualified/imported new absolute candidates to the chooser.
+For one ordinary constant absolute Point, the chooser also offers the
+visible directly published Point or ordinary segment/simple Bezier endpoint
+of these prior local or saved named-import Part calls. The lexical expression
+and concrete published path may differ; the candidate binds both, and the
+proposed relative call re-enters the same exact caller/owner proof. Ordinary
+multi-target intersection remains unchanged; introducing a qualified base for
+a multi-target batch, hidden qualified outputs, direct imported top-level
+absolute bases, arbitrary nested/split or indirect members are held.
+The actual `--qualified-absolute` registered Host exercises Source search
+and Canvas endpoint selection, distinct second caller, exact one edit,
+unchanged downstream geometry/provider and native Undo/Redo.
+
+Source numeric Step additionally accepts an exact selected finite signed
+numeric leaf in an otherwise pure arithmetic Cartesian argument of `point`
+or `offset`: numeric literals, parentheses, unary signs and binary +,-,*,/.
+A caret or whole leaf may select it; partial/whole compound selections,
+reference/call/property or dynamic formulas are held. No formula pointer
+drag or inverse solving is introduced. The retained Worker consumes the
+actual changed leaf and records the complete evaluated Cartesian operands,
+including the offset base. Fresh ordinary receipt checks the exact vector
+and result plus complete Canvas geometry. Native continuation waits for
+both verified publication and native edit result before dispatching late
+keys, restoring the leaf selection without generated parentheses. The
+`--expression-step` registered Host verifies arithmetic, sign fusion,
+one-edit burst/Undo/Redo, held native receipt/late key, and no write for
+nonfinite or cancelling input. Other operation inner-expression leaves
+remain outside this scoped route.
 
 ## Projected fixed-operand motion proof (#3634)
 
