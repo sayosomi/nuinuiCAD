@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { PreviewViewMessage } from './typeScriptCanvas'
 
 const {run,paint,returnedParts}=vi.hoisted(()=>({run:vi.fn(),paint:vi.fn(),returnedParts:vi.fn()}))
-vi.mock('../../packages/pattern-runtime/src/session',()=>({PatternSession:class {run=run;returnedParts=returnedParts;stop(){}}}))
+vi.mock('../../packages/pattern-runtime/src/session',()=>({PatternSession:class {run=run;returnedParts=returnedParts;computedReveals(){return undefined}stop(){}}}))
 vi.mock('../components/canvasRenderer',()=>({renderCanvasGeometry:paint}))
 vi.mock('./VSCodeCanvasRibbonOverlay',()=>({VSCodeCanvasRibbonOverlay:()=>null}))
 
