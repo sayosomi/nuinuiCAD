@@ -788,7 +788,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='selectCreatedPoint'){
     const path=message.path
-    if(message.generation===generation&&pointCreation?.run===message.run&&Array.isArray(path)&&geometry.some(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(path))){
+    if(message.generation===generation&&pointCreation?.run===message.run&&Array.isArray(path)&&visibleGeometry().some(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(path))){
       selection=canvasSelection([path]);status.textContent=pointCreationText();paint()
       send({type:'selection',generation,path:[...path],paths:selection.paths,viewport})
     }
@@ -1551,7 +1551,7 @@ canvas.addEventListener('pointerup',event=>{
       if(!display.showCanvasPoints)for(const point of d.points)d.paths.delete(point.elementId)
       const bodyPaths=rectangleBodyPaths(geometry,d.paths)
       selection=rectangleSelection(selection,d.paths,members.filter(id=>bodyPaths.has(id)),rectangle.update)
-      pendingReveal=undefined
+      temporaryReveal=undefined;pendingReveal=undefined
       const paths=selection.paths,path=selection.single?paths[0]!:null
       status.textContent=path?path.join('.'):paths.length?paths.length+' selected':initialEntry?.split(':').at(-1)??''
       paint()

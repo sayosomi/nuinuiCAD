@@ -627,7 +627,8 @@ const Drawing=definePart(()=>{
  const box={hidden,edge}
  style(box,hiddenPaint)
  const guide=segment(point(0,25),point(40,25))
- return {anchor,far,box,guide}
+ const consumer=segment(point(5,15),point(10,15))
+ return {anchor,far,box,guide,consumer}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
@@ -1797,6 +1798,8 @@ try{
     }
     const barrier=name=>writeFileSync(join(workspace,'visibility-'+name),'ok')
     await pixel('style visibility hidden paint',false);barrier('hidden')
+    await waitCommandStep('named hidden Style visible point drag committed')
+    await waitCommandStep('named hidden Style unrelated visible point drag and Undo PASS')
     await waitCommandStep('style visibility hidden point Reveal')
     await overlay.waitFor({state:'visible'})
     await frame.locator('text[data-immutable-geometry-reveal-name]').getByText('box.hidden',{exact:true}).waitFor()
@@ -1807,6 +1810,10 @@ try{
     assert.equal(await frame.locator('text[data-immutable-geometry-reveal-name]').count(),1)
     await canvas.focus();await window.keyboard.press('Escape')
     await overlay.waitFor({state:'detached'});barrier('escape')
+    await waitCommandStep('style visibility pick ready')
+    await overlay.waitFor({state:'detached'});barrier('pick-overlay-cleared')
+    await waitCommandStep('style visibility hidden point pick rejected')
+    await waitCommandStep('style visibility visible point pick and Undo PASS')
     await waitCommandStep('style visibility revision overlay')
     await frame.locator('text[data-immutable-geometry-reveal-name]').filter({hasText:'box.hidden'}).waitFor()
     barrier('revision-overlay')
