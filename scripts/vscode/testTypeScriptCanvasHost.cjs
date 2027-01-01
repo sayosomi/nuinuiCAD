@@ -142,11 +142,12 @@ const testSelectiveRead=async()=>{
   await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
 const testSelectiveMotion=async()=>{
-  const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1'
+  const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1',vector=process.env.NUI_TS_MOTION_VECTOR==='1',grid=vector&&process.env.NUI_TS_MOTION_VECTOR_GRID==='1'
   await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('selective-motion.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0)
+  if(grid)assert.ok(view.grid.snapEnabled&&view.grid.spacingMm===.125)
   assert.equal(view.selectiveNativeCalls,3)
   assert.ok(!view.diagnostic)
   await until(canvasActive,'selective motion actual Canvas active')
@@ -154,7 +155,7 @@ const testSelectiveMotion=async()=>{
   write({step:'selective motion rings'})
   await until(()=>fs.existsSync(path.join(root,'selective-motion-rings')),'actual ring reflects only single literal targets')
   await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
-  const run=async(name,target,before,expectedVersion,cancel,stale=false)=>{
+  const run=async(name,target,before,expectedVersion,cancel,stale=false,noop=false)=>{
     if(stale)await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
     const rejectNative=target==='tip'&&!cancel&&!stale&&process.env.NUI_TS_MOTION_REJECT_NATIVE==='1'
     const holdNative=target==='tip'&&!cancel&&!stale&&(rejectNative||process.env.NUI_TS_MOTION_HOLD_NATIVE==='1')
@@ -167,9 +168,30 @@ const testSelectiveMotion=async()=>{
     assert.equal(frame.selectiveNativeCalls,3)
     const start=JSON.parse(fs.readFileSync(path.join(root,name.replaceAll(' ','-')+'-start'),'utf8')).sent
     write({step:name+' first actual drawn motion after pointer down',ms:frame.observedAt-start})
-    assert.equal(frame.geometry.find(g=>g.path.join('.')===target).point.x,origin.x,'partially constrained X must not move')
+    const free=vector&&target==='base'
+    const snapped=v=>grid?Math.sign(v)*Math.floor(Math.abs(v)/.125+.5)*.125:v
+    const expectedX=free?snapped(origin.x+12/view.viewport.zoom):origin.x
+    const expectedY=dy=>snapped(origin.y+dy/view.viewport.zoom)
+    if(free)assert.ok(frame.geometry.find(g=>g.path.join('.')===target).point.x>origin.x,'both free axes must move')
+    else assert.equal(frame.geometry.find(g=>g.path.join('.')===target).point.x,origin.x,'fixed/Shift constrained X must not move')
     assert.equal(doc.getText(),before);assert.equal(doc.version,expectedVersion)
     write({step:name+' live'})
+    if(noop){
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).find(o=>o.type==='numericDragFrame'&&o.observedAt>frame.observedAt&&o.geometry?.some(g=>g.path.join('.')===target&&Math.abs(g.point.x-origin.x)<1e-8&&Math.abs(g.point.y-origin.y)<1e-8)),'actual both operands return to exact starting geometry')
+      write({step:name+' returned'})
+      const commit=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).find(o=>o.type==='numericDragCommit'),'no-op completion proposed')
+      assert.equal(commit.selectiveValues.length,2)
+      await until(async()=>!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).nativeEditPending,'no-op releases gesture state')
+      assert.equal(doc.getText(),before);assert.equal(doc.version,expectedVersion)
+      assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragVerified'),'no-op has no native proof/edit')
+      return
+    }
+    if(vector&&name==='selective offset commit'){
+      const released=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).find(o=>o.type==='numericDragFrame'&&o.geometry?.some(g=>g.path.join('.')===target&&Math.abs(g.point.x-snapped(origin.x+6/view.viewport.zoom))<.01&&Math.abs(g.point.y-expectedY(20))<.01)),'actual Shift release restores both writable axes')
+      assert.equal(doc.version,expectedVersion);write({step:name+' Shift released'})
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).find(o=>o.type==='numericDragFrame'&&o.observedAt>released.observedAt&&o.geometry?.some(g=>g.path.join('.')===target&&Math.abs(g.point.x-origin.x)<.01&&Math.abs(g.point.y-expectedY(20))<.01)),'actual Shift press restores vertical constraint')
+      assert.equal(doc.version,expectedVersion);write({step:name+' Shift restored'})
+    }
     const cancelled=async()=>{
       await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.find(o=>o.type==='numericDragCancelled')},'actual Escape cancellation')
       assert.equal(doc.getText(),before);assert.equal(doc.version,expectedVersion)
@@ -194,7 +216,7 @@ const testSelectiveMotion=async()=>{
       const {sent}=JSON.parse(fs.readFileSync(file,'utf8'))
       const frame=await until(async()=>{
         const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
-        return h.find(o=>o.type==='numericDragFrame'&&o.observedAt>=sent&&o.geometry?.some(g=>g.path.join('.')===target&&Math.abs(g.point.y-(origin.y+dy/view.viewport.zoom))<.01))
+        return h.find(o=>o.type==='numericDragFrame'&&o.observedAt>=sent&&o.geometry?.some(g=>g.path.join('.')===target&&Math.abs(g.point.y-expectedY(dy))<.01&&Math.abs(g.point.x-expectedX)<.01))
       },'actual exact frame sample '+dy)
       assert.equal(frame.selectiveNativeCalls,3)
       assert.equal(doc.getText(),before);assert.equal(doc.version,expectedVersion)
@@ -226,12 +248,16 @@ const testSelectiveMotion=async()=>{
     assert.equal(work,rejectNative,rejectNative?'native rejection must rebuild actual source':'no second ordinary preview Worker after verified private edit')
     assert.equal(context.commandEvents.filter(e=>e==='private-drag:verified-publication').length,previousPublications+(rejectNative?0:1),'actual private candidate acceptance only after native success')
     assert.equal(accepted.selectiveNativeCalls,3);assert.ok(!accepted.diagnostic)
-    const y=accepted.geometry.find(g=>g.path.join('.')===target).point.y
-    assert.ok(Math.abs(y-(origin.y+36/view.viewport.zoom))<0.11)
+    const position=accepted.geometry.find(g=>g.path.join('.')===target).point
+    assert.ok(Math.abs(position.y-expectedY(36))<0.11)
+    assert.ok(Math.abs(position.x-expectedX)<0.11)
     const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
     const committed=h.find(o=>o.type==='numericDragCommit')
-    assert.equal(typeof committed?.selectiveValue,'number')
-    const expected=target==='base'?before.replace('point(5+5,10)',`point(5+5,${committed.selectiveValue})`):before.replace('offset({from:base,dx:10+10,dy:0})',`offset({from:base,dx:10+10,dy:${committed.selectiveValue}})`)
+    assert.equal(typeof committed?.selectiveValues?.[0],'number')
+    assert.equal(committed.selectiveValues.length,vector?2:1)
+    if(vector&&target==='tip')assert.equal(committed.selectiveValues[0],20,'Shift locks the authored X offset')
+    const expected=vector?(target==='base'?before.replace('point({y:10,x:10})',`point({y:${committed.selectiveValues[1]},x:${committed.selectiveValues[0]}})`):before.replace('offset({from:base,dy:0,dx:20})',`offset({from:base,dy:${committed.selectiveValues[1]},dx:20})`)):
+      target==='base'?before.replace('point(5+5,10)',`point(5+5,${committed.selectiveValues[0]})`):before.replace('offset({from:base,dx:10+10,dy:0})',`offset({from:base,dx:10+10,dy:${committed.selectiveValues[0]}})`)
     assert.equal(doc.getText(),expected)
     const proof=h.find(o=>o.type==='numericDragVerified')
     assert.equal(proof?.selectiveVerified,true)
@@ -250,6 +276,7 @@ const testSelectiveMotion=async()=>{
   await run('selective offset commit','tip',pointEdited,doc.version,false)
   const edited=doc.getText()
   await theme('Default Dark+',vscode.ColorThemeKind.Dark)
+  if(vector)await run('selective vector no-op','base',edited,doc.version,false,false,true)
   await run('selective motion cancel','tip',edited,doc.version,true)
   await run('selective motion stale','tip',edited,doc.version,false,true)
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===edited)
@@ -257,7 +284,57 @@ const testSelectiveMotion=async()=>{
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===pointEdited)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===edited)
-  write({step:'actual point and named offset single-axis selective native drag, Escape, held stale proof, exact edits and Undo/Redo PASS'})
+  write({step:vector?'actual two-axis point, Shift-constrained offset, exact vector edits, Escape, stale proof and native Undo/Redo PASS':'actual point and named offset single-axis selective native drag, Escape, held stale proof, exact edits and Undo/Redo PASS'})
+  if(vector&&process.env.NUI_TS_MOTION_PRIVATE_STEP==='1'){
+    await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0)
+    const select=async(role)=>{
+      const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+      const match=new RegExp(role+':(-?\\d+(?:\\.\\d+)?)').exec(doc.getText());assert.ok(match)
+      const at=match.index+role.length+1
+      editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+match[1].length))
+      await until(async()=>vscode.window.activeTextEditor===editor&&editor.document.offsetAt(editor.selection.start)===at&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step,'actual current Source direct literal selected')
+      return editor
+    }
+    const step=()=>cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
+    const changed=(value)=>edited.replace('dx:20','dx:'+value)
+    await select('dx')
+    let beforeVersion=doc.version
+    const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length,start=Date.now()
+    for(let i=0;i<12;i++){await step();await new Promise(r=>setTimeout(r,40))}
+    const issuedMs=Date.now()-start
+    await until(()=>doc.getText()===changed(32),'12 direct private Step keys all applied to one literal')
+    assert.equal(doc.version,beforeVersion+1)
+    view=await renderedAfter(view.generation)
+    const frames=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
+    assert.equal(frames.filter(o=>o.type==='numericDragPrepared').length,1)
+    assert.equal(frames.filter(o=>o.type==='numericDragVerified'&&o.selectiveVerified===true).length,1)
+    assert.deepEqual(frames.find(o=>o.type==='numericDragCommit')?.selectiveValues,[32])
+    assert.equal(view.selectiveNativeCalls,3)
+    write({step:'actual selective direct 12-key Step burst',issuedMs,elapsedMs:Date.now()-start,frames:frames.filter(o=>o.type==='numericDragFrame').length})
+    await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'native result barrier owner is the visible Canvas')
+    await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+    await select('dx');beforeVersion=doc.version
+    await step()
+    await until(()=>doc.getText()===changed(33),'native Step changed exact source, result held')
+    await until(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.heldResult?.result&&c.commandEvents.includes('private-drag:awaiting-native-result')},'actual Step private candidate held until native receipt')
+    await step();await step()
+    await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)
+    await until(()=>doc.getText()===changed(35),'queued direct Steps re-resolved against exact new published revision')
+    view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&Math.abs(o.geometry?.find(g=>g.path.join('.')==='tip')?.point.x-(view.geometry.find(g=>g.path.join('.')==='base').point.x+35))<1e-9?o:undefined},'latest private Step Canvas publication')
+    assert.equal(doc.version,beforeVersion+2)
+    await select('dx');beforeVersion=doc.version
+    const staleHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await step()
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(staleHistory).some(o=>o.type==='numericDragVerified'&&o.selectiveVerified===true),'fresh Step proof held')
+    await select('dy')
+    await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+    assert.equal(doc.getText(),changed(35));assert.equal(doc.version,beforeVersion)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===changed(33))
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===changed(32))
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===edited)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===changed(32))
+    write({step:'actual private direct literal Step exact focus, held-native queued repeat, stale proof and Undo/Redo PASS'})
+  }
   await cmd('workbench.action.closeAllEditors')
   await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }

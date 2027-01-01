@@ -4,6 +4,8 @@ import { BrowserWorkerTransport } from '../src/browser.ts'
 import { PatternSession } from '../src/session.ts'
 import {TypeScriptSelectiveCartesianDrag} from '../../../src/vscode/typeScriptNumericDrag.ts'
 import type {CanvasGeometry,NumericDragValues} from '@nuinuicad/sdk/development'
+import type { ArgumentEdit } from '../src/source-sites.ts'
+import type { SelectiveCartesianValue } from '../src/selective-motion.ts'
 import type { ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
 // CDP serializing each byte as a JS number is very expensive. This is
@@ -98,6 +100,22 @@ const host = {
     try{return {result:await independent.run(pattern,decodeFixtureArtifact(wasm),{}),blocked,frozen}}
     finally{independent.stop()}
   },
+  selectiveCartesianTransition:async(before:PreparedPattern,after:PreparedPattern,motion:PreparedPattern,wasm:FixtureArtifact,edits:readonly ArgumentEdit[],operands:readonly SelectiveCartesianValue[])=>{
+    const make=(pattern:PreparedPattern)=>new PatternSession(()=>({...pattern.selective!.identity,trusted:true}),()=>new BrowserWorkerTransport(document),5000)
+    const a=make(before),b=make(after),transient=make(motion),artifact=decodeFixtureArtifact(wasm)
+    try{
+      const first=await a.run(before,artifact,{}),last=await b.run(after,artifact,{})
+      const live=await transient.run(motion,artifact,{values:operands.map(o=>Object.is(o.value,-0)?'-0':o.value)})
+      const selected=a.selectiveReadContext(first)?.outputs.find(o=>JSON.stringify(o.path)===JSON.stringify(motion.selective!.motion!.path))
+      if(!selected||first.status!=='success'||last.status!=='success'||live.status!=='success')throw Error(JSON.stringify({first,last,live}))
+      const verified=a.verifySelectiveCartesianEdit(first,b,last,edits,selected,operands)
+      const wrongValue=a.verifySelectiveCartesianEdit(first,b,last,edits,selected,operands.map((o,i)=>i?o:{...o,value:o.value+1}))
+      const missingEdits=a.verifySelectiveCartesianEdit(first,b,last,edits.slice(1),selected,operands)
+      const wrongRoles=a.verifySelectiveCartesianEdit(first,b,last,edits,selected,operands.slice().reverse())
+      const transientRejected=!a.verifySelectiveCartesianEdit(first,transient,live,edits,selected,operands)
+      return {verified,wrongValue,missingEdits,wrongRoles,transientRejected,first:first.canvasGeometry,last:last.canvasGeometry,live:live.canvasGeometry,counts:live.demand?.counts.constructions}
+    }finally{a.stop();b.stop();transient.stop()}
+  },
   selectiveFinalAdoption:async(pattern:PreparedPattern,motion:PreparedPattern,wasm:FixtureArtifact,next:ExecutionAuthority)=>{
     reset(next,5000)
     let candidateAuthority=next
@@ -106,7 +124,7 @@ const host = {
     try{
       const artifact=decodeFixtureArtifact(wasm)
       const result=await candidate.run(pattern,artifact,{})
-      const wrong=await transient.run(motion,artifact,{value:7})
+      const wrong=await transient.run(motion,artifact,{values:[7]})
       const rejectsTransient=!session.adoptSelectivePreview(transient,wrong)
       const rejectsClone=!session.adoptSelectivePreview(candidate,structuredClone(result))
       const rejectsSelf=!candidate.adoptSelectivePreview(candidate,result)
@@ -138,10 +156,10 @@ const host = {
     try{base=await independent.run(baseline,artifact,{})}finally{independent.stop()}
     const retained=[],fresh=[]
     for(const value of values){
-      const start=performance.now(),result=await session.run(pattern,artifact,{value})
+      const start=performance.now(),result=await session.run(pattern,artifact,{values:[value]})
       retained.push({ms:performance.now()-start,result})
       const worker=separate(),other=performance.now()
-      try{const result=await worker.run(pattern,artifact,{value});fresh.push({ms:performance.now()-other,result})}
+      try{const result=await worker.run(pattern,artifact,{values:[value]});fresh.push({ms:performance.now()-other,result})}
       finally{worker.stop()}
     }
     return {base,retained,fresh,stats:host.stats()}
@@ -169,7 +187,7 @@ const host = {
       complete:frame=>done({values:frame.values,geometry:frame.geometry,selectiveNativeCalls:frame.selectiveNativeCalls}),
       failed:diagnostic=>done({diagnostic})
     })
-    const role=pattern.selective?.motion?.role==='x'||pattern.selective?.motion?.role==='dx'?'dx':'dy'
+    const role=pattern.selective?.motion?.operands[0]?.role==='x'||pattern.selective?.motion?.operands[0]?.role==='dx'?'dx':'dy'
     const at=(delta:number)=>({...original,[role]:original[role]+delta})
     runner.start();runner.update(at(1))
     await Promise.race([secondStarted,completion.then(value=>{throw Error('Motion did not start: '+JSON.stringify(value))})])

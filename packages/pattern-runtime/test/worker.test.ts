@@ -9,6 +9,7 @@ import { chromium } from 'playwright'
 import test from 'node:test'
 import { inspectInstalledDependency, inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
+import {canonicalMotionRoles,selectiveMotionValues} from '../src/contracts.ts'
 import type { Entry, ExecutionAuthority, WorkerReply } from '../src/contracts.ts'
 import { PatternSession } from '../src/session.ts'
 import { dependencyFingerprint } from '../src/dependencies.ts'
@@ -270,4 +271,21 @@ export async function view(input: {url:string}) {
     await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))
     rmSync(sentinel,{recursive:true,force:true})
   }
+})
+
+test('selective motion vectors accept only exact own finite signed operands in canonical role order',()=>{
+  const pair=selectiveMotionValues({values:[0,'-0']},2)
+  assert.ok(pair&&Object.is(pair[0],0)&&Object.is(pair[1],-0))
+  assert.deepEqual(selectiveMotionValues({values:[7]},1),[7])
+  const inherited=Object.create([1,2]),hole=[,2],extra=Object.assign([1,2],{extra:1})
+  const accessor=Object.defineProperty([1,2],'0',{get(){throw Error('must not read accessor')},enumerable:true})
+  const hidden=Object.defineProperty([1,2],'1',{value:2,enumerable:false})
+  const outer=Object.defineProperty({},'values',{get(){throw Error('must not read accessor')},enumerable:true})
+  for(const input of [{values:[-0,2]}, {values:[1,Infinity]}, {values:[1,NaN]}, {values:hole}, {values:inherited}, {values:extra}, {values:accessor}, {values:hidden}, outer, Object.create({values:[1,2]}), {values:[1,2],unexpected:true}])
+    assert.equal(selectiveMotionValues(input,2),undefined)
+  assert.ok(canonicalMotionRoles(['x','y'],'point')&&canonicalMotionRoles(['dy'],'offset'))
+  assert.equal(canonicalMotionRoles(['y','x'],'point'),false)
+  assert.equal(canonicalMotionRoles(['x','x'],'point'),false)
+  assert.equal(canonicalMotionRoles(['x','dy'],'point'),false)
+  assert.equal(canonicalMotionRoles(new Array(2),'point'),false)
 })

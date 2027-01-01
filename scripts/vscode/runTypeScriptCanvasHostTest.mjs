@@ -55,8 +55,8 @@ export const drawing=canvas({draw:()=>Drawing({})})
 writeFileSync(join(workspace,'selective-motion.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
 import {Body} from './selective-motion-body.ts'
 const Drawing=definePart({draw:()=>{
-  const base=point(5+5,10)
-  const tip=offset({from:base,dx:10+10,dy:0})
+  const base=${process.env.NUI_TS_MOTION_VECTOR==='1'?'point({y:10,x:10})':'point(5+5,10)'}
+  const tip=${process.env.NUI_TS_MOTION_VECTOR==='1'?'offset({from:base,dy:0,dx:20})':'offset({from:base,dx:10+10,dy:0})'}
   const unused=Body({})
   return {drawing:{base,tip,line:segment(base,tip)}}
 }})
@@ -82,8 +82,8 @@ if(testScenario==='selectiveMotion'||testScenario==='selectiveRead'||testScenari
   writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
-    'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':false,
-    'nuinuiCAD.canvas.grid.spacingMm':10,'nuinuiCAD.canvas.grid.majorEvery':5
+    'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':process.env.NUI_TS_MOTION_VECTOR_GRID==='1',
+    'nuinuiCAD.canvas.grid.spacingMm':process.env.NUI_TS_MOTION_VECTOR_GRID==='1'?.125:10,'nuinuiCAD.canvas.grid.majorEvery':5
   }))
   writeFileSync(join(workspace,'viewport.nui'),`nui 1
 point Base = coordinate(x: 3, y: 4)
@@ -1249,20 +1249,43 @@ try{
       const row=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step===name)
       await window.bringToFront();await canvas.focus();await waitForCanvasInput(canvas)
       const box=await canvas.boundingBox();assert.ok(box)
+      if(process.env.NUI_TS_MOTION_VECTOR==='1')await canvas.evaluate(el=>{
+        const target=el.ownerDocument,record=[],control=new AbortController()
+        globalThis.__nuiSelectivePointerControl?.abort();globalThis.__nuiSelectivePointerControl=control
+        globalThis.__nuiSelectivePointer=record
+        for(const type of ['pointerdown','pointermove','pointerup','gotpointercapture','lostpointercapture','pointercancel','keydown','keyup','blur'])target.addEventListener(type,event=>{
+          if(globalThis.__nuiSelectivePointer===record)record.push({type,target:event.target?.tagName,x:event.clientX,y:event.clientY,shift:event.shiftKey,buttons:event.buttons,key:event.key})
+        },{capture:true,signal:control.signal})
+      })
       await window.mouse.move(box.x+row.x,box.y+row.y)
+      const vector=process.env.NUI_TS_MOTION_VECTOR==='1',shift=vector&&name!=='selective motion commit'&&name!=='selective vector no-op',dx=shift?6:vector?12:24
+      if(shift)await window.keyboard.down('Shift')
       timestamp(join(workspace,name.replaceAll(' ','-')+'-start'))
       await window.mouse.down()
       try{
-        await window.mouse.move(box.x+row.x+24,box.y+row.y-20,{steps:8})
+        await window.mouse.move(box.x+row.x+dx,box.y+row.y-20,{steps:8})
         await waitCommandStep(name+' live')
+        if(vector&&name==='selective offset commit'){
+          await window.keyboard.up('Shift')
+          await waitCommandStep(name+' Shift released')
+          await window.keyboard.down('Shift')
+          await waitCommandStep(name+' Shift restored')
+        }
+        if(name==='selective vector no-op'){
+          await window.mouse.move(box.x+row.x,box.y+row.y)
+          await waitCommandStep(name+' returned')
+        }
         if(benchmark)for(const dy of [24,28,32,36]){
           const file=join(workspace,name.replaceAll(' ','-')+'-sample-'+dy)
           timestamp(file)
-          await window.mouse.move(box.x+row.x+24,box.y+row.y-dy)
+          await window.mouse.move(box.x+row.x+dx,box.y+row.y-dy)
           await waitCommandStep(name+' sample '+dy)
         }
-        if(cancel)await window.keyboard.press('Escape')
-      }finally{timestamp(join(workspace,name.replaceAll(' ','-')+'-release'));await window.mouse.up()}
+        if(cancel){if(shift)await window.keyboard.up('Shift');await window.keyboard.press('Escape')}
+      }finally{
+        if(process.env.NUI_TS_MOTION_VECTOR==='1')console.log('selective pointer events',name,JSON.stringify(await canvas.evaluate(()=>{globalThis.__nuiSelectivePointerControl?.abort();return globalThis.__nuiSelectivePointer}).catch(()=>[])))
+        timestamp(join(workspace,name.replaceAll(' ','-')+'-release'));await window.mouse.up();if(shift)await window.keyboard.up('Shift')
+      }
     }
     const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1'
     const pixel=()=>canvas.evaluate(el=>Array.from(el.getContext('2d').getImageData(1,1,1,1).data))
@@ -1282,6 +1305,7 @@ try{
     await drag('selective offset commit',false)
     const dark=await theme('Default Dark+',2,light)
     if(switchTheme)assert.deepEqual(dark,initialPixel,'actual palette restored after same-window switch')
+    if(process.env.NUI_TS_MOTION_VECTOR==='1')await drag('selective vector no-op',false,false)
     await drag('selective motion cancel',true,switchTheme)
     await drag('selective motion stale',false,false)
   }

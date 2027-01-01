@@ -5109,7 +5109,7 @@ export const view=canvas({draw:()=>Draw({})})
   const authority=auth(snapshot)
   const before=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
   const site=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='offset')!
-  const request={site:site.id,role:'dy' as const,path:['tip']}
+  const request={site:site.id,roles:['dy' as const],path:['tip']}
   const motion=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:request})
   assert.ok(motion.selective?.motion&&!motion.reusable&&!motion.sourceSites)
   await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
@@ -5117,9 +5117,9 @@ export const view=canvas({draw:()=>Draw({})})
   const fresh=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input,wasm:wasmBase64})
   const frames=[]
   for(const value of [0,9,0,'-0',-6] as const){
-    const actual=await run(motion,{value})
+    const actual=await run(motion,{values:[value]})
     if(actual.status!=='success')assert.fail(actual.status==='error'?actual.diagnostic:'unexpected cancellation')
-    const independent=await fresh(motion,{value})
+    const independent=await fresh(motion,{values:[value]})
     if(independent.status!=='success')assert.fail(independent.status==='error'?independent.diagnostic:'fresh cancelled')
     assert.deepEqual(actual.canvasGeometry,independent.canvasGeometry)
     assert.deepEqual(actual.canvasGeometry!.find(g=>g.path.join('.')==='tip'),{kind:'point',path:['tip'],point:{x:15,y:4+(value==='-0'?-0:value)}})
@@ -5148,20 +5148,20 @@ export const view=canvas({draw:()=>Draw({})})
   assert.equal(cancelled.runs,2)
   assert.deepEqual(cancelled.frames,[])
   assert.equal(cancelled.active,1,'only the unrelated ongoing test session can remain')
-  const invalid=await run(motion,{value:3,extra:true})
+  const invalid=await run(motion,{values:[3],extra:true})
   assert.equal(invalid.status,'error')
   assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
-  assert.equal((await run(motion,{value:0})).status,'success')
+  assert.equal((await run(motion,{values:[0]})).status,'success')
   const falsePath=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:{...request,path:['unused']}})
-  assert.equal((await run(falsePath,{value:4})).status,'error')
+  assert.equal((await run(falsePath,{values:[4]})).status,'error')
   assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
   const unused=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='point'&&c.file==='entry.ts')!
-  const unconsumed=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:{site:unused.id,role:'x',path:['unused']}})
-  assert.equal((await run(unconsumed,{value:4})).status,'error')
+  const unconsumed=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:{site:unused.id,roles:['x'],path:['unused']}})
+  assert.equal((await run(unconsumed,{values:[4]})).status,'error')
   assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
-  assert.equal((await run(motion,{value:0})).status,'success')
+  assert.equal((await run(motion,{values:[0]})).status,'success')
   const killed=await page.evaluate(async({pattern,wasm,authority})=>{
-    const pending=window.patternTest.run(pattern,wasm,{value:8})
+    const pending=window.patternTest.run(pattern,wasm,{values:[8]})
     window.patternTest.notifyAuthority({...authority,trusted:false})
     const result=await pending
     return {result,stats:window.patternTest.stats()}
@@ -5170,7 +5170,7 @@ export const view=canvas({draw:()=>Draw({})})
   assert.equal(killed.stats.frames,0)
   assert.equal(killed.stats.latest,undefined)
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),authority)
-  const recovered=await run(motion,{value:0})
+  const recovered=await run(motion,{values:[0]})
   assert.equal(recovered.status,'success')
   if(recovered.status==='success')assert.deepEqual(recovered.canvasGeometry,frames[0])
   assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,1)
@@ -5190,14 +5190,14 @@ export const view=canvas({draw:()=>Draw({})})
   const before=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
   const mark=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='point')!
   const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
-  await assert.rejects(preparePattern(snapshot,entry,authority,{...opts,selectiveMotion:{site:mark.id,role:'y',path:['mark']}}),/Unproven selective numeric motion literal/)
+  await assert.rejects(preparePattern(snapshot,entry,authority,{...opts,selectiveMotion:{site:mark.id,roles:['y'],path:['mark']}}),/Unproven selective numeric motion literal/)
   const duplicated={...snapshot,files:[{path:'entry.ts',text:text.replace('export const view=canvas({draw:()=>Draw({})})','const Assembly=definePart({draw:()=>{const left=Draw({});const right=Draw({});return {drawing:{left,right}}}})\nexport const view=canvas({draw:()=>Assembly({})})')}]}
-  await assert.rejects(preparePattern(duplicated,entry,auth(duplicated),{...opts,selectiveMotion:{site:mark.id,role:'x',path:['left','mark']}}),/Unproven selective motion topology/)
-  const pattern=await preparePattern(snapshot,entry,authority,{...opts,selectiveMotion:{site:mark.id,role:'x',path:['mark']}})
-  assert.equal(pattern.selective!.motion!.original,'-0')
+  await assert.rejects(preparePattern(duplicated,entry,auth(duplicated),{...opts,selectiveMotion:{site:mark.id,roles:['x'],path:['left','mark']}}),/Unproven selective motion topology/)
+  const pattern=await preparePattern(snapshot,entry,authority,{...opts,selectiveMotion:{site:mark.id,roles:['x'],path:['mark']}})
+  assert.equal(pattern.selective!.motion!.operands[0]!.original,'-0')
   await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
   for(const value of ['-0',6,'-0'] as const){
-    const result=await page.evaluate(({pattern,wasm,value})=>window.patternTest.run(pattern,wasm,{value}),{pattern,wasm:wasmBase64,value})
+    const result=await page.evaluate(({pattern,wasm,value})=>window.patternTest.run(pattern,wasm,{values:[value]}),{pattern,wasm:wasmBase64,value})
     if(result.status!=='success')assert.fail(result.status==='error'?result.diagnostic:'unexpected cancellation')
     const operand=result.demand?.sourceObservation?.inspections.find(i=>i.target.site===mark.id&&i.role==='x')?.value
     assert.ok(operand?.kind==='number'&&Object.is(operand.value,value==='-0'?-0:value))
@@ -5215,7 +5215,7 @@ test('selective retained motion skips 1024 unrelated native constructions in lar
   const baseline=await preparePattern(snapshot,entry,authority,options)
   const site=baseline.selective!.sourceObservationSites!.calls.find(c=>c.call.start===text.indexOf('offset(start,4,0)'))!
   assert.equal(site.operation,'offset')
-  const motion=await preparePattern(snapshot,entry,authority,{...options,selectiveMotion:{site:site.id,role:'dy',path:['end']}})
+  const motion=await preparePattern(snapshot,entry,authority,{...options,selectiveMotion:{site:site.id,roles:['dy'],path:['end']}})
   const measurements=await page.evaluate(({motion,baseline,wasm,authority})=>window.patternTest.selectiveMotionSamples(motion,baseline,wasm,[0,1,2,3,4,5,6,7,0],authority),{motion,baseline,wasm:wasmBase64,authority})
   assert.equal(measurements.base.status,'success')
   for(let i=0;i<measurements.retained.length;i++){
@@ -5249,8 +5249,8 @@ export const view=canvas({draw:()=>Draw({})})`
   const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
   const baseline=await preparePattern(snapshot,entry,auth(snapshot),opts)
   const site=baseline.selective!.sourceObservationSites!.calls.find(c=>c.operation==='offset')!
-  const motion=()=>preparePattern(snapshot,entry,auth(snapshot),{...opts,selectiveMotion:{site:site.id,role:'dy',path:['tip']}})
-  const request={site:site.id,role:'dy' as const,path:['tip']}
+  const motion=()=>preparePattern(snapshot,entry,auth(snapshot),{...opts,selectiveMotion:{site:site.id,roles:['dy'],path:['tip']}})
+  const request={site:site.id,roles:['dy' as const],path:['tip']}
   const moving=await prepareSelectiveMotion(baseline.selective!,snapshot,entry,auth(snapshot),request)
   assert.deepEqual(moving,await motion())
   assert.deepEqual(await prepareSelectiveMotion(baseline.selective!,snapshot,entry,auth(snapshot),request),moving)
@@ -5258,19 +5258,58 @@ export const view=canvas({draw:()=>Draw({})})`
   await assert.rejects(prepareSelectiveMotion(baseline.selective!,snapshot,entry,{...auth(snapshot),trusted:false},request))
   const sourceChanged={...snapshot,revision:'source changed',files:[{path:'entry.ts',text},{path:'base.ts',text:baseText.replace('3,4','8,9')}]}
   assert.deepEqual(await prepareSelectiveMotion(baseline.selective!,sourceChanged,entry,auth(sourceChanged),request),await preparePattern(sourceChanged,entry,auth(sourceChanged),{...opts,selectiveMotion:request}))
-  const range=moving.selective!.motion!.range
+  const range=moving.selective!.motion!.operands[0]!.range
   const edit={file:'entry.ts',range,oldText:'0',newText:'-17.5'}
   const edited=text.slice(0,range.start)+edit.newText+text.slice(range.end)
   const proposed={...snapshot,revision:'2',files:[{path:'entry.ts',text:edited},{path:'base.ts',text:baseText}]}
-  const final=await prepareSelectiveMotionFinal(moving,proposed,entry,auth(proposed),edit)
+  const final=await prepareSelectiveMotionFinal(moving,proposed,entry,auth(proposed),[edit])
   const fresh=await preparePattern(proposed,entry,auth(proposed),opts)
   assert.deepEqual(final,fresh)
-  assert.deepEqual(await prepareSelectiveMotionFinal(moving,proposed,entry,auth(proposed),edit),fresh,'consumed receipt must safely compile fresh')
+  assert.deepEqual(await prepareSelectiveMotionFinal(moving,proposed,entry,auth(proposed),[edit]),fresh,'consumed receipt must safely compile fresh')
   const changed={...proposed,files:[{path:'entry.ts',text:edited},{path:'base.ts',text:baseText.replace('3,4','8,9')}]}
-  assert.deepEqual(await prepareSelectiveMotionFinal(await motion(),changed,entry,auth(changed),edit),await preparePattern(changed,entry,auth(changed),opts))
+  assert.deepEqual(await prepareSelectiveMotionFinal(await motion(),changed,entry,auth(changed),[edit]),await preparePattern(changed,entry,auth(changed),opts))
   const broken={...proposed,files:[{path:'entry.ts',text:edited},{path:'base.ts',text:baseText.replace('point(3,4)','"wrong"')}]}
-  await assert.rejects(prepareSelectiveMotionFinal(await motion(),broken,entry,auth(broken),edit))
-  await assert.rejects(prepareSelectiveMotionFinal(await motion(),proposed,entry,{...auth(proposed),trusted:false},edit))
+  await assert.rejects(prepareSelectiveMotionFinal(await motion(),broken,entry,auth(broken),[edit]))
+  await assert.rejects(prepareSelectiveMotionFinal(await motion(),proposed,entry,{...auth(proposed),trusted:false},[edit]))
   const result=await page.evaluate(({pattern,motion,wasm,authority})=>window.patternTest.selectiveFinalAdoption(pattern,motion,wasm,authority),{pattern:final,motion:moving,wasm:wasmBase64,authority:auth(proposed)})
   assert.deepEqual(result,{status:'success',rejectsTransient:true,rejectsClone:true,rejectsSelf:true,rejectsUntrusted:true,rejectsWrongRevision:true,accepted:true,hasRead:true,consumed:true,revoked:true,rejectsRevokedCandidate:true})
+}))
+
+test('selective Cartesian vector authenticates reversed named operands, exact changed subset and signed zero',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point({y:12, x:-0})
+  const other=point({x:-0, y:12})
+  return {drawing:{a,other,edge:segment(a,other)}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'selective-vector',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const before=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  const site=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='point')!
+  const motion=()=>prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),{site:site.id,roles:['x','y'],path:['a']})
+  for(const roles of [['x','x'],['y','x'],['x','dy'],[]] as const)
+    await assert.rejects(prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),{site:site.id,roles,path:['a']}),/Unproven selective numeric motion literal/)
+  const prepared=await motion()
+  assert.deepEqual(prepared.selective!.motion!.operands.map(o=>[o.role,o.original]),[['x','-0'],['y',12]])
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  for(const values of [[0], [0,1,2], [0,NaN], [0,Infinity], ['invalid',1], [0,1]] as const){
+    const result=await page.evaluate(({pattern,wasm,values})=>window.patternTest.run(pattern,wasm,{values}),{pattern:prepared,wasm:wasmBase64,values})
+    assert.equal(result.status,values.length===2&&values[0]===0&&values[1]===1?'success':'error')
+  }
+  for(const [x,y] of [[-7,123.45],[-0,-0],[11,12]] as const){
+    const moving=await motion(),operands=[{role:'x' as const,original:-0,value:x},{role:'y' as const,original:12,value:y}]
+    const edits=moving.selective!.motion!.operands.flatMap((o,i)=>Object.is(operands[i]!.original,operands[i]!.value)?[]:[{file:'entry.ts',range:o.range,oldText:text.slice(o.range.start,o.range.end),newText:Object.is(operands[i]!.value,-0)?'-0':String(operands[i]!.value)}]).sort((a,b)=>a.range.start-b.range.start)
+    const edited=[...edits].reverse().reduce((src,edit)=>src.slice(0,edit.range.start)+edit.newText+src.slice(edit.range.end),text)
+    const proposed={...snapshot,revision:'2',files:[{path:'entry.ts',text:edited}]}
+    const final=await prepareSelectiveMotionFinal(moving,proposed,entry,auth(proposed),edits)
+    assert.deepEqual(final,await preparePattern(proposed,entry,auth(proposed),opts))
+    const witness=await page.evaluate(({before,after,motion,wasm,edits,operands})=>window.patternTest.selectiveCartesianTransition(before,after,motion,wasm,edits,operands),{before,after:final,motion:moving,wasm:wasmBase64,edits,operands})
+    assert.equal(witness.verified,true);assert.equal(witness.wrongValue,false);assert.equal(witness.missingEdits,false);assert.equal(witness.wrongRoles,false);assert.equal(witness.transientRejected,true)
+    assert.deepEqual(witness.last,witness.live);assert.equal(witness.counts,3)
+    const got=witness.last!.find(g=>g.path.join('.')==='a')
+    assert.ok(got?.kind==='point'&&got.point.x===x&&got.point.y===y)
+    const other=witness.last!.find(g=>g.path.join('.')==='other')
+    assert.ok(other?.kind==='point'&&other.point.x===0&&other.point.y===12)
+  }
 }))
