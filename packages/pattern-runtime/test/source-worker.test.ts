@@ -3824,3 +3824,51 @@ export const view=canvas({draw:()=>Hand({})})`}
   assert.deepEqual(result.value,eager.value)
   assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
 }))
+
+test('selective multi-result arc center receipts travel on the private Chromium Worker channel without author edit authority',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {corner,split,onLine} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+  const base=segment(point(0,0),point(20,0))
+  const side=segment(point(20,-4),point(20,20))
+  const round=corner(base,'end',side,'start',3)
+  const halves=split(round.arc,onLine(round.arc,1))
+  const radius=segment(halves.near.center,halves.far.end)
+  const unused=split(base,point(5,0))
+  return {drawing:{half:halves.near,other:halves.far,again:halves.near.center,original:round.arc.center,radius}}
+}})
+export const view=canvas({draw:()=>Hand({})})`}
+  const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  const authority={...selective.selective!.identity,trusted:true}
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(result.demand)
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(result.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['half','center'])),undefined)
+  const {counts,outputs,work,inputs}=result.demand
+  assert.equal(counts.constructions,10)
+  assert.equal(counts.disposals,1)
+  const arcs=work.find(row=>row.members?.length===8)!
+  const near=arcs.members![6]!,far=arcs.members![7]!
+  assert.notEqual(near.splitId,far.splitId)
+  assert.equal(outputs.find(o=>o.path.join('.')==='half.center')?.splitId,near.splitId)
+  assert.equal(outputs.find(o=>o.path.join('.')==='other.center')?.splitId,far.splitId)
+  assert.equal(outputs.find(o=>o.path.join('.')==='again')?.splitId,near.splitId)
+  assert.equal(inputs.find(use=>use.input?.projection==='center')?.input?.splitId,near.splitId)
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm})
+  if(eager.status!=='success')assert.fail(JSON.stringify(eager))
+  assert.deepEqual(result.value,eager.value)
+  // The two generated centers have no ordinary pair receipt. Keep all
+  // ordinary projection IDs byte-identical and remove only the new receipt.
+  const added=new Set([near.splitId,far.splitId])
+  const comparable=result.canvasGeometry!.map(item=>{
+    if(!('pairOccurrence'in item))return item
+    const {pairOccurrence,...rest}=item
+    const [id]=JSON.parse(pairOccurrence as string)
+    return added.has(id)?rest:item
+  })
+  assert.deepEqual(comparable,eager.canvasGeometry)
+}))
