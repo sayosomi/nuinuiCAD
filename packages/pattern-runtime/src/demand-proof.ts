@@ -1,4 +1,5 @@
 import { arrayLimit, demandOperands, demandTransformRoles } from './demand-operands.ts'
+import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue } from './source-sites.ts'
 import {isTransform} from './source-operation.ts'
@@ -276,5 +277,5 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     done.add(node)
   }
   for(const node of graph.keys())visit(node)
-  return {files,sites,slots:[...slots],transformLocalSources}
+  return {files,sites,slots:[...slots],transformLocalSources,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
 }

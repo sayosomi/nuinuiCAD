@@ -4131,3 +4131,76 @@ export const view=canvas({draw:()=>Root({})})`}
   await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),{...selective.selective!.identity,trusted:true})
   assert.equal(await page.evaluate(()=>window.patternTest.selectivePresentation()),undefined)
 }))
+
+test('literal-only Style revision reuses verified geometry with zero native execution, never stale Source authority',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,style,type Style} from '@nuinuicad/sdk'
+const paint:Style={color:'#ff0000',widthPx:1}
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(7,0)
+ const cutting={edge:segment(a,b)}
+ style(cutting,paint)
+ return {drawing:{cutting,guide:style(a,{color:'accent'})}}
+}})
+export const view=canvas({draw:()=>Hand({})})`
+  const snap:PatternSnapshot={projectId:'style-revision',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const prepare=(s:PatternSnapshot)=>preparePattern(s,entry,auth(s),{canvasPreview:true,selective:true})
+  const initial=await prepare(snap)
+  assert.ok(initial.selective?.styleRevision)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snap))
+  const first=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:initial,wasm})
+  if(first.status!=='success')assert.fail(JSON.stringify(first))
+  assert.equal(first.demand?.counts.constructions,3)
+  assert.equal(first.presentationReuse,undefined)
+  const nextText=text.replace('widthPx:1','widthPx:25').replace("'accent'","'#123456'")
+  const revised={...snap,revision:'2',files:[{path:'entry.ts',text:nextText}]}
+  const current=await prepare(revised)
+  assert.equal(current.selective!.styleRevision!.geometryKey,initial.selective!.styleRevision!.geometryKey)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(revised))
+  assert.equal(await page.evaluate(()=>window.patternTest.stats().latest),undefined)
+  const reused=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:current,wasm})
+  if(reused.status!=='success')assert.fail(JSON.stringify(reused))
+  assert.equal(reused.presentationReuse?.nativeDispatches,0)
+  assert.equal(reused.presentationReuse?.geometrySource.revision,'1')
+  assert.equal(reused.presentationReuse?.identity.revision,'2')
+  assert.equal(reused.demand,undefined)
+  assert.equal(reused.sourceOutputs,undefined)
+  assert.equal(reused.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['cutting','edge'])),undefined)
+  const actual=await page.evaluate(()=>({projection:window.patternTest.selectivePresentation(),traffic:window.patternTest.stats().traffic}))
+  assert.equal(actual.traffic.length,1,'no second Worker created')
+  assert.deepEqual(actual.projection?.styles.map(s=>s.properties),[{color:'#ff0000',widthPx:25},{color:'#123456'}])
+  assert.deepEqual(reused.value,first.value)
+  assert.deepEqual(reused.canvasGeometry,first.canvasGeometry)
+  const ordinary=await preparePattern(revised,entry,auth(revised),{canvasPreview:true})
+  const oracle=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  if(oracle.result.status!=='success')assert.fail(JSON.stringify(oracle.result))
+  const {drawingStyleProjection}=await import('../src/returned-parts.ts')
+  assert.deepEqual(actual.projection,drawingStyleProjection(oracle.tree!))
+  assert.deepEqual(reused.canvasGeometry,oracle.result.canvasGeometry)
+  const geom={...revised,revision:'3',files:[{path:'entry.ts',text:nextText.replace('point(7,0)','point(8,0)')}]}
+  const changed=await prepare(geom)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(geom))
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changed,wasm})
+  if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
+  assert.equal(fresh.presentationReuse,undefined)
+  assert.equal(fresh.demand?.counts.constructions,3)
+  assert.notDeepEqual(fresh.canvasGeometry,reused.canvasGeometry)
+  const fourth={...geom,revision:'4',files:[{path:'entry.ts',text:geom.files[0]!.text.replace('widthPx:25','widthPx:3')}]}
+  const afterRevoke=await prepare(fourth)
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),auth(geom))
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(fourth))
+  const revoked=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:afterRevoke,wasm})
+  if(revoked.status!=='success')assert.fail(JSON.stringify(revoked))
+  assert.equal(revoked.presentationReuse,undefined)
+  assert.equal(revoked.demand?.counts.constructions,3)
+  // Corrupt only compiled artifact text: seal no longer matches, so a
+  // same-geometry revision cannot bypass actual isolated evaluation.
+  const fifth={...fourth,revision:'5',files:[{path:'entry.ts',text:fourth.files[0]!.text.replace('widthPx:3','widthPx:4')}]}
+  const tampered=await prepare(fifth)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(fifth))
+  const rerun=await page.evaluate(({pattern,wasm})=>window.patternTest.run({...pattern,bundle:pattern.bundle+'\n// different compiler artifact'},wasm,{}),{pattern:tampered,wasm})
+  if(rerun.status!=='success')assert.fail(JSON.stringify(rerun))
+  assert.equal(rerun.presentationReuse,undefined)
+  assert.equal(rerun.demand?.counts.constructions,3)
+}))

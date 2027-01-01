@@ -1270,3 +1270,54 @@ export const view=canvas({draw:()=>Root({})})`)
   raw.style.rows.find(row=>row.path.join('.')==='child.forwarded')!.path=['plain']
   assert.equal(validDemand(plan.selective!,{...result.demand,presentation:fake},'test',result.canvasGeometry,value),false)
 })
+
+test('style-only revision certificate masks exact immutable literal paint slots, never geometry or shared values',async()=>{
+  const source=`
+import {style,type Style} from '@nuinuicad/sdk'
+const paint:Style={color:'#ff0000',widthPx:1}
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(7,0)
+ const cutting={edge:segment(a,b)}
+ style(cutting,paint)
+ return {drawing:{cutting,guide:style(a,{color:'accent'})}}
+}})
+export const view=canvas({draw:()=>Hand({})})`
+  const plan=(text:string)=>fixture('Hand.ts',true,hand(text))
+  const a=(await plan(source)).selective!.styleRevision!
+  const b=(await plan(source.replace("widthPx:1","widthPx:250").replace("'accent'","'#123456'"))).selective!.styleRevision!
+  assert.ok(a&&b);assert.equal(a.geometryKey,b.geometryKey)
+  assert.notEqual(a.styles[0]!.site,b.styles[0]!.site)
+  assert.deepEqual(a.styles.map(s=>s.key),b.styles.map(s=>s.key))
+  assert.deepEqual(b.styles.map(s=>s.properties),[{color:'#ff0000',widthPx:250},{color:'#123456'}])
+  const geometryChanged=(await plan(source.replace('point(7,0)','point(8,0)'))).selective!.styleRevision!
+  assert.notEqual(a.geometryKey,geometryChanged.geometryKey)
+  const shared=(await plan(source.replace('point(7,0)','point(paint.widthPx??7,0)'))).selective!
+  assert.equal(shared.styleRevision,undefined)
+  const dynamic=(await plan(source.replace("{color:'accent'}","{widthPx:a.x}"))).selective!
+  assert.equal(dynamic.styleRevision,undefined)
+})
+
+test('imported literal Style binding is eligible only with exclusive paint uses and an exact compiler artifact seal',async()=>{
+  const source=`
+import {style} from '@nuinuicad/sdk'
+import {paint as cuttingStyle} from './Face.ts'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(7,0),edge=segment(a,b)
+ const cutting={edge}
+ style(cutting,cuttingStyle)
+ return {drawing:{cutting}}
+}})
+export const view=canvas({draw:()=>Hand({})})`
+  const files={...hand(source),'Face.ts':"export const paint={color:'#123456',widthPx:1}"}
+  const first=await fixture('Hand.ts',true,files)
+  const next=await fixture('Hand.ts',true,{...files,'Face.ts':"export const paint={color:'#654321',widthPx:250}"})
+  const old=first.selective!.styleRevision!,changed=next.selective!.styleRevision!
+  assert.ok(old&&changed);assert.equal(old.geometryKey,changed.geometryKey)
+  const {verifyStyleRevision}=await import('../src/style-revision-cache.ts')
+  assert.equal(await verifyStyleRevision(changed,next.selective!.identity,next.bundle),true)
+  assert.equal(await verifyStyleRevision({...changed,styles:changed.styles.map(row=>({...row,properties:{color:'#ffffff'}}))},next.selective!.identity,next.bundle),false)
+  assert.equal(await verifyStyleRevision(changed,next.selective!.identity,next.bundle+'//changed'),false)
+  assert.equal(await verifyStyleRevision(changed,{...next.selective!.identity,revision:'other'},next.bundle),false)
+  const shared=await fixture('Hand.ts',true,{...files,'Hand.ts':source.replace('point(7,0)','point(cuttingStyle.widthPx,0)')})
+  assert.equal(shared.selective!.styleRevision,undefined)
+})

@@ -120,11 +120,26 @@ Only a structurally validated drawing-style projection can be read from
 the current session; effective paint values are still validated by the
 shared canonical presentation adapter before any display. Ordinary
 returned-Part membership and Source authority remain
-unavailable. Group targets and style-only cross-revision geometry reuse
-are still outside this bound. Receipts are limited to one current
-request. Selective execution has no cross-generation reuse,
-Source/Pick or drag authority, ordinary returned-Part membership or
-Layer update contract. Ordinary Canvas and reusable sessions keep their existing
+unavailable. Group targets remain outside this bound.
+
+A private selective session may reuse its last verified geometry for a
+strictly literal-only Style revision. The type-checked compiler masks only
+the exact literal Style operands or immutable named bindings whose every
+runtime use is a certified Style operand; all other reachable author text,
+SDK bytes, entry and dependency identity must match. A compiler artifact
+hash binds this certificate to the actual current bundle, not an authored
+cache key. The first result must have been accepted from the real private
+Worker and its executed Style values must match the compiler certificate.
+The next trusted revision receives a newly mapped presentation-only
+publication (`presentationReuse.nativeDispatches === 0`), not the previous
+demand receipt or any old Source authority. Geometry and Style values
+match the fresh ordinary oracle; changing a geometry expression, opaque
+or shared style value, artifact, input, WASM, dependency, trust or entry
+cannot take this lane. Explicit stop clears its single bounded snapshot.
+Full effective paint still goes through the shared canonical adapter.
+Other selective executions remain fresh and receipts limited to one
+current request; no general cross-generation reuse, Source/Pick or drag
+authority, ordinary returned-Part membership or Layer update contract. Ordinary Canvas and reusable sessions keep their existing
 contracts.
 
 ## Verification
