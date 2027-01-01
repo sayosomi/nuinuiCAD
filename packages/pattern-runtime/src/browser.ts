@@ -276,7 +276,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                 reply={...reply,consumed:message.consumed}
               }
               if('stepOperands' in message&&message.stepOperands!==undefined){
-                if(!this.transientCanvas||!Array.isArray(message.stepOperands)||![2,4,8].includes(message.stepOperands.length)
+                if(!this.transientCanvas||!Array.isArray(message.stepOperands)||![2,4,5,8].includes(message.stepOperands.length)
                   ||!message.stepOperands.every(n=>typeof n==='number'&&Number.isFinite(n)))throw Error('Invalid Step operands')
                 reply={...reply,stepOperands:message.stepOperands}
               }

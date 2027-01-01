@@ -280,7 +280,7 @@ function beginNumericDrag(candidate:SourceOutput,stepRequest?:number,handle?:Bez
   const selectedPoint=polarOperation||tangentOperation?geometry.find(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(candidate.path)):undefined
   const drag:ActiveDrag={epoch:numericEpoch,request:++dragSequence,normal:navigationData,originalGeometry:geometry,selected:candidate,polarOperation,tangentOperation,...(stationOperation?{stationGesture:new RelativePathStationGesture()}:{}),...(handle?{handle}:{}),...(selectedPoint?.kind==='point'?{start:selectedPoint.point}:{}),delta:{x:0,y:0},rawDelta:{x:0,y:0},released:false}
   activeDrag=drag;resetCopy(true);navigationData=undefined;navigation=undefined;pendingReveal=undefined;selection=canvasSelection([candidate.path])
-  const stepFrame=expression&&stepRequest!==undefined&&(polarOperation||stationOperation)?{
+  const stepFrame=expression&&stepRequest!==undefined&&(polarOperation||stationOperation||tangentOperation||handle!==undefined)?{
     uses:drag.normal.uses.filter(u=>u.target.site===candidate.site),outputs:drag.normal.outputs.filter(o=>o.site===candidate.site),
     geometry:geometry.filter(g=>JSON.stringify(g.path)===JSON.stringify(candidate.path))}:undefined
   const inspections=drag.polarOperation||drag.tangentOperation||stationOperation||handle!==undefined
@@ -855,7 +855,7 @@ window.addEventListener('message',async event=>{
     let prepared=message.pattern
     const dragAuthority=message.authority
     const target=prepared.dragTarget
-    const expression=target?.expressionStep??prepared.polarDragTarget?.stepProof?.expressionStep??prepared.stationDragTarget?.stepProof?.expressionStep
+    const expression=prepared.tangentDragTarget?.stepProof?.expressionStep??prepared.bezierDragTarget?.stepProof?.expressionStep??target?.expressionStep??prepared.polarDragTarget?.stepProof?.expressionStep??prepared.stationDragTarget?.stepProof?.expressionStep
     if(expression){
       const literal=expression.literal
       if(drag.step?.role!==literal.role){resetNumericDrag(true,true,'Invalid expression Step');return}

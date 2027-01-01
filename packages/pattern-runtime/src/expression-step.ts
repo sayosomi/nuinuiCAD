@@ -1,11 +1,12 @@
 import ts from 'typescript'
 import type { SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { ArgumentSite, CallSite, SourceSites, Span } from './source-sites.ts'
-import type { DragLiteral, PolarLiteral, StationLiteral } from './drag-target.ts'
+import type { BezierLiteral, DragLiteral, PolarLiteral, StationLiteral } from './drag-target.ts'
 
 export type ExpressionStep = Readonly<{
   identity:SourceSites['identity']; site:string; file:string; fileHash:string; call:Span; argument:Span; fixed?:Span
-  operation:'point'|'offset'|'polar'|'onLine'|'between'; literal:DragLiteral|PolarLiteral|StationLiteral
+  handle?:'startLength'|'endLength'; operands?:readonly Span[]
+  operation:'tangentOffset'|'bezier'|'point'|'offset'|'polar'|'onLine'|'between'; literal:BezierLiteral|DragLiteral|PolarLiteral|StationLiteral
 }>
 
 type Leaf=Pick<DragLiteral,'range'|'text'|'value'>
@@ -50,7 +51,18 @@ export function expressionStep(identity:SourceSites['identity'],call:CallSite,ar
   const matches=literalArithmetic(arg,text,selection)
   if(matches?.length!==1)return
   const leaf=matches[0]!,common={identity,site:call.id,file:call.file,fileHash:call.fileHash,call:call.call,argument:arg.value}
-  if(operation==='polar'&&(sourceRole==='angle'||sourceRole==='distance')){
+  if(operation==='bezier'){
+    const roles=['startAngle','startLength','endAngle','endLength']
+    const args=new Map(call.arguments.map(a=>[a.role,a]))
+    if(!roles.includes(sourceRole)||call.arguments.length!==6||args.size!==6||!args.has('start')||!args.has('end'))return
+    const operands=roles.map(role=>args.get(role))
+    if(!operands.every(a=>a&&literalArithmetic(a,text)))return
+    const handle=sourceRole.startsWith('start')?'startLength':'endLength'
+    return {...common,operation,handle,operands:operands.map(a=>a!.value),
+      literal:{...leaf,sourceRole,role:sourceRole===handle?'length':'angle'}}
+  }
+  if(operation==='tangentOffset'&&(call.arguments.length!==4||!['line','base','angle','distance'].every(role=>call.arguments.some(a=>a.role===role))))return
+  if((operation==='polar'||operation==='tangentOffset')&&(sourceRole==='angle'||sourceRole==='distance')){
     const fixed=call.arguments.filter(a=>a.role===(sourceRole==='angle'?'distance':'angle'))
     if(fixed.length!==1||!literalArithmetic(fixed[0]!,text))return
     return {...common,operation,literal:{...leaf,sourceRole,role:sourceRole},fixed:fixed[0]!.value}

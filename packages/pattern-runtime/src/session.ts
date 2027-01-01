@@ -1,4 +1,4 @@
-import { stationStepOperands } from '@nuinuicad/sdk/development'
+import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
@@ -140,15 +140,20 @@ export class PatternSession {
         this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'){
-        const step=pattern.dragTarget?.expressionStep??pattern.polarDragTarget?.stepProof?.expressionStep??pattern.stationDragTarget?.stepProof?.expressionStep,operands=result.stepOperands
+        const tangent=pattern.tangentDragTarget,bezier=pattern.bezierDragTarget
+        const step=tangent?.stepProof?.expressionStep??bezier?.stepProof?.expressionStep??pattern.dragTarget?.expressionStep??pattern.polarDragTarget?.stepProof?.expressionStep??pattern.stationDragTarget?.stepProof?.expressionStep,operands=result.stepOperands
         const station=pattern.stationDragTarget,polar=pattern.polarDragTarget
         const index=step?.operation==='offset'||polar?2:0
         const selected=index+(step?.literal.role==='dy'||step?.literal.role==='distance'?1:0)
-        if(step?(!Number.isFinite(result.consumed)||!Array.isArray(operands)||operands.length!==(step.operation==='point'?2:station?8:4)
+        if(step?(!Number.isFinite(result.consumed)||!Array.isArray(operands)||operands.length!==(step.operation==='point'?2:station||bezier?8:tangent?5:4)
+          ||tangent&&tangentStepOperands(tangent.base,tangent.tangentAngleDeg,
+            step.literal.role==='angle'?result.consumed!:tangent.original.angle,
+            step.literal.role==='distance'?result.consumed!:tangent.original.distance).some((n,i)=>!Object.is(n,operands[i]))
+          ||bezier&&endpointStepOperands({...bezier.operands,[step.literal.sourceRole]:result.consumed!}).some((n,i)=>!Object.is(n,operands[i]))
           ||station&&stationStepOperands(result.consumed!,station,station.geometry).some((n,i)=>!Object.is(n,operands[i]))
           ||polar&&(!Object.is(operands[0],polar.from.x)||!Object.is(operands[1],polar.from.y)
             ||!Object.is(operands[2],result.polarEvidence?.angle)||!Object.is(operands[3],result.polarEvidence?.distance))
-          ||!operands.every(Number.isFinite)||!Object.is(operands[selected],result.consumed)):
+          ||!operands.every(Number.isFinite)||!tangent&&!bezier&&!Object.is(operands[selected],result.consumed)):
           result.consumed!==undefined||operands!==undefined)return {status:'error',diagnostic:'Invalid Step argument evidence'}
       }
       if(result.status==='success'&&(pattern.polarDragTarget||result.polarEvidence)){
@@ -168,7 +173,8 @@ export class PatternSession {
         const target=pattern.bezierDragTarget,evidence=result.bezierEvidence
         const motion=input as Partial<import('@nuinuicad/sdk/development').BezierDragValues>
         if(!target||!evidence||!Object.is(evidence.anchor.x,target.anchor.x)||!Object.is(evidence.anchor.y,target.anchor.y)
-          ||!Object.is(evidence.angle,motion?.angle)||!Object.is(evidence.length,motion?.length)
+          ||!Object.is(evidence.angle,target.stepProof?.expressionStep.literal.role==='angle'?result.consumed:motion?.angle)
+          ||!Object.is(evidence.length,target.stepProof?.expressionStep.literal.role==='length'?result.consumed:motion?.length)
           ||!target.angle&&!Object.is(evidence.angle,target.original.angle)||!target.length&&!Object.is(evidence.length,target.original.length)
           ||!sameBezierFrame(target,evidence,result.canvasGeometry??[]))
           return {status:'error',diagnostic:'Invalid Bezier motion evidence'}

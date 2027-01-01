@@ -115,3 +115,10 @@ it('cycles the actual curve-side choice by signed burst parity with fixed signed
     expect(steppedCurveSide({distance:3},-2)).toEqual({distance:1})
   }
 })
+
+it('keeps the signed Bezier Step leaf separate from the evaluated handle across JSON',()=>{
+  const target={angleRole:'startAngle',handle:'startLength',anchorRole:'start',
+    original:{angle:90,length:-0},anchor:{x:0,y:0},operands:{startAngle:90,startLength:5,start:{x:0,y:0}},
+    stepProof:{expressionStep:{literal:{text:'-0',role:'length'}}}} as unknown as CertifiedBezierDragTarget
+  expect(restoreBezierTargetZeros(roundTrip(target),bezierTargetZeros(target))).toEqual(target)
+})

@@ -441,9 +441,10 @@ export const view=canvas({draw:()=>Root({})})`
   await assert.rejects(preparePattern(snapshot,entry,authority,{numericDrag:{...numericDrag,stepFrame:{...stepFrame,outputs:[...outputs,selected]}}}))
 })
 
-for(const call of ['polar(A,0,1 + 2)','between(A,B,{distance:1 + 2})','onLine(L,{distance:1 + 2})']){
+for(const call of ['polar(A,0,1 + 2)','between(A,B,{distance:1 + 2})','onLine(L,{distance:1 + 2})',
+  'tangentOffset(L,A,1 + 2,90)','bezier(A,B,{startAngle:90,startLength:1 + 2,endAngle:270,endLength:3})']){
   test('non-Cartesian Step rejects a substituted coincident producer '+call,async()=>{
-    const text=`import {canvas,definePart,point,segment,polar,onLine,between} from '@nuinuicad/sdk'
+    const text=`import {canvas,definePart,point,segment,polar,onLine,between,tangentOffset,bezier} from '@nuinuicad/sdk'
 const Root=definePart(()=>{
   const A=point(0,0), B=point(20,0), C=point(0,0)
   const L=segment(A,B), M=segment(C,B)
@@ -461,14 +462,15 @@ export const view=canvas({draw:()=>Root({})})`
     const replacement=rows.find(r=>r.role==='result'&&r.target.site===other.site)!.target
     assert.ok(replacement.projection==='result')
     const origin={...replacement,projection:'result' as const}
-    const inspections=rows.map(row=>row.onLineSource?{...row,onLineSource:origin}:
+    const inspections=rows.map(row=>row.tangentMotion?{...row,tangentMotion:{...row.tangentMotion,base:origin}}:row.onLineSource?{...row,onLineSource:origin}:
       row.betweenSources?{...row,betweenSources:[origin,row.betweenSources[1]!]}:row)
-    const changed=uses.map(u=>u.target.site===selected.site&&u.role!=='end'?{...u,input:origin}:u)
-    const numericDrag={sites,selected,expressionStep,inspections,stepFrame:{outputs,uses:changed,geometry}}
+    const changed=uses.map(u=>u.target.site===selected.site&&u.role!=='end'&&u.role!=='line'?{...u,input:origin}:u)
+    const numericDrag={sites,selected,expressionStep,inspections,stepFrame:{outputs,uses:changed,geometry},
+      ...(expressionStep.handle?{bezier:{handle:expressionStep.handle,geometry,outputs}}:{})}
     const prepared=await preparePattern(snapshot,entry,authority,{numericDrag})
-    const target=prepared.polarDragTarget??prepared.stationDragTarget
+    const target=prepared.polarDragTarget??prepared.stationDragTarget??prepared.tangentDragTarget??prepared.bezierDragTarget
     assert.ok(target)
-    await assert.rejects(evaluate(prepared.bundle,target.original),/origin changed|Station construction changed/)
+    await assert.rejects(evaluate(prepared.bundle,target.original),/origin changed|Station construction changed|Tangent construction changed|Bezier anchor changed/)
   })
 }
 
@@ -491,19 +493,22 @@ test('non-Cartesian Step rejects dynamic arithmetic and nonfinite intermediate m
   }
 })
 
-for(const [call,formula,token,role] of [
-  ['tangentOffset({line:L,base:A,angle:89 + 1,distance:10})','89 + 1','1','angle'],
-  ['tangentOffset({line:L,base:A,angle:90,distance:2 + 3})','2 + 3','3','distance'],
-  ['bezier(A,B,{startAngle:89 + 1,startLength:2,endAngle:270,endLength:3})','89 + 1','1','startAngle'],
-  ['bezier(A,B,{startAngle:90,startLength:2 + 3,endAngle:270,endLength:3})','2 + 3','3','startLength'],
-  ['bezier(A,B,{startAngle:90,startLength:2,endAngle:269 + 1,endLength:3})','269 + 1','1','endAngle'],
-  ['bezier(A,B,{startAngle:90,startLength:2,endAngle:270,endLength:2 + 3})','2 + 3','3','endLength'],
+for(const [call,formula,token,role,expected] of [
+  ['tangentOffset({line:L,base:A,angle:89 + 1,distance:10})','89 + 1','1','angle',91],
+  ['tangentOffset({line:L,base:A,angle:90,distance:2 + 3})','2 + 3','3','distance',6],
+  ['bezier(A,B,{startAngle:89 + 1,startLength:2,endAngle:270,endLength:3})','89 + 1','1','startAngle',91],
+  ['bezier(A,B,{startAngle:90,startLength:2 + 3,endAngle:270,endLength:3})','2 + 3','3','startLength',6],
+  ['bezier(A,B,{startAngle:90,startLength:2,endAngle:269 + 1,endLength:3})','269 + 1','1','endAngle',271],
+  ['bezier(A,B,{startAngle:90,startLength:2,endAngle:270,endLength:2 + 3})','2 + 3','3','endLength',6],
+  ['tangentOffset(L,L.start,2 * 5,90 + -0)','90 + -0','-0','angle',91],
+  ['bezier(A,B,{startAngle:180 / 2,startLength:5 + -0,endAngle:3 * 90,endLength:4 - 1})','5 + -0','-0','startLength',6],
 ] as const)test('tangent or Bezier expression Step selects exact leaf '+call,async()=>{
-  const text=`import {canvas,definePart,point,segment,tangentOffset,bezier} from '@nuinuicad/sdk'
+  const text=`import {canvas,definePart,point,segment,tangentOffset,bezier,onLine} from '@nuinuicad/sdk'
+const Sibling=definePart(()=>({mark:point(30,4)}))
 const Root=definePart(()=>{
   const A=point(0,0), B=point(20,0), L=segment(A,B)
   const tip=${call}
-  return {tip}
+  return {tip,downstream:${call.startsWith('bezier')?'onLine(tip,{ratio:0.4})':'segment(tip,B)'},sibling:Sibling({})}
 })
 export const view=canvas({draw:()=>Root({})})`
   const {snapshot,authority}=expressionSnapshot(text)
@@ -516,4 +521,131 @@ export const view=canvas({draw:()=>Root({})})`
   assert.ok(step)
   assert.equal(step.literal.sourceRole,role)
   assert.deepEqual(step.literal.range,{start,end})
+  assert.deepEqual(selectedExpressionStep(sites,entry.file,text,{start:end,end}),step)
+  assert.equal(selectedExpressionStep(sites,entry.file,text,{start:start-1,end}),undefined)
+  const {sourceUses:uses,sourceInspections:inspections,sourceOutputs:outputs,canvasGeometry:geometry}=accepted
+  assert.ok(uses&&inspections&&outputs&&geometry)
+  const stepFrame={uses,outputs,geometry}
+  const pointerRequest={sites,selected,inspections,...(step.handle?{bezier:{handle:step.handle,geometry,outputs}}:{})}
+  const numericDrag={...pointerRequest,stepFrame,expressionStep:step}
+  const prepared=await preparePattern(snapshot,entry,authority,{numericDrag})
+  const target=prepared.tangentDragTarget??prepared.bezierDragTarget
+  assert.ok(target?.stepProof)
+  if(token==='-0'){
+    assert.ok(Object.is(step.literal.role==='angle'?target.original.angle:'length' in target.original?target.original.length:undefined,-0))
+    await assert.rejects(preparePattern(snapshot,entry,authority,{numericDrag:pointerRequest}),/not certified/)
+  }else{
+    const pointer=await preparePattern(snapshot,entry,authority,{numericDrag:pointerRequest})
+    assert.equal((pointer.tangentDragTarget??pointer.bezierDragTarget)?.writable.some(key=>key===step.literal.role),false)
+  }
+  const leaf=Number(token)+1,motion={...target.original,[step.literal.role]:leaf}
+  const moved=await evaluate(prepared.bundle,target.original,motion,[{...motion,[step.literal.role]:leaf+1}])
+  assert.equal(moved.reuseFallback,false)
+  assert.ok(moved.trace?.some(t=>t.status==='reused'))
+  assert.equal(moved.consumed,expected)
+  assert.ok(moved.stepOperands&&moved.canvasGeometry)
+  const baseline={startAngle:90,startLength:2,endAngle:270,endLength:3}
+  const endpoint={...baseline,[role]:expected}
+  assert.deepEqual(moved.stepOperands,step.handle
+    ?[0,0,20,0,endpoint.startAngle,endpoint.startLength,endpoint.endAngle,endpoint.endLength]
+    :[0,0,0,role==='angle'?expected:90,role==='distance'?expected:10])
+  await admit(prepared,moved,motion)
+  const altered=moved.stepOperands.map((v,i)=>i===1?v+1:v)
+  await assert.rejects(admit(prepared,{...moved,stepOperands:altered},motion),/Invalid Step/)
+  assert.equal(planNumericDragEdits(target,text+' ',motion),undefined)
+  const edits=planNumericDragEdits(target,text,motion)
+  assert.deepEqual(edits,[{file:entry.file,range:{start,end},oldText:token,newText:String(leaf)}])
+  const changed=text.slice(0,start)+leaf+text.slice(end)
+  const proposal=expressionSnapshot(changed,'2')
+  const fresh=await preparePattern(proposal.snapshot,entry,proposal.authority,{canvasPreview:true})
+  const after=await admit(fresh,await evaluate(fresh.bundle))
+  assert.ok(fresh.sourceSites&&after.sourceOutputs&&after.sourceInspections&&after.canvasGeometry)
+  assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
+  assert.notDeepEqual(moved.canvasGeometry.find(g=>g.path[0]==='downstream'),geometry.find(g=>g.path[0]==='downstream'))
+  const frames={uses:after.sourceUses,geometry:after.canvasGeometry,motion:moved.canvasGeometry,consumed:Number(expected),stepOperands:moved.stepOperands}
+  const verify=(proof=frames)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,changed,motion,after.sourceOutputs!,after.sourceInspections,proof)
+  assert.ok(verify())
+  assert.ok(!verify({...frames,consumed:leaf}))
+  assert.ok(!verify({...frames,stepOperands:altered}))
+  assert.ok(!verify({...frames,motion:geometry}))
+  assert.ok(!verify({...frames,uses:[]}))
+  await assert.rejects(preparePattern(snapshot,entry,authority,{numericDrag:{...numericDrag,expressionStep:{...step,fileHash:'stale'}}}))
+  await assert.rejects(preparePattern(snapshot,entry,authority,{numericDrag:{...numericDrag,stepFrame:{...stepFrame,outputs:[...outputs,selected]}}}))
+})
+
+for(const call of [
+  'tangentOffset(L,A,1 + 2,A.x)',
+  'tangentOffset({line:curve,base:curve.start,distance:1 + 2,curveSide:"convex"})',
+  'bezier(A,B,{startAngle:1 + 2,startLength:2,endAngle:B.x,endLength:3})',
+  'bezier(A,B,{startAngle:1 + 2,startLength:2,endAngle:270,endLength:3,intermediates:[{point:C,angle:45,incoming:1,outgoing:2}]})',
+])test('endpoint Step excludes unsupported operands '+call,async()=>{
+  const text=`import {canvas,definePart,point,segment,tangentOffset,bezier} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(0,0), B=point(20,0), L=segment(A,B), C=point(10,4)
+  const curve=bezier(A,B,{startAngle:90,startLength:2,endAngle:270,endLength:3})
+  return {tip:${call}}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const {snapshot,authority}=expressionSnapshot(text)
+  const {sourceSites}=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+  assert.ok(sourceSites&&!sourceSites.hasAuthorDiagnostics)
+  const start=text.indexOf('1 + 2')
+  assert.equal(selectedExpressionStep(sourceSites,entry.file,text,{start,end:start+1}),undefined)
+})
+
+for(const call of [
+  'tangentOffset(halves.near,A,1 + 2,90)',
+  'bezier(halves.near.start,B,{startAngle:90,startLength:1 + 2,endAngle:270,endLength:3})',
+  'tangentOffset(L,A,1 / (2 / 1),90)',
+  'bezier(A,B,{startAngle:90,startLength:1 / (2 / 1),endAngle:270,endLength:3})',
+])test('endpoint Step rejects split origins or nonfinite intermediates '+call,async()=>{
+  const text=`import {canvas,definePart,point,segment,tangentOffset,bezier,split} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(0,0), B=point(20,0), L=segment(A,B)
+  const halves=split(L,point(8,0))
+  return {tip:${call}}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const {snapshot,authority}=expressionSnapshot(text)
+  const normal=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+  const {sourceOutputs:outputs,sourceUses:uses,sourceInspections:inspections,canvasGeometry:geometry}=await admit(normal,await evaluate(normal.bundle))
+  const selected=outputs?.[0],sites=normal.sourceSites
+  assert.ok(selected&&sites&&outputs&&uses&&inspections&&geometry)
+  const start=call.includes('halves')?text.indexOf('1 + 2'):text.indexOf('2 / 1')+4
+  const step=selectedExpressionStep(sites,entry.file,text,{start,end:start+1})
+  assert.ok(step)
+  const numericDrag={sites,selected,inspections,expressionStep:step,stepFrame:{uses,outputs,geometry},
+    ...(step.handle?{bezier:{handle:step.handle,geometry,outputs}}:{})}
+  if(call.includes('halves')){
+    await assert.rejects(preparePattern(snapshot,entry,authority,{numericDrag}),/not certified/)
+    return
+  }
+  const prepared=await preparePattern(snapshot,entry,authority,{numericDrag})
+  const target=prepared.tangentDragTarget??prepared.bezierDragTarget
+  assert.ok(target)
+  await assert.rejects(evaluate(prepared.bundle,target.original,{...target.original,[step.literal.role]:0}),/Step operand must be a finite number/)
+})
+
+for(const call of [
+  'tangentOffset(L,A,2 + 3,90)',
+  'bezier(A,B,{startAngle:90,startLength:2 + 3,endAngle:270,endLength:3})',
+])test('expression Step refuses shared outputs '+call,async()=>{
+  const text=`import {canvas,definePart,point,segment,tangentOffset,bezier} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(0,0), B=point(20,0), L=segment(A,B)
+  const tip=${call}
+  return {tip,other:tip}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const {snapshot,authority}=expressionSnapshot(text)
+  const normal=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+  const {sourceOutputs:outputs,sourceUses:uses,sourceInspections:inspections,canvasGeometry:geometry}=await admit(normal,await evaluate(normal.bundle))
+  const selected=outputs?.[0],sites=normal.sourceSites,start=text.indexOf('2 + 3')
+  assert.ok(selected&&sites&&outputs&&uses&&inspections&&geometry)
+  assert.equal(outputs.filter(o=>o.site===selected.site&&o.projection==='result').length,2)
+  const step=selectedExpressionStep(sites,entry.file,text,{start,end:start+1})
+  assert.ok(step)
+  const numericDrag={sites,selected,inspections,expressionStep:step,stepFrame:{uses,outputs,geometry},
+    ...(step.handle?{bezier:{handle:step.handle,geometry,outputs}}:{})}
+  await assert.rejects(preparePattern(snapshot,entry,authority,{numericDrag}),/not certified/)
 })

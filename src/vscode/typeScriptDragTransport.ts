@@ -223,5 +223,11 @@ export function restoreBezierTargetZeros(target:CertifiedBezierDragTarget,zeros:
   }
   const angle=operands[target.angleRole],length=operands[target.handle],anchor=operands[target.anchorRole]
   if(typeof angle!=='number'||typeof length!=='number'||!anchor||typeof anchor==='number')return
-  return {...target,operands,original:{angle,length},anchor}
+  const original={angle,length}
+  if(target.stepProof){
+    const {role,text}=target.stepProof.expressionStep.literal
+    if(role!=='angle'&&role!=='length')return
+    original[role]=target.original[role]===0&&text.startsWith('-')?-0:target.original[role]
+  }
+  return {...target,operands,original,anchor}
 }
