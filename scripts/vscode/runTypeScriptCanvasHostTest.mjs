@@ -1141,6 +1141,11 @@ try{
       const deadline=Date.now()+15000
       while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"'+step+'"')))await new Promise(r=>setTimeout(r,50))
       if(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"'+step+'"'))throw Error('Missing actual source chord readiness: '+step)
+      // Extension Host readiness can precede native Monaco DOM focus after
+      // switching away from a webview. Send one physical chord only when
+      // the real source editor has the keyboard, not while Canvas owns it.
+      await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
+      await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
       await window.keyboard.press(process.platform==='darwin'?'Control+Shift+C':'Control+Shift+Alt+C')
       if(step==='TS Ordinary chord ready')writeFileSync(join(workspace,'ordinary-chord-done'),'ok')
       if(step==='TS Ordinary switch chord ready')writeFileSync(join(workspace,'ordinary-switch-chord-done'),'ok')

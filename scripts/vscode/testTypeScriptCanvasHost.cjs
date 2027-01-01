@@ -4550,14 +4550,30 @@ const testCommandBoundary=async()=>{
   const updated=await renderedAfter(first.generation);assert.ok(!updated.diagnostic)
   assert.deepEqual(updated.geometry.find(g=>g.path.join('.')==='upper').point,{x:25,y:14})
   await until(async()=>{const c=await state();return c.entryDiscoveryCounts.shared>sharedBefore&&c.source===doc.uri.toString()&&c.settled&&c.available?c:undefined},'actual current root availability shares ordinary compiler discovery')
-  // An identical-text native edit can advance document.version without
-  // invalidating the accepted geometry generation. It must acquire a new
-  // UI discovery receipt rather than reuse a previous-version roster.
-  const prior=await state(),priorVersion=doc.version
-  await replace(doc,doc.getText())
+  // A native edit can advance document.version yet reconstruct identical
+  // text. Require a newly derived receipt, never the prior-version roster.
+  // If ordinary compilation publishes a new generation, sharing its new
+  // roster is valid; otherwise discovery must perform its independent check.
+  const prior=await state(),priorVersion=doc.version,sameText=doc.getText()
+  // VS Code elides a replacement with identical text. Move one indentation
+  // space past the other as two nonidentical changes in one native edit.
+  const indentation=sameText.indexOf('  const upper')
+  assert.ok(indentation>=0)
+  const sameEdit=new vscode.WorkspaceEdit()
+  sameEdit.delete(doc.uri,new vscode.Range(doc.positionAt(indentation),doc.positionAt(indentation+1)))
+  sameEdit.insert(doc.uri,doc.positionAt(indentation+2),' ')
+  const changeEvents=[]
+  const changeWatch=vscode.workspace.onDidChangeTextDocument(event=>{if(event.document===doc)changeEvents.push({version:event.document.version,changes:event.contentChanges.length})})
+  try{assert.equal(await vscode.workspace.applyEdit(sameEdit),true)}finally{changeWatch.dispose()}
+  assert.equal(doc.getText(),sameText)
   assert.ok(doc.version>priorVersion)
-  await until(async()=>{const c=await state();return c.entryDiscoveryCounts.independent>prior.entryDiscoveryCounts.independent&&c.source===doc.uri.toString()&&c.settled&&c.available?c:undefined},'same-text new document version independently checked')
-  assert.equal((await state()).entryDiscoveryCounts.shared,prior.entryDiscoveryCounts.shared)
+  const freshDiscovery=await until(async()=>{const c=await state();return c.source===doc.uri.toString()&&c.settled&&c.available&&(c.entryDiscoveryCounts.independent>prior.entryDiscoveryCounts.independent||c.entryDiscoveryCounts.shared>prior.entryDiscoveryCounts.shared)?c:undefined},'same-text new document version freshly checked')
+  if(freshDiscovery.entryDiscoveryCounts.shared>prior.entryDiscoveryCounts.shared){
+    const witness=freshDiscovery.entryDiscoveryCounts.lastShared
+    assert.equal(witness.version,doc.version)
+    assert.ok(witness.generation>updated.generation)
+  }
+  write({step:'same-text edit rechecked',versionBefore:priorVersion,versionAfter:doc.version,changeEvents,discovery:freshDiscovery.entryDiscoveryCounts})
   await replace(doc,original)
   await renderedAfter(updated.generation)
   write({step:'current exact shared compiler entry roster after native edit; identical-text new-version refusal',pass:true})

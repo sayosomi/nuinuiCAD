@@ -158,9 +158,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       start:doc.offsetAt(editor.selection.start),end:doc.offsetAt(editor.selection.end)})
   }
   const viewType='nuinuiCAD.tsCanvas'
+  type RootDiscoveryReceipt=Readonly<{generation:number;version:number;data:CanvasSourceDiscovery}>
   type PreviewSession={
     nativeEditPending:()=>boolean
-    discoveryFor:(document:vscode.TextDocument,source:PatternSnapshot,file:string)=>CanvasSourceDiscovery|undefined
+    discoveryFor:(document:vscode.TextDocument,source:PatternSnapshot,file:string)=>RootDiscoveryReceipt|undefined
     live:()=>boolean
     command:(commandId:PreviewCanvasCommand)=>void
     canClearSelection:()=>boolean
@@ -417,6 +418,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   let entryProjection={source:'',available:false,settled:false}
   const commandEvents:string[]=[]
   let sharedDiscoveryCount=0,independentDiscoveryCount=0
+  let lastSharedDiscovery:{generation:number;version:number}|undefined
   const noteCommand=(phase:string)=>{
     // The test-only witness never participates in normal command admission.
     // Minimal host mocks have no extension mode; do not consult the VS Code
@@ -495,10 +497,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           // for an ordinary preview. Share its derived UI roster, not a
           // Program, source-edit receipt, or an execution result.
           const shared=sessions.get(key)?.discoveryFor(doc,source,reader.entryFile)
-          const entries=shared?shared.entries:compiler.inspectCanvasEntries(source,reader.entryFile,args=>{if(isCurrent())markers.publish(current,args)})
+          const entries=shared?shared.data.entries:compiler.inspectCanvasEntries(source,reader.entryFile,args=>{if(isCurrent())markers.publish(current,args)})
           if(!isCurrent()){pruneEntryWatchers();return}
-          if(shared)markers.publish(current,shared.markers)
-          if(context.extensionMode!==undefined&&context.extensionMode===vscode.ExtensionMode.Test){if(shared)sharedDiscoveryCount++;else independentDiscoveryCount++}
+          if(shared)markers.publish(current,shared.data.markers)
+          if(context.extensionMode!==undefined&&context.extensionMode===vscode.ExtensionMode.Test){
+            if(shared){sharedDiscoveryCount++;lastSharedDiscovery={generation:shared.generation,version:shared.version}}else independentDiscoveryCount++
+          }
           record(entries.length>0)
         }catch{
           if(isCurrent()){
@@ -671,12 +675,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       let disposed=false,ready=false,retired=false,timer:ReturnType<typeof setTimeout>|undefined
       // One small derived roster from the current ordinary generation. The
       // caller always supplies a fresh, confined snapshot for comparison.
-      let rootDiscovery:{generation:number;version:number;data:CanvasSourceDiscovery}|undefined
+      let rootDiscovery:RootDiscoveryReceipt|undefined
       const discoveryFor=(doc:vscode.TextDocument,source:PatternSnapshot,file:string)=>{
         if(disposed||retired||!vscode.workspace.isTrusted||doc!==document||doc.isClosed||source.projectId!==root||file!==entry.file||
           rootDiscovery?.generation!==generation||rootDiscovery.version!==doc.version||rootDiscovery.data.file!==file)return undefined
         const identity=compiler.inspectPatternIdentity(source,entry)
-        return identity.sourceFingerprint===rootDiscovery.data.sourceFingerprint?rootDiscovery.data:undefined
+        return identity.sourceFingerprint===rootDiscovery.data.sourceFingerprint?rootDiscovery:undefined
       }
       const previewArtifacts=new PreviewArtifactSender(artifactId,wasm)
       let pendingPreview:Omit<Extract<PreviewHostMessage,{type:'preview'}>,'artifact'>|undefined
@@ -2520,7 +2524,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {reportBusy,setHoldNativeResult,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,entrySources:[...entrySources],pickSources:[...pickSources],reveal:revealContextAvailable,step:stepContextAvailable,nativeStep:nativeStepContextAvailable,nativeStepSources:nativeStepSource?[nativeStepSource]:[],clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents],entryDiscoveryCounts:{shared:sharedDiscoveryCount,independent:independentDiscoveryCount}}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),testCertifiedStep:(direction:1|-1)=>{
+  return {reportBusy,setHoldNativeResult,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,entrySources:[...entrySources],pickSources:[...pickSources],reveal:revealContextAvailable,step:stepContextAvailable,nativeStep:nativeStepContextAvailable,nativeStepSources:nativeStepSource?[nativeStepSource]:[],clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents],entryDiscoveryCounts:{shared:sharedDiscoveryCount,independent:independentDiscoveryCount,lastShared:lastSharedDiscovery}}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),testCertifiedStep:(direction:1|-1)=>{
       if(context.extensionMode!==vscode.ExtensionMode.Test||(direction!==1&&direction!==-1))return
       const editor=vscode.window.activeTextEditor
       if(editor)stepGeometry(editor,direction)
