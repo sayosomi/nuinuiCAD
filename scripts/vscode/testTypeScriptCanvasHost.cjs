@@ -16,6 +16,10 @@ const until=async(fn,description)=>{
     history:(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(-8),commandContext:await cmd('nuinuiCAD.testTsCanvasCommandContext')});
   throw Error('Timed out: '+description);
 };
+const confirmPick=async ready=>{
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='staged'},'provisional Canvas selection before Enter')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'confirmOverlap',x:0,y:0})
+}
 // Native Undo/Redo is a focus-routed workbench command. The isolated
 // Electron runner emulates document focus without foregrounding the app.
 // Wait for actual Source selection and prove real editor command routing
@@ -311,6 +315,9 @@ const testKeyboardPick=async()=>{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'Keyboard Pick active')
   await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'},'Keyboard Pick ready')
   write({step:'TS keyboard Pick'})
+  await until(()=>fs.existsSync(path.join(root,'keyboard-pick-staged')),'keyboard pick staged')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  write({step:'TS keyboard alias staged'})
   await until(()=>fs.existsSync(path.join(root,'keyboard-pick-done')),'keyboard pick sent')
   await until(()=>doc.getText()===original.replace('segment(loner,','segment(alias,'),'exact keyboard alias edit')
   assert.equal(doc.version,version+1)
@@ -322,11 +329,11 @@ const testKeyboardPick=async()=>{
   const edit=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const at2=acceptedText.indexOf('segment(alias,')+'segment('.length
   edit.selection=new vscode.Selection(doc.positionAt(at2),doc.positionAt(at2+5))
+  const roster=action=>cmd('nuinuiCAD.testTsCanvasKeyboardRoster',action)
+  await roster('hold');await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
   await cmd('nuinuiCAD.pickReferenceFromCanvas')
   await until(canvasActive,'Keyboard cancellation Pick active')
   await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'},'Keyboard cancellation Pick ready')
-  const roster=action=>cmd('nuinuiCAD.testTsCanvasKeyboardRoster',action)
-  await roster('hold');await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
   write({step:'TS keyboard Pick focus race'})
   await until(async()=>await roster('count')===1,'actual first roster held')
   write({step:'TS first roster held'})
@@ -632,6 +639,7 @@ const testGlobalHiddenPointReveal=async()=>{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'hidden-point Pick Canvas focus')
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'hidden Point available in explicitly active Pick')
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+15*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-25*ready.viewport.zoom})
+  await confirmPick(ready)
   await until(()=>hidePickDoc.getText()===hidePickOriginal.replace('segment(base,tip)','segment(loner,tip)'),'hidden point Pick source exact')
   write({step:'active Pick retains actual hidden point eligibility'})
 }
@@ -1589,6 +1597,7 @@ const testEndpointProcessing=async()=>{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'edge second operand Canvas')
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'edge second path pick ready')
   await click(ready,8,6)
+  await confirmPick(ready)
   const repicked=original.replace("edge(source,'end',guide,'start')","edge(source,'end',otherGuide,'start')")
   await until(()=>doc.getText()===repicked,'edge second operand exact write')
   const next=await renderedAfter(initial.generation);check(next,8,12)
@@ -1597,6 +1606,7 @@ const testEndpointProcessing=async()=>{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'extendTrim point Canvas')
   const ready2=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'extendTrim target pick ready')
   await click(ready2,14,-15)
+  await confirmPick(ready2)
   const finished=repicked.replace("extendTrim(lowerSource,'end',target)","extendTrim(lowerSource,'end',alternative)")
   await until(()=>doc.getText()===finished,'extendTrim exact target write')
   const final=await renderedAfter(next.generation);check(final,8,14)
@@ -1606,6 +1616,7 @@ const testEndpointProcessing=async()=>{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'corner second operand Canvas')
   const ready3=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'corner second path pick ready')
   await click(ready3,-4,2)
+  await confirmPick(ready3)
   const rounded=finished.replace("corner(hem,'end',side,'start',4)","corner(hem,'end',alternateSide,'start',4)")
   await until(()=>doc.getText()===rounded,'corner exact second operand write')
   const changed=await renderedAfter(final.generation)
@@ -1633,6 +1644,7 @@ const testOffsetSource=async()=>{
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'offset Path slot ready')
   const click=(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
   await click(ready,12.5,5)
+  await confirmPick(ready)
   const edited=original.replace('offsetLine([first,second]','offsetLine([first,alternative]')
   await until(()=>doc.getText()===edited,'offset repick exact source edit')
   const next=await renderedAfter(first.generation)
@@ -1678,6 +1690,7 @@ const testSplitGeometry=async()=>{
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'split input ready')
   const click=(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
   await click(ready,8,8/3)
+  await confirmPick(ready)
   await until(()=>doc.getText().includes('split(source,alternative)'),'actual cut selection written')
   const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic);check(next,8,8/3)
   const pos=doc.getText().indexOf('return {')+8;editor.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
@@ -1739,6 +1752,7 @@ const testOffsetSplit=async()=>{
       return click(view,midpoint('x'),midpoint('y'))
     }
     await click(ready,alternative.x,alternative.y)
+    await confirmPick(ready)
     await until(()=>doc.getText().includes('split(source,alternative)'),'actual offset cut selection written')
     const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic);check(next,alternative)
     if(kind==='joinedPath'){
@@ -1753,6 +1767,7 @@ const testOffsetSplit=async()=>{
         await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'joined half Pick focus')
         const pick=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'joined half Pick ready')
         await clickHalf(pick,current,half)
+        await confirmPick(pick)
         const expected=text.replace('reverse(pieces.'+prior+')','reverse(pieces.'+half+')')
         await until(()=>doc.getText()===expected,'exact joined '+half+' Pick edit')
         current=await renderedAfter(current.generation)
@@ -1816,6 +1831,7 @@ const testExtract=async()=>{
     const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'extract input ready')
     const click=async(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
     await click(ready,8,offset?3:8/3)
+    await confirmPick(ready)
     await until(()=>doc.getText().includes("extract(source,alternative,'end')"),'selected actual boundary written')
     const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
     check(next,8,offset?3:8/3)
@@ -1871,6 +1887,7 @@ const testBezierFeature=async()=>{
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'feature input ready')
   const click=async(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
   await click(ready,21.5625,4.5)
+  await confirmPick(ready)
   await until(()=>doc.getText().includes('bezierExtremePoint(alternative,{direction:450,segmentIndex:0})'),'selected new Bezier written')
   const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
   check(next,25,6)
@@ -1904,6 +1921,7 @@ const testPolarLine=async()=>{
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'polar line Point slot ready')
   const click=(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
   await click(ready,20,10)
+  await confirmPick(ready)
   const updated=original.replace('polarLine(a,','polarLine(alternative,')
   await until(()=>doc.getText()===updated,'polar line exact input Pick')
   const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic);assert.deepEqual(ray(next).start,{x:20,y:10});assert.deepEqual(ray(next).end,{x:20,y:18})
@@ -1969,6 +1987,7 @@ const testTransform=async()=>{
     await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'transform reference Pick focus')
     const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'transform actual reference slot ready')
     await click(ready,x,y)
+    await confirmPick(ready)
     text=text.slice(0,at)+replacement+text.slice(at+operand.length)
     await until(()=>doc.getText()===text,'transform exact source patch')
     view=await renderedAfter(view.generation)
@@ -3441,6 +3460,7 @@ const testStyleVisibility=async()=>{
   assert.equal(doc.getText(),original)
   write({step:'style visibility hidden point pick rejected'})
   within(24,6);await click(ready,24,6)
+  await confirmPick(ready)
   const picked=original.slice(0,at)+'target'+original.slice(at+1)
   await until(()=>doc.getText()===picked,'visible point Pick remains available')
   await renderedAfter(view.generation)
@@ -3495,6 +3515,7 @@ const testNestedRecord=async()=>{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'nested endpoint Pick focus')
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'nested Pick ready')
   await click(ready,30,0)
+  await confirmPick(ready)
   const updated=original.slice(0,at)+'cutting.outline.top.end'+original.slice(at+1)
   await until(()=>doc.getText()===updated,'exact nested endpoint write')
   view=await renderedAfter(view.generation);assert.deepEqual(geometry(view,'consumer').end,{x:30,y:0})
@@ -3602,6 +3623,7 @@ const testAggregateTransform=async()=>{
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'aggregate member reference ready')
   const click=(v,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:v.size.width/2+v.viewport.panX+x*v.viewport.zoom,y:v.size.height/2+v.viewport.panY-y*v.viewport.zoom})
   await click(ready,27,10)
+  await confirmPick(ready)
   const updated=original.slice(0,at)+'moved.right.tip'+original.slice(at+3)
   await until(()=>doc.getText()===updated,'aggregate member exact Pick')
   view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
@@ -3636,6 +3658,7 @@ const testBetween=async()=>{
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'between Point slot ready')
   const click=(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
   await click(ready,30,10)
+  await confirmPick(ready)
   const updated=original.replace('between(a,b,','between(a,alternative,')
   await until(()=>doc.getText()===updated,'between exact input Pick')
   const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic);assert.deepEqual(mid(next),{x:15,y:5})
@@ -3672,6 +3695,7 @@ const testTangentOffset=async()=>{
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'offset input ready')
   const click=async(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
   await click(ready,5,3)
+  await confirmPick(ready)
   await until(()=>doc.getText().includes('tangentOffset(alternative,base,{distance:2,angle:45})'),'selected new Path written')
   const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
   check(next,5-Math.SQRT2,Math.SQRT2)
@@ -3703,6 +3727,7 @@ const testCommonTangent=async()=>{
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'tangent input ready')
   const click=async(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
   await click(ready,30+5*Math.SQRT1_2,5*Math.SQRT1_2)
+  await confirmPick(ready)
   await until(()=>doc.getText().includes("commonTangent(first,alternative,{kind:'external',side:'left'})"),'selected arc written')
   const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
   assert.deepEqual(next.geometry.find(g=>g.path.join('.')==='tangent').end,{x:30,y:5})
@@ -3738,6 +3763,7 @@ const testIntersection=async()=>{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'intersection Path pick Canvas')
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'actual intersection input ready')
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+8*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY+4*ready.viewport.zoom})
+  await confirmPick(ready)
   await until(()=>doc.getText().includes('intersection(line,alternative,{index:0,extensions:false})'),'actual selected second Path written')
   const second=await renderedAfter(first.generation);assert.ok(!second.diagnostic)
   assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='crossing').point,{x:8,y:0})
@@ -3798,7 +3824,10 @@ const testPathPick=async()=>{
   }
   const click=async(r,x=5,y=5)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:r.size.width/2+r.viewport.panX+x*r.viewport.zoom,y:r.size.height/2+r.viewport.panY-y*r.viewport.zoom})
   const pick=async(expect,x=5,y=5,final=true)=>{
-    const r=await ready();await click(r,x,y)
+    const r=await ready(),original=doc.getText();await click(r,x,y)
+    await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===r.request&&o.status==='staged'},'click stages the reference')
+    assert.equal(doc.getText(),original)
+    await confirmPick(r)
     try{await until(()=>doc.getText().includes(expect),'actual typed Pick write '+expect)}
     catch(e){write({step:'Path pick failure',text:doc.getText(),history:(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('referencePick'))});throw e}
     await until(()=>vscode.window.activeTextEditor?.document===doc,'native Source after verified Path pick')
@@ -3821,8 +3850,10 @@ const testPathPick=async()=>{
   assert.equal(doc.getText(),before)
   if(rejected.status==='noHit')await cmd('nuinuiCAD.testTsCanvasInput',{action:'cancel',x:0,y:0})
   await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===wrong.request&&o.status==='finished'?o:undefined},'Path Pick cancelled')
-  await click(wrong)
-  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='other'?o:undefined},'ordinary selection after cancellation')
+  // Leaving Pick restores the original fit, without the temporary controls inset.
+  await click(view)
+  const ordinary=await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='other'?o:undefined},'ordinary selection after cancellation')
+  assert.deepEqual(ordinary.viewport,view.viewport)
   assert.equal(doc.getText(),before)
   await select('path:li')
   await pick('path:other,ratio:.25')
@@ -3883,12 +3914,21 @@ const testPathPick=async()=>{
   // New scalar multi-slot snippet must consume Path and Point in the same
   // final execution, not accept a partial synthetic value.
   const lengthEditor=await insertSnippet(lengthSnippet)
-  await cancelUnwritten(lengthEditor)
+  const untouched=doc.getText(),slot=lengthEditor.selection
+  write({step:'Native fresh Path shortcut'})
+  const native=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'first Option+Enter activates Path Pick')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).some(o=>o.type==='referencePickStatus'&&o.request===native.request&&o.status==='finished'),'Esc cancels staged Path')
+  assert.equal(doc.getText(),untouched)
+  const restored=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
+  assert.ok(restored.selection.isEqual(slot))
   await draft()
-  await pick('freshLength=pathDistance(other,a, )',5,5,false)
+  write({step:'Native fresh Path retry'})
+  await until(()=>doc.getText().includes('freshLength=pathDistance(other,a, )')&&vscode.window.activeTextEditor?.document===doc,'Canvas menu and Confirm change only the Path slot')
   await cmd('jumpToNextSnippetPlaceholder')
   await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)===' ','native Tab moves from Path to Point')
-  await pick('freshLength=pathDistance(other,a,c)',0,10)
+  write({step:'Native fresh Point shortcut'})
+  await until(()=>doc.getText().includes('freshLength=pathDistance(other,a,c)'),'Enter confirms Point')
+  view=await renderedAfter(view.generation);assert.ok(!view.diagnostic,view.diagnostic)
   // Existing scalar multi erased roles, actual prior fixed roster preserved.
   await replace(doc,doc.getText().replace('/* scalar */ line,a,/* end */ b','/* scalar */ ,a,/* end */ '))
   await select('/* scalar */ ');await draft()
@@ -3908,6 +3948,7 @@ const testPathPick=async()=>{
   const stale=await ready()
   await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
   await click(stale)
+  await confirmPick(stale)
   await until(async()=>{const o=await observation();return o?.type==='referencePickVerified'&&o.request===stale.request?o:undefined},'actual held Path proposal')
   const changed=doc.getText()+'// intervening Path edit\n'
   await replace(doc,changed)
@@ -3936,6 +3977,7 @@ const testLineDistance=async()=>{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'line distance Segment Pick focus')
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'line distance Segment slot ready')
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+20*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-5*ready.viewport.zoom})
+  await confirmPick(ready)
   await until(()=>doc.getText()===original.replace(expression,'lineDistance(p,alternative)'),'actual line distance Segment Pick')
   const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
   assert.deepEqual(next.geometry.find(g=>g.path.join('.')==='result').point,{x:20,y:3})
@@ -4075,6 +4117,7 @@ const testLineAngle=async()=>{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'line angle Path Pick focus')
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'line angle Path slot ready')
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+25*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-15*ready.viewport.zoom})
+  await confirmPick(ready)
   await until(()=>doc.getText()===original.replace(expression,"lineAngle(line,'end',diagonal,'start')"),'actual line angle Path Pick')
   const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
   const p=next.geometry.find(g=>g.path.join('.')==='result').point
@@ -4129,6 +4172,7 @@ const testScalarMeasure=async()=>{
   // Midpoint of other path's diagonal, not on any competing point/line.
   const screen={x:ready.size.width/2+ready.viewport.panX+5*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-5*ready.viewport.zoom}
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...screen})
+  await confirmPick(ready)
   await until(()=>doc.getText().includes('pathDistance(other,a,b)'),'actual scalar Path pick verified')
   const second=await renderedAfter(first.generation);assert.ok(!second.diagnostic,second.diagnostic)
   const moved=second.geometry.find(g=>g.path.join('.')==='measured').point
@@ -4235,6 +4279,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericEpoch'){await testNumericEpoch();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='freshPick'){await testFreshPick();write({pass:true});return}
   const source=await open('hand.ts');await cmd('nuinuiCAD.openCanvas');
   const first=await renderedAfter(0);write({step:'actual Worker and shared Canvas',first});assert.ok(!first.diagnostic,first.diagnostic);
   assert.equal(first.geometry.find(g=>g.path.join('.')==='curve').segments.length,2);assert.deepEqual(handTip(first),{x:6,y:10});assert.ok(first.viewport.zoom>0);
@@ -4380,6 +4425,7 @@ exports.run=async()=>{try{
     const point=view.geometry.find(g=>g.path.join('.')===name).point
     const screen={x:ready.size.width/2+ready.viewport.panX+point.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-point.y*ready.viewport.zoom}
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...screen})
+    await confirmPick(ready)
     try{await until(()=>pickDoc.getText().includes(expect),'verified reference edit')}
     catch(error){write({step:'pick failure state',text:pickDoc.getText(),observation:await observation(),history:(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(x=>x.type.startsWith('referencePick'))});throw error}
     await until(()=>vscode.window.activeTextEditor?.document===pickDoc&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri?.fsPath===pickDoc.uri.fsPath,'return to actual native Source tab')
@@ -4432,6 +4478,7 @@ exports.run=async()=>{try{
   assert.equal(copied.expression,'target')
   const staleReady=await pickStart()
   await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await clickTarget(staleReady)
+  await confirmPick(staleReady)
   const staleProof=await until(async()=>{const o=await observation();return o?.type==='referencePickVerified'?o:undefined},'genuine held proposal result')
   const changed=pickDoc.getText()+'// intervening edit\n'
   await replace(pickDoc,changed)
@@ -4440,6 +4487,77 @@ exports.run=async()=>{try{
   assert.equal(pickDoc.getText(),changed)
   write({step:'registered cancel, scoped copy, and stale proposal rejected',copied,staleRequest:staleProof.request})
   await pickDoc.save();await cmd('workbench.action.closeAllEditors');
+  const copyDoc=await open('copy-proposal.ts');
+  const copyEditor=vscode.window.activeTextEditor,copySource=copyDoc.getText(),copyVersion=copyDoc.version;
+  const copyOffset=copySource.indexOf('segment(a,end)')+'segment(a,'.length;
+  const cursor=copyDoc.positionAt(copyOffset);copyEditor.selection=new vscode.Selection(cursor,cursor);
+  await cmd('nuinuiCAD.openCanvas');
+  let copyView=await renderedAfter(0);assert.ok(!copyView.diagnostic,copyView.diagnostic);
+  await until(canvasActive,'copy proposal canvas active');
+  const clickCopy=async name=>{
+    const point=copyView.geometry.find(g=>g.path.join('.')===name).point;
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:copyView.size.width/2+copyView.viewport.panX+point.x*copyView.viewport.zoom,y:copyView.size.height/2+copyView.viewport.panY-point.y*copyView.viewport.zoom});
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name?o:undefined},'copy target '+name);
+  };
+  const allCopyHistory=async()=> (await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('referenceCopy'));
+  const copyHistoryStart=(await allCopyHistory()).length;
+  const copyHistory=async()=> (await allCopyHistory()).slice(copyHistoryStart);
+  const copyResult=async after=>until(async()=>{const history=await copyHistory();return history.find(o=>o.type==='referenceCopyResult'&&o.request>after)},'copy result');
+  const copyStatus=async after=>until(async()=>{const history=await copyHistory();return history.find(o=>o.type==='referenceCopyStatus'&&o.request>after)},'copy finished');
+  await clickCopy('fast');await cmd('nuinuiCAD.copyCanvasReference');
+  const fastCopy=await copyResult(0);assert.equal(fastCopy.expression,'fast');
+  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===fastCopy.request),'stable Copy must not run a proposal');
+  await clickCopy('items.0');await cmd('nuinuiCAD.copyCanvasReference');
+  const verifiedCopy=await copyResult(fastCopy.request);assert.equal(verifiedCopy.expression,'items[0]!');
+  assert.ok((await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===verifiedCopy.request&&o.outputs&&o.uses));
+  await clickCopy('changed.0');await cmd('nuinuiCAD.copyCanvasReference');
+  const deniedCopy=await copyStatus(verifiedCopy.request);assert.match(deniedCopy.diagnostic,/could not be verified/);
+  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===deniedCopy.request));
+  // Retire an actual held valid result when the selected geometry changes.
+  await clickCopy('items.0');await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await cmd('nuinuiCAD.copyCanvasReference');
+  const heldCopy=await until(async()=>{const o=await observation();return o?.type==='referenceCopyVerified'&&o.request>deniedCopy.request?o:undefined},'actual held Copy proof');
+  await clickCopy('fast');const cancelledCopy=await copyStatus(deniedCopy.request);assert.equal(cancelledCopy.request,heldCopy.request);
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false);
+  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===heldCopy.request));
+  assert.equal(copyDoc.getText(),copySource);assert.equal(copyDoc.version,copyVersion);
+  await clickCopy('items.0');await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await cmd('nuinuiCAD.copyCanvasReference');
+  const staleCopy=await until(async()=>{const o=await observation();return o?.type==='referenceCopyVerified'&&o.request>heldCopy.request?o:undefined},'actual held Copy proof before source change');
+  const editedCopySource=copySource+'// author edit while proof pending\n';
+  await replace(copyDoc,editedCopySource);
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false);
+  copyView=await renderedAfter(copyView.generation);assert.ok(!copyView.diagnostic);
+  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===staleCopy.request));
+  assert.equal(copyDoc.getText(),editedCopySource);
+  const editedCopyVersion=copyDoc.version;
+  // The current minimal geometry SDK has no Path-consuming geometry
+  // argument. Copy a genuine whole path at a generic lexical Source
+  // context, where the previously evaluated direct Path binding is stable.
+  const pathEditor=await vscode.window.showTextDocument(copyDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
+  const anchor=copyDoc.positionAt(copySource.indexOf('  return {'));
+  pathEditor.selection=new vscode.Selection(anchor,anchor);
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'current Canvas active for whole path Copy');
+  const line=copyView.geometry.find(g=>g.path.join('.')==='line');
+  const center={x:(line.start.x+line.end.x)/2,y:(line.start.y+line.end.y)/2};
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:copyView.size.width/2+copyView.viewport.panX+center.x*copyView.viewport.zoom,y:copyView.size.height/2+copyView.viewport.panY-center.y*copyView.viewport.zoom});
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='line'?o:undefined},'selected whole path for Copy');
+  await cmd('nuinuiCAD.copyCanvasReference');const pathCopy=await copyResult(staleCopy.request);assert.equal(pathCopy.expression,'line');
+  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===pathCopy.request));
+  assert.equal(copyDoc.getText(),editedCopySource);assert.equal(copyDoc.version,editedCopyVersion);
+  write({step:'registered Copy fast path, exact proposed indexed reference, wrong identity, stale selection/source refusal, whole path Copy; no source edits',fastCopy,verifiedCopy,deniedCopy,cancelledCopy,staleCopy:{request:staleCopy.request},pathCopy});
+  await copyDoc.save();
+  await cmd('workbench.action.closeAllEditors');
+  await open('isolation.ts');await cmd('nuinuiCAD.openCanvas');const isolated=await renderedAfter(0);
+  assert.ok(!isolated.diagnostic,isolated.diagnostic);assert.deepEqual(isolated.geometry[0].point,{x:1,y:2});write({step:'actual opaque Worker network denied',isolated});
+  await cmd('workbench.action.closeAllEditors');
+  const slow=await open('slow.ts');await cmd('nuinuiCAD.openCanvas');const timeout=await renderedAfter(0);assert.match(timeout.diagnostic,/timed out/);
+  await replace(slow,slow.getText().replace('while(true){}',''));const fast=await renderedAfter(timeout.generation);assert.ok(!fast.diagnostic);assert.deepEqual(fast.geometry[0].point,{x:1,y:2});write({step:'actual Worker timeout and recovery',timeout,fast});
+  await slow.save();await cmd('workbench.action.closeAllEditors');
+  await open('legacy.nui');const before=panels('nuinuiCAD.canvas');await cmd('nuinuiCAD.openCanvas');await until(()=>panels('nuinuiCAD.canvas')>before,'registered legacy Canvas');write({step:'legacy Canvas route',pass:true});
+  await cmd('workbench.action.closeAllEditors');
+  write({pass:true});
+}catch(e){write({error:String(e),stack:e.stack});throw e;}};
+
+async function testFreshPick(){
   const freshDoc=await open('fresh-pick.ts');await cmd('nuinuiCAD.openCanvas')
   let freshView=await renderedAfter(0);assert.ok(!freshView.diagnostic)
   const insertEditor=await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
@@ -4475,6 +4593,7 @@ exports.run=async()=>{try{
     const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'fresh snippet provisional ready');
     const point=freshView.geometry.find(g=>g.path.join('.')===name).point;
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+point.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-point.y*ready.viewport.zoom});
+    await confirmPick(ready)
     try{await until(()=>freshDoc.getText().includes(expected),'fresh snippet selected reference')}
     catch(error){write({step:'fresh failure',text:freshDoc.getText(),observation:await observation(),history:(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(x=>x.type.startsWith('referencePick'))});throw error}
     await until(()=>vscode.window.activeTextEditor?.document===freshDoc&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri?.fsPath===freshDoc.uri.fsPath,'fresh return to Source');
@@ -4625,6 +4744,7 @@ exports.run=async()=>{try{
     const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'negative fresh Pick ready');
     const point=negativeView.geometry.find(g=>g.path.join('.')===name).point;
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+point.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-point.y*ready.viewport.zoom});
+    await confirmPick(ready)
     return ready;
   }
   await pickNegative('a');
@@ -4637,72 +4757,4 @@ exports.run=async()=>{try{
   assert.equal(negativeDoc.getText(),rejectedText);
   write({step:'final fresh proposal refuses earlier mutable array identity; preserves partial source',rejected});
   await replace(negativeDoc,negativeOriginal);await negativeDoc.save();await cmd('workbench.action.closeAllEditors');
-  const copyDoc=await open('copy-proposal.ts');
-  const copyEditor=vscode.window.activeTextEditor,copySource=copyDoc.getText(),copyVersion=copyDoc.version;
-  const copyOffset=copySource.indexOf('segment(a,end)')+'segment(a,'.length;
-  const cursor=copyDoc.positionAt(copyOffset);copyEditor.selection=new vscode.Selection(cursor,cursor);
-  await cmd('nuinuiCAD.openCanvas');
-  let copyView=await renderedAfter(0);assert.ok(!copyView.diagnostic,copyView.diagnostic);
-  await until(canvasActive,'copy proposal canvas active');
-  const clickCopy=async name=>{
-    const point=copyView.geometry.find(g=>g.path.join('.')===name).point;
-    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:copyView.size.width/2+copyView.viewport.panX+point.x*copyView.viewport.zoom,y:copyView.size.height/2+copyView.viewport.panY-point.y*copyView.viewport.zoom});
-    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name?o:undefined},'copy target '+name);
-  };
-  const allCopyHistory=async()=> (await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('referenceCopy'));
-  const copyHistoryStart=(await allCopyHistory()).length;
-  const copyHistory=async()=> (await allCopyHistory()).slice(copyHistoryStart);
-  const copyResult=async after=>until(async()=>{const history=await copyHistory();return history.find(o=>o.type==='referenceCopyResult'&&o.request>after)},'copy result');
-  const copyStatus=async after=>until(async()=>{const history=await copyHistory();return history.find(o=>o.type==='referenceCopyStatus'&&o.request>after)},'copy finished');
-  await clickCopy('fast');await cmd('nuinuiCAD.copyCanvasReference');
-  const fastCopy=await copyResult(0);assert.equal(fastCopy.expression,'fast');
-  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===fastCopy.request),'stable Copy must not run a proposal');
-  await clickCopy('items.0');await cmd('nuinuiCAD.copyCanvasReference');
-  const verifiedCopy=await copyResult(fastCopy.request);assert.equal(verifiedCopy.expression,'items[0]!');
-  assert.ok((await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===verifiedCopy.request&&o.outputs&&o.uses));
-  await clickCopy('changed.0');await cmd('nuinuiCAD.copyCanvasReference');
-  const deniedCopy=await copyStatus(verifiedCopy.request);assert.match(deniedCopy.diagnostic,/could not be verified/);
-  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===deniedCopy.request));
-  // Retire an actual held valid result when the selected geometry changes.
-  await clickCopy('items.0');await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await cmd('nuinuiCAD.copyCanvasReference');
-  const heldCopy=await until(async()=>{const o=await observation();return o?.type==='referenceCopyVerified'&&o.request>deniedCopy.request?o:undefined},'actual held Copy proof');
-  await clickCopy('fast');const cancelledCopy=await copyStatus(deniedCopy.request);assert.equal(cancelledCopy.request,heldCopy.request);
-  await cmd('nuinuiCAD.testTsCanvasHoldPick',false);
-  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===heldCopy.request));
-  assert.equal(copyDoc.getText(),copySource);assert.equal(copyDoc.version,copyVersion);
-  await clickCopy('items.0');await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await cmd('nuinuiCAD.copyCanvasReference');
-  const staleCopy=await until(async()=>{const o=await observation();return o?.type==='referenceCopyVerified'&&o.request>heldCopy.request?o:undefined},'actual held Copy proof before source change');
-  const editedCopySource=copySource+'// author edit while proof pending\n';
-  await replace(copyDoc,editedCopySource);
-  await cmd('nuinuiCAD.testTsCanvasHoldPick',false);
-  copyView=await renderedAfter(copyView.generation);assert.ok(!copyView.diagnostic);
-  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===staleCopy.request));
-  assert.equal(copyDoc.getText(),editedCopySource);
-  const editedCopyVersion=copyDoc.version;
-  // The current minimal geometry SDK has no Path-consuming geometry
-  // argument. Copy a genuine whole path at a generic lexical Source
-  // context, where the previously evaluated direct Path binding is stable.
-  const pathEditor=await vscode.window.showTextDocument(copyDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
-  const anchor=copyDoc.positionAt(copySource.indexOf('  return {'));
-  pathEditor.selection=new vscode.Selection(anchor,anchor);
-  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'current Canvas active for whole path Copy');
-  const line=copyView.geometry.find(g=>g.path.join('.')==='line');
-  const center={x:(line.start.x+line.end.x)/2,y:(line.start.y+line.end.y)/2};
-  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:copyView.size.width/2+copyView.viewport.panX+center.x*copyView.viewport.zoom,y:copyView.size.height/2+copyView.viewport.panY-center.y*copyView.viewport.zoom});
-  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='line'?o:undefined},'selected whole path for Copy');
-  await cmd('nuinuiCAD.copyCanvasReference');const pathCopy=await copyResult(staleCopy.request);assert.equal(pathCopy.expression,'line');
-  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===pathCopy.request));
-  assert.equal(copyDoc.getText(),editedCopySource);assert.equal(copyDoc.version,editedCopyVersion);
-  write({step:'registered Copy fast path, exact proposed indexed reference, wrong identity, stale selection/source refusal, whole path Copy; no source edits',fastCopy,verifiedCopy,deniedCopy,cancelledCopy,staleCopy:{request:staleCopy.request},pathCopy});
-  await copyDoc.save();
-  await cmd('workbench.action.closeAllEditors');
-  await open('isolation.ts');await cmd('nuinuiCAD.openCanvas');const isolated=await renderedAfter(0);
-  assert.ok(!isolated.diagnostic,isolated.diagnostic);assert.deepEqual(isolated.geometry[0].point,{x:1,y:2});write({step:'actual opaque Worker network denied',isolated});
-  await cmd('workbench.action.closeAllEditors');
-  const slow=await open('slow.ts');await cmd('nuinuiCAD.openCanvas');const timeout=await renderedAfter(0);assert.match(timeout.diagnostic,/timed out/);
-  await replace(slow,slow.getText().replace('while(true){}',''));const fast=await renderedAfter(timeout.generation);assert.ok(!fast.diagnostic);assert.deepEqual(fast.geometry[0].point,{x:1,y:2});write({step:'actual Worker timeout and recovery',timeout,fast});
-  await slow.save();await cmd('workbench.action.closeAllEditors');
-  await open('legacy.nui');const before=panels('nuinuiCAD.canvas');await cmd('nuinuiCAD.openCanvas');await until(()=>panels('nuinuiCAD.canvas')>before,'registered legacy Canvas');write({step:'legacy Canvas route',pass:true});
-  await cmd('workbench.action.closeAllEditors');
-  write({pass:true});
-}catch(e){write({error:String(e),stack:e.stack});throw e;}};
+}

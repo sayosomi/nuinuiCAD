@@ -481,6 +481,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       type InspectionRequest={id:number;generation:number;editor:vscode.TextEditor;version:number;anchor:number;active:number;fingerprint:string}
       let pendingInspection:InspectionRequest|undefined
       type PickRequest={id:number;editor:vscode.TextEditor;version:number;selectionStart:number;selectionEnd:number;
+        waitingRoster?:Extract<PreviewViewMessage,{type:'keyboardPickRequest'}>;
         original:PatternSnapshot;sites:SourceSites;target?:CallSite;argument:ArgumentSite;fresh?:FreshReferenceDraft;state:'choosing'|'planning'|'verifying'|'claimed';
         draft?:{snapshot:PatternSnapshot;fingerprint:string;cursor:number;whitespace:string;predecessor:number};
         proposal?:{sites:SourceSites;fingerprint:string;edit:ArgumentEdit;write:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];
@@ -1552,7 +1553,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           }
           pendingNavigation=undefined;pendingCopy=undefined;pendingPick=request
           panel.reveal()
-          post({type:'startReferencePick',generation,request:request.id,kind:request.argument.referenceKind!,site:request.target?.id??'',role:request.argument.role,
+          post({type:'startReferencePick',generation,request:request.id,kind:request.argument.referenceKind!,site:request.target?.id??'',role:request.argument.role,operation:request.fresh?.operation??request.target!.operation,
             ...(request.draft?{provisionalGeneration:request.draft.predecessor}:{})})
         }catch(error){void vscode.window.showErrorMessage('Canvas Pick: '+message(error))}
       }
@@ -1563,6 +1564,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const receiveKeyboardPickRequest=(raw:Extract<PreviewViewMessage,{type:'keyboardPickRequest'}>)=>{
         const request=pendingPick
         if(!request||request.state!=='choosing'||request.id!==raw.request||raw.generation!==generation||!Number.isSafeInteger(raw.roster)||raw.roster<=0)return
+        // The webview can paint and ask for candidates before reveal() has
+        // activated the panel. Only the same live request may resume there.
+        if(!panel.active&&panel.visible){request.waitingRoster=raw;return}
+        request.waitingRoster=undefined
         if(!panel.active||!pickCurrent(request)||!Array.isArray(raw.candidates)||!Array.isArray(raw.uses)){
           postKeyboardRoster({type:'keyboardPickRoster',generation,request:request.id,roster:raw.roster,retry:true,candidates:[]})
           return
@@ -1590,13 +1595,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         request.state='planning'
         try{
           const identity=compiler.inspectPatternIdentity(request.original,entry)
-          let selected=raw.selected
-          if(raw.alternatives?.length){
-            const items=[raw.selected,...raw.alternatives].map(value=>({label:value.path.join('.'),description:JSON.stringify(value.path),value}))
-            const candidate=await nativeShowQuickPick(items,{placeHolder:'Select overlapping geometry'})
-            if(!candidate||!pickCurrent(request)){finishPick(request);return}
-            selected=candidate.value
-          }
+          const selected=raw.selected
           const selection={start:request.selectionStart,end:request.selectionEnd}
           const currentDraft=request.draft?.snapshot
           const draftAuthority=currentDraft?{...compiler.inspectPatternIdentity(currentDraft,entry),trusted:true}:undefined
@@ -1606,13 +1605,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               request.target!.id,request.argument.role,selected,raw.uses)
           const labels=[...new Set(choices.map(choice=>choice.expression))]
           if(!labels.length){finishPick(request,'No accessible reference matches the selected geometry.');return}
-          // A keyboard cursor names an accessible expression, not authority.
-          // Re-check the fresh exact expression roster and use the same runtime proposal proof.
-          if(raw.preferredExpression!==undefined&&(typeof raw.preferredExpression!=='string'||!labels.includes(raw.preferredExpression))){
-            finishPick(request,'The keyboard reference is no longer accessible.');return
+          // The Canvas proposes one exact expression. Recheck it against the
+          // current compiler evidence before the isolated runtime proof.
+          const replacement=raw.preferredExpression
+          if(typeof replacement!=='string'||!labels.includes(replacement)||!pickCurrent(request)){
+            finishPick(request,'The selected reference is no longer accessible.');return
           }
-          const replacement=raw.preferredExpression??(labels.length===1?labels[0]:await nativeShowQuickPick(labels,{placeHolder:'Select a reference'}))
-          if(!replacement||!pickCurrent(request)){finishPick(request);return}
           if(request.fresh&&currentDraft&&draftAuthority){
             const candidate=choices.find(choice=>choice.expression===replacement)
             const plan=candidate&&compiler.planFreshReference(request.sites,request.original,currentDraft,entry,draftAuthority,request.fresh.file,selection,candidate,request.fresh)
@@ -1793,6 +1791,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(gridPending&&ready&&panel.visible)grid(getGrid())
         ribbon()
         if(panel.visible)flushDraggableRoster()
+        if(panel.active&&pendingPick?.waitingRoster)receiveKeyboardPickRequest(pendingPick.waitingRoster)
         if(panel.active)pumpPointCreation()
         if(pendingCopy&&!panel.active)finishCopy(pendingCopy)
         if(pendingDrag&&pendingDrag.state!=='claimed'&&(pendingDrag.step?!stepCurrent(pendingDrag.step):!panel.active))finishDrag(pendingDrag)

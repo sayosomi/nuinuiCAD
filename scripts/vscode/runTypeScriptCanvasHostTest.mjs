@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
 if(scenario.length>1||(scenario.length===1&&!['--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--style-visibility','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--nested-record|--style-nested|--style-visibility|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+const selectedScenario=scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -17,6 +17,15 @@ const native=process.env.NUINUICAD_RUST_EVALUATION_BINARY;
 for(const file of [executable,native,join(extension,'dist/pattern-runtime/geometry.wasm'),join(extension,'dist/pattern-webview/webview.js')]){
   if(!file||!existsSync(file))throw Error('Build packaged VS Code, locked geometry WASM and actual native evaluator before the test: '+file);
 }
+// Run both default groups with independent process lifetimes. Each retains
+// the normal watchdog and must report its own pass before proceeding.
+for(const testScenario of scenario.length?[selectedScenario]:['canvas','freshPick']){
+  const start=Date.now()
+  await runHost(testScenario)
+  console.log('Completed '+testScenario+' in '+((Date.now()-start)/1000).toFixed(1)+'s')
+}
+
+async function runHost(testScenario){
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
@@ -1032,8 +1041,8 @@ try{
       await window.keyboard.press(process.platform==='darwin'?'Control+Shift+C':'Control+Shift+Alt+C')
     }
   }
-  const waitCommandStep=async(name)=>{
-    const deadline=Date.now()+15000
+  const waitCommandStep=async(name,timeout=15000)=>{
+    const deadline=Date.now()+timeout
     while(Date.now()<deadline){
       if(existsSync(log)&&readFileSync(log,'utf8').includes('"step":"'+name+'"'))return
       await new Promise(r=>setTimeout(r,40))
@@ -1076,6 +1085,96 @@ try{
     await preview.locator('[data-command-id="toggleCanvasPointNames"]').click()
     await preview.locator('[data-command-id="toggleCanvasPointNames"][aria-pressed="false"]').waitFor()
     writeFileSync(join(workspace,'hidden-point-display-change-cleared'),'ok')
+  }
+  if(testScenario==='pathPick'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])'),chrome=frame.locator('.canvas-mode-status.is-reference-pick-compact')
+    const confirm=chrome.locator('.canvas-mode-status-primary-actions button').first()
+    const shape=name=>frame.locator("[data-pick-id='"+JSON.stringify([name])+"']").first()
+    const selected=chrome.locator('.canvas-mode-status-current-reference')
+    const menu=frame.locator('.reference-pick-candidate-menu')
+    const pressPick=async()=>{
+      await window.keyboard.press('Alt+Enter')
+      await chrome.waitFor({timeout:6000})
+      assert.match(await chrome.textContent(),/pathDistance/)
+      assert.equal(await confirm.isDisabled(),true)
+      assert.equal(await frame.locator('[data-reference-pick-frame]').evaluate(el=>getComputedStyle(el).borderTopWidth),'4px')
+    }
+    await waitCommandStep('Native fresh Path shortcut',60000)
+    await pressPick()
+    const path=shape('other')
+    await path.waitFor({timeout:6000})
+    assert.equal(await path.getAttribute('stroke-width'),'2.5')
+    const positions=await path.evaluate(el=>Array.from(el.points,({x,y})=>({x,y})))
+    const last=positions.at(-1),prev=positions.at(-2)
+    const diagonal={x:(prev.x+last.x)/2,y:(prev.y+last.y)/2}
+    await canvas.hover({position:diagonal,timeout:4000})
+    await frame.locator('polyline[stroke-dasharray="8 4"][data-pick-id]').waitFor({timeout:4000})
+    await canvas.click({position:diagonal,timeout:4000})
+    await selected.filter({hasText:'other'}).waitFor({timeout:4000})
+    assert.equal(await path.getAttribute('stroke-width'),'5')
+    assert.equal(await path.getAttribute('stroke'),'var(--canvas-selection)')
+    assert.equal(await confirm.isEnabled(),true)
+    await canvas.click({position:positions[0],timeout:4000})
+    await menu.waitFor({timeout:4000})
+    assert.equal(await window.locator('.quick-input-widget:visible').count(),0)
+    const preview=frame.locator('[data-reference-pick-menu-preview]')
+    const prior=await preview.first().getAttribute('data-reference-pick-menu-preview')
+    await window.keyboard.press('ArrowDown')
+    // A horizontal SVG stroke has a zero-height geometric bounding box.
+    const changed=frame.locator("[data-reference-pick-menu-preview]:not([data-reference-pick-menu-preview='"+prior+"'])").first()
+    await changed.waitFor({state:'attached',timeout:4000})
+    assert.deepEqual(await changed.evaluate(el=>[el.getTotalLength()>0,getComputedStyle(el).strokeWidth,getComputedStyle(el).visibility]),[true,'4px','visible'])
+    await window.keyboard.press('Escape')
+    await menu.waitFor({state:'hidden',timeout:4000})
+    assert.equal(await selected.textContent(),'other')
+    const openLinePreview=async()=>{
+      await canvas.click({position:positions[0],timeout:4000})
+      await menu.locator('button > strong').filter({hasText:/^line$/}).hover({timeout:4000})
+      await frame.locator("[data-reference-pick-menu-preview='"+JSON.stringify(['line'])+"']").first().waitFor({state:'attached',timeout:4000})
+    }
+    await openLinePreview()
+    await canvas.click({position:{x:(positions[0].x+last.x)/2,y:last.y},timeout:4000})
+    await menu.waitFor({state:'hidden',timeout:4000})
+    assert.equal(await selected.textContent(),'other','dismissing a menu must not select the underlying line')
+    await openLinePreview()
+    await window.keyboard.down('Space')
+    assert.equal(await selected.textContent(),'other')
+    await window.keyboard.up('Space')
+    await selected.filter({hasText:/^line$/}).waitFor({timeout:4000})
+    await window.keyboard.press('Escape')
+    await chrome.waitFor({state:'hidden',timeout:4000})
+    await waitCommandStep('Native fresh Path retry')
+    await pressPick()
+    await canvas.click({position:positions[0],timeout:4000})
+    await menu.locator('button > strong').filter({hasText:/^other$/}).click({timeout:4000})
+    await selected.filter({hasText:'other'}).waitFor({timeout:4000})
+    await openLinePreview()
+    const box=await canvas.boundingBox()
+    const x=box.x+positions[0].x,y=box.y+positions[0].y
+    await window.keyboard.down('Space')
+    await window.mouse.move(x,y)
+    await window.mouse.down()
+    await window.mouse.move(x+20,y+12,{steps:4})
+    await window.mouse.up()
+    await window.keyboard.up('Space')
+    await menu.waitFor({state:'hidden',timeout:4000})
+    assert.ok(await path.evaluate(el=>el.points[0].x)>positions[0].x+15,'Space drag pans the drawing')
+    assert.equal(await selected.textContent(),'other','pan preserves the previous draft reference')
+    await confirm.click({timeout:4000})
+    await waitCommandStep('Native fresh Point shortcut')
+    await pressPick()
+    const point=shape('c')
+    const position=await point.evaluate(el=>({x:el.cx.baseVal.value,y:el.cy.baseVal.value}))
+    assert.equal(await point.getAttribute('r'),'6')
+    await canvas.hover({position,timeout:4000})
+    await frame.locator('circle[data-pick-id][r="8"]').waitFor({timeout:4000})
+    await canvas.click({position,timeout:4000})
+    await selected.filter({hasText:/^c$/}).waitFor({timeout:4000})
+    assert.equal(await point.getAttribute('r'),'7')
+    assert.equal(await point.getAttribute('fill'),'var(--canvas-selection)')
+    await window.keyboard.press('Enter')
+    await chrome.waitFor({state:'hidden',timeout:4000})
   }
   const uncoveredBlank=async canvas=>{
     // Select a real uncovered blank Canvas location outside all displayed
@@ -1873,7 +1972,7 @@ try{
   if(testScenario==='copyIdentity'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const popup=frame.locator('.canvas-overlap-candidate-menu--ordinary')
-    const picker=window.locator('.quick-input-widget:visible')
+    const picker=frame.locator('.reference-pick-candidate-menu button > strong')
     await waitCommandStep('copy identity ordinary overlap')
     await popup.getByText('first.edge',{exact:true}).waitFor()
     await popup.getByText('second.edge',{exact:true}).click()
@@ -1882,8 +1981,9 @@ try{
       ['copy identity aggregate endpoint overlap','batch.left.edge.end','batch.right.edge.end']
     ]){
       await waitCommandStep(marker)
-      await picker.getByText(left,{exact:true}).waitFor()
-      await picker.getByText(right,{exact:true}).click()
+      await picker.filter({hasText:left}).waitFor()
+      await picker.filter({hasText:right}).click()
+      await window.keyboard.press('Enter')
     }
   }
   if(testScenario==='belongingRange'){
@@ -2580,7 +2680,14 @@ try{
     await waitLabel('base · base')
     await window.keyboard.press('ArrowRight')
     await waitLabel('base · alias')
-    await window.keyboard.press('Space')
+    const staged=frame.locator('.canvas-mode-status-current-reference')
+    await window.keyboard.down('Space')
+    assert.equal(await staged.count(),0)
+    await window.keyboard.up('Space')
+    await staged.filter({hasText:/^alias$/}).waitFor({timeout:4000})
+    writeFileSync(join(workspace,'keyboard-pick-staged'),'ok')
+    await waitCommandStep('TS keyboard alias staged')
+    await window.keyboard.press('Enter')
     writeFileSync(join(workspace,'keyboard-pick-done'),'ok')
     await waitCommandStep('TS keyboard Pick focus race')
     const canvas=frame.locator('canvas')
@@ -2636,6 +2743,7 @@ try{
     await canvas.click({position:p})
     await selectedLabel.filter({hasText:/^loner$/}).waitFor()
     assert.equal(await selectedLabel.filter({hasText:/^base$/}).count(),0,'pointer claim must replace keyboard highlight during actual proof')
+    await window.keyboard.press('Enter')
     writeFileSync(join(workspace,'keyboard-mixed-done'),'ok')
     await waitCommandStep('TS keyboard Pick cancel')
     await window.keyboard.press('ArrowDown');await waitLabel('base · base')
@@ -3308,3 +3416,4 @@ if(result!==0||!evidence||!JSON.parse(evidence.trim().split('\n').at(-1)).pass)t
 // Only the completed test process's own regenerable profile/extension cache.
 rmSync(profile,{recursive:true,force:true});rmSync(extensions,{recursive:true,force:true});
 console.log('PASS real Extension Host: '+scratch);
+}
