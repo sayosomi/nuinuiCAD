@@ -2067,6 +2067,29 @@ const testSourceConvert=async()=>{
   }
   write({step:'TS absolute point base search, Canvas Escape, overlapping bases, atomic multi selection, cancel, stale caret, hidden XY, visible polar decline/accept and Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
+  const polarDoc=await open('polar-multi.ts'),polarOriginal=polarDoc.getText()
+  await cmd('nuinuiCAD.openCanvas');const polarView=await renderedAfter(0)
+  for(const action of ['declineSecond','acceptBoth']){
+    const before=polarDoc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    await cmd('nuinuiCAD.testTsPointConversionDecision',[true,action==='acceptBoth'])
+    write({step:'TS multi polar select '+action})
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&JSON.stringify(o.paths?.map(p=>p.join('.')).sort())===JSON.stringify(['p','q'])&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion===true},'two polar conversion targets selected')
+    write({step:'TS multi polar menu '+action})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='pointConversionStatus'&&o.state==='confirming').length===2,'two independent approximation confirmations')
+    if(action==='declineSecond'){
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state==='finished'),'declined second approximation finishes')
+      assert.equal(polarDoc.getText(),polarOriginal);assert.equal(polarDoc.version,before)
+      continue
+    }
+    const next=polarOriginal.replace('point(10,24)','polar(base, 90,4)').replace('point(10,28)','polar(base, 90,8)')
+    await until(()=>polarDoc.getText()===next,'both polar approximations explicitly accepted')
+    assert.equal(polarDoc.version,before+1)
+    const accepted=await renderedAfter(polarView.generation);assert.deepEqual(accepted.geometry,polarView.geometry);assert.deepEqual(accepted.selectedPaths.map(p=>p.join('.')).sort(),['p','q'])
+    await sourceUndoOrRedo(polarDoc,'undo',()=>polarDoc.getText()===polarOriginal)
+    await sourceUndoOrRedo(polarDoc,'redo',()=>polarDoc.getText()===next)
+  }
+  write({step:'Actual Canvas Angle-Distance submenu multi conversion: separate approximate approvals, decline second atomic refusal, accept both one edit and Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
 }
 
 const testPointCreate=async()=>{
@@ -2188,12 +2211,24 @@ const testCurveSideStep=async()=>{
     const frames=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='numericDragFrame')
     assert.ok(frames.some(o=>Object.keys(o.values).join(',')==='distance'&&Object.is(o.values.distance,Number(next))))
   }
+  for(const [surface,direction,raw,next] of [['palette','Forward','+18','+19'],['palette','Backward','+19','+18'],['context','Forward','-14','-13'],['context','Backward','-13','-14']]){
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await cmd('workbench.action.focusActiveEditorGroup')
+    const start=text.indexOf(raw);assert.ok(start>=0)
+    editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+raw.length))
+    const before=doc.version,expected=text.slice(0,start)+next+text.slice(start+raw.length)
+    write({step:'TS Step '+surface+' '+direction})
+    if(surface==='context')await cmd('editor.action.showContextMenu')
+    await until(()=>doc.getText()===expected,'native Step '+surface+' '+direction)
+    assert.equal(doc.version,before+1);view=await renderedAfter(view.generation);text=doc.getText()
+  }
+  write({step:'Actual native Step forward/backward Palette and Source context menu, exact one native edit each PASS'})
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const formula=text.indexOf('3*5');editor.selection=new vscode.Selection(doc.positionAt(formula),doc.positionAt(formula+3))
   const version=doc.version
   await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
   assert.equal(doc.getText(),text);assert.equal(doc.version,version)
-  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:-1,curveSide:', 'distance:-0,curveSide:'))
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:-14,curveSide:', 'distance:-13,curveSide:'))
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
   write({step:'TS curve-side signed distance-only Step, pointer marker/no write, fixed formula, exact native edit and Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')

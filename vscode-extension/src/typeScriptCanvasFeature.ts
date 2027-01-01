@@ -373,7 +373,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   // VS Code's extension-test host refuses modal dialogs. Its test-only
   // decision input exercises real proof and native edits without claiming
   // a displayed modal; normal extension use always calls native confirmation.
-  let testPointConversionDecision:boolean|undefined
+  let testPointConversionDecisions:boolean[]=[]
   let holdPointConversionProof=false
   const heldPointConversions:(()=>Promise<void>)[]=[]
   const dispose=()=>{opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasPointConversionTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectInstance',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectBelongingRange',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationActive',false);editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
@@ -494,6 +494,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const finishPointConversion=(request:PointConversionRequest|undefined=pendingPointConversion,diagnostic?:string)=>{
         if(!request||pendingPointConversion!==request)return
         pendingPointConversion=undefined
+        if(context.extensionMode===vscode.ExtensionMode.Test)testPointConversionDecisions=[]
         for(const listener of request.listeners)listener.dispose()
         request.choose?.(undefined);request.picker?.cancel();post({type:'finishPointConversion',generation,request:request.id})
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'finished',...(diagnostic?{diagnostic}:{})})
@@ -830,8 +831,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               const pair=(v:readonly number[])=>({x:v[0]!,y:v[1]!})
               request.state='confirming'
               if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'confirming'})
-              const testDecision=context.extensionMode===vscode.ExtensionMode.Test?testPointConversionDecision:undefined
-              testPointConversionDecision=undefined
+              const testDecision=context.extensionMode===vscode.ExtensionMode.Test?testPointConversionDecisions.shift():undefined
               confirmed=testDecision===undefined?await confirmApproximatePointSource({status:'approximate',baseIntroduced:'witnesses' in plan?true:undefined,original:pair(p.original),rust:pair(p.proposed),reference:pair(p.reference)},
                 vscode.env.language.toLowerCase().startsWith('ja'),request.editor,()=>pointConversionCurrent(request),request.canvasFocus,target)==='confirmed':testDecision&&pointConversionCurrent(request)
               if(!confirmed){if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'cancelled'});finishPointConversion(request);return}
@@ -1823,7 +1823,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   // There is no production command or author-accessible host operation.
   return {activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldPointConversionProof:async(hold:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test){holdPointConversionProof=hold;if(!hold)for(const deliver of heldPointConversions.splice(0))await deliver()}},
-    setPointConversionDecision:(decision:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test&&typeof decision==='boolean')testPointConversionDecision=decision},
+    setPointConversionDecision:(decision:boolean|readonly boolean[])=>{if(context.extensionMode===vscode.ExtensionMode.Test){const values=typeof decision==='boolean'?[decision]:Array.isArray(decision)?[...decision]:[];testPointConversionDecisions=values.every(value=>typeof value==='boolean')?values:[]}},
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
     setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}},
     testDraggableRoster:(action:'hold'|'count'|'release-all')=>{

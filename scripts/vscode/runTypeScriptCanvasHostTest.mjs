@@ -26,7 +26,7 @@ if(testScenario==='sourceConvert'||testScenario==='curveSideStep'||testScenario=
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='sourceConvert'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':false,
@@ -212,6 +212,16 @@ const Drawing=CAD.definePart(()=>{
   return {a,b,c,d,e,f,visibleOrigin,twinOrigin,absolute,second,computed,probeEdge}
 })
 export const drawing=CAD.canvas({draw:()=>Drawing({})})
+`)
+writeFileSync(join(workspace,'polar-multi.ts'),`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const base=point(10,20)
+  const p=point(10,24)
+  const q=point(10,28)
+  const corner1=point(-20,0), corner2=point(40,50)
+  return {base,p,q,corner1,corner2}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
 `)
 writeFileSync(join(workspace,'point-create.ts'),`import {canvas,definePart,point as dotPoint} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
@@ -913,6 +923,24 @@ try{
         await clickPoint('absolute')
       }
     }
+    for(const action of ['declineSecond','acceptBoth']){
+      await waitCommandStep('TS multi polar select '+action)
+      await clickPoint('p');await clickPoint('q',['Shift'])
+      await waitCommandStep('TS multi polar menu '+action)
+      await clickPoint('p',[],'right')
+      const menu=window.locator('.monaco-menu:visible')
+      const group=menu.getByText('Convert',{exact:true}).first()
+      await group.waitFor({state:'visible',timeout:10000})
+      const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      await row.hover();await row.click({delay:150})
+      const item=menu.getByText('Angle-Distance Offset…',{exact:true}).first()
+      await item.waitFor({state:'visible',timeout:10000})
+      await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150})
+      const input=palette.locator('.quick-input-box input').first()
+      await input.waitFor({state:'visible',timeout:5000})
+      await input.fill('base');await palette.getByText('base',{exact:true}).first().waitFor({state:'visible',timeout:5000})
+      await input.press('Enter');await palette.waitFor({state:'hidden',timeout:5000})
+    }
   }
   if(testScenario==='pointCreate'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
@@ -1006,6 +1034,27 @@ try{
     await window.mouse.move(box.x+p.x,box.y+p.y);await window.mouse.down()
     await window.mouse.move(box.x+p.x+20,box.y+p.y+15,{steps:4});await window.mouse.up()
     writeFileSync(join(workspace,'ts-curve-side-pointer'),'ok')
+    for(const [surface,direction] of [['palette','Forward'],['palette','Backward'],['context','Forward'],['context','Backward']]){
+      await waitCommandStep('TS Step '+surface+' '+direction)
+      const label='Step Source Value '+direction
+      if(surface==='palette'){
+        await window.keyboard.press('F1')
+        const palette=window.locator('.quick-input-widget:visible')
+        await palette.locator('input').fill('>nuinuiCAD: '+label)
+        await palette.getByText('nuinuiCAD: '+label,{exact:true}).first().waitFor({state:'visible',timeout:5000})
+        await window.keyboard.press('Enter')
+      }else{
+        const menu=window.locator('.monaco-menu:visible')
+        const group=menu.getByText('nuinuiCAD',{exact:true}).first()
+        await group.waitFor({state:'visible',timeout:10000})
+        const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]')
+        await row.hover();await row.click({delay:150})
+        const item=menu.getByText(label,{exact:true}).first()
+        await item.waitFor({state:'visible',timeout:10000})
+        await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150})
+        await menu.first().waitFor({state:'hidden',timeout:10000})
+      }
+    }
   }
   if(testScenario==='tangentDrag'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
