@@ -47,7 +47,7 @@ export function nativeSequence(){
           }else if(path.operation==='join'){
             if(path.sources.some(p=>p.kind==='joinedPath'||p.exact)){
               pending.push([path,ordinary])
-              for(const p of path.sources.toReversed())if(p.kind==='joinedPath')pending.push([p])
+              for(const p of [...path.sources].reverse())if(p.kind==='joinedPath')pending.push([p])
             }else pending.push([path,['join','ordinaryVerifyJoin']])
           }else pending.push([path,path.kind==='bezier'?bezier:['certifiedPrimitive','verifyCertifiedPrimitive']])
         }
