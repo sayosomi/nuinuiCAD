@@ -1,7 +1,7 @@
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
 import { runtimeAncestors } from "../model/containers";
-import { orderPresentationContributions } from "../model/presentationContributionOrder";
+import { orderPresentationContributions,lastPresentationAttribute } from "../model/presentationContributionOrder";
 import type { CadElement, ElementId, EffectiveApplyLayer, OrderedStyleContribution } from "../types/geometry";
 import type { DslDocumentData } from "./dslDocument";
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
@@ -165,7 +165,7 @@ export const compileGeometrySetEffectiveAttributes = (
     }
     const hasLayer=applied.some(c=>c.layer!==undefined);
     const hasStyle=applied.some(c=>c.styles!==undefined);
-    const layer=hasLayer?contributions.filter(c=>c.layer).at(-1)?.layer:undefined;
+    const layer=hasLayer?lastPresentationAttribute(contributions,c=>c.layer):undefined;
     const styles=hasStyle?contributions.flatMap(c=>c.styles??[]):undefined;
     attributes.set(elementId,{...(layer?{layer}:{}),...(styles?{style:styles}:{})});
   }

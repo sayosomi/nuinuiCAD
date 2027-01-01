@@ -13,3 +13,12 @@ export function orderPresentationContributions<T>(
   contributions.sort((a, b) => pathOf(b).length - pathOf(a).length || orderOf(a) - orderOf(b));
   return true;
 }
+
+/** Resolve the last specified attribute in already shared-order contributions. */
+export function lastPresentationAttribute<T,V>(ordered:readonly T[],valueOf:(contribution:T)=>V|undefined):V|undefined{
+  for(let i=ordered.length-1;i>=0;i--){
+    const value=valueOf(ordered[i]!);
+    if(value!==undefined)return value;
+  }
+  return undefined;
+}

@@ -218,6 +218,7 @@ const canonicalCommandShortTitles: Partial<Record<(typeof commandIds)[number], s
 };
 const sourcePaletteWhen = "editorLangId == nui && resourceScheme == file && resourceExtname == .nui";
 const tsRevealContextWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)";
+const tsPickWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasPickSources)";
 const canvasRevealContextWhen = `(${sourcePaletteWhen} && nuinuiCAD.revealInCanvasSourceTarget) || ${tsRevealContextWhen}`;
 const returnGeometryPaletteWhen="editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)";
 const returnGeometryContextWhen=returnGeometryPaletteWhen+" && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable";
@@ -914,7 +915,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.goToSourceDefinition", when: canvasDefinitionPaletteWhen },
       { command: "nuinuiCAD.revealInCanvas", when: sourceRevealPaletteWhen },
       { command: "nuinuiCAD.revealInOutputPreview", when: sourcePaletteWhen },
-      { command: "nuinuiCAD.pickReferenceFromCanvas", when: sourcePaletteWhen+" || "+tsRevealContextWhen },
+      { command: "nuinuiCAD.pickReferenceFromCanvas", when: sourcePaletteWhen+" || "+tsPickWhen },
       { command: "nuinuiCAD.inlineModuleInstance", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.extractModule", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.convertPointToXYOffset", when: `(${sourceOrCanvasPaletteWhen}) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas')` },
@@ -1328,7 +1329,7 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.pickReferenceFromCanvas",
         key: "alt+enter",
         mac: "alt+enter",
-        when: "editorTextFocus && ("+sourcePaletteWhen+" || "+tsRevealContextWhen+")"
+        when: "editorTextFocus && ("+sourcePaletteWhen+" || "+tsPickWhen+")"
       },
       {
         command: "nuinuiCAD.copyCanvasReference",

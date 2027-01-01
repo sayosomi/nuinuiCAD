@@ -306,6 +306,130 @@ const testBlankMenu=async()=>{
   write({step:'legacy and TS native blank view/display/grid menus and selected blank exclusion PASS'})
 }
 
+const testPickMarkers=async()=>{
+  const doc=await open('markers.ts'),initial=doc.getText(),version=doc.version
+  const source=()=>vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
+  const select=async(token,all=false)=>{
+    const editor=await source(),offset=doc.getText().indexOf(token)
+    assert.ok(offset>=0,token)
+    editor.selection=new vscode.Selection(doc.positionAt(offset+(all?0:2)),doc.positionAt(offset+(all?token.length:2)))
+  }
+  await select('pick.path()')
+  for(const [id,theme] of [['light','Light Modern'],['dark','Dark Modern'],['contrast','Default High Contrast'],['lightContrast','Default High Contrast Light']]){
+    await vscode.workspace.getConfiguration('workbench').update('colorTheme',theme,vscode.ConfigurationTarget.Workspace)
+    write({step:'marker theme '+id})
+    await until(()=>fs.existsSync(path.join(root,'marker-'+id)),'marker decorations '+id)
+    assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+  }
+  // Establish native Source routing independently of renderer speed.
+  // Do not admit even the first Worker result until the actual key has
+  // reached the extension and the unchanged invocation is queued.
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  try{
+    await cmd('nuinuiCAD.openCanvas')
+    const routing=await cmd('nuinuiCAD.testTsCanvasCommandContext')
+    assert.deepEqual(routing.pickSources,[doc.uri.toString()],'register the file before returning to Source')
+    await select('pick.path()')
+    // No wait for the active-editor context to catch up.
+    write({step:'first marker shortcut'})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents.includes('pick:marker-queued'),'first real shortcut queued')
+    assert.equal(doc.getText(),initial)
+    assert.equal(doc.version,version)
+    write({step:'first marker queued before first accepted drawing'})
+  }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
+  const partial=initial.replace('pick.path()','other')
+  await until(()=>doc.getText()===partial,'only the selected marker changed')
+  assert.equal(doc.version,version+1)
+  const next=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='other')?o:undefined},'partial drawing')
+  assert.ok(!next.geometry.some(g=>['edge','marker'].includes(g.path.join('.'))))
+  await select('pick.point()',true)
+  await cmd('nuinuiCAD.pickReferenceFromCanvas')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'second marker ready')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'cancel',x:0,y:0})
+  await until(async()=>{const o=await observation();return o?.request===ready.request&&o.status==='finished'},'cancel second marker')
+  assert.equal(doc.getText(),partial);assert.equal(doc.version,version+1)
+  await source()
+  assert.equal(await doc.save(),true)
+  // Keep Canvas open across the exact undo/redo that used to retire the draft.
+  await cmd('undo');await until(()=>doc.getText()===initial,'undo first marker')
+  await cmd('redo');await until(()=>doc.getText()===partial,'redo first marker')
+  await select('pick.point()')
+  await cmd('nuinuiCAD.pickReferenceFromCanvas')
+  const resumed=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request!==ready.request&&o.status==='ready'?o:undefined},'restart after redo')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'cancel',x:0,y:0})
+  await until(async()=>{const o=await observation();return o?.request===resumed.request&&o.status==='finished'},'cancel resumed marker')
+  assert.equal(doc.getText(),partial)
+  await cmd('workbench.action.closeAllEditors')
+  assert.deepEqual((await cmd('nuinuiCAD.testTsCanvasCommandContext')).pickSources,[])
+  const reopened=await open('markers.ts')
+  assert.equal(reopened.getText(),partial)
+  const editor=vscode.window.activeTextEditor
+  const at=partial.indexOf('pick.point()')
+  editor.selection=new vscode.Selection(reopened.positionAt(at),reopened.positionAt(at+12))
+  await cmd('nuinuiCAD.openCanvas')
+  await vscode.window.showTextDocument(reopened,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  write({step:'reopened point marker shortcut'})
+  await until(()=>reopened.getText()===partial.replace('pick.point()','c'),'point completed after reopen')
+  const done=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='marker')?o:undefined},'dependent marker came back')
+  assert.deepEqual(done.geometry.find(g=>g.path.join('.')==='marker').point,{x:20,y:-8})
+  assert.ok(!done.geometry.some(g=>g.path[0]==='edge'))
+  // The first shortcut may beat the first Worker for freshly inserted
+  // markers. Force that ordering without depending on machine speed.
+  const live=await vscode.window.showTextDocument(reopened,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const before=reopened.getText(),atReturn=reopened.positionAt(before.indexOf('  return {'))
+  const line='  const pickedLength = pathDistance(${1:pick.path()}, a, ${2:pick.point()})\n'
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  try{
+    assert.ok(await live.insertSnippet(new vscode.SnippetString(line),atReturn,{keepWhitespace:true}))
+    await until(()=>reopened.getText(live.selection)==='pick.path()','native marker placeholder')
+    await cmd('nuinuiCAD.pickReferenceFromCanvas')
+    await until(async()=>(await observation())?.type==='candidate','first marker result held')
+    assert.equal(vscode.window.activeTextEditor,live)
+  }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
+  write({step:'inserted marker queued'})
+  const one=before.replace('  return {','  const pickedLength = pathDistance(other, a, pick.point())\n  return {')
+  await until(()=>reopened.getText()===one&&vscode.window.activeTextEditor===live,'inserted path confirmed')
+  await cmd('jumpToNextSnippetPlaceholder')
+  await until(()=>reopened.getText(live.selection)==='pick.point()'&&reopened.offsetAt(live.selection.start)===one.lastIndexOf('pick.point()'),'next native marker')
+  write({step:'tab to point marker shortcut'})
+  const final=one.replace('pickedLength = pathDistance(other, a, pick.point())','pickedLength = pathDistance(other, a, c)')
+  await until(()=>reopened.getText()===final,'inserted point confirmed')
+  // Source stays live while a separate segment is still waiting. A
+  // pending shortcut cannot steal focus after the caret moves away.
+  const moved=final.replace('point(0, 20)','point(0, 30)')
+  await until(()=>vscode.window.activeTextEditor===live,'back in Source')
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  try{
+    await replace(reopened,moved)
+    const left=reopened.positionAt(moved.indexOf('pick.point()')+1)
+    live.selection=new vscode.Selection(left,left)
+    await until(()=>live.selection.active.isEqual(left),'remaining marker')
+    await cmd('nuinuiCAD.pickReferenceFromCanvas')
+    await until(async()=>(await observation())?.type==='candidate','changed drawing held')
+    live.selection=new vscode.Selection(0,0,0,0)
+    await until(()=>live.selection.active.line===0,'left pending marker')
+  }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
+  const update=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path[0]==='c'&&g.point.y===30)?o:undefined},'changed independent point')
+  assert.equal(update.geometry.find(g=>g.path[0]==='marker').point.x,30)
+  assert.ok(!update.geometry.some(g=>g.path[0]==='edge'))
+  assert.equal(reopened.getText(),moved)
+  assert.equal(vscode.window.activeTextEditor,live)
+  const mixed=moved.replace('offset, pick','offset, bezier, pick').replace('  return { a,',`  const k = point(10, 5)
+  const opts = { startAngle: 0, startLength: 2, endAngle: 0, endLength: 2,
+    intermediates: [{ point: k, angle: 0, incoming: 1, outgoing: 1 }] }
+  const curve = bezier(a, pick.point(), opts)
+  return { curve, a,`)
+  await replace(reopened,mixed)
+  const end=mixed.lastIndexOf('pick.point()')+'pick.point()'.length
+  live.selection=new vscode.Selection(reopened.positionAt(end),reopened.positionAt(end))
+  write({step:'mixed options marker shortcut'})
+  await until(()=>reopened.getText()===mixed.replace('bezier(a, pick.point(), opts)','bezier(a, c, opts)'),'only the curve endpoint changed')
+  const curve=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path[0]==='curve')?o:undefined},'mixed curve rendered')
+  assert.equal(curve.geometry.find(g=>g.path[0]==='curve').segments.length,2)
+  assert.ok(!curve.geometry.some(g=>g.path[0]==='edge'))
+  write({step:'marker themes, cold start, save, Undo/Redo, cancellation, reopen, dependent release, snippet Tab, live updates and mixed endpoint PASS'})
+}
+
 const testKeyboardPick=async()=>{
   const doc=await open('keyboard.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');const initial=await renderedAfter(0)
@@ -3553,7 +3677,7 @@ const testNestedRecord=async()=>{
   const geometry=(v,name)=>v.geometry.find(g=>g.path.join('.')===name)
   await selectReturn()
   let view=await renderedAfter(0);assert.ok(!view.diagnostic,view.diagnostic)
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleNested'){
+  if(['styleNested','layerNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){
     write({step:'style pixels ready',view:{viewport:view.viewport,size:view.size}})
     await until(()=>fs.existsSync(path.join(root,'style-pixels-verified')),'actual Canvas Style colors')
   }
@@ -4043,6 +4167,7 @@ const testLineDistance=async()=>{
 const testCommandBoundary=async()=>{
   const plain=await open('plain.ts')
   const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  assert.deepEqual((await state()).pickSources,[])
   await until(async()=>{const c=await state();return c.source===plain.uri.toString()&&c.settled&&!c.available&&!c.reveal?c:undefined},'ordinary TypeScript has no CAD open/reveal shortcut target')
   await cmd('nuinuiCAD.openCanvas')
   assert.equal(panels('nuinuiCAD.tsCanvas'),0)
@@ -4064,6 +4189,9 @@ const testCommandBoundary=async()=>{
   write({step:'TS Open chord ready'})
   const first=await renderedAfter(0);assert.ok(!first.diagnostic)
   assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+  const {pickSources}=await state()
+  assert.ok(pickSources.includes(doc.uri.toString()))
+  assert.ok(!pickSources.includes(plain.uri.toString())&&!pickSources.includes(availability.uri.toString()))
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const at=doc.getText().indexOf('point(24,14)')
   assert.ok(at>=0)
@@ -4277,6 +4405,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectInstance'){await testSelectInstance();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='clearSelection'){await testClearSelection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='blankMenu'){await testBlankMenu();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pickMarkers'){await testPickMarkers();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='keyboardPick'){await testKeyboardPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='spacePan'){await testSpacePan();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='viewportGrid'){await testViewportGrid();write({pass:true});return}
@@ -4320,7 +4449,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='computedReveal'){await testComputedReveal();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();write({pass:true});return}
-  if(['nestedRecord','styleNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();write({pass:true});return}
+  if(['nestedRecord','styleNested','layerNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();await testAggregateTransform();write({pass:true});return}

@@ -220,7 +220,7 @@
         "command": "nuinuiCAD.pickReferenceFromCanvas",
         "key": "alt+enter",
         "mac": "alt+enter",
-        "when": "editorTextFocus && (editorLangId == nui && resourceScheme == file && resourceExtname == .nui || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable))"
+        "when": "editorTextFocus && (editorLangId == nui && resourceScheme == file && resourceExtname == .nui || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasPickSources))"
       },
       {
         "command": "nuinuiCAD.copyCanvasReference",
@@ -316,7 +316,7 @@
         },
         {
           "command": "nuinuiCAD.pickReferenceFromCanvas",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)"
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasPickSources)"
         },
         {
           "command": "nuinuiCAD.inlineModuleInstance",
@@ -898,7 +898,7 @@
         "command": "nuinuiCAD.pickReferenceFromCanvas",
         "title": "%command.pickReferenceFromCanvas.title%",
         "category": "nuinuiCAD",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)) && !editorReadonly"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasPickSources)) && !editorReadonly"
       },
       {
         "command": "nuinuiCAD.convertPointToXYOffset",

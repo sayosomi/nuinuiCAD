@@ -44,7 +44,7 @@ const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { demand, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasGroupCapture, canvasPairOccurrence, sourceBindingLeaves } from '@nuinuicad/sdk/development';
+import { demand, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasGroupCapture, canvasPairOccurrence, captureLayerPublication, sourceBindingLeaves } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
@@ -76,6 +76,7 @@ self.addEventListener('message', async (event) => {
       let geometryChars = 0;
       const collect = canvasPreview || dragTarget ? (object,path) => {
         capture?.observe(object,path);
+        if(recording && canvasPreview && !selective)captureLayerPublication(object,path);
         const item = canvasGeometry(object,path);
         if(!item)return;
         const occurrence = canvasPreview ? canvasPairOccurrence(object,stringify) : undefined;
@@ -224,8 +225,8 @@ export function collectCanvasSources(entry:string,read:(file:string)=>string):re
   return [...seen].map(([path,text])=>({path,text}))
 }
 
-export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string):readonly string[] {
-  return discoverCanvasEntries(fileMap(snapshot.files),readSdk(),file)
+export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMarkers?:Parameters<typeof discoverCanvasEntries>[3]):readonly string[] {
+  return discoverCanvasEntries(fileMap(snapshot.files),readSdk(),file,onMarkers)
 }
 
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
@@ -256,9 +257,9 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   // Derive both variants from the same compiler-owned source site analysis.
   // The drag variant never exports that table or authorizes source actions.
   const dragSites=dragProof?analyzeCanvasSourceSites(identity,sources,sdk):undefined
-  if(dragSites?.calls.some(call=>call.operation==='style'&&!call.presentation))throw Error('Numeric drag requires a certified Style occurrence')
+  if(dragSites?.calls.some(call=>(call.operation==='style'||call.operation==='inLayer')&&!call.presentation||call.operation==='layer'&&!call.layerDeclaration))throw Error('Numeric drag requires certified presentation occurrences')
   const request=options.numericDrag,bezier=request?.bezier
-  if(request?.expressionStep&&(!isDeepStrictEqual(request.sites,dragSites)
+  if(request?.expressionStep&&(!isDeepStrictEqual(Object.fromEntries(Object.entries(request.sites).filter(([key])=>key!=='rootLayerSites')),dragSites)
     ||request.stepFrame&&!request.stepFrame.outputs.some(output=>isDeepStrictEqual(output,request.selected))))
     throw Error('Expression Step snapshot changed')
   const dragTarget=dragSites&&dragProof&&request
@@ -386,7 +387,13 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   // Deliberately omit argument spans, binding tables and edit helpers.
   const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle)}:{}),...(selectivePresentation?{presentationSites:{calls:demandPlan.sites.calls.map(({id,operation,file,call,presentation,definition})=>({id,operation,file,call,...(presentation?{presentation}:{}),...(definition?{definition}:{})}))}}:{}),calls:demandPlan.sites.calls.map(
     site=>{const {id,operation,definition}=site,transformRoles=demandTransformRoles(site);return {id,operation,...(definition?{definition}:{}),...(transformRoles?{transformRoles,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:{})}})}
-  return Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
+  // A type-only import may be in the TS Program without executing its
+  // module. The actual bundled input graph is the independent root Layer
+  // requirement. Traced const calls in those inputs have side effects.
+  const executableInputs=new Set(Object.values(result.metafile?.outputs??{}).flatMap(output=>Object.entries(output.inputs).filter(([,entry])=>entry.bytesInOutput>0).map(([input])=>input)))
+  const rootLayerSites=sites?.calls.filter(call=>call.operation==='layer'&&call.layerDeclaration&&!call.layerDeclaration.part&&executableInputs.has('pattern:'+call.file)).map(call=>call.id)
+  const executableSites=sites&&rootLayerSites?.length?{...sites,rootLayerSites:Object.freeze(rootLayerSites)}:sites
+  return Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(executableSites?{sourceSites:executableSites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
 }
 
 // Host-facing source queries share the same compiler SDK and snapshot
@@ -425,6 +432,7 @@ export function referencePickExpressions(table:SourceSites,snapshot:PatternSnaps
   if(!target||!arg)return []
   const bindings=applicableReferenceBindings(table,target,role,selected,uses)
   return [...scopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start,bindings)]
+    .filter(c=>!table.pendingPicks?.some(p=>p.site===site)||c.sequentialInitialization)
     .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
 }
 
@@ -440,7 +448,9 @@ export function referencePickExpressionRoster(table:SourceSites,snapshot:Pattern
   if(!bindings.length)return []
   const resolve=prepareScopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start)
   if(!resolve)return []
-  return bindings.map(({selected,bindings})=>({selected,choices:[...resolve(bindings)].sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))})).filter(v=>v.choices.length)
+  const held=table.pendingPicks?.some(p=>p.site===site)
+  return bindings.map(({selected,bindings})=>({selected,choices:[...resolve(bindings)].filter(c=>!held||c.sequentialInitialization)
+    .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))})).filter(v=>v.choices.length)
 }
 
 // Kept separate from the point roster. Angle-only targets are available
