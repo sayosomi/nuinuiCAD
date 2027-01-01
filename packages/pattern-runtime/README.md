@@ -302,8 +302,10 @@ For one ordinary constant absolute Point, the chooser also offers the
 visible directly published Point or ordinary segment/simple Bezier endpoint
 of these prior local or saved named-import Part calls. The lexical expression
 and concrete published path may differ; the candidate binds both, and the
-proposed relative call re-enters the same exact caller/owner proof. Ordinary
-multi-target intersection remains unchanged; introducing a qualified base for
+proposed relative call re-enters the same exact caller/owner proof. One
+chooser request reuses the closed owner roster and accepted census across
+those candidates; no cross-request cache or shortcut to the fresh proof.
+Ordinary multi-target intersection remains unchanged; introducing a qualified base for
 a multi-target batch, hidden qualified outputs, direct imported top-level
 absolute bases, arbitrary nested/split or indirect members are held.
 The actual `--qualified-absolute` registered Host exercises Source search
