@@ -3824,3 +3824,49 @@ export const view=canvas({draw:()=>Hand({})})`}
   assert.deepEqual(result.value,eager.value)
   assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
 }))
+
+test('reference Pick transport retains the exact selected construction census for mouse and keyboard',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,split,reverse} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const source=segment(point(0,0),point(12,0))
+ const cut=point(5,0)
+ const pieces=split(source,cut)
+ const other=split(source,cut)
+ const flipped=reverse(pieces.far)
+ return {pieces,other,flipped,cut}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snap:PatternSnapshot={projectId:'pick-census',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const run=async(snapshot:PatternSnapshot)=>{
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    assert.ok(pattern.sourceSites&&result.sourceOutputs&&result.sourceUses)
+    return {sites:pattern.sourceSites,outputs:result.sourceOutputs,uses:result.sourceUses}
+  }
+  const {referencePickUseRoster}=await import('../src/reference-pick.ts')
+  const {sites,outputs,uses}=await run(snap)
+  const target=sites.calls.find(c=>c.operation==='reverse')!
+  const near=outputs.find(o=>o.path.join('.')==='pieces.near')!,far=outputs.find(o=>o.path.join('.')==='pieces.far')!,other=outputs.find(o=>o.path.join('.')==='other.near')!
+  const expression=(output:SourceOutput,ledger:typeof uses)=>referencePickExpressions(sites,snap,entry,auth(snap),target.id,'path',output,ledger).map(c=>c.expression)
+  const former=uses.filter(u=>u.target.site===target.id)
+  assert.deepEqual(expression(near,former),[])
+  const mouse=referencePickUseRoster(sites,uses,target.id,'path',[near])
+  assert.deepEqual(mouse,uses.filter(u=>u.target.site===target.id||u.target.site===near.site))
+  assert.deepEqual(expression(near,mouse),['pieces.near'])
+  assert.deepEqual(expression(far,mouse),['pieces.far'])
+  assert.deepEqual(expression(other,mouse),[])
+  for(const proof of mouse.filter(u=>u.target.site===near.site))assert.deepEqual(expression(near,mouse.filter(u=>u!==proof)),[])
+  const forged={...near,bindings:near.bindings!.map(b=>({...b,members:['far']}))}
+  assert.deepEqual(expression(forged,mouse),[])
+  const keyboard=referencePickUseRoster(sites,uses,target.id,'path',[near,far,other])
+  assert.deepEqual(keyboard,uses.filter(u=>[target.id,near.site,other.site].includes(u.target.site)))
+  const roster=referencePickExpressionRoster(sites,snap,entry,auth(snap),target.id,'path',[near,far,other],keyboard)
+  assert.deepEqual(roster.map(row=>row.choices.map(c=>c.expression)),[['pieces.near'],['pieces.far'],['other.near']])
+  const edit=planSourceEdit(sites,snap,entry,auth(snap),target.id,'path','pieces.near')!
+  const revised={...snap,revision:'2',files:[{path:'entry.ts',text:text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end)}]}
+  const next=await run(revised)
+  assert.equal(verifyReferenceProposal(sites,next.sites,edit,target,'path',near,mouse,next.outputs,next.uses),true)
+  assert.equal(verifyReferenceProposal(sites,next.sites,edit,target,'path',other,keyboard,next.outputs,next.uses),false)
+}))
