@@ -58,6 +58,12 @@ export function registrationCensus(file, partitioned = false) {
       if (partitioned) assert(imports.some(declaration => declaration.moduleSpecifier === node),
         'partitioned suite requires direct node:test imports');
     }
+    if (partitioned && ts.isCallExpression(node) &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      assert(node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]),
+        'partitioned suite requires literal runtime module requests');
+    }
     if (partitioned && ts.isIdentifier(node) && aliases.has(node.text)) {
       const parent = node.parent;
       // A test binding must only be imported or called directly. In
