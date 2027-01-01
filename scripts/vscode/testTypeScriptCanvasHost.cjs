@@ -1916,6 +1916,43 @@ const testBezierDrag=async()=>{
   write({step:'TS Bezier signed Shift handle motion, fixed angle, shared knot, exact overlap selection, cancel/blur and source Step Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testEndpointConvert=async()=>{
+  const doc=await open('endpoint-convert.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);await until(canvasActive,'endpoint CAD active')
+  const geometry=view.geometry
+  for(const [name,command,old,next,stage] of [
+    ['p','convertPointToXYOffset','point(0,-10)','offset(hidden.end, 10,0)','hidden search'],
+    ['q','convertPointToAngleDistanceOffset','point(45,20)','polar(edge.end, 0,35)','visible pick'],
+  ]){
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=doc.getText().indexOf('const '+name+'=')+'const '.length
+    const selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+name.length))
+    let seen=editor.selection.isEqual(selection)
+    const sub=vscode.window.onDidChangeTextEditorSelection(e=>{if(e.textEditor===editor&&e.selections[0]?.isEqual(selection))seen=true})
+    try{editor.selection=selection;await until(async()=>seen&&vscode.window.activeTextEditor===editor&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'actual endpoint source selection')}finally{sub.dispose()}
+    const version=doc.version,before=text,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    if(name==='q'){
+      const endpoint=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='edge.end')
+      assert.ok(endpoint&&endpoint.kind==='point')
+      fs.writeFileSync(path.join(root,'ts-endpoint-convert-position.json'),JSON.stringify({x:view.size.width/2+view.viewport.panX+endpoint.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-endpoint.point.y*view.viewport.zoom}))
+    }
+    write({step:'TS endpoint '+stage})
+    await cmd('nuinuiCAD.'+command)
+    text=before.replace(old,next)
+    await until(()=>doc.getText()===text,'exact direct endpoint reference '+name)
+    assert.equal(doc.version,version+1)
+    view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,geometry)
+    assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state==='confirming'))
+    if(name==='q'){
+      await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===before)
+      await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
+    }
+  }
+  write({step:'TS hidden endpoint search, actual visible path-end pick, exact XY/polar native edit/Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testSourceConvert=async()=>{
   const doc=await open('source-convert.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -3219,6 +3256,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceConvert'){await testSourceConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateMenu'){await testPointCreateMenu();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreate'){await testPointCreate();write({pass:true});return}
