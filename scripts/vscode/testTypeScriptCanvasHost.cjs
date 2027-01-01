@@ -1937,6 +1937,22 @@ const testSourceConvert=async()=>{
     view=await renderedAfter(view.generation);text=doc.getText()
     assert.deepEqual(view.geometry,originalGeometry)
   }
+  const refactorActions=async(name)=>{
+    const editor=await select(name),before=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    const actions=await cmd('vscode.executeCodeActionProvider',doc.uri,editor.selection,'refactor.rewrite')
+    const own=actions.filter(a=>a.command?.command==='nuinuiCAD.tsConvertPointRefactor')
+    assert.equal(doc.version,before)
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='pointConversionStatus').length,0)
+    return own
+  }
+  const byForm=async(name)=> (await refactorActions(name)).map(a=>a.command.arguments[0].to).sort()
+  assert.deepEqual(await byForm('absolute'),['offset','polar'])
+  assert.deepEqual(await byForm('a'),['point','polar'])
+  assert.deepEqual(await byForm('f'),['offset','point'])
+  const stale=(await refactorActions('a')).find(a=>a.command.arguments[0].to==='point')
+  await select('absolute');await cmd(stale.command.command,...stale.command.arguments)
+  assert.equal(doc.getText(),initial)
+  write({step:'Registered Source Refactor excludes same form, no conversion starts on listing, stale action refused'})
   await direct('a','convertPointToCoordinate','CAD.offset(base, /* keep */ dx, dx+2)','CAD.point(/* keep */ base.x + dx, base.y + (dx+2))','palette')
   await direct('b','convertPointToXYOffset','CAD.point(base.x + dx, base.y - 2)','CAD.offset(base, dx, -2)','key')
   await direct('c','convertPointToAngleDistanceOffset','CAD.point({x: base.x + 3, y: base.y + 0})','CAD.polar({from: base, angle: 0, distance: 3})','key')
