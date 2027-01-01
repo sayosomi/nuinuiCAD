@@ -281,6 +281,12 @@ cp "$NUI_GEOMETRY_WASM" vscode-extension/dist/pattern-runtime/geometry.wasm
 NUINUICAD_RUST_EVALUATION_BINARY=/absolute/task/target/debug/evaluation_stdio node scripts/vscode/runTypeScriptCanvasHostTest.mjs
 ```
 
+Without arguments the runner starts two isolated VS Code sessions in sequence.
+The first covers general Canvas interactions and the second covers fresh
+reference Pick, including partial edits, cancellation and Undo/Redo. Each
+session has its own 90-second watchdog and must pass. An explicit scenario
+such as `--path-pick` runs only that scenario.
+
 The test creates synthetic sources, renders the real hand geometry, exercises selection/pan/zoom, dependency edits and recovery, holds a real stale Worker candidate, selects named previews, verifies the opaque Worker cannot access a local test endpoint, exercises timeout/recovery, and confirms the existing .nui command. The test runs only in a disposable synthetic trusted profile. It does not claim user operation-feel or untrusted-workspace execution permission.
 
 ### Source and Canvas navigation (#3543)

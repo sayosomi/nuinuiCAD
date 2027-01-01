@@ -4276,6 +4276,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericEpoch'){await testNumericEpoch();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='freshPick'){await testFreshPick();write({pass:true});return}
   const source=await open('hand.ts');await cmd('nuinuiCAD.openCanvas');
   const first=await renderedAfter(0);write({step:'actual Worker and shared Canvas',first});assert.ok(!first.diagnostic,first.diagnostic);
   assert.equal(first.geometry.find(g=>g.path.join('.')==='curve').segments.length,2);assert.deepEqual(handTip(first),{x:6,y:10});assert.ok(first.viewport.zoom>0);
@@ -4483,6 +4484,77 @@ exports.run=async()=>{try{
   assert.equal(pickDoc.getText(),changed)
   write({step:'registered cancel, scoped copy, and stale proposal rejected',copied,staleRequest:staleProof.request})
   await pickDoc.save();await cmd('workbench.action.closeAllEditors');
+  const copyDoc=await open('copy-proposal.ts');
+  const copyEditor=vscode.window.activeTextEditor,copySource=copyDoc.getText(),copyVersion=copyDoc.version;
+  const copyOffset=copySource.indexOf('segment(a,end)')+'segment(a,'.length;
+  const cursor=copyDoc.positionAt(copyOffset);copyEditor.selection=new vscode.Selection(cursor,cursor);
+  await cmd('nuinuiCAD.openCanvas');
+  let copyView=await renderedAfter(0);assert.ok(!copyView.diagnostic,copyView.diagnostic);
+  await until(canvasActive,'copy proposal canvas active');
+  const clickCopy=async name=>{
+    const point=copyView.geometry.find(g=>g.path.join('.')===name).point;
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:copyView.size.width/2+copyView.viewport.panX+point.x*copyView.viewport.zoom,y:copyView.size.height/2+copyView.viewport.panY-point.y*copyView.viewport.zoom});
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name?o:undefined},'copy target '+name);
+  };
+  const allCopyHistory=async()=> (await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('referenceCopy'));
+  const copyHistoryStart=(await allCopyHistory()).length;
+  const copyHistory=async()=> (await allCopyHistory()).slice(copyHistoryStart);
+  const copyResult=async after=>until(async()=>{const history=await copyHistory();return history.find(o=>o.type==='referenceCopyResult'&&o.request>after)},'copy result');
+  const copyStatus=async after=>until(async()=>{const history=await copyHistory();return history.find(o=>o.type==='referenceCopyStatus'&&o.request>after)},'copy finished');
+  await clickCopy('fast');await cmd('nuinuiCAD.copyCanvasReference');
+  const fastCopy=await copyResult(0);assert.equal(fastCopy.expression,'fast');
+  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===fastCopy.request),'stable Copy must not run a proposal');
+  await clickCopy('items.0');await cmd('nuinuiCAD.copyCanvasReference');
+  const verifiedCopy=await copyResult(fastCopy.request);assert.equal(verifiedCopy.expression,'items[0]!');
+  assert.ok((await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===verifiedCopy.request&&o.outputs&&o.uses));
+  await clickCopy('changed.0');await cmd('nuinuiCAD.copyCanvasReference');
+  const deniedCopy=await copyStatus(verifiedCopy.request);assert.match(deniedCopy.diagnostic,/could not be verified/);
+  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===deniedCopy.request));
+  // Retire an actual held valid result when the selected geometry changes.
+  await clickCopy('items.0');await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await cmd('nuinuiCAD.copyCanvasReference');
+  const heldCopy=await until(async()=>{const o=await observation();return o?.type==='referenceCopyVerified'&&o.request>deniedCopy.request?o:undefined},'actual held Copy proof');
+  await clickCopy('fast');const cancelledCopy=await copyStatus(deniedCopy.request);assert.equal(cancelledCopy.request,heldCopy.request);
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false);
+  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===heldCopy.request));
+  assert.equal(copyDoc.getText(),copySource);assert.equal(copyDoc.version,copyVersion);
+  await clickCopy('items.0');await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await cmd('nuinuiCAD.copyCanvasReference');
+  const staleCopy=await until(async()=>{const o=await observation();return o?.type==='referenceCopyVerified'&&o.request>heldCopy.request?o:undefined},'actual held Copy proof before source change');
+  const editedCopySource=copySource+'// author edit while proof pending\n';
+  await replace(copyDoc,editedCopySource);
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false);
+  copyView=await renderedAfter(copyView.generation);assert.ok(!copyView.diagnostic);
+  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===staleCopy.request));
+  assert.equal(copyDoc.getText(),editedCopySource);
+  const editedCopyVersion=copyDoc.version;
+  // The current minimal geometry SDK has no Path-consuming geometry
+  // argument. Copy a genuine whole path at a generic lexical Source
+  // context, where the previously evaluated direct Path binding is stable.
+  const pathEditor=await vscode.window.showTextDocument(copyDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
+  const anchor=copyDoc.positionAt(copySource.indexOf('  return {'));
+  pathEditor.selection=new vscode.Selection(anchor,anchor);
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'current Canvas active for whole path Copy');
+  const line=copyView.geometry.find(g=>g.path.join('.')==='line');
+  const center={x:(line.start.x+line.end.x)/2,y:(line.start.y+line.end.y)/2};
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:copyView.size.width/2+copyView.viewport.panX+center.x*copyView.viewport.zoom,y:copyView.size.height/2+copyView.viewport.panY-center.y*copyView.viewport.zoom});
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='line'?o:undefined},'selected whole path for Copy');
+  await cmd('nuinuiCAD.copyCanvasReference');const pathCopy=await copyResult(staleCopy.request);assert.equal(pathCopy.expression,'line');
+  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===pathCopy.request));
+  assert.equal(copyDoc.getText(),editedCopySource);assert.equal(copyDoc.version,editedCopyVersion);
+  write({step:'registered Copy fast path, exact proposed indexed reference, wrong identity, stale selection/source refusal, whole path Copy; no source edits',fastCopy,verifiedCopy,deniedCopy,cancelledCopy,staleCopy:{request:staleCopy.request},pathCopy});
+  await copyDoc.save();
+  await cmd('workbench.action.closeAllEditors');
+  await open('isolation.ts');await cmd('nuinuiCAD.openCanvas');const isolated=await renderedAfter(0);
+  assert.ok(!isolated.diagnostic,isolated.diagnostic);assert.deepEqual(isolated.geometry[0].point,{x:1,y:2});write({step:'actual opaque Worker network denied',isolated});
+  await cmd('workbench.action.closeAllEditors');
+  const slow=await open('slow.ts');await cmd('nuinuiCAD.openCanvas');const timeout=await renderedAfter(0);assert.match(timeout.diagnostic,/timed out/);
+  await replace(slow,slow.getText().replace('while(true){}',''));const fast=await renderedAfter(timeout.generation);assert.ok(!fast.diagnostic);assert.deepEqual(fast.geometry[0].point,{x:1,y:2});write({step:'actual Worker timeout and recovery',timeout,fast});
+  await slow.save();await cmd('workbench.action.closeAllEditors');
+  await open('legacy.nui');const before=panels('nuinuiCAD.canvas');await cmd('nuinuiCAD.openCanvas');await until(()=>panels('nuinuiCAD.canvas')>before,'registered legacy Canvas');write({step:'legacy Canvas route',pass:true});
+  await cmd('workbench.action.closeAllEditors');
+  write({pass:true});
+}catch(e){write({error:String(e),stack:e.stack});throw e;}};
+
+async function testFreshPick(){
   const freshDoc=await open('fresh-pick.ts');await cmd('nuinuiCAD.openCanvas')
   let freshView=await renderedAfter(0);assert.ok(!freshView.diagnostic)
   const insertEditor=await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
@@ -4682,72 +4754,4 @@ exports.run=async()=>{try{
   assert.equal(negativeDoc.getText(),rejectedText);
   write({step:'final fresh proposal refuses earlier mutable array identity; preserves partial source',rejected});
   await replace(negativeDoc,negativeOriginal);await negativeDoc.save();await cmd('workbench.action.closeAllEditors');
-  const copyDoc=await open('copy-proposal.ts');
-  const copyEditor=vscode.window.activeTextEditor,copySource=copyDoc.getText(),copyVersion=copyDoc.version;
-  const copyOffset=copySource.indexOf('segment(a,end)')+'segment(a,'.length;
-  const cursor=copyDoc.positionAt(copyOffset);copyEditor.selection=new vscode.Selection(cursor,cursor);
-  await cmd('nuinuiCAD.openCanvas');
-  let copyView=await renderedAfter(0);assert.ok(!copyView.diagnostic,copyView.diagnostic);
-  await until(canvasActive,'copy proposal canvas active');
-  const clickCopy=async name=>{
-    const point=copyView.geometry.find(g=>g.path.join('.')===name).point;
-    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:copyView.size.width/2+copyView.viewport.panX+point.x*copyView.viewport.zoom,y:copyView.size.height/2+copyView.viewport.panY-point.y*copyView.viewport.zoom});
-    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name?o:undefined},'copy target '+name);
-  };
-  const allCopyHistory=async()=> (await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('referenceCopy'));
-  const copyHistoryStart=(await allCopyHistory()).length;
-  const copyHistory=async()=> (await allCopyHistory()).slice(copyHistoryStart);
-  const copyResult=async after=>until(async()=>{const history=await copyHistory();return history.find(o=>o.type==='referenceCopyResult'&&o.request>after)},'copy result');
-  const copyStatus=async after=>until(async()=>{const history=await copyHistory();return history.find(o=>o.type==='referenceCopyStatus'&&o.request>after)},'copy finished');
-  await clickCopy('fast');await cmd('nuinuiCAD.copyCanvasReference');
-  const fastCopy=await copyResult(0);assert.equal(fastCopy.expression,'fast');
-  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===fastCopy.request),'stable Copy must not run a proposal');
-  await clickCopy('items.0');await cmd('nuinuiCAD.copyCanvasReference');
-  const verifiedCopy=await copyResult(fastCopy.request);assert.equal(verifiedCopy.expression,'items[0]!');
-  assert.ok((await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===verifiedCopy.request&&o.outputs&&o.uses));
-  await clickCopy('changed.0');await cmd('nuinuiCAD.copyCanvasReference');
-  const deniedCopy=await copyStatus(verifiedCopy.request);assert.match(deniedCopy.diagnostic,/could not be verified/);
-  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===deniedCopy.request));
-  // Retire an actual held valid result when the selected geometry changes.
-  await clickCopy('items.0');await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await cmd('nuinuiCAD.copyCanvasReference');
-  const heldCopy=await until(async()=>{const o=await observation();return o?.type==='referenceCopyVerified'&&o.request>deniedCopy.request?o:undefined},'actual held Copy proof');
-  await clickCopy('fast');const cancelledCopy=await copyStatus(deniedCopy.request);assert.equal(cancelledCopy.request,heldCopy.request);
-  await cmd('nuinuiCAD.testTsCanvasHoldPick',false);
-  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===heldCopy.request));
-  assert.equal(copyDoc.getText(),copySource);assert.equal(copyDoc.version,copyVersion);
-  await clickCopy('items.0');await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await cmd('nuinuiCAD.copyCanvasReference');
-  const staleCopy=await until(async()=>{const o=await observation();return o?.type==='referenceCopyVerified'&&o.request>heldCopy.request?o:undefined},'actual held Copy proof before source change');
-  const editedCopySource=copySource+'// author edit while proof pending\n';
-  await replace(copyDoc,editedCopySource);
-  await cmd('nuinuiCAD.testTsCanvasHoldPick',false);
-  copyView=await renderedAfter(copyView.generation);assert.ok(!copyView.diagnostic);
-  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyResult'&&o.request===staleCopy.request));
-  assert.equal(copyDoc.getText(),editedCopySource);
-  const editedCopyVersion=copyDoc.version;
-  // The current minimal geometry SDK has no Path-consuming geometry
-  // argument. Copy a genuine whole path at a generic lexical Source
-  // context, where the previously evaluated direct Path binding is stable.
-  const pathEditor=await vscode.window.showTextDocument(copyDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
-  const anchor=copyDoc.positionAt(copySource.indexOf('  return {'));
-  pathEditor.selection=new vscode.Selection(anchor,anchor);
-  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'current Canvas active for whole path Copy');
-  const line=copyView.geometry.find(g=>g.path.join('.')==='line');
-  const center={x:(line.start.x+line.end.x)/2,y:(line.start.y+line.end.y)/2};
-  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:copyView.size.width/2+copyView.viewport.panX+center.x*copyView.viewport.zoom,y:copyView.size.height/2+copyView.viewport.panY-center.y*copyView.viewport.zoom});
-  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='line'?o:undefined},'selected whole path for Copy');
-  await cmd('nuinuiCAD.copyCanvasReference');const pathCopy=await copyResult(staleCopy.request);assert.equal(pathCopy.expression,'line');
-  assert.ok(!(await copyHistory()).some(o=>o.type==='referenceCopyVerified'&&o.request===pathCopy.request));
-  assert.equal(copyDoc.getText(),editedCopySource);assert.equal(copyDoc.version,editedCopyVersion);
-  write({step:'registered Copy fast path, exact proposed indexed reference, wrong identity, stale selection/source refusal, whole path Copy; no source edits',fastCopy,verifiedCopy,deniedCopy,cancelledCopy,staleCopy:{request:staleCopy.request},pathCopy});
-  await copyDoc.save();
-  await cmd('workbench.action.closeAllEditors');
-  await open('isolation.ts');await cmd('nuinuiCAD.openCanvas');const isolated=await renderedAfter(0);
-  assert.ok(!isolated.diagnostic,isolated.diagnostic);assert.deepEqual(isolated.geometry[0].point,{x:1,y:2});write({step:'actual opaque Worker network denied',isolated});
-  await cmd('workbench.action.closeAllEditors');
-  const slow=await open('slow.ts');await cmd('nuinuiCAD.openCanvas');const timeout=await renderedAfter(0);assert.match(timeout.diagnostic,/timed out/);
-  await replace(slow,slow.getText().replace('while(true){}',''));const fast=await renderedAfter(timeout.generation);assert.ok(!fast.diagnostic);assert.deepEqual(fast.geometry[0].point,{x:1,y:2});write({step:'actual Worker timeout and recovery',timeout,fast});
-  await slow.save();await cmd('workbench.action.closeAllEditors');
-  await open('legacy.nui');const before=panels('nuinuiCAD.canvas');await cmd('nuinuiCAD.openCanvas');await until(()=>panels('nuinuiCAD.canvas')>before,'registered legacy Canvas');write({step:'legacy Canvas route',pass:true});
-  await cmd('workbench.action.closeAllEditors');
-  write({pass:true});
-}catch(e){write({error:String(e),stack:e.stack});throw e;}};
+}
