@@ -14,4 +14,3 @@ export function literalRecordMemberKind(shape:SourceRecordShape,members:readonly
   }
   return undefined
 }
-

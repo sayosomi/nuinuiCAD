@@ -3676,10 +3676,11 @@ test('selective Canvas binds actual cold work to the private Worker reply and de
 }))
 
 test('ordinary nested literal can copy exact source reference without listing the geometry twice',()=>withSourceWorker(async page=>{
- const text=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+ const text=`import {canvas,definePart,point,segment,group} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
  const a=point(0,0),b=point(5,0),c=point(0,5)
  const cutting={outline:{top:segment(a,b),left:segment(a,c)},notches:{guide:point(2,1)}}
+ const selectedGroup=group([{inside:cutting}])
  const consumer=segment(c,a)
  return {cutting,consumer}
 })
@@ -3710,6 +3711,10 @@ export const view=canvas({draw:()=>Drawing({})})`
    'const alias=cutting.outline;alias.top=segment(a,c)',
    'function mutate(x:typeof cutting){x.outline.top=segment(a,c)};mutate(cutting)',
    'const alias=cutting.outline;alias.top=segment(a,c);alias.top=segment(a,b)',
+   'for(cutting.outline.top of [segment(a,c)]){}',
+   'for([cutting.outline.top] of [[segment(a,c)]]){}',
+   ';({line:cutting.outline.top}={line:segment(a,c)})',
+   ';[cutting.outline.top]=[segment(a,c)]',
  ]){
    const changed={...snapshot,revision:extra,files:[{path:'entry.ts',text:text.replace('return {cutting,consumer}',extra+'\n return {cutting,consumer}')}]}
    const changedPattern=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
@@ -3721,6 +3726,27 @@ export const view=canvas({draw:()=>Drawing({})})`
    const binding=changedPattern.sourceSites!.bindings?.find(b=>changed.files[0]!.text.slice(b.name.start,b.name.end)==='cutting')
    assert.equal(binding?.recordLiteral,undefined)
    assert.ok(!(value.bindings??[]).some(b=>b.binding===binding?.id))
+ }
+ // Capturing the final record alone cannot prove the current binding at
+ // a previous consumer: the original leaf can be restored after that call.
+ for(const assignment of ['cutting.outline.top','[cutting.outline.top]']){
+   const values=assignment.startsWith('[')?'[[other]]':'[other]'
+   const restores=assignment.startsWith('[')?'[[original]]':'[original]'
+   const restoredText=text.replace('const consumer=segment(c,a)',`const original=cutting.outline.top,other=segment(a,c)
+ for(${assignment} of ${values}){}
+ const consumer=segment(c,a)
+ for(${assignment} of ${restores}){}`)
+   const changed={...snapshot,revision:assignment,files:[{path:'entry.ts',text:restoredText}]}
+   const changedPattern=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
+   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changed))
+   const changedResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changedPattern,wasm})
+   if(changedResult.status!=='success')assert.fail(JSON.stringify(changedResult))
+   const value=changedResult.sourceOutputs!.find(o=>o.path.join('.')==='cutting.outline.top.end')!
+   assert.ok(value)
+   const binding=changedPattern.sourceSites!.bindings?.find(b=>restoredText.slice(b.name.start,b.name.end)==='cutting')
+   assert.equal(binding?.recordLiteral,undefined)
+   const call=changedPattern.sourceSites!.calls.find(c=>c.operation==='segment'&&restoredText.slice(c.call.start,c.call.end)==='segment(c,a)')!
+   assert.ok(!referenceCopyExpressions(changedPattern.sourceSites!,changed,entry,auth(changed),'entry.ts',call.call.start,value,changedResult.sourceUses!).some(c=>c.expression==='cutting.outline.top.end'))
  }
 }))
 

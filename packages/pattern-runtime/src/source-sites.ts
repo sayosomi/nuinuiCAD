@@ -252,7 +252,9 @@ function stableLiteralRecordUses(checker:ts.TypeChecker,decl:ts.VariableDeclarat
   }
   function written(node:ts.Node):boolean{
     let child=node
-    for(let parent=node.parent;parent&&parent!==owner&&!ts.isStatement(parent);child=parent,parent=parent.parent){
+    for(let parent=node.parent;parent&&parent!==owner;child=parent,parent=parent.parent){
+      if((ts.isForOfStatement(parent)||ts.isForInStatement(parent))&&parent.initializer===child)return true
+      if(ts.isStatement(parent))break
       if(ts.isBinaryExpression(parent)&&parent.left===child&&parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment)return true
       if(ts.isDeleteExpression(parent)||ts.isPrefixUnaryExpression(parent)&&(parent.operator===ts.SyntaxKind.PlusPlusToken||parent.operator===ts.SyntaxKind.MinusMinusToken)||ts.isPostfixUnaryExpression(parent))return true
     }
@@ -267,8 +269,17 @@ function stableLiteralRecordUses(checker:ts.TypeChecker,decl:ts.VariableDeclarat
     while(!ts.isFunctionLike(context)&&!ts.isSourceFile(context))context=context.parent
     if(context!==owner)return false
     if(returnsRecord(current))return true
-    const parent=current.parent
-    if(ts.isCallExpression(parent)&&parent.arguments.some(a=>a===current)&&ts.isIdentifier(parent.expression)&&sdkValue(checker,parent.expression,'group'))return true
+    let selection=current
+    while(true){
+      const parent=selection.parent
+      if(ts.isCallExpression(parent)&&parent.arguments.some(a=>a===selection)&&ts.isIdentifier(parent.expression)&&sdkValue(checker,parent.expression,'group'))return true
+      if(ts.isParenthesizedExpression(parent)&&parent.expression===selection
+        ||ts.isArrayLiteralExpression(parent)&&parent.elements.some(element=>element===selection)&&parent.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element))
+        ||ts.isShorthandPropertyAssignment(parent)&&parent.name===selection
+        ||ts.isPropertyAssignment(parent)&&parent.initializer===selection&&!ts.isComputedPropertyName(parent.name)
+        ||ts.isObjectLiteralExpression(parent)&&parent.properties.some(prop=>prop===selection)&&parent.properties.every(prop=>ts.isShorthandPropertyAssignment(prop)||ts.isPropertyAssignment(prop)&&!ts.isComputedPropertyName(prop.name)))selection=parent
+      else break
+    }
     if(current===id)return false
     const type=checker.getTypeAtLocation(current)
     return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))
