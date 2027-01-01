@@ -836,6 +836,7 @@ export const activate = (
       vscode.commands.registerCommand("nuinuiCAD.testTsPointConversionHold", typeScriptCanvas.setHoldPointConversionProof),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHold", typeScriptCanvas.setHoldCandidate),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldNativeResult", typeScriptCanvas.setHoldNativeResult),
+      vscode.commands.registerCommand("nuinuiCAD.testTsSourceStepHold", typeScriptCanvas.setHoldNativeSourceStep),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldPick", typeScriptCanvas.setHoldPickVerification),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasNumericStart", typeScriptCanvas.testNumericStart),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasCertifiedStep", typeScriptCanvas.testCertifiedStep),

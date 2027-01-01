@@ -21,6 +21,7 @@ type ExtensionManifest = {
     menus?: {
       commandPalette?: PaletteContribution[];
       "nuinuiCAD.sourceContext"?: PaletteContribution[];
+      "editor/context"?: {submenu?:string;when:string}[];
     };
   };
 };
@@ -239,26 +240,28 @@ describe("VS Code contextual Command Palette enablement", () => {
     }
   });
 
-  it.each(["Forward","Backward"])("offers TS %s Step only for the authored target, keeping legacy and keyboard guidance", async direction=>{
+  it.each(["Forward","Backward"])("offers TS %s Step only for the authored target, keeping legacy and one CAD keyboard gateway", async direction=>{
     const manifest=await readManifest();
     const command="nuinuiCAD.stepSourceValue"+direction;
     const enable=manifest.contributes?.commands?.find(c=>c.command===command)?.enablement;
     const menu=manifest.contributes?.menus?.["nuinuiCAD.sourceContext"]?.find(c=>c.command===command)?.when;
     const shortcut=manifest.contributes?.keybindings?.find(c=>c.command===command+".keybinding")?.when;
-    const evaluate=(when:string|undefined,target:boolean,legacy=false,readonly=false,reveal=true,native=false,sameResource=true)=>Boolean(runInNewContext(
-      (when??"false").replace(/== (\.(?:nui|mts|ts))/g,'== "$1"').replace("resource not in nuinuiCAD.tsSourceValueStepNativeSources","!(resource in nuinuiCAD.tsSourceValueStepNativeSources)"),{
+    const evaluate=(when:string|undefined,target:boolean,legacy=false,readonly=false,owned=true,sameResource=true)=>Boolean(runInNewContext(
+      (when??"false").replace(/== (\.(?:nui|mts|ts))/g,'== "$1"'),{
         resource:sameResource?"file:///pattern.ts":"file:///ordinary.ts",editorLangId:legacy?"nui":"typescript",resourceExtname:legacy?".nui":".ts",resourceScheme:"file",
         editorReadonly:readonly,editorTextFocus:true,nui:"nui",typescript:"typescript",file:"file",
-        nuinuiCAD:{sourceValueStepTarget:legacy&&target,tsSourceValueStepTarget:!legacy&&target,tsCanvasRevealAvailable:reveal,tsSourceValueStepNative:native,tsCanvasPickSources:reveal?{"file:///pattern.ts":true}:{},tsSourceValueStepNativeSources:native?{"file:///pattern.ts":true}:{}}
+        nuinuiCAD:{sourceValueStepTarget:legacy&&target,tsSourceValueStepTarget:!legacy&&target,tsSourceValueStepSources:owned?{"file:///pattern.ts":true}:{},tsCanvasRevealAvailable:false,tsReturnGeometryAvailable:false,tsCanvasEntryAvailable:false}
       }));
-    const stock=manifest.contributes?.keybindings?.find(c=>c.command==="editor.action.inPlaceReplace."+(direction==="Forward"?"down":"up"))?.when;
-    expect(evaluate(shortcut,true,false,false,true,true)).toBe(false);
-    expect(evaluate(stock,true,false,false,false,true)).toBe(true);
-    expect(evaluate(stock,true,false,false,true,true,false)).toBe(false);
-    expect(evaluate(shortcut,true,false,false,true,true,false)).toBe(false);
-    expect(evaluate(stock,true,false,true,true,true)).toBe(false);
-    expect(evaluate(stock,true,true,false,true,true)).toBe(false);
-    expect(evaluate(stock,true,false,false,true,false)).toBe(false);
+    expect(manifest.contributes?.keybindings?.some(c=>c.command==="editor.action.inPlaceReplace."+(direction==="Forward"?"down":"up"))).toBe(false);
+    expect(evaluate(shortcut,true)).toBe(true);
+    expect(evaluate(shortcut,false)).toBe(true);
+    expect(evaluate(shortcut,true,false,false,true,false)).toBe(false);
+    expect(evaluate(shortcut,true,false,true)).toBe(false);
+    expect(evaluate(shortcut,true,false,false,false)).toBe(false);
+    const parent=manifest.contributes?.menus?.["editor/context"]?.find(m=>m.submenu==="nuinuiCAD.sourceContext")?.when;
+    expect(evaluate(parent,true)).toBe(true); // no Canvas or current entry availability
+    expect(evaluate(parent,false)).toBe(false);
+    expect(evaluate(parent,true,false,true)).toBe(false);
     for(const condition of [enable,menu]){
       expect(evaluate(condition,true)).toBe(true);
       expect(evaluate(condition,false)).toBe(false);

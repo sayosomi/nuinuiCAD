@@ -14,17 +14,21 @@ type Leaf=Pick<DragLiteral,'range'|'text'|'value'>
 // Source-only native stepping must recognize authored number tokens, not
 // comments, strings, identifiers, or a whole arbitrary expression. The
 // caller caches this syntax-only inventory by exact document revision.
+export function authoredNumericRange(node:ts.NumericLiteral,text:string,file:ts.SourceFile):Span|undefined{
+  const parent=node.parent
+  const signed=ts.isPrefixUnaryExpression(parent)
+    &&(parent.operator===ts.SyntaxKind.MinusToken||parent.operator===ts.SyntaxKind.PlusToken)
+    &&parent.operand===node
+    &&/^[+-]$/u.test(text.slice(parent.getStart(file),node.getStart(file)))
+  if(Number.isFinite(Number(node.text)))return {start:(signed?parent:node).getStart(file),end:node.end}
+}
 export function authoredNumericSourceRanges(text:string):readonly Span[]{
   const file=ts.createSourceFile('pattern.ts',text,ts.ScriptTarget.Latest,true)
   const result:Span[]=[]
   const visit=(node:ts.Node)=>{
     if(ts.isNumericLiteral(node)){
-      const parent=node.parent
-      const signed=ts.isPrefixUnaryExpression(parent)
-        &&(parent.operator===ts.SyntaxKind.MinusToken||parent.operator===ts.SyntaxKind.PlusToken)
-        &&parent.operand===node
-        &&/^[+-]$/u.test(text.slice(parent.getStart(file),node.getStart(file)))
-      if(Number.isFinite(Number(node.text)))result.push({start:(signed?parent:node).getStart(file),end:node.end})
+      const range=authoredNumericRange(node,text,file)
+      if(range)result.push(range)
     }
     ts.forEachChild(node,visit)
   }

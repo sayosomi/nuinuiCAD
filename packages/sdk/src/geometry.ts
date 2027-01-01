@@ -225,6 +225,15 @@ function namedOrPositional(input: unknown, rest: readonly unknown[], keys: reado
   return record
 }
 
+/** Author-supplied Source Step metadata; ordinary TypeScript evaluation
+ * returns the original number (including signed zero) without clamping. */
+export type NumericOptions = Readonly<
+  { step: number; min?: number; max?: number } |
+  { step?: number; min: number; max?: number } |
+  { step?: number; min?: number; max: number }
+>
+export function numeric(value:number,_options:NumericOptions):number{return value}
+
 /** Create a coordinate point in the Y-up drafting plane.
  * @param x Horizontal coordinate in mm, positive right.
  * @param y Vertical coordinate in mm, positive up.
