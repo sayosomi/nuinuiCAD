@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--nested-record|--style-nested|--layer-nested|--style-visibility|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const selectedScenario=scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--fill-interior','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--nested-record|--style-nested|--layer-nested|--style-visibility|--fill-interior|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const selectedScenario=scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--fill-interior'?'fillInterior':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 
 const extension=join(repository,'vscode-extension');
@@ -78,7 +78,42 @@ const Drawing=definePart((_:object)=>{
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
 }
-if(testScenario==='styleVisibility'){
+if(testScenario==='fillInterior'){
+  writeFileSync(join(workspace,'fill-legacy.nui'),`nui 1
+style Paint {
+  width: 2px,
+  color: #0055aa,
+  fill: #cc3311,
+  fillOpacity: 1,
+}
+line Outline [Paint] = polyline(points: [(0,0), (40,0), (40,40), (0,40)], closed: true)
+`)
+  writeFileSync(join(workspace,'fill-overlap.nui'),`nui 1
+style BackPaint {
+  fill: #cc3311,
+  width: 0px,
+}
+style FrontPaint {
+  fill: #2277aa,
+  width: 0px,
+}
+line back [BackPaint] = polyline(points: [(0,0), (40,0), (40,40), (0,40)], closed: true)
+line front [FrontPaint] = polyline(points: [(0,0), (40,0), (40,40), (0,40)], closed: true)
+line stroke = segment(start: (10,20), end: (30,20))
+point center = coordinate(x: 20, y: 20)
+`)
+  writeFileSync(join(workspace,'fill-overlap.ts'),`import {canvas,definePart,point,segment,polyline,style} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const back=style(polyline([point(0,0),point(40,0),point(40,40),point(0,40)],true),{fill:'#cc3311',widthPx:0})
+ const front=style(polyline([point(0,0),point(40,0),point(40,40),point(0,40)],true),{fill:'#2277aa',widthPx:0})
+ const stroke=segment(point(10,20),point(30,20))
+ const center=point(20,20)
+ return {back,front,stroke,center}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+}
+if(testScenario==='styleVisibility'||testScenario==='fillInterior'){
   writeFileSync(join(workspace,'display.ts'),displayFixture)
   writeFileSync(join(workspace,'fill-display.ts'),`import {canvas,definePart,point,polyline,style} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
@@ -655,8 +690,9 @@ const Drawing=definePart(()=>{
  const baseline=style(segment(point(0,40),point(20,40)),{color:'#0055aa',widthPx:4})
  const thirdLayer=layer("cut")
  const third=segment(point(0,60),point(20,60))
+ const hiddenPoint=point(5,65)
  const square=polyline([point(0,70),point(20,70),point(20,90),point(0,90)],true)
- return {left,right,baseline,third:inLayer(style(third,{color:'#cc3311',widthPx:4}),thirdLayer),square:inLayer(style(square,{fill:'#44aa66',fillOpacity:1}),thirdLayer)}
+ return {left,right,baseline,third:inLayer(style(third,{color:'#cc3311',widthPx:4}),thirdLayer),hiddenPoint:inLayer(hiddenPoint,thirdLayer),square:inLayer(style(square,{fill:'#44aa66',fillOpacity:1}),thirdLayer)}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
@@ -2098,7 +2134,149 @@ try{
       await revealOverlay.waitFor({state:'detached'})
       assert.equal(await group.isChecked(),false,'temporary Reveal never unhides a Layer')
       marker('reveal-cleared')
+      await waitCommandStep('layer hidden point reveal visible')
+      await revealOverlay.waitFor({state:'visible'})
+      await frame.locator('text[data-immutable-geometry-reveal-name]').getByText('hiddenPoint',{exact:true}).waitFor()
+      await canvas.focus()
+      await window.keyboard.press('Escape')
+      await revealOverlay.waitFor({state:'detached'})
+      assert.equal(await group.isChecked(),false,'temporary Point Reveal never unhides a Layer')
+      marker('reveal-point-cleared')
     }
+  }
+  if(testScenario==='fillInterior'){
+    await waitCommandStep('legacy fill witness ready')
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const viewport=frame.locator('[data-canvas-viewport]')
+    const canvas=viewport.locator('canvas').first()
+    const label=frame.locator('text[data-element-identity]').filter({hasText:/^Outline$/})
+    await label.waitFor()
+    await frame.locator('[data-command-id="fitDrawing"]').click()
+    const box=await viewport.boundingBox()
+    const center={x:box.width/2,y:box.height/2}
+    const painted=async()=>canvas.evaluate((el,p)=>{const dpr=el.width/el.clientWidth;return Array.from(el.getContext('2d').getImageData(Math.round(p.x*dpr),Math.round(p.y*dpr),1,1).data)},center)
+    const deadline=Date.now()+5000
+    while(!(await painted()).slice(0,3).every((v,i)=>Math.abs(v-[204,51,17][i])<=3)){
+      if(Date.now()>deadline)throw Error('Legacy filled center pixel was not painted: '+await painted())
+      await new Promise(r=>setTimeout(r,30))
+    }
+    await window.mouse.move(box.x+center.x,box.y+center.y)
+    await frame.locator('text.overlay-element-identity-hovered').filter({hasText:/^Outline$/}).waitFor()
+    await viewport.click({position:center})
+    const selected=frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^Outline$/})
+    await selected.waitFor()
+    console.log('PASS legacy actual painted interior native short click')
+    await frame.locator('[data-command-id="toggleCanvasFills"]').click()
+    const offDeadline=Date.now()+5000
+    while((await painted()).slice(0,3).every((v,i)=>Math.abs(v-[204,51,17][i])<=3)){
+      if(Date.now()>offDeadline)throw Error('Legacy fill-off pixel did not retire')
+      await new Promise(r=>setTimeout(r,30))
+    }
+    await viewport.click({position:center})
+    await selected.waitFor({state:'detached'})
+    console.log('PASS legacy fill OFF native short click clears selection')
+    await frame.locator('[data-command-id="toggleCanvasFills"]').click()
+    const onDeadline=Date.now()+5000
+    while(!(await painted()).slice(0,3).every((v,i)=>Math.abs(v-[204,51,17][i])<=3)){
+      if(Date.now()>onDeadline)throw Error('Legacy fill ON pixel did not restore')
+      await new Promise(r=>setTimeout(r,30))
+    }
+    const drag=async(to,mode)=>{
+      await window.mouse.move(box.x+center.x,box.y+center.y)
+      await window.mouse.down()
+      await window.mouse.move(box.x+to.x,box.y+to.y,{steps:5})
+      const paintedRectangle=frame.locator('[data-canvas-rectangle-selection="'+mode+'"]')
+      await paintedRectangle.waitFor()
+      await window.mouse.up()
+      await paintedRectangle.waitFor({state:'detached'})
+    }
+    await drag({x:8,y:center.y+25},'crossing')
+    await selected.waitFor()
+    console.log('PASS legacy fill interior right-to-left crossing rectangle selects')
+    // From a selected state, observe actual clear by a left-to-right partial
+    // rectangle, rather than a negative assertion before the event settles.
+    await drag({x:box.width-8,y:center.y+25},'window')
+    await selected.waitFor({state:'detached'})
+    console.log('PASS legacy fill interior left-to-right partial rectangle clears selection')
+    writeFileSync(join(workspace,'legacy-fill-confirmed'),'ok')
+    await waitCommandStep('legacy fill overlap ready')
+    const legacyOverlap=frame.locator('[data-canvas-viewport]')
+    await frame.locator('text[data-element-identity]').filter({hasText:/^back$/}).waitFor()
+    await frame.locator('[data-command-id="fitDrawing"]').click()
+    const overlapBox=await legacyOverlap.boundingBox()
+    const overlapCenter={x:overlapBox.width/2,y:overlapBox.height/2}
+    const popup=frame.locator('.canvas-overlap-candidate-menu--ordinary')
+    const roster=async(surface,p)=>{
+      await surface.click({position:p})
+      await popup.waitFor()
+      return await popup.locator('button > strong').allTextContents()
+    }
+    const choose=async name=>{
+      await popup.locator('button > strong').filter({hasText:new RegExp('^'+name+'$')}).click()
+      await popup.waitFor({state:'detached'})
+    }
+    const onlyFill=await roster(legacyOverlap,{x:overlapCenter.x+25,y:overlapCenter.y-30})
+    assert.deepEqual([...onlyFill].sort(),['back','front'])
+    await choose('back')
+    await frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^back$/}).waitFor()
+    const mixed=await roster(legacyOverlap,overlapCenter)
+    assert.ok(['back','front','stroke','center'].every(name=>mixed.includes(name)),JSON.stringify(mixed))
+    await choose('center')
+    await frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^center$/}).waitFor()
+    writeFileSync(join(workspace,'legacy-fill-overlap-confirmed'),'ok')
+    await waitCommandStep('TS fill interior ready')
+    const row=readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step==='TS fill interior ready')
+    const tsCanvas=frame.locator('canvas:not([data-immutable-geometry-reveal])').first()
+    const {viewport:tsViewport,size:tsSize}=row.view
+    const tsCenter={x:tsSize.width/2+tsViewport.panX+20*tsViewport.zoom,y:tsSize.height/2+tsViewport.panY-20*tsViewport.zoom}
+    const tsBox=await tsCanvas.boundingBox()
+    const tsPixel=()=>tsCanvas.evaluate((el,p)=>{const dpr=el.width/el.clientWidth;return Array.from(el.getContext('2d').getImageData(Math.round(p.x*dpr),Math.round(p.y*dpr),1,1).data)},tsCenter)
+    const tsPaint=async expected=>{
+      const end=Date.now()+5000
+      while((await tsPixel()).slice(0,3).every((v,i)=>Math.abs(v-[204,51,17][i])<=3)!==expected){
+        if(Date.now()>end)throw Error('TS fill pixel state did not match '+expected+': '+await tsPixel())
+        await new Promise(r=>setTimeout(r,30))
+      }
+    }
+    await tsPaint(true)
+    await window.mouse.move(tsBox.x+tsCenter.x,tsBox.y+tsCenter.y)
+    await frame.locator('text.overlay-element-identity-hovered').filter({hasText:/^outline$/}).waitFor()
+    await tsCanvas.click({position:tsCenter})
+    await waitCommandStep('TS fill interior selected')
+    const tsRibbon=frame.locator('[data-command-id="toggleCanvasFills"]')
+    await tsRibbon.click()
+    await waitCommandStep('TS fill OFF ready')
+    await tsPaint(false)
+    await tsCanvas.click({position:tsCenter})
+    await waitCommandStep('TS fill OFF cleared')
+    await tsRibbon.click()
+    await waitCommandStep('TS crossing ready')
+    await tsPaint(true)
+    const tsDrag=async(to,mode)=>{
+      await window.mouse.move(tsBox.x+tsCenter.x,tsBox.y+tsCenter.y)
+      await window.mouse.down()
+      await window.mouse.move(tsBox.x+to.x,tsBox.y+to.y,{steps:5})
+      const paintedRectangle=frame.locator('[data-canvas-rectangle-selection="'+mode+'"]')
+      await paintedRectangle.waitFor()
+      await window.mouse.up()
+      await paintedRectangle.waitFor({state:'detached'})
+    }
+    await tsDrag({x:8,y:tsCenter.y+25},'crossing')
+    await waitCommandStep('TS crossing selected')
+    await tsDrag({x:tsBox.width-8,y:tsCenter.y+25},'window')
+    await waitCommandStep('TS partial window cleared')
+    await waitCommandStep('TS fill overlap ready')
+    const overlapRow=readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step==='TS fill overlap ready')
+    const {viewport:ov,size:os}=overlapRow.view
+    const tc={x:os.width/2+ov.panX+20*ov.zoom,y:os.height/2+ov.panY-20*ov.zoom}
+    const tsOverlap=frame.locator('canvas:not([data-immutable-geometry-reveal])').first()
+    assert.deepEqual(await roster(tsOverlap,{x:tc.x+25,y:tc.y-30}),onlyFill)
+    await choose('back')
+    await waitCommandStep('TS overlap back selected')
+    assert.deepEqual(await roster(tsOverlap,tc),mixed)
+    await choose('center')
+    await waitCommandStep('TS overlap point selected')
+    console.log('PASS ordinary filled-only and mixed point/stroke/fill native candidate order legacy/TS',JSON.stringify({onlyFill,mixed}))
   }
   if(testScenario==='styleVisibility'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
@@ -3552,7 +3730,14 @@ try{
       const submenu=menu.getByText('nuinuiCAD',{exact:true}).first()
       await submenu.waitFor({state:'visible',timeout:15000})
       process.stdout.write('Source menu: '+JSON.stringify(await menu.locator('.action-label').allTextContents())+'\n')
-      await submenu.hover()
+      const subRow=submenu.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      // A programmatically opened context menu does not guarantee a new
+      // mouse-enter event on the submenu at the previous pointer position.
+      // Navigate the real contributed submenu with its native keyboard
+      // route, and require the observable expansion before selecting a row.
+      await subRow.focus()
+      await window.keyboard.press('ArrowRight')
+      await subRow.locator('xpath=self::*[@aria-expanded="true"]').waitFor({state:'visible',timeout:15000})
       const names=label==='Open Canvas'?/^(Open Canvas|Canvasを開く)$/:/^(Reveal in Canvas|Canvasで表示)$/
       const item=menu.getByText(names,{exact:true}).first()
       await item.waitFor({state:'visible',timeout:15000})

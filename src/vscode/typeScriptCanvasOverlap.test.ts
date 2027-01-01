@@ -1,3 +1,4 @@
+import * as fillPresentation from '../components/canvasFillPresentation'
 import * as directionArrow from '../components/canvasDirectionArrow'
 import * as hitTesting from '../components/DrawingCanvasHitTest'
 import { act, fireEvent, screen } from '@testing-library/react'
@@ -1123,4 +1124,55 @@ it('retains the canonical fill for a hidden Layer across accepted evaluations an
   expect(paint.mock.lastCall![0].visibleElementIds.has(id)).toBe(true)
   expect(paint.mock.lastCall![0].canvasFills).toBe(fills)
   expect(run.mock.calls.length).toBe(evaluations)
+})
+
+
+it('admits ordinary interior only from the current painted visible frame, without extending menu or Pick authority',async()=>{
+  const path=['square'],id=JSON.stringify(path)
+  const p=[{x:-20,y:-20},{x:20,y:-20},{x:20,y:20},{x:-20,y:20}]
+  const shape={kind:'polyline',path,start:p[0],end:p[0],segments:p.map((start,i)=>({start,end:p[(i+1)%4],length:40})),closed:true,length:160,reverseSum:false,startTangentAngleDeg:0,endTangentAngleDeg:90}
+  const tree={parts:[{path:[],parent:-1,start:0,end:1,frames:frames.slice(0,1),object:0}],bodies:[{path,owner:0,object:1}],styles:[{site:'style',ownerPath:[],path,order:0,properties:{fill:'#cc3311',fillOpacity:1},members:[0]}],
+    layers:{definitions:[{id:'square-layer',name:'Square',site:'sample:200',frames:[]}],published:[],applications:[{site:'square-app',ownerPath:[],path,order:0,kind:'body',layer:'square-layer',members:[0]}]}}
+  const layerSites={...sites,calls:[...sites.calls,{id:'square',operation:'polyline'}]}
+  // This fixture isolates actual receipt/gesture authorization; the
+  // registered native Host separately checks real Path2D pixel geometry.
+  const inside=vi.spyOn(fillPresentation,'canvasFillInteriorHitTest').mockImplementation(()=> (target,at)=>target===id&&Math.hypot(at.x-400,at.y-300)<10)
+  let painted=false
+  paint.mockImplementation(props=>new Map(painted&&props.showCanvasFills&&props.visibleElementIds.has(id)&&props.canvasFills?.has(id)?[[id,0]]:[]))
+  try{
+    generation++;host({type:'invalidate'})
+    returnedParts.mockReturnValueOnce(tree)
+    run.mockResolvedValueOnce({status:'success',canvasGeometry:[shape],sourceOutputs:[{path,site:'square',projection:'result',frames:[],ordinal:0,instance:'root'}],sourceUses:[]})
+    await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:layerSites},authority:{},wasm:[]}}))})
+    host({type:'accept'});command('resetCanvasView')
+    if(!paint.mock.lastCall![0].showCanvasFills)command('toggleCanvasFills')
+    click()
+    expect(highlight()).toEqual(new Set())
+    painted=true
+    command('toggleCanvasFills');command('toggleCanvasFills')
+    click()
+    expect(highlight()).toEqual(new Set([id]))
+    command('clearCanvasSelection')
+    fireEvent.contextMenu(canvas,{clientX:400,clientY:300})
+    expect(JSON.parse(canvas.dataset.vscodeContext!).webviewSection).toBe('blank')
+    pointer('pointerdown',400,300)
+    command('toggleCanvasFills')
+    const before=selections().length
+    pointer('pointerup',400,300)
+    expect(selections()).toHaveLength(before)
+    expect(highlight()).toEqual(new Set())
+    command('toggleCanvasFills')
+    const toggle=()=>fireEvent.click(screen.getByRole('checkbox',{name:'Show all layers named Square'}))
+    toggle();click();expect(highlight()).toEqual(new Set())
+    toggle();click();expect(highlight()).toEqual(new Set([id]))
+    command('clearCanvasSelection')
+    host({type:'startReferencePick',request:951,kind:'path',site:'target',role:'path',operation:'reverse'})
+    const staged=messages.filter(m=>m.type==='referencePickStatus'&&m.status==='staged').length
+    click()
+    expect(messages.filter(m=>m.type==='referencePickStatus'&&m.status==='staged')).toHaveLength(staged)
+    host({type:'finishReferencePick',request:951})
+  }finally{
+    inside.mockRestore()
+    paint.mockReset()
+  }
 })
