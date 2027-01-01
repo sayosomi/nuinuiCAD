@@ -36,7 +36,7 @@ const sourceRevealWhen = `(${sourceWhen}) || ${tsSourceWhen}`;
 const sourceRevealEnablement = `(${sourceWhen} && nuinuiCAD.revealInCanvasSourceTarget) || ${tsSourceWhen}`;
 const outputPreviewWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const activeCanvasTabWhen = "nuinuiCAD.activeCanvasTab";
-const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
+const coordinatePointCreationPaletteWhen = "(nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive) || (nuinuiCAD.tsCanvasCoordinatePointCreationAvailable && !nuinuiCAD.tsCanvasCoordinatePointCreationActive)";
 const sourceOrCanvasWhen = `(${sourceWhen}) || ${canvasWhen}`;
 const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasHasSelection && (!nuinuiCAD.canvasSelectionReadOnly || nuinuiCAD.canvasPublicSnapshotReady)`;
 
@@ -325,6 +325,21 @@ describe("VS Code contextual Command Palette enablement", () => {
           nuinuiCAD: { canvasCoordinatePointCreationAvailable: true, canvasCoordinatePointCreationActive: false }
         },
         visible: true
+      },
+      {
+        name: "ready TypeScript Canvas",
+        context: { activeWebviewPanelId: "nuinuiCAD.tsCanvas", nuinuiCAD: { tsCanvasCoordinatePointCreationAvailable: true, tsCanvasCoordinatePointCreationActive: false } },
+        visible: true
+      },
+      {
+        name: "TypeScript creation already active",
+        context: { activeWebviewPanelId: "nuinuiCAD.tsCanvas", nuinuiCAD: { tsCanvasCoordinatePointCreationAvailable: false, tsCanvasCoordinatePointCreationActive: true } },
+        visible: false
+      },
+      {
+        name: "TypeScript Canvas evaluation not accepted",
+        context: { activeWebviewPanelId: "nuinuiCAD.tsCanvas", nuinuiCAD: { tsCanvasCoordinatePointCreationAvailable: false, tsCanvasCoordinatePointCreationActive: false } },
+        visible: false
       },
       {
         name: "Source tab active",

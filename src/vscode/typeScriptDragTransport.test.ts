@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SourceInspection } from '@nuinuicad/sdk/development'
-import type { CertifiedPolarDragTarget, CertifiedBezierDragTarget, CertifiedStationDragTarget, CertifiedTangentDragTarget } from '../../packages/pattern-runtime/src/drag-target'
-import { dragInspectionRows, decodePolarInspections, encodePolarInspections, motionZeros, restoreMotionZeros, restoreTargetZeros, targetZeros, bezierTargetZeros, bezierMotionZeros, restoreBezierMotionZeros, restoreBezierTargetZeros, stationTargetReceipt, restoreStationTarget, restoreStationMotion,tangentTargetReceipt,restoreTangentTarget } from './typeScriptDragTransport'
+import type { CertifiedPolarDragTarget, CertifiedBezierDragTarget, CertifiedStationDragTarget, CertifiedTangentDragTarget, CertifiedCurveSideStepTarget } from '../../packages/pattern-runtime/src/drag-target'
+import { dragInspectionRows, decodePolarInspections, encodePolarInspections, motionZeros, restoreMotionZeros, restoreTargetZeros, targetZeros, bezierTargetZeros, bezierMotionZeros, restoreBezierMotionZeros, restoreBezierTargetZeros, stationTargetReceipt, restoreStationTarget, restoreStationMotion,tangentTargetReceipt,restoreTangentTarget,curveSideStepReceipt,restoreCurveSideStepTarget,restoreCurveSideStepMotion } from './typeScriptDragTransport'
 const roundTrip=<T>(value:T):T=>JSON.parse(JSON.stringify(value)) as T
 describe('polar authored signed zero through VS Code message bridge',()=>{
   const rows=[
@@ -81,4 +81,25 @@ it('shares one exact path between station and tangent receipts, including signed
   const target={original:{angle:-0,distance:-0},base:{x:-0,y:-0},tangentAngleDeg:-0,geometry} as unknown as CertifiedTangentDragTarget
   expect(restoreTangentTarget(roundTrip(target),tangentTargetReceipt(target))).toEqual(target)
   expect(restoreTangentTarget({...roundTrip(target),base:{x:1,y:0}},tangentTargetReceipt(target))).toBeUndefined()
+})
+
+it('shares curve-side operands with angle-mode geometry while preserving the separate distance-only receipt',()=>{
+  const geometry={kind:'bezier' as const,path:[],segments:[{start:{x:-0,y:0},control1:{x:0,y:10},control2:{x:10,y:10},end:{x:10,y:0}}]}
+  const rows=[{target:{site:'side'},role:'result',value:{kind:'point',point:{x:5,y:-0}},curveSideInputs:{geometry,line:{site:'line'},base:{site:'base'}}},
+    {target:{site:'angle'},role:'result',value:{kind:'point',point:{x:5,y:0}},tangentMotion:{geometry,line:{site:'line'},base:{site:'base'},tangentAngleDeg:-0}},
+    {target:{site:'line'},role:'result',value:{kind:'path',length:20}},{target:{site:'base'},role:'result',value:{kind:'point',point:{x:-0,y:0}}},
+    {target:{site:'side'},role:'distance',value:{kind:'number',value:-0}}] as unknown as SourceInspection[]
+  expect(dragInspectionRows(rows,new Set(['side']))).toEqual([rows[0],rows[2],rows[3],rows[4]])
+  const receipt=roundTrip(encodePolarInspections(rows))
+  expect(receipt.stationPaths).toHaveLength(1)
+  expect(receipt.rows[0]?.curveSideInputs).toBeUndefined()
+  const decoded=decodePolarInspections(receipt)!
+  expect(decoded).toEqual(rows)
+  expect(decoded[0]?.curveSideInputs?.geometry).toBe(decoded[1]?.tangentMotion?.geometry)
+  expect(decodePolarInspections({...receipt,stationPaths:[{...receipt.stationPaths![0]!,curveSideRows:[receipt.stationPaths![0]!.curveSideRows![0]!,receipt.stationPaths![0]!.curveSideRows![0]!]}]})).toBeUndefined()
+  const target={geometry,base:{x:-0,y:0},curveSide:'convex',original:{distance:-0}} as unknown as CertifiedCurveSideStepTarget
+  expect(restoreCurveSideStepTarget(roundTrip(target),curveSideStepReceipt(target))).toEqual(target)
+  expect(restoreCurveSideStepTarget({...roundTrip(target),original:{distance:1}},curveSideStepReceipt(target))).toBeUndefined()
+  expect(restoreCurveSideStepMotion({distance:0},true)).toEqual({distance:-0})
+  expect(restoreCurveSideStepMotion({distance:1},true)).toBeUndefined()
 })

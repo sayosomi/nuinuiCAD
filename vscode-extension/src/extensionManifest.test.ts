@@ -241,7 +241,7 @@ const sourceOrOutputPreviewPaletteWhen = "(editorLangId == nui && resourceScheme
 const canvasPaletteWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
 const activeCanvasTabPaletteWhen = "nuinuiCAD.activeCanvasTab";
 const duplicateSnapshotEnablement = "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection && (!nuinuiCAD.canvasSelectionReadOnly || nuinuiCAD.canvasPublicSnapshotReady)";
-const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
+const coordinatePointCreationPaletteWhen = "(nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive) || (nuinuiCAD.tsCanvasCoordinatePointCreationAvailable && !nuinuiCAD.tsCanvasCoordinatePointCreationActive)";
 const sourceKeybindingWhen = `editorTextFocus && ${sourcePaletteWhen}`;
 const canvasKeybindingWhen = `${canvasPaletteWhen}`;
 const webviewEditableFocusGuard = "!inputFocus && !nuinuiCAD.webviewEditableFocus";
@@ -263,8 +263,8 @@ const outputPreviewHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPrevi
 const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'";
 const sharedCanvasBlankWhen = "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'";
 const sharedCanvasElementWhen = "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'element'";
-const coordinatePointCreationCanvasBlankWhen = `${canvasBlankWhen} && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive`;
-const coordinatePointCreationKeybindingWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive && !inputFocus && !nuinuiCAD.webviewEditableFocus";
+const coordinatePointCreationCanvasBlankWhen = `(${canvasBlankWhen} && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive) || (webviewId == 'nuinuiCAD.tsCanvas' && webviewSection == 'blank' && nuinuiCAD.tsCanvasCoordinatePointCreationAvailable && !nuinuiCAD.tsCanvasCoordinatePointCreationActive)`;
+const coordinatePointCreationKeybindingWhen = "((nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive) || (nuinuiCAD.tsCanvasCoordinatePointCreationAvailable && !nuinuiCAD.tsCanvasCoordinatePointCreationActive)) && !inputFocus && !nuinuiCAD.webviewEditableFocus";
 const canvasElementWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection";
 const duplicateSnapshotCanvasContextWhen = `${canvasElementWhen} && (!nuinuiCAD.canvasSelectionReadOnly || nuinuiCAD.canvasPublicSnapshotReady)`;
 

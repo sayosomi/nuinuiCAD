@@ -3462,3 +3462,53 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.ok(choices.some(c=>c.expression==='secondPath.end'))
   assert.ok(!choices.some(c=>c.expression==='firstPath.end'))
 }))
+
+test('C53 explicit root coordinate creation in the real Worker',()=>withSourceWorker(async page=>{
+  const {planCoordinatePointCreation,verifyCoordinatePointCreation}=await import('../src/compiler.ts')
+  async function evaluate(snapshot:PatternSnapshot){
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern,wasm})
+    if(result.status!=='success')throw Error(JSON.stringify(result))
+    return {sites:pattern.sourceSites!,evidence:{geometry:result.canvasGeometry!,outputs:result.sourceOutputs!,uses:result.sourceUses!}}
+  }
+  const text=`import {canvas,definePart,point as pt} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const P1 = pt(3, 4);
+  return { P1 };
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'creation',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const old=await evaluate(snapshot)
+  const plan=planCoordinatePointCreation(old.sites,snapshot,entry,auth(snapshot),old.evidence,3,-2.75)
+  assert.ok(plan)
+  const next=await evaluate(plan.snapshot)
+  const {geometry,outputs}=next.evidence
+  assert.deepEqual(verifyCoordinatePointCreation(plan,next.sites,next.evidence)?.path,['P2'])
+  assert.deepEqual(geometry.at(-1),{kind:'point',point:{x:3,y:-2.75},path:['P2']})
+  for(const index of [0,1]){
+    const changed=geometry.map((g,i)=>i===index?{kind:'point' as const,path:g.path,point:{x:3,y:5}}:g)
+    assert.equal(verifyCoordinatePointCreation(plan,next.sites,{...next.evidence,geometry:changed}),undefined)
+    const wrong=outputs.map((o,i)=>i===index?{...o,site:outputs[1-i]!.site}:o)
+    assert.equal(verifyCoordinatePointCreation(plan,next.sites,{...next.evidence,outputs:wrong}),undefined)
+  }
+  assert.equal(verifyCoordinatePointCreation(plan,old.sites,next.evidence),undefined)
+  assert.equal(verifyCoordinatePointCreation(plan,next.sites,{...next.evidence,outputs:outputs.slice(1)}),undefined)
+  const wrongOwner=outputs.map(o=>o.path[0]==='P2'?{...o,frames:[],instance:'entry'}:o)
+  assert.equal(verifyCoordinatePointCreation(plan,next.sites,{...next.evidence,outputs:wrongOwner}),undefined)
+  const again=planCoordinatePointCreation(next.sites,plan.snapshot,entry,auth(plan.snapshot),next.evidence,3,-2.75)
+  assert.ok(again)
+  const repeated=await evaluate(again.snapshot)
+  assert.deepEqual(verifyCoordinatePointCreation(again,repeated.sites,repeated.evidence)?.path,['P3'])
+  assert.equal(verifyCoordinatePointCreation(plan,repeated.sites,repeated.evidence),undefined)
+  const direct={...snapshot,files:[{path:'entry.ts',text:`import * as cad from '@nuinuicad/sdk'
+const Root=cad.definePart(()=>({line:cad.segment(cad.point(1,2),cad.point(3,4))}))
+export const view=cad.canvas({draw:()=>Root({})})`}]}
+  const initial=await evaluate(direct)
+  const proposal=planCoordinatePointCreation(initial.sites,direct,entry,auth(direct),initial.evidence,1,2)
+  assert.ok(proposal)
+  const actual=await evaluate(proposal.snapshot)
+  assert.deepEqual(verifyCoordinatePointCreation(proposal,actual.sites,actual.evidence)?.path,['P1'])
+  assert.ok(actual.evidence.uses.length)
+  assert.equal(verifyCoordinatePointCreation(proposal,actual.sites,{...actual.evidence,uses:[]}),undefined)
+}))

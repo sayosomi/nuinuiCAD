@@ -18,9 +18,9 @@ export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingRefer
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import type { BezierSelection } from './bezier-drag.ts'
 import { certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, instrumentDragTarget } from './drag-target.ts'
-export type { StationDragValues, PolarDragValues, PolarEvidence, BezierDragValues, BezierEvidence, BezierHandle } from '@nuinuicad/sdk/development'
-export type { CertifiedTangentDragTarget, CertifiedStationDragTarget, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
-export {planNumericDragEdits,verifyNumericDragProposal,selectedNumericDragLiteral,selectedPolarDragLiteral,selectedBezierDragLiteral,selectedStationDragLiteral,selectedTangentDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
+export type { CurveSideStepValues, StationDragValues, PolarDragValues, PolarEvidence, BezierDragValues, BezierEvidence, BezierHandle } from '@nuinuicad/sdk/development'
+export type { CertifiedCurveSideStepTarget, CertifiedTangentDragTarget, CertifiedStationDragTarget, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
+export {planNumericDragEdits,verifyNumericDragProposal,selectedNumericDragLiteral,selectedPolarDragLiteral,selectedBezierDragLiteral,selectedStationDragLiteral,selectedCurveSideStepLiteral,selectedTangentDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
 import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
 import type { DependencySnapshot, SourceFile } from './dependencies.ts'
@@ -217,7 +217,7 @@ export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string):read
 }
 
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
+  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;curveSideStep?:true;bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -245,9 +245,9 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   const dragTarget=dragSites&&dragProof&&request
     ?bezier
       ?certifiedBezierTargets(dragSites,sources,dragProof,request.selected,request.inspections??[],bezier,bezier.handle).find(t=>t.handle===bezier.handle)
-      :selectedDragTarget(certifiedDragTargets(dragSites,sources,dragProof,request.inspections),request.selected)
+      :selectedDragTarget(certifiedDragTargets(dragSites,sources,dragProof,request.inspections,request.curveSideStep),request.selected)
     :undefined
-  if(options.numericDrag&&!dragTarget)throw Error('Numeric drag target is not certified')
+  if(options.numericDrag&&(!dragTarget||request?.curveSideStep&&!('curveSide' in dragTarget)))throw Error('Numeric drag target is not certified')
   const certified=dragTarget&&dragProof?applyReuseEdits(sources,instrumentDragTarget(sources,dragProof,dragTarget))
     :!options.forceFresh&&!options.sourceIdentity&&!options.canvasPreview&&deps.size===0?proveReusableParts(sources,entry):undefined
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
@@ -261,8 +261,10 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
         +',original:{station:'+numberLiteral(dragTarget.original.station)
       :dragTarget.operation==='tangentOffset'
       ?',producerSites:'+JSON.stringify(dragTarget.origins.map(o=>o.site))+',geometryKey:'+JSON.stringify(stationGeometryKey(dragTarget.geometry))
-        +',base:{x:'+numberLiteral(dragTarget.base.x)+',y:'+numberLiteral(dragTarget.base.y)+'},tangentAngleDeg:'+numberLiteral(dragTarget.tangentAngleDeg)
-        +',original:{angle:'+numberLiteral(dragTarget.original.angle)+',distance:'+numberLiteral(dragTarget.original.distance)
+        +',base:{x:'+numberLiteral(dragTarget.base.x)+',y:'+numberLiteral(dragTarget.base.y)+'}'
+        +('curveSide' in dragTarget
+          ?',curveSide:'+JSON.stringify(dragTarget.curveSide)+',original:{distance:'+numberLiteral(dragTarget.original.distance)
+          :',tangentAngleDeg:'+numberLiteral(dragTarget.tangentAngleDeg)+',original:{angle:'+numberLiteral(dragTarget.original.angle)+',distance:'+numberLiteral(dragTarget.original.distance))
       :dragTarget.operation==='bezier'
       ?',handle:'+JSON.stringify(dragTarget.handle)+',angleRole:'+JSON.stringify(dragTarget.angleRole)+',anchorRole:'+JSON.stringify(dragTarget.anchorRole)
         +',operands:{'+Object.entries(dragTarget.operands).map(([role,v])=>JSON.stringify(role)+':'+(typeof v==='number'?numberLiteral(v):'{x:'+numberLiteral(v.x)+',y:'+numberLiteral(v.y)+'}')).join(',')+'}'
@@ -334,7 +336,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   }
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
-  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
+  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
 }
 
 // Host-facing source queries share the same compiler SDK and snapshot
@@ -445,7 +447,7 @@ export function inspectNumericDragRoster(table:SourceSites,snapshot:PatternSnaps
   }
   return outputs.flatMap(output=>{
     const target=targets.get(output.site)
-    return target&&(!('station' in target)||sites.get(output.site)===1)&&(target.operation!=='polar'&&target.operation!=='tangentOffset'||sites.get(output.site)===1&&!(target.writable.length===1&&target.writable[0]==='angle'&&target.original.distance===0))&&counts.get(JSON.stringify(output.path))===1&&selectedDragTarget([target],output)
+    return target&&!('curveSide' in target)&&(!('station' in target)||sites.get(output.site)===1)&&(target.operation!=='polar'&&target.operation!=='tangentOffset'||sites.get(output.site)===1&&!(target.writable.length===1&&target.writable[0]==='angle'&&target.original.distance===0))&&counts.get(JSON.stringify(output.path))===1&&selectedDragTarget([target],output)
       ? [[...output.path]] : []
   })
 }
@@ -614,4 +616,17 @@ export function inspectReturnGeometry(snapshot:PatternSnapshot,file:string,offse
 }
 export function proposeReturnGeometry(snapshot:PatternSnapshot,file:string,offset:number,selected:readonly string[]){
   return planReturnGeometryAddition(fileMap(snapshot.files),readSdk(),file,offset,selected)
+}
+
+import { coordinatePointPlan } from './coordinate-point.ts'
+import type { CoordinatePointEvidence, CoordinatePointPlan } from './coordinate-point.ts'
+export type { CoordinatePointEvidence, CoordinatePointPlan } from './coordinate-point.ts'
+export { verifyCoordinatePointCreation } from './coordinate-point.ts'
+
+export function planCoordinatePointCreation(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  accepted:CoordinatePointEvidence,x:number,y:number):CoordinatePointPlan|undefined{
+  if(snapshot.dependencies.length||!Number.isFinite(x)||!Number.isFinite(y)||!authorized(authority,table.identity))return undefined
+  const sources=fileMap(snapshot.files)
+  if(!authorized(authority,identityFor(snapshot,entry,sources)))return undefined
+  return coordinatePointPlan(table,snapshot,sources,readSdk(),accepted,x,y)
 }

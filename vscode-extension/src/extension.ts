@@ -7150,6 +7150,7 @@ export const activate = (
 
   canvasFreePointAtPointerFeature = registerVscodeCanvasFreePointAtPointerFeature({
     sourceAuthoringPosition: sourceAuthoringPositionFeature,
+    createTypeScriptPoint:typeScriptCanvas.createPoint,
     activeCanvasEndpoint: (context?: unknown): VscodeCanvasFreePointAtPointerEndpoint | null => {
       const session = canvasSessionForFreePointCommand(context);
       if (

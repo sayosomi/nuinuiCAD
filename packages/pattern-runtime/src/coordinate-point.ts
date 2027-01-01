@@ -1,0 +1,190 @@
+import { isDeepStrictEqual } from 'node:util'
+import ts from 'typescript'
+import type { CanvasGeometry, SourceOutput, SourceUse, SourceInvocation } from '@nuinuicad/sdk/development'
+import type { PatternSnapshot } from './compiler.ts'
+import { authorized } from './contracts.ts'
+import { sourceFingerprint } from './dependencies.ts'
+import { correspondsEdits, siteAfterEdits } from './reference-pick.ts'
+import { AUTHOR, collectReturnGeometryTargets, createProgram, returnMemberEdits, sdkValue, unwrapReturnExpression } from './source-sites.ts'
+import type { ArgumentEdit, SourceSites } from './source-sites.ts'
+
+export type CoordinatePointEvidence = Readonly<{
+  outputs:readonly SourceOutput[]; uses:readonly SourceUse[]; geometry:readonly CanvasGeometry[]
+}>
+export type CoordinatePointPlan = Readonly<{
+  name:string; x:number; y:number; edits:readonly ArgumentEdit[]; snapshot:PatternSnapshot
+  before:SourceSites; accepted:CoordinatePointEvidence
+}>
+const receipts=new WeakMap<CoordinatePointPlan,{root:string;start:number;end:number;fingerprint:string}>()
+const key=(item:{path:readonly string[]})=>JSON.stringify(item.path)
+
+function pointImport(source:ts.SourceFile,checker:ts.TypeChecker,location:ts.Node){
+  const candidates:string[]=[]
+  for(const statement of source.statements){
+    if(!ts.isImportDeclaration(statement)||!ts.isStringLiteral(statement.moduleSpecifier)
+      ||statement.moduleSpecifier.text!=='@nuinuicad/sdk'||statement.importClause?.isTypeOnly)continue
+    const bindings=statement.importClause?.namedBindings
+    if(!bindings)continue
+    for(const binding of ts.isNamespaceImport(bindings)?[bindings]:bindings.elements){
+      if(ts.isImportSpecifier(binding)&&(binding.isTypeOnly||(binding.propertyName??binding.name).text!=='point'))continue
+      const symbol=checker.getSymbolAtLocation(binding.name)
+      if(!symbol||checker.resolveName(binding.name.text,location,ts.SymbolFlags.Value,false)!==symbol)continue
+      candidates.push(binding.name.getText(source)+(ts.isNamespaceImport(binding)?'.point':''))
+    }
+  }
+  return candidates.length===1?candidates[0]:undefined
+}
+
+// Follow the selected canvas declaration into its sole direct Part call.
+// A visible child or a similarly named callback cannot choose the scope.
+function rootCall(source:ts.SourceFile,table:SourceSites,checker:ts.TypeChecker){
+  const declaration=source.statements.filter(ts.isVariableStatement).flatMap(s=>[...s.declarationList.declarations])
+    .find(d=>d.name.getStart(source)===table.entryDefinition?.range.start)
+  const init=declaration?.initializer
+  if(!init||!ts.isCallExpression(init)||!sdkValue(checker,init.expression,'canvas'))return
+  const options=init.arguments[0]
+  if(!options||!ts.isObjectLiteralExpression(options)||options.properties.length!==1)return
+  const draw=options.properties[0]!
+  if(!draw.name||!ts.isIdentifier(draw.name)||draw.name.text!=='draw')return
+  const fn=ts.isPropertyAssignment(draw)?draw.initializer:draw
+  if(!(ts.isArrowFunction(fn)||ts.isFunctionExpression(fn)||ts.isMethodDeclaration(fn))||!fn.body)return
+  const body=fn.body
+  const only=ts.isBlock(body)&&body.statements.length===1?body.statements[0]:undefined
+  const expression=ts.isBlock(body)?only&&ts.isReturnStatement(only)&&only.expression:body
+  if(!expression)return
+  const call=unwrapReturnExpression(expression)
+  if(!ts.isCallExpression(call)||!ts.isIdentifier(call.expression))return
+  const site=table.calls.find(c=>c.operation==='part'&&c.file===table.identity.entry.file
+    &&c.call.start===call.getStart(source)&&c.call.end===call.end)
+  if(!site?.definition||site.definition.file!==table.identity.entry.file)return
+  return {site,reference:call.expression}
+}
+
+function complete(evidence:CoordinatePointEvidence){
+  if(!Array.isArray(evidence.outputs)||!Array.isArray(evidence.geometry)||!Array.isArray(evidence.uses))return false
+  const outputs=new Set(evidence.outputs.map(key)),paths=new Set(evidence.geometry.map(key))
+  return outputs.size===evidence.outputs.length&&paths.size===evidence.geometry.length
+    &&evidence.geometry.every(g=>outputs.has(key(g)))
+}
+
+export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,
+  sdk:ReadonlyMap<string,string>,accepted:CoordinatePointEvidence,x:number,y:number):CoordinatePointPlan|undefined{
+  const file=before.identity.entry.file
+  if(before.entryDefinition?.file!==file||!complete(accepted))return
+  const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file)
+  if(!source||program.getSyntacticDiagnostics(source).length||program.getSemanticDiagnostics(source).length)return
+  const checker=program.getTypeChecker(),root=rootCall(source,before,checker)
+  if(!root||!before.bindings)return
+  const owner=root.site.id
+  if(accepted.outputs.some(o=>!validOwner(o,owner)||!before.calls.some(c=>c.id===o.site))
+    ||accepted.uses.some(u=>!validOwner(u.target,owner)||u.input&&!validOwner(u.input,owner)))return
+  const declaration=checker.getSymbolAtLocation(root.reference)?.valueDeclaration
+  if(!declaration||!ts.isVariableDeclaration(declaration)||!ts.isIdentifier(declaration.name)
+    ||declaration.getSourceFile()!==source||declaration.name.getStart(source)!==root.site.definition?.range.start
+    ||!ts.isVariableDeclarationList(declaration.parent)||!(declaration.parent.flags&ts.NodeFlags.Const)
+    ||!ts.isVariableStatement(declaration.parent.parent)||declaration.parent.parent.parent!==source)return
+  // An exported Part can be instantiated by another source or Canvas that
+  // is outside the selected drawing. Its exclusive ownership is not proved.
+  if(declaration.parent.parent.modifiers?.some(modifier=>modifier.kind===ts.SyntaxKind.ExportKeyword))return
+  const init=declaration.initializer
+  if(!init||!ts.isCallExpression(init)||!sdkValue(checker,init.expression,'definePart'))return
+  const targets=collectReturnGeometryTargets(source).filter(t=>t.target.callback===init.arguments[0])
+  if(targets.length!==1)return
+  const {object,statement,callback}=targets[0]!.target
+  const callee=pointImport(source,checker,object)
+  if(!callee)return
+  const partName=declaration.name,reference=root.reference
+  const taken=new Set(accepted.outputs.map(o=>o.path[0]))
+  let repeated=false
+  function visit(node:ts.Node){
+    if(ts.isIdentifier(node)){
+      taken.add(node.text)
+      if(node!==partName&&node!==reference&&node.text===reference.text)repeated=true
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(source)
+  if(repeated)return
+  for(const property of object.properties){
+    if(!(ts.isShorthandPropertyAssignment(property)||ts.isPropertyAssignment(property))
+      ||!(ts.isIdentifier(property.name)||ts.isStringLiteral(property.name)))return
+    taken.add(property.name.text)
+  }
+  let index=1
+  while(taken.has('P'+index))index++
+  const name='P'+index,call=callee+'('+x+', '+y+')'
+  const edits=returnMemberEdits(source,object,file,[statement?name:name+': '+call])
+  if(!edits)return
+  const text=source.text
+  if(statement){
+    if(!ts.isBlock(callback.body)||callback.body.statements.at(-1)!==statement)return
+    const previous=callback.body.statements.at(-2)
+    const at=statement.getStart(source),prefix=text.slice(text.lastIndexOf('\n',at-1)+1,at)
+    const separator=/^[\t ]*$/u.test(prefix)?(text.includes('\r\n')?'\r\n':'\n')+prefix:' '
+    const semi=text[(previous??statement).end-1]===';'?';':''
+    edits.unshift({file,range:{start:at,end:at},oldText:'',newText:'const '+name+' = '+call+semi+separator})
+  }
+  const insertion=edits.find(e=>e.newText.includes(call))
+  if(!insertion)return
+  const start=insertion.range.start+insertion.newText.indexOf(call)
+    +edits.filter(e=>e.range.start<insertion.range.start).reduce((n,e)=>n+e.newText.length,0)
+  const next=edits.reduceRight((s,e)=>s.slice(0,e.range.start)+e.newText+s.slice(e.range.end),text)
+  sources.set(file,next)
+  // preparePattern instruments valid calls even in a partially invalid file.
+  // Reject a newly invalid return type before handing a candidate to the host.
+  const patched=createProgram(sources,sdk,file),updated=patched.getSourceFile(AUTHOR+file)
+  if(!updated||patched.getSyntacticDiagnostics(updated).length||patched.getSemanticDiagnostics(updated).length)return
+  for(const edit of edits){Object.freeze(edit.range);Object.freeze(edit)}
+  Object.freeze(edits)
+  const candidate={...snapshot,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
+  const plan=Object.freeze({name,x,y,edits,snapshot:candidate,before,accepted})
+  receipts.set(plan,{root:root.site.id,start,end:start+call.length,fingerprint:sourceFingerprint(sources)})
+  return plan
+}
+
+// A Part instance embeds the source site, which moves when we insert
+// before the preview. Validate each instance in its own source coordinates.
+function validOwner(invocation:SourceInvocation,root:string){
+  let parent='entry'
+  for(const [index,frame] of invocation.frames.entries()){
+    if(index===0&&(frame.site!==root||frame.ordinal!==0))return false
+    const component=frame.definition+':'+frame.site
+    if(frame.instance!==parent+'/'+component.length+':'+component+'#'+frame.ordinal)return false
+    parent=frame.instance
+  }
+  return invocation.instance===parent
+}
+
+export function verifyCoordinatePointCreation(plan:CoordinatePointPlan,after:SourceSites,actual:CoordinatePointEvidence):SourceOutput|undefined{
+  const receipt=receipts.get(plan)
+  const {before,edits,accepted,name,x,y}=plan
+  if(!receipt||!after.bindings||!authorized({...before.identity,trusted:true,sourceFingerprint:receipt.fingerprint},after.identity)
+    ||!complete(actual)||actual.geometry.length!==accepted.geometry.length+1
+    ||actual.outputs.length!==accepted.outputs.length+1||actual.uses.length!==accepted.uses.length)return
+  const root=siteAfterEdits(before,after,edits,receipt.root)
+  const calls=after.calls.filter(c=>c.file===before.identity.entry.file&&c.operation==='point'
+    &&c.call.start===receipt.start&&c.call.end===receipt.end)
+  if(!root||calls.length!==1)return
+  const outputs=new Map(actual.outputs.map(o=>[key(o),o])),geometry=new Map(actual.geometry.map(g=>[key(g),g]))
+  const path=JSON.stringify([name]),added=outputs.get(path),point=geometry.get(path)
+  if(!added||added.site!==calls[0]!.id||added.projection!=='result'||added.ordinal!==0
+    ||added.member!==undefined||added.splitId!==undefined||added.pathKind!==undefined
+    ||added.frames.length!==1||!validOwner(added,root)
+    ||point?.kind!=='point'||point.point.x!==x||point.point.y!==y)return
+  const matches=(old:SourceInvocation,next:SourceInvocation)=>
+    validOwner(old,receipt.root)&&validOwner(next,root)
+    &&(!next.frames.length||next.frames[0]!.definition===added.frames[0]!.definition)
+    &&old.resultKind===next.resultKind&&old.pathKind===next.pathKind&&old.splitId===next.splitId
+    &&correspondsEdits(before,after,edits,old,next)
+  for(const old of accepted.outputs){
+    const next=outputs.get(key(old))
+    if(!next||next===added||!matches(old,next))return
+  }
+  for(const old of accepted.geometry)if(!isDeepStrictEqual(old,geometry.get(key(old))))return
+  for(const [i,{target,input,...rest}] of accepted.uses.entries()){
+    const {target:next,input:operand,...details}=actual.uses[i]!
+    if(!matches(target,next)||!isDeepStrictEqual(rest,details)
+      ||(input? !operand||!matches(input,operand):operand!==undefined))return
+  }
+  return added
+}

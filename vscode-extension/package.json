@@ -97,7 +97,7 @@
         "command": "nuinuiCAD.createFreePointAtPointer",
         "key": "ctrl+shift+alt+n",
         "mac": "ctrl+shift+n",
-        "when": "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "((nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive) || (nuinuiCAD.tsCanvasCoordinatePointCreationAvailable && !nuinuiCAD.tsCanvasCoordinatePointCreationActive)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.revealInCanvas",
@@ -468,7 +468,7 @@
         },
         {
           "command": "nuinuiCAD.createFreePointAtPointer",
-          "when": "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive"
+          "when": "(nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive) || (nuinuiCAD.tsCanvasCoordinatePointCreationAvailable && !nuinuiCAD.tsCanvasCoordinatePointCreationActive)"
         },
         {
           "command": "nuinuiCAD.webview.showCanvasPointNames",
@@ -542,7 +542,7 @@
       "webview/context": [
         {
           "command": "nuinuiCAD.createFreePointAtPointer",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive",
+          "when": "(webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive) || (webviewId == 'nuinuiCAD.tsCanvas' && webviewSection == 'blank' && nuinuiCAD.tsCanvasCoordinatePointCreationAvailable && !nuinuiCAD.tsCanvasCoordinatePointCreationActive)",
           "group": "1_create@0"
         },
         {
