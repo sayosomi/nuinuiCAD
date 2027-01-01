@@ -218,12 +218,12 @@ const testBlankMenu=async()=>{
   const menuBarrier=async(lane,count=17)=>{for(let i=1;i<=count;i++)await barrier(lane+'-menu-'+i)}
   const legacy=await open('display.nui'),legacyText=legacy.getText(),legacyVersion=legacy.version
   await cmd('nuinuiCAD.openCanvas')
-  write({step:'legacy blank menu'});await menuBarrier('legacy',19);await barrier('legacy-element-shown');await barrier('legacy-element-hidden');await barrier('legacy-blank-menu-done')
+  write({step:'legacy blank menu'});await menuBarrier('legacy',21);await barrier('legacy-element-shown');await barrier('legacy-element-hidden');await barrier('legacy-blank-menu-done')
   assert.equal(legacy.getText(),legacyText);assert.equal(legacy.version,legacyVersion)
   await cmd('workbench.action.closeAllEditors')
   const doc=await open('display.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');const initial=await renderedAfter(0);await until(canvasActive,'TS blank menu active')
-  write({step:'TS blank menu'});await menuBarrier('ts',18);await barrier('ts-blank-menu-state')
+  write({step:'TS blank menu'});await menuBarrier('ts',20);await barrier('ts-blank-menu-state')
   const end=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'final grid/display action observation')
   assert.equal(end.type,'interaction')
   assert.deepEqual(end.grid,initial.grid)
@@ -232,7 +232,7 @@ const testBlankMenu=async()=>{
     showCanvasPoints:config.get('showPoints'),showCanvasPointNames:config.get('showPointNames'),
     showCanvasGeometryNames:config.get('showGeometryNames'),showCanvasDirectionArrows:config.get('showDirectionArrows'),showCanvasFills:config.get('showFills')
   })
-  write({step:'TS blank menu state recorded'});await barrier('ts-menu-19')
+  write({step:'TS blank menu state recorded'});await barrier('ts-menu-21')
   const beforeElement=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(row=>row.type==='draggableRosterRequest').length
   write({step:'TS element menu ready'});await barrier('ts-element-shown')
   const elementHistory=await cmd('nuinuiCAD.testTsCanvasHistory')
@@ -781,6 +781,33 @@ const testGlobalHiddenPointReveal=async()=>{
   await confirmPick(ready)
   await until(()=>hidePickDoc.getText()===hidePickOriginal.replace('segment(base,tip)','segment(loner,tip)'),'hidden point Pick source exact')
   write({step:'active Pick retains actual hidden point eligibility'})
+}
+
+const testFillDisplay=async()=>{
+  const priorTabs=vscode.window.tabGroups.all.flatMap(group=>group.tabs).filter(tab=>tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))
+  if(priorTabs.length)assert.equal(await vscode.window.tabGroups.close(priorTabs),true)
+  await until(()=>panels('nuinuiCAD.tsCanvas')===0,'old synthetic Canvas surfaces closed')
+  const prefs=vscode.workspace.getConfiguration('nuinuiCAD.canvas.display')
+  await prefs.update('showFills',false,vscode.ConfigurationTarget.Workspace)
+  const doc=await open('fill-display.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas')
+  const view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry.some(g=>g.path.join('.')==='outline')?o:undefined},'styled fill fresh Canvas')
+  await until(canvasActive,'fill Canvas active')
+  const waitPixel=async(step,frame)=>{
+    write({step,view:{viewport:frame.viewport,size:frame.size}})
+    await until(()=>fs.existsSync(path.join(root,'visibility-'+step.replaceAll(' ','-'))),'real fill pixel '+step)
+  }
+  const renderedCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+  await waitPixel('fill saved default off',view)
+  write({step:'fill palette ready'})
+  const on=await until(async()=>{const o=await observation();return o?.type==='interaction'&&o.display.showCanvasFills?o:undefined},'registered fill ON')
+  await waitPixel('fill registered command on',on)
+  const off=await until(async()=>{const o=await observation();return o?.type==='interaction'&&!o.display.showCanvasFills?o:undefined},'real ribbon fill OFF')
+  await waitPixel('fill real ribbon off',off)
+  assert.equal(off.generation,view.generation)
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,renderedCount,'no new source evaluation on fill visibility')
+  assert.equal(prefs.inspect('showFills').workspaceValue,false)
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
 }
 
 const testNumericEpoch=async()=>{
@@ -4527,7 +4554,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='computedReveal'){await testComputedReveal();write({pass:true});return}
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();await testFillDisplay();write({pass:true});return}
   if(['nestedRecord','styleNested','layerNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='layerNested')await testLayerPanel();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}

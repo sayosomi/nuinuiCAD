@@ -78,7 +78,17 @@ const Drawing=definePart((_:object)=>{
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
 }
-if(testScenario==='styleVisibility')writeFileSync(join(workspace,'display.ts'),displayFixture)
+if(testScenario==='styleVisibility'){
+  writeFileSync(join(workspace,'display.ts'),displayFixture)
+  writeFileSync(join(workspace,'fill-display.ts'),`import {canvas,definePart,point,polyline,style} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const outline=polyline([point(0,0),point(40,0),point(40,40),point(0,40)],true)
+ style(outline,{fill:'#cc3311',fillOpacity:1,color:'#0055aa',widthPx:2})
+ return {outline}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+}
 if(testScenario==='qualifiedMulti'){
   writeFileSync(join(workspace,'qualified-multi-child.ts'),`import {definePart,point,segment} from '@nuinuicad/sdk'
 export const Child=definePart(({x,y}:{x:number,y:number})=>{
@@ -2084,6 +2094,30 @@ try{
     await overlay.waitFor({state:'detached'})
     await pixel('style visibility restored paint',true);barrier('visible')
     await verifyGlobalHiddenPointReveal(frame)
+    const fillPixel=async(step,expected)=>{
+      await waitCommandStep(step)
+      const record=readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step===step)
+      const {viewport,size}=record.view
+      const screen={x:size.width/2+viewport.panX+20*viewport.zoom,y:size.height/2+viewport.panY-20*viewport.zoom}
+      const pixel=await canvas.evaluate((el,p)=>{const dpr=el.width/el.clientWidth,ctx=el.getContext('2d');return Array.from(ctx.getImageData(Math.round(p.x*dpr),Math.round(p.y*dpr),1,1).data)},screen)
+      assert.equal(pixel.slice(0,3).every((v,i)=>Math.abs(v-[204,51,17][i])<=3),expected,step+': '+pixel)
+      barrier(step.replaceAll(' ','-'))
+    }
+    await fillPixel('fill saved default off',false)
+    await waitCommandStep('fill palette ready')
+    await canvas.focus()
+    await window.keyboard.press('F1')
+    const fillPalette=window.locator('.quick-input-widget:visible')
+    await fillPalette.locator('input').fill('>nuinuiCAD: Toggle Canvas Fills')
+    await fillPalette.getByText('nuinuiCAD: Toggle Canvas Fills',{exact:true}).first().waitFor()
+    await window.keyboard.press('Enter')
+    await fillPixel('fill registered command on',true)
+    const fillRibbon=frame.locator('[data-command-id="toggleCanvasFills"]')
+    await fillRibbon.waitFor({state:'visible'})
+    assert.equal(await fillRibbon.getAttribute('aria-pressed'),'true')
+    await fillRibbon.click()
+    await fillPixel('fill real ribbon off',false)
+    assert.equal(await fillRibbon.getAttribute('aria-pressed'),'false')
   }
   if(testScenario==='computedReveal'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
@@ -2658,13 +2692,13 @@ try{
       const fitBox=await viewport.boundingBox()
       const fitted=40*Math.min((fitBox.width-64)/40,(fitBox.height-64)/25,20)
       await choose(viewport,'Viewport','Fit Drawing');await waitDistance(v=>Math.abs(v-fitted)<1)
-      for(const [name,id] of [['Point Names','toggleCanvasPointNames'],['Points','toggleCanvasPoints'],['Geometry Names','toggleCanvasGeometryNames'],['Direction Arrows','toggleCanvasDirectionArrows']]){
+      for(const [name,id] of [['Point Names','toggleCanvasPointNames'],['Points','toggleCanvasPoints'],['Geometry Names','toggleCanvasGeometryNames'],['Direction Arrows','toggleCanvasDirectionArrows'],['Fills','toggleCanvasFills']]){
         const current=await frame.locator(`[data-command-id="${id}"]`).getAttribute('aria-pressed')
         const initial=current==='true'
-        const excluded=ts?['Show Fills','Hide Fills']:[]
+        const excluded=[(initial?'Show ':'Hide ')+name]
         await choose(viewport,'Display',(initial?'Hide ':'Show ')+name,excluded)
         await pressed(id,String(!initial))
-        await choose(viewport,'Display',(initial?'Show ':'Hide ')+name,excluded)
+        await choose(viewport,'Display',(initial?'Show ':'Hide ')+name,[(initial?'Hide ':'Show ')+name])
         await pressed(id,String(initial))
       }
       if(ts){
@@ -3262,7 +3296,7 @@ try{
     await preview.locator('[data-ribbon-id="grid"]').waitFor()
     assert.deepEqual(await ribbonStyle(preview),legacyRibbonStyle,'actual old/TS shared ribbon appearance')
 
-    assert.equal(await ribbonButton('toggleCanvasFills').isDisabled(),true,'unimplemented fill display command must be disabled')
+    assert.equal(await ribbonButton('toggleCanvasFills').isDisabled(),false,'restored fill display command is available')
     assert.equal(await ribbonButton('toggleCanvasDraggableTargets').isDisabled(),false,'restored draggable-target command is available')
     await ribbonButton('zoomOutCanvas').click()
     await waitStep('ribbon zoom in')
