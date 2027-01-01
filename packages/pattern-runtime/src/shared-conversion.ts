@@ -62,6 +62,16 @@ export function hasSharedOwner(source:ts.SourceFile,table:SourceSites,site:CallS
 export function sharedOwners(source:ts.SourceFile,checker:ts.TypeChecker,table:SourceSites,site:CallSite,base:CallSite){
   const file=table.identity.entry.file
   if(site.file!==file||base.file!==file||base.operation!=='point'||base.call.end>site.call.start)return
+  const parts=sharedParts(source,checker,table)
+  if(!parts)return
+  const {published,child,root,parent,children}=parts
+  const target=published(child,site),origin=published(child,base)
+  if(!target||!origin)return
+  return {root:root.site.id,parent:parent.definition,child:child.definition,children,target,origin}
+}
+
+export function sharedParts(source:ts.SourceFile,checker:ts.TypeChecker,table:SourceSites){
+  const file=table.identity.entry.file
   const root=rootCall(source,table,checker)
   if(!root)return
   // SDK definition numbers are allocated in module execution order. Keep
@@ -79,7 +89,7 @@ export function sharedOwners(source:ts.SourceFile,checker:ts.TypeChecker,table:S
         ||!ts.isVariableStatement(statement)||statement.modifiers?.length)return
       const body=bodyOf(call,checker)
       if(!body)return
-      parts.push({...body,name:d.name,definition:parts.length+1})
+      parts.push({...body,call,name:d.name,definition:parts.length+1})
     }
   }
   const parent=parts.find(p=>p.name.getStart()===root.site.definition?.range.start)
@@ -96,8 +106,6 @@ export function sharedOwners(source:ts.SourceFile,checker:ts.TypeChecker,table:S
     const key=part.published.get(symbol)
     if(key)return {binding,key}
   }
-  const target=published(child,site),origin=published(child,base)
-  if(!target||!origin)return
   const children=[]
   for(const call of table.calls){
     if(call.operation!=='part'||call.id===root.site.id)continue
@@ -117,7 +125,7 @@ export function sharedOwners(source:ts.SourceFile,checker:ts.TypeChecker,table:S
     return !!ts.forEachChild(node,unsafe)
   }
   if(children.length<2||unsafe(source)||checker.getSymbolAtLocation(root.reference)!==checker.getSymbolAtLocation(parent.name))return
-  return {root:root.site.id,parent:parent.definition,child:child.definition,children,target,origin}
+  return {root,parent,child,children,published}
 }
 
 type Owners=NonNullable<ReturnType<typeof sharedOwners>>

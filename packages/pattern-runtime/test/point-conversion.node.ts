@@ -1648,3 +1648,175 @@ test('qualified multi saved Bezier endpoint keeps the provider and both downstre
   assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.map(o=>o.path),[['T'],['U']])
   assert.equal(verifyBaseConversion(plan,sites,old.evidence),undefined)
 })
+
+async function pointParameter(call:string,modify=(text:string)=>text){
+  const text=modify(`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+const Child=definePart(({Base,h}:{Base:Point,h:number})=>{
+  const Target=${call}
+  const D=offset(Target,1,0)
+  return {Target,D}
+})
+const Root=definePart(()=>{
+  const P=point(10,20), Q=point(30,40), Twin=point(30,40)
+  const first=Child({Base:P,h:4})
+  const second=Child({Base:Q,h:8})
+  return {P,Q,Twin,first,second}
+})
+export const view=canvas({draw:()=>Root({})})`)
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call),targets=old.evidence.outputs.filter(o=>o.path[1]==='Target')
+  const plan=(to:PointOperation,evidence=old.evidence,observed=targets[1])=>
+    planPointConversion(old.sites,snapshot,entry,old.authority,evidence,entry.file,{start,end:start+call.length},to,wasm,observed)
+  return {old,text,targets,plan}
+}
+
+for(const [call,to,expected] of [
+  ['point(Base.x + 3, Base.y + h)','offset','offset(Base, 3, h)'],
+  ['offset(Base, 3, h)','point','point(Base.x + 3, Base.y + h)'],
+  ['point(Base.x + 3, Base.y + 0)','polar','polar(Base, 0, 3)'],
+  ['polar(Base, 0, 3)','point','point(Base.x + 3, Base.y + 0)'],
+  ['offset(Base, 3, 0)','polar','polar(Base, 0, 3)'],
+  ['polar(Base, 0, 3)','offset','offset(Base, 3, 0)'],
+] as const)test('shared direct Point parameter '+call+' to '+to,async()=>{
+  const {old,text,plan,targets}=await pointParameter(call)
+  assert.equal(targets.length,2)
+  const proposal=plan(to)
+  assert.ok(proposal)
+  assert.equal(proposal.selected,targets[1])
+  assert.equal(proposal.requiresConfirmation,false)
+  assert.deepEqual(old.evidence.geometry.filter(g=>g.path[1]==='Target').map(g=>g.kind==='point'&&g.point),
+    call.includes('h')?[{x:13,y:24},{x:33,y:48}]:[{x:13,y:20},{x:33,y:40}])
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
+  const next=await publication(proposal.snapshot)
+  assert.deepEqual(next.evidence.geometry,old.evidence.geometry)
+  assert.deepEqual(verifyPointConversion(proposal,next.sites,next.evidence)?.path,['second','Target'])
+})
+
+test('shared direct Point parameter requires exact root, caller and downstream records on both sides',async()=>{
+  const {old,plan,targets}=await pointParameter('offset(Base, 3, h)')
+  const proposal=plan('point')
+  assert.ok(proposal)
+  const next=await publication(proposal.snapshot)
+  assert.equal(plan('point',old.evidence,{...targets[1]!,instance:targets[0]!.instance}),undefined)
+  assert.equal(verifyPointConversion(proposal,old.sites,next.evidence),undefined)
+  assert.equal(verifyPointConversion(proposal,next.sites,old.evidence),undefined)
+  for(const stage of [old,next]){
+    const e=stage.evidence
+    const check=(changed:typeof e)=>assert.equal(stage===old?plan('point',changed):
+      verifyPointConversion(proposal,next.sites,changed),undefined)
+    const first=e.outputs.find(o=>o.path.join('.')==='first.Target')!
+    const twin=e.outputs.find(o=>o.path[0]==='Twin')!
+    const down=e.outputs.find(o=>o.path.join('.')==='first.D')!
+    check({...e,outputs:e.outputs.filter(o=>o!==twin)})
+    check({...e,outputs:e.outputs.map(o=>o===first?{...o,bindings:o.bindings!.slice(1)}:o)})
+    check({...e,outputs:e.outputs.map(o=>o===twin?{...o,site:first.site}:o)})
+    check({...e,geometry:e.geometry.slice(1)})
+    check({...e,uses:e.uses.filter(u=>u.target.site!==down.site)})
+    check({...e,inspections:e.inspections.slice(1)})
+    check({...e,inspections:e.inspections.filter(r=>r.target.site!==first.site||r.role!=='result')})
+    check({...e,inspections:[...e.inspections,e.inspections[0]!]})
+    check({...e,outputs:e.outputs.filter(o=>o.instance!==first.instance),
+      geometry:e.geometry.filter(g=>g.path[0]!=='first'),uses:e.uses.filter(u=>u.target.instance!==first.instance),
+      inspections:e.inspections.filter(r=>r.target.instance!==first.instance)})
+    for(const [site,role] of [[down.site,'dy'],[first.site,stage===old?'dy':'y'],[twin.site,'x']]){
+      const changed=structuredClone(e)
+      Object.assign(changed.inspections.find(r=>r.target.site===site&&r.role===role)!.value,{value:NaN})
+      check(changed)
+    }
+    const forged=structuredClone(e)
+    Object.assign(forged.uses.find(u=>u.target.site===down.site)!.input!,{site:twin.site})
+    check(forged)
+  }
+})
+
+test('shared direct Point parameter refuses coincident sibling, missing input and signed zero swaps',async()=>{
+  const {plan}=await pointParameter('point(Base.x + 3, Base.y + 0)')
+  const proposal=plan('offset')
+  assert.ok(proposal)
+  const {sites,evidence:e}=await publication(proposal.snapshot)
+  const check=(changed:typeof e)=>assert.equal(verifyPointConversion(proposal,sites,changed),undefined)
+  const reverse=await pointParameter('offset(Base, 3, 0)')
+  assert.deepEqual(reverse.old.evidence,e)
+  const twin=e.outputs.find(o=>o.path[0]==='Twin')!
+  const q=e.outputs.find(o=>o.path[0]==='Q')!
+  const use=e.uses.find(u=>u.input?.site===q.site)!
+  for(const changed of [
+    {...e,uses:e.uses.map(u=>u===use?{...u,input:{...use.input!,site:twin.site}}:u)},
+    {...e,uses:e.uses.filter(u=>u!==use)},
+    {...e,uses:e.uses.map(u=>u===use?{...u,input:{...use.input!,frames:[]}}:u)},
+    {...e,inspections:e.inspections.filter(r=>r.role!=='from')},
+    ...['from','dy'].map(role=>{
+      const forged=structuredClone(e)
+      Object.assign(forged.inspections.find(r=>r.target.site===use.target.site&&r.role===role)!.value,
+        role==='dy'?{value:-0}:{point:{x:30,y:41}})
+      return forged
+    }),
+  ]){
+    check(changed)
+    assert.equal(reverse.plan('point',changed),undefined)
+  }
+  assert.equal((await pointParameter('offset(Base, 0, 3)')).plan('polar'),undefined)
+  assert.equal((await pointParameter('offset(Base, 3, h)')).plan('polar'),undefined)
+})
+
+test('shared direct Point parameter closes callers, lexical scope and SDK type',async()=>{
+  const call='offset(Base, 3, h)'
+  for(const modify of [
+    (s:string)=>s.replace('Base:Q','Base:P'),
+    (s:string)=>s.replace('Base:Q','Base:point(30,40)'),
+    (s:string)=>s.replace('P,Q,Twin','P,Twin'),
+    (s:string)=>s.replace('const second','const Alias=Q;const second').replace('Base:Q','Base:Alias'),
+    (s:string)=>s.replace('Base:Q','Base:hChoice()?Q:Twin').replace('const second','const hChoice=()=>true;const second'),
+    (s:string)=>s.replace('Base:Q','...{Base:Q}'),
+    (s:string)=>s.replace('const second=Child','const invoke=Child;const second=invoke'),
+    (s:string)=>s.replace('const second','const escape={Child};const second'),
+    (s:string)=>s.replace('const Target='+call,'const Target=((Base:Point)=>'+call+')(Base)'),
+    (s:string)=>s.replace('const Child','type Alias=Point;const Child').replace('Base:Point','Base:Alias'),
+    (s:string)=>s.replace('const Child','export const Child'),
+    (s:string)=>s.replace('const Target','const saved=Base;const Target'),
+    (s:string)=>s.replace('return {Target,D}','return {D}'),
+  ])assert.equal((await pointParameter(call,modify)).plan('point'),undefined,String(modify))
+  const mixed=await pointParameter('point(Base.x + 3, Other.y + h)',s=>s
+    .replace('{Base,h}:{Base:Point','{Base,Other,h}:{Other:Point,Base:Point')
+    .replace('Base:P,h','Base:P,Other:P,h').replace('Base:Q,h','Base:Q,Other:Twin,h'))
+  assert.equal(mixed.plan('offset'),undefined)
+})
+
+test('shared direct Point parameter keeps distinct coincident producers and reversed publication order',async()=>{
+  const {old,plan,targets}=await pointParameter('point(Base.x + 3, Base.y + h)',s=>s
+    .replace('10,20','30,40').replace('h:4','h:8').replace('first,second','second,first'))
+  assert.deepEqual(targets[0]!.path,['second','Target'])
+  const proposal=plan('offset',old.evidence,targets[0])
+  assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.deepEqual(verifyPointConversion(proposal,sites,evidence)?.path,['second','Target'])
+  const bases=evidence.outputs.filter(o=>['P','Q'].includes(o.path[0]!))
+  const uses=evidence.uses.filter(u=>u.target.site===evidence.outputs.find(o=>o.path[1]==='Target')!.site)
+  assert.deepEqual(uses.map(u=>u.input?.site),bases.map(b=>b.site))
+  assert.notEqual(bases[0]!.site,bases[1]!.site)
+  assert.equal(verifyPointConversion(proposal,sites,{...evidence,uses:evidence.uses.map(u=>
+    u===uses[0]?{...u,input:uses[1]!.input!}:u)}),undefined)
+})
+
+test('shared direct Point parameter preserves native negative zero and rejects stale evidence',async()=>{
+  const call='offset(Base, -0, h)'
+  const {old,plan,text}=await pointParameter(call,s=>s.replace('10,20','-0,20'))
+  const proposal=plan('point')
+  assert.ok(proposal)
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,'point(Base.x + -0, Base.y + h)'))
+  const {sites,evidence}=await publication(proposal.snapshot)
+  const target=evidence.geometry.find(g=>g.path.join('.')==='first.Target')
+  assert.ok(target?.kind==='point'&&Object.is(target.point.x,-0))
+  assert.deepEqual(verifyPointConversion(proposal,sites,evidence)?.path,['second','Target'])
+  const stale={...sites,identity:{...sites.identity,revision:'2'}}
+  assert.equal(verifyPointConversion(proposal,stale,evidence),undefined)
+  const changed=structuredClone(old.evidence)
+  Object.assign(changed.inspections.find(r=>r.role==='dx')!.value,{value:0})
+  assert.equal(plan('point',changed),undefined)
+  const malformed=structuredClone(evidence)
+  Object.assign(malformed.outputs[0]!,{frames:null})
+  assert.equal(verifyPointConversion(proposal,sites,malformed),undefined)
+  Object.assign(proposal.snapshot.files[0]!,{text})
+  assert.equal(verifyPointConversion(proposal,sites,evidence),undefined)
+})

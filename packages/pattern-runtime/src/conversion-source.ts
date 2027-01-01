@@ -185,10 +185,9 @@ export function qualifiedReferences(source:ts.SourceFile,program:ts.Program,tabl
   return qualifiedOwners(source,program,table,sites,childSymbol,child)
 }
 
-export function conversionOperands(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
-  resolveQualified?:NonNullable<ReturnType<typeof qualifiedReferences>>){
+export function relativeOperands(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite){
   const checker=program.getTypeChecker()
-  const from=site.operation as PointOperation,file=site.file
+  const from=site.operation as PointOperation
   if(!Object.hasOwn(roles,from)||site.arguments.length!==(from==='point'?2:3))return
   function locate(node:ts.Node):ts.CallExpression|undefined{
     if(node.pos>site.call.start||node.end<site.call.end)return
@@ -217,6 +216,16 @@ export function conversionOperands(source:ts.SourceFile,program:ts.Program,table
   const tuple=accesses.length?indexedOrigin(source,checker,table,call,accesses):undefined
   if(accesses.length&&(!tuple||accesses.length!==references.length))return
   const operands={call,first,second,x,y,axes,base,projection,indexed:tuple?.indexed,access:'authoredAccess' in reference?reference.authoredAccess:undefined}
+  return {operands,reference,symbol,imported,tuple,from}
+}
+
+export function conversionOperands(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
+  resolveQualified?:NonNullable<ReturnType<typeof qualifiedReferences>>){
+  const parsed=relativeOperands(source,program,table,site)
+  if(!parsed)return
+  const {operands,reference,symbol,imported,tuple,from}=parsed
+  const {axes,projection,call}=operands
+  const checker=program.getTypeChecker(),file=site.file
   if(reference.member){
     if(imported||!symbol||from==='point'&&axes.some(a=>a?.bare))return
     const receiver=symbol.valueDeclaration
@@ -225,7 +234,7 @@ export function conversionOperands(source:ts.SourceFile,program:ts.Program,table
     return
   }
   if(imported&&projection!=='result')return
-  const authored=tuple?.declaration??(imported?importedConstructor(program,symbol,'point'):symbol?.valueDeclaration)
+  const authored=tuple?.declaration??(imported&&symbol?importedConstructor(program,symbol,'point'):symbol?.valueDeclaration)
   let declaration=authored
   // A direct local immutable identifier alias preserves the same Point
   // identity. Keep its authored spelling; resolve the terminal SDK producer
@@ -290,7 +299,16 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
   if(from===to||!Object.hasOwn(roles,to))return
   const operands=conversionOperands(source,program,table,site)
   if(!operands)return
-  const {call,first,second,x,y,axes,base,projection,baseSite,aliased,qualified,member}=operands
+  const {baseSite,projection,aliased,qualified,member,indexed}=operands
+  const edit=relativeEdit(source,program,site,to,operands,member,module)
+  if(edit)return {...edit,baseSite,projection,aliased,qualified,indexed}
+}
+
+export function relativeEdit(source:ts.SourceFile,program:ts.Program,site:CallSite,to:PointOperation,
+  operands:NonNullable<ReturnType<typeof relativeOperands>>['operands'],member:string|undefined,module?:WebAssembly.Module){
+  const from=site.operation as PointOperation
+  if(from===to||!Object.hasOwn(roles,to))return
+  const {call,first,second,x,y,axes,base,projection}=operands
   const callee=destinationName(source,program.getTypeChecker(),call,to)
   if(!callee)return
   const numeric=[x,y].map((n,i)=>{
@@ -310,7 +328,7 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
   const edits=rewritePointCall(source,site,to,callee,first,second,x,y,name,polar,axes)
   if(!edits)return
   const offset=operands.indexed&&!polar?numeric:undefined
-  return {offset,edits,next:applyConversionEdits(source.text,edits),baseSite,projection,polar,aliased,qualified,indexed:operands.indexed}
+  return {offset,edits,next:applyConversionEdits(source.text,edits),polar}
 }
 
 export function applyConversionEdits(text:string,edits:readonly ArgumentEdit[]){
