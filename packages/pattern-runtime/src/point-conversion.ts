@@ -280,6 +280,31 @@ export function verifyConversionRoster(before:SourceSites,after:SourceSites,edit
   const matches=(a:SourceInvocation,b:SourceInvocation)=>map.get(a.site)===b.site&&frameMatch(a,b)
     &&a.ordinal===b.ordinal&&a.member===b.member&&a.projection===b.projection&&a.splitId===b.splitId
     &&a.resultKind===b.resultKind&&a.pathKind===b.pathKind
+  const remapInspection=(a:SourceInspection,b:SourceInspection)=>{
+    // The same source occurrence can acquire a new frame ID when an
+    // authored call before it changes length. Prove each nested occurrence
+    // against the exact call/owner map; keep all nonidentity metadata exact.
+    const mapped={...a,target:b.target}
+    for(const key of ['offsetSources','betweenSources','endpointSources','polarLineSources'] as const){
+      const old=a[key],next=b[key]
+      if(old===undefined&&next===undefined)continue
+      if(!old||!next||old.length!==next.length||!old.every((o,i)=>o===null?next[i]===null:!!next[i]&&matches(o,next[i]!)))return false
+      mapped[key]=next
+    }
+    if(a.onLineSource!==undefined||b.onLineSource!==undefined){
+      if(!a.onLineSource||!b.onLineSource||!matches(a.onLineSource,b.onLineSource))return false
+      mapped.onLineSource=b.onLineSource
+    }
+    for(const key of ['curveSideInputs','tangentMotion'] as const){
+      const old=a[key],next=b[key]
+      if(old===undefined&&next===undefined)continue
+      if(!old||!next||!matches(old.line,next.line)||!matches(old.base,next.base)
+        ||!equal({...old,line:next.line,base:next.base},next))return false
+      if(key==='curveSideInputs')mapped.curveSideInputs=b.curveSideInputs!
+      else mapped.tangentMotion=b.tangentMotion!
+    }
+    return equal(mapped,b)
+  }
   if(accepted.outputs.length!==actual.outputs.length||accepted.geometry.length!==actual.geometry.length)return
   const bindingIndices=new Map(before.bindings.map((row,index)=>[row.id,index]))
   for(const [i,a] of accepted.outputs.entries()){
@@ -305,7 +330,7 @@ export function verifyConversionRoster(before:SourceSites,after:SourceSites,edit
     for(const [i,a] of oldRows.entries()){
       const b=newRows[i]!
       if(!matches(a.target,b.target)||a.role!==b.role||!equal(a.value,b.value))return
-      if(changes[0]?.selected===undefined&&!equal({...a,target:b.target},b))return
+      if(changes[0]?.selected===undefined&&!remapInspection(a,b))return
     }
   }
   const previous=accepted.uses.filter(u=>!replacements.has(u.target.site)),current=actual.uses.filter(u=>!targets.has(u.target.site))

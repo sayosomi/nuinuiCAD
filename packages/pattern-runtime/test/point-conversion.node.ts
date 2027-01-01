@@ -695,3 +695,24 @@ test('shared source identity follows the observed child even when returned in re
     [{x:33,y:44},{x:13,y:24}])
   assert.deepEqual(verifyPointConversion(proposal,next.sites,next.evidence)?.path,second.path)
 })
+
+test('shared conversion remaps dependent inspection sources without accepting a coincident sibling',async()=>{
+  const {old,plan}=await shared('offset(A, dx, 4)',s=>s
+    .replace('offset,polar}','offset,polar,between}')
+    .replace('return {A,B,twin,other:', 'const copy=offset(A,dx,4)\n  const station=between(B,twin,{ratio:0.5})\n  return {A,B,twin,copy,station,other:'))
+  const proposal=plan('point')
+  assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.deepEqual(evidence.geometry,old.evidence.geometry)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const forged=structuredClone(evidence)
+  const row=forged.inspections.find(r=>r.betweenSources&&r.target.instance===forged.outputs.find(o=>o.path.join('.')==='second.station')!.instance)!
+  assert.ok(row?.betweenSources)
+  const twin=forged.outputs.find(o=>o.path.join('.')==='second.copy')!
+  const b=evidence.geometry.find(g=>g.path.join('.')==='second.B'),copy=evidence.geometry.find(g=>g.path.join('.')==='second.copy')
+  assert.ok(b?.kind==='point'&&copy?.kind==='point')
+  assert.deepEqual(b.point,copy.point)
+  const wrong={site:twin.site,instance:twin.instance,ordinal:twin.ordinal,frames:twin.frames,projection:twin.projection}
+  Object.assign(row,{betweenSources:[wrong,row.betweenSources[1]]})
+  assert.equal(verifyPointConversion(proposal,sites,forged),undefined)
+})
