@@ -467,7 +467,7 @@ const launchOverrides = (
     fileSystem: underlyingFileSystem !== undefined && shortSessionFileSystems.has(underlyingFileSystem)
       ? underlyingFileSystem
       : createShortSessionTestFileSystem(context, underlyingFileSystem ?? fs as unknown as DogfoodFileSystem),
-    readProcessList: () => gcProcessList(),
+    readMacExecutables: () => gcProcessList(),
     print: () => undefined,
     ...otherOverrides
   };
@@ -1512,6 +1512,11 @@ describe("dogfood sequential snapshot garbage collection", () => {
 describe("dogfood launcher validation and runtime boundary", () => {
   const code = "/Applications/Visual Studio Code.app/Contents/MacOS/Code";
 
+  const macProcesses = (...rows: [string, ...string[]][]): DogfoodDependencyOverrides => ({
+    readMacExecutables: () => rows.map(([path], i) => `${i + 100} 1 ${path}`).join("\n"),
+    readMacArguments: (pid) => rows[pid - 100].slice(1)
+  });
+
   it("stops before CLI handoff when the daily Mac host would restore another extension on Open Folder", async () => {
     const context = makeBuildContext();
     const old = buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
@@ -1521,19 +1526,40 @@ describe("dogfood launcher validation and runtime boundary", () => {
     const before = join(snapshotPathFor(context, old.identity), "extension");
     const after = join(snapshotPathFor(context, current.identity), "extension");
     for (const [args, flags] of [
-      [[], `--extensionDevelopmentPath=${before} /Volumes/Git/patterns`],
-      [[], `--user-data-dir=${context.parent}/Library/Application Support/Code --extensionDevelopmentPath=${before}`],
-      [["--tested-sha", SHA_A], `--extensionDevelopmentPath ${after}`],
-      [[], `--extensionDevelopmentPath=${after}-other`],
-      [[], `--extensionDevelopmentPath=${before} --extensionDevelopmentPath=${after}`]
+      [[], [`--extensionDevelopmentPath=${before}`, "/Volumes/Git/patterns"]],
+      [[], [`--user-data-dir=${context.parent}/Library/Application Support/Code`, `--extensionDevelopmentPath=${before}`]],
+      [["--tested-sha", SHA_A], ["--extensionDevelopmentPath", after]],
+      [[], [`--extensionDevelopmentPath=${after}-other`]],
+      [[], [`--extensionDevelopmentPath=${before}`, `--extensionDevelopmentPath=${after}`]]
     ] as const) {
       await expect(launchDogfood(["--root", context.dogfoodRoot, ...args], launchOverrides(context, {
         platform: "darwin", spawn,
-        readProcessList: () => gcProcessList(`${code} --new-window ${flags}`)
+        ...macProcesses([code, "--new-window", ...flags])
       }))).rejects.toThrow(/⌘Q.*dogfood:launch/);
     }
     expect(spawn).not.toHaveBeenCalled();
     expect(currentSelectionText(context)).toBe(selection);
+  });
+
+  it.each([
+    ["equivalent user directory", code, "old", "/.", true],
+    ["other user directory with spaces", code, "old", " Test", false],
+    ["other extension with spaces", code, " old", "", true],
+    ["equivalent extension path", code, "/.", "", false],
+    ["install directory with a hyphen", "/Volumes/Workspace - Dev" + code, "old", "", true]
+  ] as const)("distinguishes %s", async (_case, executable, suffix, profileSuffix, conflict) => {
+    const context = makeBuildContext();
+    const current = buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const extension = join(snapshotPathFor(context, current.identity), "extension");
+    const args = [`--extensionDevelopmentPath=${extension}${suffix}`];
+    if (profileSuffix) args.push(`--user-data-dir=${context.parent}/Library/Application Support/Code${profileSuffix}`);
+    const spawn = vi.fn(failingOrSuccessfulSpawn({}));
+    const launched = launchDogfood(["--root", context.dogfoodRoot], launchOverrides(context, {
+      platform: "darwin", spawn, ...macProcesses([executable, ...args])
+    }));
+    if (conflict) await expect(launched).rejects.toThrow(/⌘Q/);
+    else await expect(launched).resolves.toBe(0);
+    expect(spawn).toHaveBeenCalledTimes(conflict ? 0 : 1);
   });
 
   it("allows the same snapshot, ordinary Code and independent user data without changing daily profile arguments", async () => {
@@ -1543,17 +1569,38 @@ describe("dogfood launcher validation and runtime boundary", () => {
     const capture: { args?: string[] } = {};
     await launchDogfood(["--root", context.dogfoodRoot, "workspace with spaces"], launchOverrides(context, {
       platform: "darwin", spawn: failingOrSuccessfulSpawn(capture),
-      readProcessList: () => gcProcessList(
-        `${code} --new-window --extensionDevelopmentPath=${extension} /Volumes/Git/old`,
-        `${code} --new-window`,
-        `${code} --user-data-dir /tmp/runner --extensionDevelopmentPath /another/extension`,
-        `${code} --extensionDevelopmentPath=/old/extension --user-data-dir=/private/tmp/nui-session/u`,
-        `${code} --user-data-dir=${context.parent}/Library/Application Support/Code/testing --extensionDevelopmentPath=/other`,
-        `/bin/zsh -c '${code} --extensionDevelopmentPath=/old/extension'`,
-        "/bin/sh -c 'code --extensionDevelopmentPath=/old/extension'"
+      ...macProcesses(
+        [code, "--new-window", `--extensionDevelopmentPath=${extension}`, "/Volumes/Git/old"],
+        [code, "--new-window"],
+        [code, "--user-data-dir", "/tmp/runner", "--extensionDevelopmentPath", "/another/extension"],
+        [code, "--extensionDevelopmentPath=/old/extension", "--user-data-dir=/private/tmp/nui-session/u"],
+        [code, `--user-data-dir=${context.parent}/Library/Application Support/Code/testing`, "--extensionDevelopmentPath=/other"],
+        [code, "--", "--extensionDevelopmentPath=/old/extension"],
+        ["/bin/zsh", "-c", `${code} --extensionDevelopmentPath=/old/extension`],
+        ["/bin/sh", "-c", "code --extensionDevelopmentPath=/old/extension"]
       )
     }));
     expect(capture.args).toEqual(["--new-window", `--extensionDevelopmentPath=${extension}`, "workspace with spaces"]);
+  });
+
+  it.runIf(process.platform === "darwin")("reads separate macOS arguments with spaces from a non-GUI test process", async () => {
+    const context = makeBuildContext();
+    const current = buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const extension = join(snapshotPathFor(context, current.identity), "extension");
+    const child = spawn("/bin/sh", ["-c", "read -r line", "sh", "--extensionDevelopmentPath", extension + " old",
+      `--user-data-dir=${context.parent}/Library/Application Support/Code/.`]);
+    const closed = new Promise<void>((done) => child.once("close", () => done()));
+    try {
+      await new Promise<void>((ready, fail) => child.once("spawn", ready).once("error", fail));
+      const spawnHost = vi.fn(failingOrSuccessfulSpawn({}));
+      await expect(launchDogfood(["--root", context.dogfoodRoot], launchOverrides(context, {
+        platform: "darwin", spawn: spawnHost, readMacExecutables: () => `${child.pid} ${process.pid} ${code}`
+      }))).rejects.toThrow(/⌘Q/);
+      expect(spawnHost).not.toHaveBeenCalled();
+    } finally {
+      child.stdin.end("\n");
+      await closed;
+    }
   });
 
   it("does not guess when Mac process inspection fails", async () => {
@@ -1561,8 +1608,12 @@ describe("dogfood launcher validation and runtime boundary", () => {
     buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
     const spawn = vi.fn(failingOrSuccessfulSpawn({}));
     await expect(launchDogfood(["--root", context.dogfoodRoot], launchOverrides(context, {
-      platform: "darwin", spawn, readProcessList: () => { throw new Error("ps failed"); }
+      platform: "darwin", spawn, readMacExecutables: () => { throw new Error("ps failed"); }
     }))).rejects.toThrow(/ps failed/);
+    await expect(launchDogfood(["--root", context.dogfoodRoot], launchOverrides(context, {
+      platform: "darwin", spawn, ...macProcesses([code]),
+      readMacArguments: () => { throw new Error("argv unavailable"); }
+    }))).rejects.toThrow(/argv unavailable/);
     expect(spawn).not.toHaveBeenCalled();
   });
 
@@ -1843,7 +1894,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
         platform: "darwin",
         environment,
         validateMacApplication: validations,
-        readProcessList: () => { throw new Error("isolated launch must not inspect daily Code"); },
+        readMacExecutables: () => { throw new Error("isolated launch must not inspect daily Code"); },
         executeFile,
         spawn: failingOrSuccessfulSpawn(capture),
         print: (message) => output.push(message)
