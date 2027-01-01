@@ -28,9 +28,8 @@ import { runtimeGeometryStagePublication } from "../../src/geometry/runtimeGeome
 import { prepareRustEvaluation, type PreparedRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import { createHash } from "node:crypto";
-import { constants as fileFlags, realpathSync, type BigIntStats } from "node:fs";
-import { open, realpath, stat } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { open, realpath } from "node:fs/promises";
 import { exactRenameEditsMatchSource, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import * as path from "node:path";
 import { TextDecoder } from "node:util";
@@ -93,7 +92,6 @@ import {
 import {
   documentIdFromHost,
   qualifySemanticIdentity,
-  savedSourceFingerprintFromHost,
   sameDocumentSourceSnapshot,
   type DependencySavedSourceSnapshot,
   type DocumentId,
@@ -123,6 +121,7 @@ import { reconcileStatements } from "@nuinuicad/nui-language/document";
 import { createLanguageAnalysisSession, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import { createOpenDocumentAnalysisRegistry, type OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
+import {fingerprintFor,maxScalarInspectionFileBytes,verifyScalarInspectionSavedFiles,type ScalarInspectionSavedFile} from "./scalarInspectionSavedFiles";
 import { buildTerminalReferencePickGraph, buildTemporaryExtractReferencePickGraph, savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
 import { proveTemporarilyCompletedExtract,proveTemporaryExtractResidualCompletion } from "../../src/vscode/referencePickExtractProjectionProof";
 
@@ -605,56 +604,8 @@ const canonicalPathFor = (filePath: string): string => {
 export const canonicalVscodeDocumentId = (uri: vscode.Uri): DocumentId =>
   documentIdFromHost(vscode.Uri.file(canonicalPathFor(uri.fsPath)).toString());
 
-const fingerprintFor = (bytes: Uint8Array): ReturnType<typeof savedSourceFingerprintFromHost> =>
-  savedSourceFingerprintFromHost(`sha256:${createHash("sha256").update(bytes).digest("hex")}`);
-
 const maxScalarInspectionDependencies = 64;
 const maxScalarInspectionEdges = 256;
-const maxScalarInspectionFileBytes = 1024 * 1024;
-const maxScalarInspectionTotalBytes = 8 * maxScalarInspectionFileBytes;
-const maxScalarInspectionFileReads = 16;
-
-const sameRegularFile = (a: BigIntStats, b: BigIntStats): boolean =>
-  a.isFile() && b.isFile() && a.dev === b.dev && a.ino === b.ino &&
-  a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
-
-const readBoundedInspectionFile = async (
-  filePath: string, budget: number, isCurrent: () => boolean, openFile: typeof open
-): Promise<Buffer | null> => {
-  if (!isCurrent() || budget < 1 || !Number.isInteger(fileFlags.O_NONBLOCK) ||
-      fileFlags.O_NONBLOCK <= 0 || !Number.isInteger(fileFlags.O_NOFOLLOW) ||
-      fileFlags.O_NOFOLLOW <= 0) return null;
-  const canonicalBefore = await realpath(filePath);
-  if (!isCurrent()) return null;
-  const before = await stat(canonicalBefore, { bigint: true });
-  if (!isCurrent() || !before.isFile() || before.size >= BigInt(budget)) return null;
-  const handle = await openFile(canonicalBefore, fileFlags.O_RDONLY | fileFlags.O_NONBLOCK | fileFlags.O_NOFOLLOW);
-  try {
-    if (!isCurrent()) return null;
-    const opened = await handle.stat({ bigint: true });
-    if (!isCurrent() || !sameRegularFile(before, opened)) return null;
-    const buffer = Buffer.allocUnsafe(budget);
-    let length = 0;
-    for (let count = 0; count < maxScalarInspectionFileReads && length < budget; count++) {
-      if (!isCurrent()) return null;
-      const { bytesRead } = await handle.read(buffer, length, budget - length, length);
-      if (!isCurrent()) return null;
-      if (bytesRead !== 0) {
-        length += bytesRead;
-        continue;
-      }
-      if (BigInt(length) !== opened.size ||
-          !sameRegularFile(opened, await handle.stat({ bigint: true })) || !isCurrent()) return null;
-      const canonicalAfter = await realpath(filePath);
-      if (!isCurrent() || canonicalBefore !== canonicalAfter ||
-          !sameRegularFile(opened, await stat(canonicalAfter, { bigint: true })) || !isCurrent()) return null;
-      return buffer.subarray(0, length);
-    }
-    return null; // The read budget must leave room to prove EOF.
-  } finally {
-    await handle.close();
-  }
-};
 
 const fileNotFound = (error: unknown): boolean => {
   if (error instanceof vscode.FileSystemError && error.code === "FileNotFound") return true;
@@ -1243,20 +1194,17 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       verifySaved: async (requestIsCurrent) => {
         const current = () => requestIsCurrent() && isCurrent();
         if (!current()) return false;
-        let remaining = maxScalarInspectionTotalBytes;
         try {
-          for (const [id, fingerprint] of graph.dependencyFingerprints) {
-            if (!current()) return false;
-            const saved = graph.nodes.get(id)?.artifact.source;
-            const uri = vscode.Uri.parse(String(id));
-            if (saved?.kind !== "dependency-saved" || saved.documentId !== id ||
-                saved.savedSourceFingerprint !== fingerprint || !supportedUri(uri)) return false;
-            const budget = Math.min(maxScalarInspectionFileBytes, remaining);
-            const bytes = await readBoundedInspectionFile(uri.fsPath, budget, current, this.openScalarInspectionFile);
-            if (!current() || !bytes || fingerprintFor(bytes) !== fingerprint ||
-                normalizedSourceFor(utf8Decoder.decode(bytes)) !== saved.normalizedSource) return false;
-            remaining -= bytes.length + 1; // Charge space for the EOF sentinel, even on an empty file.
-          }
+          const files=(function*():Iterable<ScalarInspectionSavedFile|undefined>{
+            for(const [id,fingerprint] of graph.dependencyFingerprints){
+              if(!current()){yield undefined;return}
+              const saved=graph.nodes.get(id)?.artifact.source,uri=vscode.Uri.parse(String(id));
+              if(saved?.kind!=="dependency-saved"||saved.documentId!==id||
+                saved.savedSourceFingerprint!==fingerprint||!supportedUri(uri)){yield undefined;return}
+              yield {filePath:uri.fsPath,fingerprint,normalizedSource:saved.normalizedSource};
+            }
+          })();
+          if(!await verifyScalarInspectionSavedFiles(files,current,this.openScalarInspectionFile))return false;
           for (const edge of graph.edges) {
             if (!current() || edge.status !== "resolved" || !edge.targetDocumentId ||
                 !graph.dependencyFingerprints.has(edge.targetDocumentId)) return false;
