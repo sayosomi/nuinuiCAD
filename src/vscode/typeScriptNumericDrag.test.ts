@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { TypeScriptNumericDrag, TypeScriptPolarDrag, TypeScriptBezierDrag } from './typeScriptNumericDrag'
-import type { CanvasGeometry, NumericDragValues, PolarDragValues, BezierDragValues } from '@nuinuicad/sdk/development'
+import { TypeScriptNumericDrag, TypeScriptPolarDrag, TypeScriptBezierDrag, TypeScriptCurveSideStep } from './typeScriptNumericDrag'
+import type { CanvasGeometry, NumericDragValues, PolarDragValues, BezierDragValues, CurveSideStepValues } from '@nuinuicad/sdk/development'
 import type { ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 const values=(dx:number,dy:number):NumericDragValues=>({dx,dy})
 const geometry=(dx:number,dy:number):readonly CanvasGeometry[]=>[{kind:'point',path:['tip'],point:{x:dx,y:dy}}]
@@ -92,4 +92,17 @@ it('signed Bezier handle updates share the same latest-only scheduler',async()=>
   calls[2]!.resolve(frame(3,4));await Promise.resolve()
   expect(calls.map(c=>c.values)).toEqual([original,{angle:20,length:4},{angle:20,length:8}])
   expect(completed).toEqual([{angle:20,length:8}]);expect(stops).toBe(1);expect(failures).toEqual([])
+})
+
+it('curve-side Step coalesces signed distance-only values and commits once',async()=>{
+  const original:CurveSideStepValues={distance:-0}
+  const pattern={curveSideStepTarget:{original}} as PreparedPattern
+  const calls:{values:CurveSideStepValues;resolve:(result:ExecutionResult)=>void}[]=[],completed:CurveSideStepValues[]=[],failures:string[]=[]
+  let stops=0
+  const runner=new TypeScriptCurveSideStep({run:(_p,_w,input)=>new Promise(resolve=>calls.push({values:input as CurveSideStepValues,resolve})),stop:()=>{stops++}},pattern,new Uint8Array(),geometry(1,2),{frame:()=>{},complete:f=>completed.push(f.values),failed:d=>failures.push(d)})
+  runner.start();runner.update({distance:-1});runner.update({distance:-2});runner.release()
+  calls[0]!.resolve(frame(1,2));await Promise.resolve()
+  calls[1]!.resolve(frame(1,4));await Promise.resolve()
+  expect(calls.map(c=>c.values)).toEqual([original,{distance:-2}])
+  expect(completed).toEqual([{distance:-2}]);expect(stops).toBe(1);expect(failures).toEqual([])
 })

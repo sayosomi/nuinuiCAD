@@ -2008,6 +2008,44 @@ const testPointCreateMenu=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 
+const testCurveSideStep=async()=>{
+  const doc=await open('curve-side-step.ts'),initial=doc.getText(),initialVersion=doc.version
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);await until(canvasActive,'curve-side Canvas active')
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
+  write({step:'TS curve-side rings'});await until(()=>fs.existsSync(path.join(root,'ts-curve-side-pointer')),'actual no-marker curve-side pointer')
+  assert.equal(doc.getText(),initial);assert.equal(doc.version,initialVersion)
+  assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).some(o=>o.type==='numericDragStart'))
+  for(const {name,raw,next,delta,y} of [
+    {name:'convex',raw:'+15',next:'+18',delta:3,y:25.5},
+    {name:'concave',raw:'-15',next:'-14',delta:1,y:21.5},
+    {name:'zero',raw:'-0',next:'-1',delta:-1,y:6.5}
+  ]){
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const start=text.indexOf(raw,text.indexOf('const '+name+'='))
+    assert.ok(start>=0);editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+raw.length))
+    const version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    for(let i=0;i<Math.abs(delta);i++)await cmd('nuinuiCAD.stepSourceValue'+(delta>0?'Forward':'Backward')+'.keybinding')
+    const expected=text.slice(0,start)+next+text.slice(start+raw.length)
+    await until(()=>doc.getText()===expected,'curve-side exact source Step '+name)
+    assert.equal(doc.version,version+1)
+    view=await renderedAfter(view.generation);text=doc.getText()
+    const point=view.geometry.find(g=>g.path.join('.')===name).point
+    assert.ok(Math.abs(point.x-5)<1e-8&&Math.abs(point.y-y)<1e-8)
+    const frames=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='numericDragFrame')
+    assert.ok(frames.some(o=>Object.keys(o.values).join(',')==='distance'&&Object.is(o.values.distance,Number(next))))
+  }
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const formula=text.indexOf('3*5');editor.selection=new vscode.Selection(doc.positionAt(formula),doc.positionAt(formula+3))
+  const version=doc.version
+  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:-1,curveSide:', 'distance:-0,curveSide:'))
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
+  write({step:'TS curve-side signed distance-only Step, pointer marker/no write, fixed formula, exact native edit and Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testTangentDrag=async()=>{
   const doc=await open('tangent-drag.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -2911,6 +2949,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateMenu'){await testPointCreateMenu();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreate'){await testPointCreate();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideStep'){await testCurveSideStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='tangentDrag'){await testTangentDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='stationDrag'){await testStationDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
