@@ -33,7 +33,7 @@ export type { Entry, ExecutionAuthority, PreparedPattern } from './contracts.ts'
 
 export type PatternSnapshot = Readonly<{ projectId: string; revision: string; files: readonly SourceFile[]; dependencies: readonly DependencySnapshot[] }>
 
-const SDK_FILES = ['binding.ts', 'geometry.ts', 'index.ts', 'development.ts', 'part-reuse.ts']
+const SDK_FILES = ['binding.ts', 'geometry.ts', 'index.ts', 'development.ts', 'part-reuse.ts', 'named-target.ts']
 declare const __NUI_PACKAGED_SDK__: Readonly<Record<string,string>> | undefined
 const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK__!=='undefined'
   ? __NUI_PACKAGED_SDK__![file]! : readFileSync(new URL('../../sdk/src/' + file, import.meta.url), 'utf8')]))

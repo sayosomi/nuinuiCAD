@@ -13,9 +13,28 @@ Inside a Part, use `const outline = group([edge, curve])` and
 `Group`. Only explicit geometry returns draw. A Group can include constructed
 points, paths and other Groups, including helpers you never return. Nested
 membership keeps the first occurrence of each actual object in input order.
-Empty Groups are valid. Whole Parts and ordinary records are unsupported
-members. Canvas still requires a Part. Ordinary certified Part reuse follows
-nested membership and requires the same live objects for borrowed members.
+A Group may also select a nonempty ordinary named record of constructed
+Points, Paths or Groups, with nested named records. For example:
+
+```ts
+const cutting = {
+  outline: { top: segment(a, b), left: segment(a, d) },
+  notches: { center: segment(e, f) }
+}
+const selection = group(cutting)
+return { cutting, selection }
+```
+
+To select several named records together, use `group([cutting, marks])`.
+Names and geometry stay at their original returned paths; a Group is still
+non-drawing, even if it contains an otherwise private helper. The record
+is snapshotted as membership at Group creation; shared record aliases are
+visited once. `group([])` remains the explicit empty Group. Empty records,
+whole Parts, nested arrays within records, unsupported leaves, accessors,
+cycles and oversized target graphs are rejected. This does not yet certify
+new source editing authority for nested record fields or change external
+Part reference visibility. Ordinary certified Part reuse follows nested
+membership and requires the same live objects for borrowed members.
 Recreating a borrowed Group can therefore cause its consumer to redraw.
 
 ## Geometry constructors
