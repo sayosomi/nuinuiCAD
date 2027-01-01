@@ -327,20 +327,69 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     &&vscode.workspace.isTrusted&&vscode.workspace.fs.isWritableFileSystem(editor.document.uri.scheme)!==false
   const getRuntime=()=>runtime??=loadRuntime(context).then(loaded=>{sourceCompiler=loaded.compiler;return loaded}).catch(error=>{runtime=undefined;sourceCompiler=undefined;throw error})
   let entryContextGeneration=0,entryContextTimer:ReturnType<typeof setTimeout>|undefined
-  let entryContextPaths=new Set<string>()
-  let entryContextCanonicalPath:((uri:vscode.Uri)=>string)|undefined
-  let entryWatcher:vscode.Disposable|undefined,entryWatcherRoot:string|undefined
+  // The workbench matches the focused resource before extension-host focus
+  // notifications arrive. Keep the *already inspected* open entries by
+  // resource, not by the last active editor. This is availability only;
+  // Open still reads and verifies the current confined source graph.
+  type EntryReceipt={doc:vscode.TextDocument;version:number;available:boolean;
+    root:string;canonicalPath:(uri:vscode.Uri)=>string;paths:ReadonlySet<string>}
+  const entryReceipts=new Map<string,EntryReceipt>()
+  const entryWatchers=new Map<string,vscode.Disposable>()
+  let entrySources:string[]=[]
   let entryDocumentListeners:vscode.Disposable[]=[]
   const disposeEntryDocumentListeners=()=>{for(const listener of entryDocumentListeners)listener.dispose();entryDocumentListeners=[]}
-  const disposeEntryWatcher=()=>{entryWatcher?.dispose();entryWatcher=undefined;entryWatcherRoot=undefined}
+  const disposeEntryWatcher=()=>{for(const watcher of entryWatchers.values())watcher.dispose();entryWatchers.clear()}
+  const publishEntrySources=()=>{
+    const next=vscode.workspace.isTrusted?[...entryReceipts.values()]
+      .filter(receipt=>receipt.available&&!receipt.doc.isClosed&&receipt.doc.version===receipt.version)
+      .map(receipt=>receipt.doc.uri.toString()).sort():[]
+    if(next.length===entrySources.length&&next.every((uri,i)=>uri===entrySources[i]))return
+    entrySources=next
+    void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntrySources',next)
+  }
+  const pruneEntryWatchers=()=>{
+    const roots=new Set([...entryReceipts.values()].map(receipt=>receipt.root))
+    for(const [root,watcher] of entryWatchers)if(!roots.has(root)){watcher.dispose();entryWatchers.delete(root)}
+  }
   const watchEntryRoot=(root:string)=>{
-    if(entryWatcherRoot===root)return
-    disposeEntryWatcher()
+    if(entryWatchers.has(root))return
     const watcher=vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root),'**/*.{ts,mts,js,mjs}'))
-    const changed=(uri:vscode.Uri)=>{if(entryContextPaths.has(resolve(uri.fsPath)))refreshEntryContext()}
+    const changed=(uri:vscode.Uri)=>invalidateEntryReceipts(uri)
     const listeners=[watcher.onDidChange(changed),watcher.onDidCreate(changed),watcher.onDidDelete(changed)]
-    entryWatcher={dispose:()=>{for(const listener of listeners)listener.dispose();watcher.dispose()}}
-    entryWatcherRoot=root
+    entryWatchers.set(root,{dispose:()=>{for(const listener of listeners)listener.dispose();watcher.dispose()}})
+  }
+  const invalidateEntryReceipts=(uri:vscode.Uri,quiet=false)=>{
+    if(uri.scheme!=='file'||!/\.(?:ts|mts|js|mjs)$/u.test(uri.fsPath))return
+    const activeDoc=vscode.window.activeTextEditor?.document
+    const active=activeDoc&&isTypeScriptCanvasSource(activeDoc)?activeDoc.uri.toString():undefined
+    let refresh=uri.toString()===active
+    for(const [resource,receipt] of entryReceipts)if(resource===uri.toString()||
+      (receipt.paths.has(resolve(uri.fsPath))||receipt.paths.has(receipt.canonicalPath(uri)))){
+      entryReceipts.delete(resource)
+      if(resource===active)refresh=true
+      // The dependency graph has changed; an unchanged document version
+      // is not evidence that its old marker proof is still current.
+      for(const editor of vscode.window.visibleTextEditors)if(editor.document===receipt.doc)markers.publish(editor,[])
+    }
+    publishEntrySources()
+    pruneEntryWatchers()
+    if(refresh){
+      // Exact resource receipts are revoked immediately; only discovery is
+      // deferred while native numeric edits arrive in a burst.
+      if(quiet&&uri.toString()===active){
+        entryContextGeneration++;clearTimeout(entryContextTimer)
+        publishEntryContext(active,false,false)
+        entryContextTimer=setTimeout(refreshEntryContext,650)
+      }else refreshEntryContext()
+    }else if(!entryReceipts.size&&!activeEntryEditor())disposeEntryDocumentListeners()
+  }
+  const listenForEntryChanges=()=>{
+    if(entryDocumentListeners.length)return
+    entryDocumentListeners=[
+      vscode.workspace.onDidChangeTextDocument(event=>{if(event.contentChanges.length)invalidateEntryReceipts(event.document.uri,nativeStepQuietFor(event)!==undefined)}),
+      vscode.workspace.onDidSaveTextDocument(doc=>invalidateEntryReceipts(doc.uri)),
+      vscode.workspace.onDidCloseTextDocument(doc=>invalidateEntryReceipts(doc.uri)),
+    ]
   }
   let entryProjection={source:'',available:false,settled:false}
   const commandEvents:string[]=[]
@@ -364,67 +413,82 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     return tab instanceof vscode.TabInputText&&tab.uri.toString()===editor.document.uri.toString()?editor:undefined
   }
   const markers=createPickMarkerDecorations()
+  const currentEntryReceipt=(editor:vscode.TextEditor)=>{
+    const doc=editor.document,key=doc.uri.toString(),receipt=entryReceipts.get(key)
+    if(receipt?.doc===doc&&receipt.version===doc.version&&!doc.isClosed)return receipt
+    if(receipt){entryReceipts.delete(key);publishEntrySources();pruneEntryWatchers()}
+    return undefined
+  }
   const refreshEntryContext=()=>{
     const request=++entryContextGeneration,editor=activeEntryEditor()
     clearTimeout(entryContextTimer)
-    // An outdated candidate must not consume the old Open shortcut while
-    // the new file or a changed dependency is still being inspected.
-    publishEntryContext(editor?.document.uri.toString()??'',false,!editor)
-    if(!editor){
-      entryContextPaths=new Set();entryContextCanonicalPath=undefined;disposeEntryWatcher();disposeEntryDocumentListeners();return
+    if(editor){
+      listenForEntryChanges()
+      const receipt=currentEntryReceipt(editor)
+      if(receipt){
+        markers.draw(editor)
+        publishEntryContext(editor.document.uri.toString(),receipt.available,true)
+        return
+      }
+      publishEntryContext(editor.document.uri.toString(),false,false)
+    }else{
+      publishEntryContext('',false,true)
+      if(!entryReceipts.size)disposeEntryDocumentListeners()
+      // Native active editor and active tab notifications are independent.
+      // Resolve a temporarily mismatched TypeScript target once after the
+      // transition, without making unrelated files shortcut candidates.
+      const pending=vscode.window.activeTextEditor
+      const tab=vscode.window.tabGroups?.activeTabGroup.activeTab?.input
+      if(!vscode.workspace.isTrusted||!((pending&&isTypeScriptCanvasSource(pending.document))||
+        (typeof vscode.TabInputText==='function'&&tab instanceof vscode.TabInputText&&tab.uri.scheme==='file'&&/\.(?:ts|mts)$/u.test(tab.uri.fsPath))))return
     }
-    // Do not subscribe every legacy NUI edit (including benchmark sessions)
-    // to TypeScript graph availability when there is no eligible source.
-    if(!entryDocumentListeners.length)entryDocumentListeners=[
-      vscode.workspace.onDidChangeTextDocument(event=>{
-        if(!event.contentChanges.length||!entryRelevant(event.document))return
-        if(event.document.uri.toString()===entryProjection.source&&nativeStepQuietFor(event)!==undefined){
-          // A decimal literal replacement cannot change the current entry's
-          // declaration or import spelling. Preserve the coarse Source offer,
-          // invalidate any in-flight discovery, and refresh the exact graph
-          // after the burst. Open still authorizes the actual fresh snapshot.
-          entryContextGeneration++;clearTimeout(entryContextTimer)
-          entryContextTimer=setTimeout(refreshEntryContext,650)
-        }else refreshEntryContext()
-      }),
-      vscode.workspace.onDidSaveTextDocument(doc=>{if(entryRelevant(doc))refreshEntryContext()}),
-      vscode.workspace.onDidCloseTextDocument(doc=>{if(entryRelevant(doc))refreshEntryContext()}),
-    ]
-    const doc=editor.document,version=doc.version
-    markers.draw(editor)
-    const isCurrent=()=>request===entryContextGeneration&&activeEntryEditor()===editor&&doc.version===version
     entryContextTimer=setTimeout(()=>{
       void (async()=>{
-        if(!isCurrent())return
+        if(request!==entryContextGeneration)return
+        const current=activeEntryEditor()
+        if(!current){publishEntryContext('',false,true);if(!entryReceipts.size)disposeEntryDocumentListeners();return}
+        listenForEntryChanges()
+        const cached=currentEntryReceipt(current)
+        if(cached){markers.draw(current);publishEntryContext(current.document.uri.toString(),cached.available,true);return}
+        const doc=current.document,version=doc.version,key=doc.uri.toString()
+        const isCurrent=()=>request===entryContextGeneration&&activeEntryEditor()===current&&doc.version===version&&!doc.isClosed
+        publishEntryContext(key,false,false)
         let reader:ReturnType<typeof canvasSourceReader>|undefined
+        const record=(available:boolean)=>{
+          if(reader&&entryWatchers.has(reader.root)){
+            entryReceipts.set(key,{doc,version,available,root:reader.root,canonicalPath:reader.canonicalPath,paths:reader.tracked})
+            publishEntrySources()
+          }
+          publishEntryContext(key,available,true)
+        }
         try{
           const {compiler}=await getRuntime()
           if(!isCurrent())return
           reader=canvasSourceReader(doc,compiler)
-          entryContextCanonicalPath=reader.canonicalPath
           watchEntryRoot(reader.root)
           const source=reader.snapshot('availability')
-          const entries=compiler.inspectCanvasEntries(source,reader.entryFile,args=>{if(isCurrent())markers.publish(editor,args)})
-          if(!isCurrent())return
-          entryContextPaths=reader.tracked
-          publishEntryContext(doc.uri.toString(),entries.length>0,true)
+          const entries=compiler.inspectCanvasEntries(source,reader.entryFile,args=>{if(isCurrent())markers.publish(current,args)})
+          if(!isCurrent()){pruneEntryWatchers();return}
+          record(entries.length>0)
         }catch{
           if(isCurrent()){
-            // Missing dependencies remain watched so creating them can recover availability.
-            markers.publish(editor,[])
-            entryContextPaths=reader?.tracked??new Set()
-            publishEntryContext(doc.uri.toString(),false,true)
-          }
+            // A missing dependency remains watched so creation recovers the
+            // roster. Runtime load failures leave no receipt to reuse.
+            markers.publish(current,[])
+            record(false)
+          }else pruneEntryWatchers()
         }
       })()
     },120)
   }
-  const entryRelevant=(doc:vscode.TextDocument)=>doc===vscode.window.activeTextEditor?.document||
-    doc.uri.scheme==='file'&&entryContextPaths.has(entryContextCanonicalPath?.(doc.uri)??resolve(doc.uri.fsPath))
   const entryListeners=[markers,vscode.window.onDidChangeActiveTextEditor(refreshEntryContext)]
   if(typeof vscode.window.tabGroups?.onDidChangeTabs==='function')entryListeners.push(vscode.window.tabGroups.onDidChangeTabs(refreshEntryContext))
   if(typeof vscode.window.tabGroups?.onDidChangeTabs==='function')entryListeners.push(vscode.window.tabGroups.onDidChangeTabs(refreshPending))
-  if(typeof vscode.window.tabGroups?.onDidChangeTabGroups==='function')entryListeners.push(vscode.window.tabGroups.onDidChangeTabGroups(refreshPending))
+  if(typeof vscode.window.tabGroups?.onDidChangeTabGroups==='function')entryListeners.push(vscode.window.tabGroups.onDidChangeTabGroups(refreshEntryContext),vscode.window.tabGroups.onDidChangeTabGroups(refreshPending))
+  if(typeof vscode.workspace.onDidChangeWorkspaceFolders==='function')entryListeners.push(vscode.workspace.onDidChangeWorkspaceFolders(()=>{
+    for(const editor of vscode.window.visibleTextEditors)if(entryReceipts.has(editor.document.uri.toString()))markers.publish(editor,[])
+    entryReceipts.clear();publishEntrySources();disposeEntryWatcher();refreshEntryContext()
+  }))
   if(typeof vscode.workspace.onDidGrantWorkspaceTrust==='function')entryListeners.push(vscode.workspace.onDidGrantWorkspaceTrust(refreshEntryContext))
   refreshEntryContext()
   const refreshReturnContext=async()=>{
@@ -529,7 +593,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   let testPointConversionDecisions:boolean[]=[]
   let holdPointConversionProof=false
   const heldPointConversions:(()=>Promise<void>)[]=[]
-  const dispose=()=>{setHoldNativeResult(false);opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasPointConversionTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepNative',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectInstance',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectBelongingRange',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationActive',false);editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear();sourceAuthoringPositions?.dispose();sourceAuthoringPositions=undefined}
+  const dispose=()=>{setHoldNativeResult(false);opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();entryReceipts.clear();publishEntrySources();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasPointConversionTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepNative',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectInstance',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectBelongingRange',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationActive',false);editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear();sourceAuthoringPositions?.dispose();sourceAuthoringPositions=undefined}
   const open=async(document:vscode.TextDocument):Promise<void>=>{
     noteCommand('open:feature')
     const token=++opening
@@ -2360,7 +2424,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {reportBusy,setHoldNativeResult,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,pickSources:[...pickSources],reveal:revealContextAvailable,step:stepContextAvailable,nativeStep:nativeStepContextAvailable,clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),testCertifiedStep:(direction:1|-1)=>{
+  return {reportBusy,setHoldNativeResult,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,entrySources:[...entrySources],pickSources:[...pickSources],reveal:revealContextAvailable,step:stepContextAvailable,nativeStep:nativeStepContextAvailable,clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),testCertifiedStep:(direction:1|-1)=>{
       if(context.extensionMode!==vscode.ExtensionMode.Test||(direction!==1&&direction!==-1))return
       const editor=vscode.window.activeTextEditor
       if(editor)stepGeometry(editor,direction)

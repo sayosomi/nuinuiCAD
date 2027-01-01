@@ -164,6 +164,14 @@ stale-result and source-write proof, and safely refuse unproved actions. Do not
 introduce another resolver, evaluator or cache owner, or treat stale or last-good
 results as current.
 
+For the TypeScript Open/Reveal shortcut, the workbench resolves the focused
+resource before notifying the extension of editor focus changes. Project
+already proven eligible entry files and unique current Canvas sessions by
+resource, not by the last active editor. Source/dependency changes retire
+entry availability; the shortcut must not claim ordinary TypeScript. Open and
+Reveal still resolve and revalidate their current source or session at
+invocation.
+
 Keep necessary automatic diagnostics, normal drawing and Canvas evaluation,
 and standard completion, including legitimate reuse of their canonical results.
 Changing an existing automatic feature requires its own approved contract. An

@@ -1126,11 +1126,13 @@ try{
     await window.getByText(/No drawing is available for Pick yet\.|参照元の図形がまだありません。/).first().waitFor({state:'visible',timeout:30000})
   }
   if(testScenario==='commandBoundary'){
-    for(const step of ['TS Open chord ready','TS Reveal chord ready']){
+    for(const step of ['TS Ordinary chord ready','TS Ordinary switch chord ready','TS Open chord ready','TS Reveal chord ready']){
       const deadline=Date.now()+15000
       while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"'+step+'"')))await new Promise(r=>setTimeout(r,50))
       if(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"'+step+'"'))throw Error('Missing actual source chord readiness: '+step)
       await window.keyboard.press(process.platform==='darwin'?'Control+Shift+C':'Control+Shift+Alt+C')
+      if(step==='TS Ordinary chord ready')writeFileSync(join(workspace,'ordinary-chord-done'),'ok')
+      if(step==='TS Ordinary switch chord ready')writeFileSync(join(workspace,'ordinary-switch-chord-done'),'ok')
     }
   }
   const waitCommandStep=async(name,timeout=15000)=>{

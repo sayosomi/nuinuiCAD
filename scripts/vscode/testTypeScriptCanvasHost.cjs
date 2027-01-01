@@ -4342,7 +4342,16 @@ const testCommandBoundary=async()=>{
   const plain=await open('plain.ts')
   const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
   assert.deepEqual((await state()).pickSources,[])
+  const refusedChord=async(step,receipt)=>{
+    const before=(await state()).commandEvents
+    write({step})
+    await until(()=>fs.existsSync(path.join(root,receipt)),'actual ordinary Source chord')
+    await new Promise(resolve=>setTimeout(resolve,150))
+    assert.deepEqual((await state()).commandEvents,before,'ordinary TypeScript must not dispatch a CAD chord')
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  }
   await until(async()=>{const c=await state();return c.source===plain.uri.toString()&&c.settled&&!c.available&&!c.reveal?c:undefined},'ordinary TypeScript has no CAD open/reveal shortcut target')
+  await refusedChord('TS Ordinary chord ready','ordinary-chord-done')
   await cmd('nuinuiCAD.openCanvas')
   assert.equal(panels('nuinuiCAD.tsCanvas'),0)
   const dependency=path.join(root,'availability-dep.ts')
@@ -4357,9 +4366,25 @@ const testCommandBoundary=async()=>{
   fs.writeFileSync(dependency,'export const x=2\n')
   await until(available(true),'externally restoring dependency recovers pre-session Open')
   assert.equal(panels('nuinuiCAD.tsCanvas'),0)
-  write({step:'pre-session dependency create/delete/restore availability',pass:true})
+  // A validated entry remains eligible when inactive, but its dependency
+  // must retire the resource receipt even if another file has focus.
+  await open('plain.ts')
+  assert.ok((await state()).entrySources.includes(availability.uri.toString()))
+  fs.unlinkSync(dependency)
+  await until(async()=>!(await state()).entrySources.includes(availability.uri.toString()),'inactive dependency invalidates eligible entry')
+  fs.writeFileSync(dependency,'export const x=3\n')
+  await open('availability.ts')
+  await until(available(true),'returning to invalidated entry re-inspects restored graph')
+  write({step:'pre-session dependency create/delete/restore and inactive invalidation',pass:true})
   const doc=await open('hand.ts')
   await until(async()=>{const c=await state();return c.source===doc.uri.toString()&&c.settled&&c.available&&!c.reveal?c:undefined},'explicit Canvas entry with no panel')
+  await vscode.window.showTextDocument(plain,{viewColumn:vscode.ViewColumn.Two,preview:false,preserveFocus:false})
+  await refusedChord('TS Ordinary switch chord ready','ordinary-switch-chord-done')
+  assert.ok((await state()).entrySources.includes(doc.uri.toString()),'validated source stays projected while inactive')
+  await cmd('workbench.action.focusFirstEditorGroup')
+  await until(()=>vscode.window.activeTextEditor?.document===doc,'actual return to eligible Source group')
+  // Do not wait for active host availability to settle before pressing the
+  // chord. The already validated resource is the native keybinding target.
   write({step:'TS Open chord ready'})
   const first=await renderedAfter(0);assert.ok(!first.diagnostic)
   assert.equal(panels('nuinuiCAD.tsCanvas'),1)
@@ -4370,7 +4395,7 @@ const testCommandBoundary=async()=>{
   const at=doc.getText().indexOf('point(24,14)')
   assert.ok(at>=0)
   const caret=doc.positionAt(at+2);editor.selection=new vscode.Selection(caret,caret)
-  await until(async()=>{const c=await state();return c.source===doc.uri.toString()&&c.reveal?c:undefined},'unique current preview associated with source editor')
+  assert.ok((await state()).pickSources.includes(doc.uri.toString()),'unique current preview projected before active editor event settles')
   write({step:'TS Reveal chord ready'})
   const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='upper')?o:undefined},'same native chord chooses Reveal on existing Canvas')
   await until(canvasActive,'actual Reveal activates existing Canvas')

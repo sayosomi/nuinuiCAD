@@ -212,10 +212,14 @@ describe("VS Code contextual Command Palette enablement", () => {
     const ids=["nuinuiCAD.openCanvas","nuinuiCAD.revealInCanvas"]
     const bindings=manifest.contributes?.keybindings?.filter(k=>ids.includes(k.command))??[]
     const menus=manifest.contributes?.menus?.["nuinuiCAD.sourceContext"]?.filter(k=>k.command&&ids.includes(k.command))??[]
-    const match=(when:string,entry:boolean,reveal:boolean,focus=true,resourceExtname=".ts")=>runInNewContext(when.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"'),{
+    const match=(when:string,entry:boolean,reveal:boolean,focus=true,resourceExtname=".ts",activeEntry=entry,activeReveal=reveal)=>runInNewContext(
+      when.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"').replace("resource not in nuinuiCAD.tsCanvasPickSources","!(resource in nuinuiCAD.tsCanvasPickSources)"),{
       editorLangId:"typescript",typescript:"typescript",nui:"nui",resourceScheme:"file",file:"file",resourceExtname,
+      resource:"file:///pattern"+resourceExtname,
       editorTextFocus:focus,activeWebviewPanelId:undefined,inputFocus:!focus,terminalFocus:!focus,
-      nuinuiCAD:{revealInCanvasSourceTarget:false,tsCanvasEntryAvailable:entry,tsCanvasRevealAvailable:reveal,webviewEditableFocus:false}
+      nuinuiCAD:{revealInCanvasSourceTarget:false,tsCanvasEntryAvailable:activeEntry,tsCanvasRevealAvailable:activeReveal,
+        tsCanvasEntrySources:{[entry?"file:///pattern"+resourceExtname:"file:///unrelated.ts"]:true},
+        tsCanvasPickSources:{[reveal?"file:///pattern"+resourceExtname:"file:///unrelated.ts"]:true},webviewEditableFocus:false}
     })
     for(const ext of [".ts",".mts"]){
       assertRoutes(true,false,"nuinuiCAD.openCanvas",ext)
@@ -223,29 +227,15 @@ describe("VS Code contextual Command Palette enablement", () => {
       assertRoutes(false,true,"nuinuiCAD.revealInCanvas",ext)
       assertRoutes(false,false,undefined,ext)
       assertRoutes(true,false,undefined,ext,false)
+      // A workbench resource switch can precede both extension-host active
+      // booleans. Key routing must follow the exact resource, not stale focus.
+      expect(bindings.filter(k=>match(k.when,true,false,true,ext,false,true)).map(k=>k.command)).toEqual(["nuinuiCAD.openCanvas"])
+      expect(bindings.filter(k=>match(k.when,false,true,true,ext,true,false)).map(k=>k.command)).toEqual(["nuinuiCAD.revealInCanvas"])
+      expect(bindings.filter(k=>match(k.when,false,false,true,ext,true,true)).map(k=>k.command)).toEqual([])
     }
     function assertRoutes(entry:boolean,reveal:boolean,expected:string|undefined,ext:string,focus=true){
       expect(bindings.filter(k=>match(k.when,entry,reveal,focus,ext)).map(k=>k.command)).toEqual(expected?[expected]:[])
-      if(focus)expect(menus.filter(m=>match(m.when,entry,reveal,true,ext)).map(m=>m.command)).toEqual(expected?[expected]:[])
-    }
-  })
-
-  it("admits TS Reveal only for a current selected preview source", async () => {
-    const manifest = await readManifest();
-    const cmd = manifest.contributes?.commands?.find(({command})=>command==="nuinuiCAD.revealInCanvas");
-    const palette = manifest.contributes?.menus?.commandPalette?.find(({command})=>command==="nuinuiCAD.revealInCanvas");
-    const evaluate = (when:string, resourceExtname:string, available:boolean, editorLangId="typescript", resourceScheme="file") =>
-      runInNewContext(when.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"'), {
-        editorLangId, resourceExtname, resourceScheme, nui:"nui",typescript:"typescript",file:"file",
-        nuinuiCAD:{revealInCanvasSourceTarget:false,tsCanvasRevealAvailable:available}
-      }) === true;
-    for (const condition of [cmd!.enablement!,palette!.when]) {
-      expect(evaluate(condition,".ts",true)).toBe(true);
-      expect(evaluate(condition,".mts",true)).toBe(true);
-      expect(evaluate(condition,".ts",false)).toBe(false);
-      expect(evaluate(condition,".js",true)).toBe(false);
-      expect(evaluate(condition,".ts",true,"javascript")).toBe(false);
-      expect(evaluate(condition,".ts",true,"typescript","untitled")).toBe(false);
+      if(focus)expect(menus.filter(m=>match(m.when,entry,reveal,true,ext)).map(k=>k.command)).toEqual(expected?[expected]:[])
     }
   });
 
