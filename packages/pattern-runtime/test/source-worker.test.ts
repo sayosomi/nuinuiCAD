@@ -3716,7 +3716,17 @@ test('private selective Source observation is admitted only through the actual W
   assert.ok(observations?.some(({binding})=>binding.members.join('.')==='seam.joint'))
   assert.ok(observations?.some(({binding})=>binding.members.join('.')==='alias.joint'))
   assert.ok(!observations?.some(({binding})=>binding.members.includes('bad')))
+  const site=pattern.selective!.sourceObservationSites!.calls.find(call=>call.operation==='segment'&&call.file==='Hand.ts')!
+  const navigation=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['line']}))
+  assert.deepEqual(navigation?.location,{file:site.file,range:site.call})
+  assert.deepEqual(navigation?.selection.paths,[['line']])
+  const reference=await page.evaluate(({file,offset})=>window.patternTest.selectiveNavigation({file,offset}),{file:site.file,offset:site.call.start+1})
+  assert.deepEqual(reference?.selection.paths,[['line']])
+  // Demand-only inputs may appear as consumed origins, but are not emitted
+  // or silently made revealable by a different public binding.
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['body','seam','joint']})),undefined)
   await page.evaluate(auth=>window.patternTest.notifyAuthority({...auth,trusted:false}),authority)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['line']})),undefined)
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['line'])),undefined)
 }))
 

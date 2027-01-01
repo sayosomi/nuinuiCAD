@@ -77,6 +77,7 @@ const host = {
     }finally{transport.dispose()}
   },
   occurrence: (path:readonly string[],evaluation?:number) => session.sourceOccurrence(path,evaluation),
+  selectiveNavigation: (query:Parameters<PatternSession['selectiveSourceNavigation']>[1])=>session.result&&session.selectiveSourceNavigation(session.result,query),
   selectivePresentation:()=>session.result&&session.selectivePresentation(session.result),
   selectiveLayerPresentation:()=>session.result&&session.selectiveLayerPresentation(session.result),
   membership:()=>session.result&&session.returnedParts(session.result),
