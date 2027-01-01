@@ -603,7 +603,11 @@ export function prepareScopedReferenceExpressions(table:SourceSites,current:Exec
   sdk:ReadonlyMap<string,string>,file:string,offset:number):((receipts:readonly ReferenceBinding[])=>readonly ReferenceExpression[])|undefined {
   if(!authorized({...current,trusted:true},table.identity)||current.sourceFingerprint!==sourceFingerprint(sources)
     ||!Number.isSafeInteger(offset)||offset<0)return undefined
-  const program=createProgram(sources,sdk,current.entry.file),checker=program.getTypeChecker()
+  return programReferenceExpressions(table,createProgram(sources,sdk,current.entry.file),file,offset)
+}
+
+export function programReferenceExpressions(table:SourceSites,program:ts.Program,file:string,offset:number){
+  const checker=program.getTypeChecker()
   const source=program.getSourceFile(AUTHOR+file)
   if(!source||offset>source.end)return undefined
   let location:ts.Node=source
@@ -699,7 +703,7 @@ export function prepareScopedReferenceExpressions(table:SourceSites,current:Exec
       for(const member of checker.getExportsOfModule(ns))if(identifier(member.name))add(declared(member),symbol.name+'.'+member.name,member)
     }
   }
-  return receipts=>{
+  return (receipts:readonly ReferenceBinding[])=>{
   const result:ReferenceExpression[]=[]
   const seen=new Set<string>()
   for(const receipt of receipts){

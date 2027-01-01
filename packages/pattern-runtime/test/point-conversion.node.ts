@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { build } from 'esbuild'
 import type { CanvasGeometry } from '@nuinuicad/sdk/development'
-import { inspectPatternIdentity, planPointConversion, preparePattern, verifyPointConversion } from '../src/compiler.ts'
+import { pointConversionBaseCandidates, planBaseConversion, verifyBaseConversion, inspectPatternIdentity, planPointConversion, preparePattern, verifyPointConversion } from '../src/compiler.ts'
 import type { PatternSnapshot, PointOperation } from '../src/compiler.ts'
 import { instrumentSourceSites } from '../src/source-sites.ts'
 
@@ -137,4 +137,122 @@ test('approximate conversion requires a private exclusive Part owner',async()=>{
   assert.ok((await fixture('xy(A, 0, 4)')).plan('polar')?.requiresConfirmation)
   assert.equal((await fixture('xy(A, 0, 4)',false,'A,C,tip:B',false,true)).plan('polar'),undefined)
   assert.ok((await fixture('xy(A, 3, 4)',false,'A,C,tip:B',false,true)).plan('point'))
+})
+
+async function absolute(body:string,returned:string,namespace=false,exportRoot=false){
+  const text=[
+    namespace?"import * as cad from '@nuinuicad/sdk'":"import {canvas, definePart, point as pt, offset as xy, polar as ray} from '@nuinuicad/sdk'",
+    (exportRoot?'export ':'')+'const Root='+(namespace?'cad.':'')+'definePart(()=>{',
+    body,'  return {'+returned+'}','})','export const view='+(namespace?'cad.':'')+'canvas({draw:()=>Root({})})',
+  ].join('\r\n')
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await evaluate(snapshot)
+  function search(to:'offset'|'polar',selection:import('../src/compiler.ts').BaseSelection,authority=old.authority,evidence=old.evidence){
+    return pointConversionBaseCandidates(old.sites,snapshot,entry,authority,evidence,selection,to,wasm)
+  }
+  const select=(...paths:string[])=>({outputs:paths.map(p=>old.evidence.outputs.find(o=>o.path[0]===p)!)})
+  return {text,old,search,select}
+}
+
+test('one common base, hidden and coincident identities, skipped formula and exact dependent uses',async()=>{
+  const {search,select,text,old}=await absolute([
+    '  const A=pt(10,20), hidden=pt(10,20), C=pt(10,20)',
+    '  const B=pt({y: 24, x: 12 /*mm*/ + 1}) // keep',
+    '  const later=pt(0,0), D=pt(20/2, -(2*4)), formula=pt(A.x,0)',
+    '  const tail=xy(B,2,3)',
+  ].join('\r\n'),'origin:A,C,tip:B,later,D,formula,tail')
+  const roster=search('offset',select('D','tip','formula'))
+  assert.ok(roster)
+  assert.deepEqual(roster.skipped.map(o=>o.path),[['formula']])
+  assert.deepEqual(roster.candidates.map(c=>[c.label,c.path]),[['A',['origin']],['hidden',undefined],['C',['C']]])
+  const plan=planBaseConversion(roster.candidates[1]!)
+  assert.ok(plan)
+  assert.equal(plan.snapshot.files[0]!.text,text.replace('pt({y: 24, x: 12 /*mm*/ + 1})','xy({from: hidden, dy: 4, dx: /*mm*/ 3})')
+    .replace('pt(20/2, -(2*4))','xy(hidden, 0, -28)'))
+  const {sites,evidence}=await evaluate(plan.snapshot)
+  assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.map(o=>o.path),[['D'],['tip']])
+  assert.equal(verifyBaseConversion(plan,old.sites,evidence),undefined)
+  assert.equal(verifyBaseConversion(plan,sites,old.evidence),undefined)
+  for(const change of [
+    {uses:evidence.uses.slice(1)},{uses:evidence.uses.slice(0,-1)},
+    {uses:evidence.uses.map(u=>({...u,input:evidence.outputs[0]!}))},
+    {geometry:evidence.geometry.slice(1)},{outputs:evidence.outputs.slice(1)},
+    {inspections:evidence.inspections.slice(1)},
+  ])assert.equal(verifyBaseConversion(plan,sites,{...evidence,...change}),undefined)
+})
+
+test('Source declaration and reversed call select the same namespace point, with Y-up approval',async()=>{
+  const call='cad.point(13,16)'
+  const {search,text,old,select}=await absolute('  const A=cad.point(10,20), B='+call,'A,tip:B',true)
+  const start=text.indexOf(call),name=text.indexOf('B=')
+  const source=(start:number,end=start)=>({file:entry.file,selection:{start,end}})
+  for(const selection of [source(name,name+1),source(start+call.length,start),select('tip')]){
+    const candidate=search('polar',selection)?.candidates[0]
+    assert.ok(candidate)
+    assert.equal(planBaseConversion({...candidate}),undefined)
+    const plan=planBaseConversion(candidate)
+    assert.ok(plan)
+    assert.equal(plan.requiresConfirmation,true)
+    assert.equal(plan.snapshot.files[0]!.text,text.replace(call,'cad.polar(A, 306.86989764584405,5)'))
+    const {sites,evidence}=await evaluate(plan.snapshot)
+    assert.equal(verifyBaseConversion(plan,sites,evidence),undefined)
+    assert.equal(verifyBaseConversion({...plan},sites,evidence,true),undefined)
+    assert.deepEqual(verifyBaseConversion(plan,sites,evidence,true)?.[0]?.path,['tip'])
+    assert.equal(verifyBaseConversion(plan,{...sites,identity:old.sites.identity},evidence,true),undefined)
+  }
+  assert.equal(search('offset',source(start,start+3)),undefined)
+  assert.equal(search('offset',select('tip'),{...old.authority,revision:'other'}),undefined)
+  assert.equal(search('offset',select('tip','tip')),undefined)
+  assert.equal(search('offset',{outputs:[{...select('tip').outputs[0]!,ordinal:1}]}),undefined)
+})
+
+test('zero displacement, signed zero, cancellation and native agreement',async()=>{
+  const {search,select,old}=await absolute('  const A=pt(0,0), B=pt(0,0), C=pt(-0,4), huge=pt(1e20,0), D=pt(1,2)','A,B,C,huge,D')
+  const plan=planBaseConversion(search('polar',select('B'))!.candidates[0]!)
+  assert.ok(plan)
+  assert.equal(plan.requiresConfirmation,false)
+  assert.match(plan.snapshot.files[0]!.text,/B=ray\(A, 0,0\)/)
+  const {sites,evidence}=await evaluate(plan.snapshot)
+  assert.ok(verifyBaseConversion(plan,sites,evidence))
+  assert.deepEqual(search('offset',select('C'))?.candidates,[])
+  assert.deepEqual(search('polar',select('C'))?.candidates,[])
+  assert.ok(!search('offset',select('D'))?.candidates.some(c=>c.label==='huge'))
+  const d=select('D').outputs[0]!
+  const inspections=old.evidence.inspections.map(r=>r.target.site!==d.site?r:r.role==='x'?{...r,value:{kind:'number' as const,value:2}}:r)
+  assert.equal(search('offset',select('D'),old.authority,{...old.evidence,inspections}),undefined)
+})
+
+test('no approximation through exported Part, unproved reads, aliases or repeated outputs',async()=>{
+  for(const [extra,exported,returned] of [
+    ['',true,'A,B'],['const read=B.x',false,'A,B'],['',false,'A,B,alias:B'],
+  ] as const){
+    const {search,select}=await absolute('  const A=pt(10,20), B=pt(10,24); '+extra,returned,false,exported)
+    assert.equal(search('polar',select('B'))?.candidates.length??0,0)
+  }
+})
+
+test('a mixed exact and approximate polar selection needs one approval and the exact proposed snapshot',async()=>{
+  const {search,select,old}=await absolute('  const A=pt(10,20), B=pt(13,20), C=pt(10,24)','A,B,C')
+  const roster=search('polar',select('B','C'))
+  assert.ok(roster)
+  assert.deepEqual(roster.candidates.map(c=>c.expression),['A'])
+  const plan=planBaseConversion(roster.candidates[0]!)
+  assert.ok(plan)
+  assert.deepEqual(plan.witnesses.map(w=>w?.requiresConfirmation),[false,true])
+  const {sites,evidence}=await evaluate(plan.snapshot)
+  assert.notEqual(sites.identity.sourceFingerprint,old.sites.identity.sourceFingerprint)
+  assert.equal(verifyBaseConversion(plan,sites,evidence,false),undefined)
+  assert.deepEqual(verifyBaseConversion(plan,sites,evidence,true)?.map(o=>o.path),[['B'],['C']])
+  const wrong=evidence.uses.map((u,i)=>i?{...u,input:evidence.outputs[1]!}:u)
+  assert.equal(verifyBaseConversion(plan,sites,{...evidence,uses:wrong},true),undefined)
+  Object.assign(plan.snapshot.files[0]!,{text:'// replaced'})
+  assert.equal(verifyBaseConversion(plan,sites,evidence,true),undefined)
+})
+
+test('selected skipped bases, local aliases, later declarations and shadowed names cannot enter the intersection',async()=>{
+  const {search,select}=await absolute([
+    '  const A=pt(10,20), alias=A, dynamic=pt(A.x,0)',
+    '  { const A=1; const B=pt(12,13), later=pt(2,3); return {B,dynamic,later} }',
+  ].join('\r\n'),'dynamic')
+  assert.deepEqual(search('offset',select('B','dynamic'))?.candidates,[])
 })

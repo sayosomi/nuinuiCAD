@@ -32,7 +32,7 @@ function owner(item:Pick<SourceInvocation,'frames'|'instance'>){
   return parent===item.instance
 }
 
-function singlePoint(e:PointConversionEvidence,site:string){
+export function singlePoint(e:PointConversionEvidence,site:string){
   const results=e.inspections.filter(row=>row.target.site===site&&row.role==='result')
   const row=results[0]
   if(results.length!==1||row?.value.kind!=='point'||row.target.projection!=='result'
@@ -40,7 +40,7 @@ function singlePoint(e:PointConversionEvidence,site:string){
   return {occurrence:row.target,point:row.value.point}
 }
 
-function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite){
+export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite){
   if(!Array.isArray(e.outputs)||!Array.isArray(e.uses)||!Array.isArray(e.geometry)
     ||!validInspectionSites(table,e.inspections))return
   const outputs:readonly SourceOutput[]=e.outputs.filter(o=>o.site===site.id),selected=outputs[0]
@@ -79,7 +79,7 @@ function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,b
 // An approximation can change a different instantiated view even when the
 // selected view rounds to the same coordinates. For this bounded route every
 // containing Part must have a private, exclusive invocation in its own file.
-function exclusiveConversionOwners(program:ts.Program,table:SourceSites,selected:SourceOutput){
+export function exclusiveConversionOwners(program:ts.Program,table:SourceSites,selected:SourceOutput){
   for(const frame of selected.frames){
     const part=table.calls.find(c=>c.id===frame.site&&c.operation==='part'),definition=part?.definition
     if(!part||!definition||part.file!==definition.file)return false
@@ -108,8 +108,7 @@ function exclusiveConversionOwners(program:ts.Program,table:SourceSites,selected
   return selected.frames.length>0
 }
 
-export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,sdk:ReadonlyMap<string,string>,
-  accepted:PointConversionEvidence,file:string,selection:Span,to:PointOperation,module?:WebAssembly.Module):PointConversionPlan|undefined{
+export function selectedCall(before:SourceSites,file:string,selection:Span){
   const {start,end}=selection
   if(!before.bindings||!Number.isSafeInteger(start)||!Number.isSafeInteger(end))return
   const sites=before.calls.filter(c=>{
@@ -121,6 +120,13 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   })
   const site=sites[0]
   if(!site||sites.length!==1||!['point','offset','polar'].includes(site.operation))return
+  return site
+}
+
+export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,sdk:ReadonlyMap<string,string>,
+  accepted:PointConversionEvidence,file:string,selection:Span,to:PointOperation,module?:WebAssembly.Module):PointConversionPlan|undefined{
+  const site=selectedCall(before,file,selection)
+  if(!site)return
   const program=createProgram(sources,sdk,before.identity.entry.file),source=program.getSourceFile(AUTHOR+file)
   if(!source||program.getSyntacticDiagnostics(source).length||program.getSemanticDiagnostics(source).length)return
   if(!equal(before,analyzeProgramSites(before.identity,program,true)))return
@@ -172,9 +178,19 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
     if(!equal(old.point,coordinates(p.original))||!equal(next.point,coordinates(p.proposed))
       ||!admissible(old.point.x,next.point.x)||!admissible(old.point.y,next.point.y))return
   }else if(!equal(old.point,next.point))return
+  if(verifyConversionRoster(before,after,edits,accepted,actual,[{site,target,selected:next.selected,point:next.point}]))return next.selected
+}
+
+export function verifyConversionRoster(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],
+  accepted:PointConversionEvidence,actual:PointConversionEvidence,
+  changes:readonly {site:CallSite;target:CallSite;selected:SourceOutput;point:{x:number;y:number}}[],checkInspections=false){
+  if(!after.bindings||before.bindings?.length!==after.bindings.length||before.calls.length!==after.calls.length)return
+  const replacements=new Map(changes.map(c=>[c.site.id,c.target.id]))
+  const targets=new Set(replacements.values())
+  if(targets.size!==changes.length)return
   const map=new Map<string,string>()
   for(const c of before.calls){
-    const id=c.id===site.id?target.id:siteAfterEdits(before,after,edits,c.id)
+    const id=replacements.get(c.id)??siteAfterEdits(before,after,edits,c.id)
     if(!id)return
     map.set(c.id,id)
   }
@@ -199,14 +215,24 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
     }
   }
   for(const [i,g] of accepted.geometry.entries()){
-    const expectedGeometry=equal(g.path,old.selected.path)?{...g,point:next.point}:g
+    const change=changes.find(c=>equal(g.path,c.selected.path))
+    const expectedGeometry=change?{...g,point:change.point}:g
     if(!equal(expectedGeometry,actual.geometry[i]))return
   }
-  const previous=accepted.uses.filter(u=>u.target.site!==site.id),current=actual.uses.filter(u=>u.target.site!==target.id)
+  if(checkInspections){
+    const oldRows=accepted.inspections.filter(r=>!replacements.has(r.target.site))
+    const newRows=actual.inspections.filter(r=>!targets.has(r.target.site))
+    if(oldRows.length!==newRows.length)return
+    for(const [i,a] of oldRows.entries()){
+      const b=newRows[i]!
+      if(!matches(a.target,b.target)||a.role!==b.role||!equal(a.value,b.value))return
+    }
+  }
+  const previous=accepted.uses.filter(u=>!replacements.has(u.target.site)),current=actual.uses.filter(u=>!targets.has(u.target.site))
   if(previous.length!==current.length)return
   for(const [i,{target:a,input,...rest}] of previous.entries()){
     const {target:b,input:operand,...details}=current[i]!
     if(!matches(a,b)||!equal(rest,details)||(input?!operand||!matches(input,operand):operand!==undefined))return
   }
-  return next.selected
+  return true
 }
