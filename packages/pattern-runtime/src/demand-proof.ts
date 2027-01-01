@@ -21,6 +21,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   type Dependency=ts.VariableDeclaration|ts.SourceFile
   const graph=new Map<Dependency,Set<Dependency>>()
   const slots=new Set<string>()
+  const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
   for(const file of program.getSourceFiles()){
     const path=authorPath(file.fileName)
     if(!path)continue
@@ -66,6 +67,39 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     function primitive(type:ts.Type):boolean{
       return type.isUnion()?type.types.every(primitive):!!(type.flags&(ts.TypeFlags.StringLike|ts.TypeFlags.NumberLike
         |ts.TypeFlags.BooleanLike|ts.TypeFlags.Null|ts.TypeFlags.Undefined))
+    }
+    // The operand's authored direct local construction has the same
+    // concrete frame as this call. Follow immutable local aliases only;
+    // parameters, public refs and projections use independent runtime evidence.
+    function directLocalProducer(root:ts.CallExpression,span:{start:number;end:number}){
+      function lexical(node:ts.Node){
+        while(!ts.isArrowFunction(node)&&!ts.isSourceFile(node))node=node.parent
+        return node
+      }
+      let value:ts.Expression|undefined
+      function locate(node:ts.Node){
+        if(node.getStart(file)>span.start||node.end<span.end)return
+        if(ts.isExpression(node)&&node.getStart(file)===span.start&&node.end===span.end)value=node
+        ts.forEachChild(node,locate)
+      }
+      locate(root)
+      const seen=new Set<ts.Node>()
+      while(value&&!seen.has(value)){
+        seen.add(value)
+        if(lexical(value)!==lexical(root))return
+        if(ts.isParenthesizedExpression(value)){value=value.expression;continue}
+        if(ts.isIdentifier(value)){
+          const target=declaration(value)
+          if(!target||!ts.isVariableDeclaration(target)||target.getSourceFile()!==file)return
+          value=target.initializer
+          continue
+        }
+        if(ts.isCallExpression(value)){
+          const producer=calls.get(value.getStart(file))
+          if(producer&&producer.call.end===value.end&&!['part','split','edge','corner'].includes(producer.operation))return producer.id
+        }
+        return
+      }
     }
     function expression(node:ts.Expression,owner:ts.VariableDeclaration):string{
       const emit=(child:ts.Expression)=>expression(child,owner)
@@ -134,6 +168,15 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         return helper+'.part('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(arg,emit(arg))+')'
       }
       admit(ts.isFunctionDeclaration(target)&&(isTransform(site.operation)?demandTransformRoles(site):demandOperands(site.operation)),node)
+      if(isTransform(site.operation)){
+        const local:Record<string,string>={}
+        for(const [role] of demandTransformRoles(site)!){
+          const argument=site.arguments.find(a=>a.role===role)!
+          const producer=directLocalProducer(node,argument.value)
+          if(producer)local[role]=producer
+        }
+        transformLocalSources.set(site.id,local)
+      }
       return helper+'.call('+prefix+node.arguments.map(emit).join(',')+'])'
     }
     function variable(node:ts.VariableDeclaration,top:boolean):string{
@@ -223,5 +266,5 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     done.add(node)
   }
   for(const node of graph.keys())visit(node)
-  return {files,sites,slots:[...slots]}
+  return {files,sites,slots:[...slots],transformLocalSources}
 }

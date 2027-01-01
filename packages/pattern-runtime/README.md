@@ -101,7 +101,10 @@ center after the ordinary triples and extras, with its owning path ID.
 The center can be drawn or consumed as a Point. This does not add ordinary
 Source projections or change ordinary allocation order. A single-shape
 transform or mirror keeps the exact native dispatch and the new path
-certificate, with independent generated arc centers. Opaque transform
+certificate, with independent generated arc centers. Actual materialized
+author operands are witnessed before the SDK records consumed inputs.
+Direct local construction operands additionally require their exact
+compiler-proved producer and concrete invocation frame. Opaque transform
 options and aggregate (array, record, Group or Part) transforms remain
 outside this mode. Receipts are limited to one current
 request. Selective execution has no cross-generation reuse,

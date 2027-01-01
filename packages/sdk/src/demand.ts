@@ -5,7 +5,7 @@ import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, Sou
 const MAX_EVIDENCE=2*1024*1024
 type Cell = {read:()=>unknown}
 type Fields = Record<string,Cell>
-type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];inputCount:number;consumer:number}
+type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];inputCount:number;consumer:number}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 export type DemandReceipt = {
   counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number}
@@ -24,6 +24,7 @@ export function createDemand(context:{
   capture:()=> <T>(read:()=>T)=>T
   pair:(value:object,fn:(...args:never[])=>unknown)=>object[]|undefined
   geometry:(value:object)=>boolean
+  transformOperands?:(fn:(...args:never[])=>unknown,values:unknown[])=>unknown[]|undefined
   drawing:(value:object)=>object
   trace:(site:string,fn:(...args:never[])=>unknown,args:never[])=>unknown
 }){
@@ -162,6 +163,12 @@ export function createDemand(context:{
       const values=args.map(arg=>materialize(arg,false))
       const owner=current(),instance=selectiveInstance(),native:string[]=[]
       const first=selectiveUseCount()
+      const authoredTransform=context.transformOperands?.(fn,values)?.map(value=>{
+        const origin=selectiveOrigin(value,first)
+        if(!origin||origin.projection==='scalar')throw Error('Missing authored transform geometry')
+        current(JSON.stringify(origin).length)
+        return origin
+      })
       owner.attempts++
       owner.native=native
       try{
@@ -179,7 +186,7 @@ export function createDemand(context:{
         current(origin.frames.reduce((n,f)=>n+f.site.length+f.instance.length+48,2*(site.length+instance.length)+96))
         const operands=selectiveOperands(first)
         current(operands.reduce((n,key)=>n+key.length,0))
-        owner.work.push({site,instance,native,operands,origin,...(members?{members}:{}),inputCount:operands.length,consumer:owner.consumer})
+        owner.work.push({site,instance,native,operands,origin,...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },

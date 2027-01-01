@@ -95,7 +95,8 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(!operation||!roles||roles.length!==row.inputCount||trans&&(origin.member!==undefined||sourceReferenceKind(operation,origin)!==roles[0]?.[1])||!validTarget(origin,true)||!validResultKind(operation,origin)||origin.site!==site||origin.instance!==instance
       ||origin.projection!==(projections?.[0]??(sourceProducesScalar(operation)?'scalar':'result'))||origin.ordinal!==0||!validConsumer(consumer)
       ||!Array.isArray(native)||!Array.isArray(row.operands)||row.operands.length!==row.inputCount)return false
-    const {members}=row
+    const {members,authoredTransform}=row
+    if(trans?(!Array.isArray(authoredTransform)||authoredTransform.length!==roles.length):authoredTransform!==undefined)return false
     if(projections){
       if(!Array.isArray(members)||members.length<projections.length)return false
       for(const [i,projection] of projections.entries()){
@@ -145,6 +146,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         continue
       }
       if(!input||!validOccurrence(input)||kind(input)!==expected||numeric!==undefined)return false
+      if(trans){
+        const authored=authoredTransform?.[index-1]
+        if(!authored||!validOccurrence(authored)||!sameReferenceOccurrence(authored,input))return false
+        const producerSite=calls.get(site)?.transformLocalSources?.[role]
+        if(producerSite&&(input.site!==producerSite||input.instance!==instance||input.projection!=='result'))return false
+      }
       const producer=calls.get(input.site)!.operation
       if(generated(input)){
         const roleUse={...use}

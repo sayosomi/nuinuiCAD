@@ -1072,6 +1072,23 @@ export const view=canvas({draw:()=>Drawing({})})`))
   assert.equal(validDemand(result.plan,{...result.demand,inputs:wrong},'test',result.canvasGeometry),false)
   const swapped=result.demand.inputs.map(use=>use===inputs[0]?{...use,input:inputs[2]!.input!}:use)
   assert.equal(validDemand(result.plan,{...result.demand,inputs:swapped},'test',result.canvasGeometry),false)
+  // Changing both the consumed ledger and its serialized work duplicate
+  // cannot substitute the other Part's local source object.
+  const forged=structuredClone(result.demand)
+  const targets=forged.work.filter(w=>w.site===rows[0]!.site)
+  const prior=forged.inputs.find(use=>use.target.site===rows[0]!.site&&use.target.instance===rows[0]!.instance&&use.role==='source')!
+  const index=forged.inputs.findIndex(use=>use.target.site===rows[1]!.site&&use.target.instance===rows[1]!.instance&&use.role==='source')
+  const use={...forged.inputs[index]!,input:prior.input!}
+  const changedInputs=forged.inputs.map((row,i)=>i===index?use:row)
+  targets[1]!.operands[0]=JSON.stringify([use.role,use.input.instance,use.input.site,use.input.projection,use.input.splitId,use.cornerArguments])
+  assert.equal(validDemand(result.plan,{...forged,inputs:changedInputs},'test',result.canvasGeometry),false)
+  // Even a coordinated edit to the independent authored operand witness
+  // cannot violate the compiler's exact lexical source and current frame.
+  targets[1]!.authoredTransform![0]=prior.input!
+  const site=result.plan.calls.find(c=>c.id===rows[0]!.site)!
+  assert.equal(site.transformLocalSources?.source,prior.input!.site)
+  assert.equal(validDemand(result.plan,{...forged,inputs:changedInputs},'test',result.canvasGeometry),false)
+
 })
 
 test('aggregate sources and opaque transform options remain outside the bounded selective contract',async()=>{
@@ -1111,4 +1128,33 @@ export const view=canvas({draw:()=>Hand({})})`))
   const uses=result.demand.inputs.filter(u=>u.input?.projection==='center')
   assert.equal(uses.length,2)
   assert.equal(uses[0]!.input?.site,center1.site);assert.equal(uses[1]!.input?.site,center2.site)
+})
+
+test('selective authored transform operands keep real public-reference owners without forcing child drawings',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {transform,mirrorMove} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({origin}:{origin:Point})=>{
+ const p=offset(origin,3,4)
+ const unused=segment(origin,p)
+ return {drawing:{unused},refs:{p}}
+}})
+const Drawing=definePart({draw:()=>{
+ const base=point(0,0),dest=point(10,0)
+ const left=Piece({origin:base}),right=Piece({origin:dest})
+ const x=transform({source:left.p,from:base,to:dest})
+ const y=mirrorMove({source:right.p,axisPoint1:base,axisPoint2:dest})
+ return {drawing:{x,y}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`))
+  const rows=result.demand.work.filter(w=>['transform','mirrorMove'].includes(result.plan.calls.find(c=>c.id===w.site)!.operation))
+  assert.equal(rows.length,2)
+  assert.notEqual(rows[0]!.authoredTransform![0]!.instance,rows[1]!.authoredTransform![0]!.instance)
+  assert.notEqual(rows[0]!.instance,rows[0]!.authoredTransform![0]!.instance)
+  assert.equal(result.demand.work.some(w=>result.plan.calls.find(c=>c.id===w.site)?.operation==='segment'),false)
+  const forged=structuredClone(result.demand)
+  const target=forged.work.find(w=>w.site===rows[0]!.site)!
+  const source=rows[1]!.authoredTransform![0]!
+  const inputs=forged.inputs.map(use=>use.target.site===target.site&&use.role==='source'?{...use,input:source}:use)
+  target.operands[0]=JSON.stringify(['source',source.instance,source.site,source.projection,source.splitId,undefined])
+  assert.equal(validDemand(result.plan,{...forged,inputs},'test',result.canvasGeometry),false)
 })

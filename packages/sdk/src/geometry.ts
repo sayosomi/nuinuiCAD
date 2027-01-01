@@ -2141,6 +2141,18 @@ export const demand=createDemand({
     }
   },
   geometry:value=>points.has(value)||paths.has(value),
+  // Observe the materialized author arguments before construction records
+  // consumed uses. This never constructs or forces a deferred value.
+  transformOperands(fn,values){
+    if(fn===transform){
+      const options=objectRecord(values.length===1?values[0]:values[1],values.length===1?['source','from']:['from'],['to','angle','scale','mirrorX'])
+      return [values.length===1?options.source:values[0],options.from,...(Object.hasOwn(options,'to')?[options.to]:[])]
+    }
+    if(fn===mirrorMove){
+      const args=namedOrPositional(values[0],values.slice(1),['source','axisPoint1','axisPoint2'])
+      return [args.source,args.axisPoint1,args.axisPoint2]
+    }
+  },
   pair(value,fn){
     function centers(...members:Path[]){
       const result:Point[]=[]
