@@ -635,7 +635,7 @@ const Drawing=definePart(()=>{
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
-writeFileSync(join(workspace,'computed-reveal.ts'),`import {canvas,definePart,point,offset,segment,arc,bezier} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'computed-reveal.ts'),`import {canvas,definePart,point,offset,segment,arc,bezier,polyline,join,offsetLine} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
  const anchor=point(0,0),shown=point(15,25)
  const hidden=offset(anchor,15,25)
@@ -644,6 +644,9 @@ const Drawing=definePart(()=>{
  const hiddenLine=segment(anchor,hidden)
  const hiddenArc=arc(anchor,10,{startAngle:0,endAngle:90,direction:'counterclockwise'})
  const hiddenCurve=bezier(anchor,hidden,{startAngle:0,startLength:5,endAngle:90,endLength:7})
+ const hiddenPolyline=polyline([anchor,point(8,11),hidden])
+ const hiddenJoined=join([segment(anchor,point(8,11)),segment(point(8,11),hidden)])
+ const hiddenOffset=offsetLine([segment(anchor,point(10,0))],3)
  const alias=hidden,aliasCurve=hiddenCurve
  const a=point(5,15),b=point(10,15),consumer=segment(a,b)
  return {anchor,shown,target,consumer}
@@ -1890,7 +1893,7 @@ try{
     const overlay=frame.locator('canvas[data-immutable-geometry-reveal]')
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])').first()
     const barrier=name=>writeFileSync(join(workspace,'computed-'+name),'ok')
-    for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','alias','aliasCurve','spare']){
+    for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
       await waitCommandStep('computed reveal '+name)
       await overlay.waitFor({state:'visible'})
       await frame.locator('text[data-immutable-geometry-reveal-name]').getByText(name,{exact:true}).waitFor()

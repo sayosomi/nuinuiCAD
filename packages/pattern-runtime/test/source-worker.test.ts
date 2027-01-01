@@ -4248,13 +4248,16 @@ export const view=canvas({draw:()=>Root({})})`
 }))
 
 
-const computedRevealFixture=`import {canvas,definePart,point,offset,segment,arc,bezier} from '@nuinuicad/sdk'
+const computedRevealFixture=`import {canvas,definePart,point,offset,segment,arc,bezier,polyline,join,offsetLine} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
  const a=point(0,0),shown=point(15,25)
  const hidden=offset(a,15,25)
  const hiddenLine=segment(a,hidden)
  const hiddenArc=arc(a,10,{startAngle:0,endAngle:90,direction:'counterclockwise'})
  const hiddenCurve=bezier(a,hidden,{startAngle:0,startLength:5,endAngle:90,endLength:7})
+ const hiddenPolyline=polyline([a,point(8,11),hidden])
+ const hiddenJoined=join([segment(a,point(8,11)),segment(point(8,11),hidden)])
+ const hiddenOffset=offsetLine([segment(a,point(10,0))],3)
  const alias=hidden,aliasCurve=hiddenCurve
  return {a,shown}
 })
@@ -4271,7 +4274,7 @@ test('real private Worker computed Reveal keeps unreturned geometry separate fro
   assert.deepEqual(result.sourceOutputs?.map(g=>g.path),[['a'],['shown']])
   const reveals=await page.evaluate(()=>window.patternTest.computedReveals())
   assert.ok(reveals,JSON.stringify({sites:pattern.sourceSites?.bindings,inspections:result.sourceInspections}))
-  assert.deepEqual(reveals.map(r=>[r.name,r.geometry.kind]),[['hidden','point'],['hiddenLine','segment'],['hiddenArc','arc'],['hiddenCurve','bezier'],['alias','point'],['aliasCurve','bezier']])
+  assert.deepEqual(reveals.map(r=>[r.name,r.geometry.kind]),[['hidden','point'],['hiddenLine','segment'],['hiddenArc','arc'],['hiddenCurve','bezier'],['hiddenPolyline','polyline'],['hiddenJoined','joinedPath'],['hiddenOffset','offsetLine'],['alias','point'],['aliasCurve','bezier']])
   assert.deepEqual(reveals[0]!.geometry,{path:[],kind:'point',point:{x:15,y:25}})
   const nameOffset=text.indexOf('hidden=offset')
   const {computedRevealAt}=await import('../src/computed-reveal.ts')
@@ -4280,7 +4283,7 @@ test('real private Worker computed Reveal keeps unreturned geometry separate fro
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['hidden'])),undefined)
   // Actual result geometry is identical to an independent preview explicitly
   // returning the same authored values. Only membership has changed.
-  const all={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('return {a,shown}','return {a,shown,hidden,hiddenLine,hiddenArc,hiddenCurve,alias,aliasCurve}')}]}
+  const all={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('return {a,shown}','return {a,shown,hidden,hiddenLine,hiddenArc,hiddenCurve,hiddenPolyline,hiddenJoined,hiddenOffset,alias,aliasCurve}')}]}
   const full=await preparePattern(all,entry,auth(all),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(all))
   assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
@@ -4335,10 +4338,10 @@ test('calculation-only Reveal captures actual hidden SDK values with no extra na
   assert.deepEqual(actual.sourceOutputs,baseline.sourceOutputs)
   assert.equal(baseline.computedBindings,undefined)
   const raw=actual.computedBindings!
-  assert.equal(raw.length,6)
+  assert.equal(raw.length,9)
   const {acceptComputedReveals}=await import('../src/computed-reveal.ts')
   const accept=(rows:unknown,inspections=actual.sourceInspections,outputs=actual.sourceOutputs)=>acceptComputedReveals(rows,pattern.sourceSites!,inspections,outputs,actual.bindingInspections)
-  assert.equal(accept(raw)?.length,6)
+  assert.equal(accept(raw)?.length,9)
   assert.equal(acceptComputedReveals(raw,pattern.sourceSites!,actual.sourceInspections,actual.sourceOutputs,[]),undefined,'alias receipt must match independent binding inspection')
   for(const bad of [[...raw,raw[0]],raw.map((row,i)=>i?row:{...row,callCount:2}),raw.map((row,i)=>i?row:{...row,bindingCount:2}),raw.map((row,i)=>i?row:{...row,valueJson:'{"x":123,"y":456}'})])assert.equal(accept(bad),undefined)
   const arc=raw.find(r=>r.geometry.kind==='arc')!,curve=raw.find(r=>r.geometry.kind==='bezier')!
@@ -4348,6 +4351,11 @@ test('calculation-only Reveal captures actual hidden SDK values with no extra na
   assert.equal(accept(raw.map(row=>row===arc?forgedArc:row)),undefined,'independent source inspection rejects altered Arc center')
   const forgedCurve={...curve,geometry:{...curve.geometry,segments:curve.geometry.segments.map((s,i)=>i?s:{...s,control1:{x:100,y:100}})}}
   assert.equal(accept(raw.map(row=>row===curve?forgedCurve:row)),undefined,'independent actual producer geometry rejects altered Bezier control')
+  const poly=raw.find(r=>r.geometry.kind==='polyline')!
+  assert.ok(poly.geometry.kind==='polyline')
+  const forgedPolyline={...poly,geometry:{...poly.geometry,segments:poly.geometry.segments.map((s,i)=>i?s:{...s,end:{x:100,y:100}})}}
+  assert.equal(accept(raw.map(row=>row===poly?forgedPolyline:row)),undefined,'independent actual producer geometry rejects changed interior polyline')
+
   assert.equal(accept(raw,actual.sourceInspections!.filter(row=>row.target.site!==raw[0]!.origin.site)),undefined)
   assert.equal(accept(raw,actual.sourceInspections,[...actual.sourceOutputs!,{...raw[0]!.origin,path:['forged']}]),undefined)
   const replay=new PatternSession(()=>auth(snapshot),()=>({run:async()=>({...actual,value:JSON.parse((actual as unknown as {json:string}).json)}),dispose(){}}),5000)

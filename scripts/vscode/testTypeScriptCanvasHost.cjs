@@ -3485,7 +3485,7 @@ const testComputedReveal=async()=>{
     assert.deepEqual(receipt.paths,[]);assert.deepEqual(receipt.selectedPaths,[['anchor']])
     await until(canvasActive,'computed Reveal focus')
   }
-  for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','alias','aliasCurve','spare']){
+  for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
     await reveal(name);write({step:'computed reveal '+name});await barrier(name)
     assert.equal(doc.getText(),original)
   }
