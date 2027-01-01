@@ -47,7 +47,8 @@ export class PatternSession {
     return this.latest?.result===expected?this.latest.membership:undefined
   }
 
-  // Only the current checked selective drawing's presentation projection;
+  // Only the current structurally checked selective drawing's presentation
+  // projection; validate effective attributes with the shared paint adapter;
   // never publish returnedParts or source sites through this lane.
   selectivePresentation(expected:ExecutionResult){
     this.authorityChanged()

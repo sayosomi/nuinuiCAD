@@ -116,8 +116,10 @@ actually drawn; style-only input expressions are not forced for an
 undrawn imported Part. The authored occurrence order and actual target
 identity are checked against a private emitted-part/presentation packet,
 using the same ordinary Style resolver and no separate paint semantics.
-Only a validated drawing-style projection can be read from the current
-session; ordinary returned-Part membership and Source authority remain
+Only a structurally validated drawing-style projection can be read from
+the current session; effective paint values are still validated by the
+shared canonical presentation adapter before any display. Ordinary
+returned-Part membership and Source authority remain
 unavailable. Group targets and style-only cross-revision geometry reuse
 are still outside this bound. Receipts are limited to one current
 request. Selective execution has no cross-generation reuse,

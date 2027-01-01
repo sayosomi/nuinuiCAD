@@ -50,13 +50,21 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const presentation=receipt.presentation
     if(!presentation||!Array.isArray(presentation.parts)||!value)return false
     const tree=acceptReturnedParts(presentation.returned,id,plan.presentationSites,value,geometry)
-    if(!tree||tree.parts.length!==presentation.parts.length)return false
+    if(!tree||tree.parts.length!==presentation.parts.length||tree.parts[0]?.path.length!==0||tree.parts[0]?.frames.at(-1)?.instance!==receipt.root)return false
     if(tree.parts.some((part,index)=>{
       const captured=presentation.parts[index],frame=part.frames.at(-1)
       const original=frame&&frames.get(frame.instance)
       return !captured?.frame||!frame||!original||!sameSourceFrame(frame,original)||!sameSourceFrame(frame,captured.frame)
         ||JSON.stringify(part.path)!==JSON.stringify(captured.path)||part.derived!==undefined
+        ||part.frames.some(f=>{const exactFrame=frames.get(f.instance);return !exactFrame||!sameSourceFrame(f,exactFrame)})
     }))return false
+    // Ordinary eager evaluation allows executed Styles on undrawn Parts.
+    // This selective lane must not claim that an unprojected Part executed
+    // its presentation. The parser has already checked census row shapes;
+    // require every claimed application to belong to a real emitted owner.
+    const style=(presentation.returned as {style?:{census:readonly {owner:DemandReceipt['frames'][number]}[]}}).style
+    const emitted=new Set(presentation.parts.map(part=>part.frame.instance))
+    if(style?.census.some(row=>!emitted.has(row.owner.instance)))return false
     validatedPresentation=drawingStyleProjection(tree)
   }else if(receipt.presentation!==undefined)return false
   const slots=new Set(plan.slots),cells=new Map<number,string>()

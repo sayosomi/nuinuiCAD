@@ -1198,6 +1198,18 @@ export const view=canvas({draw:()=>Drawing({})})`)
   assert.ok(tree?.styles)
   assert.deepEqual(tree.styles.map(s=>[s.path.join('.'),s.order]),[['first',0],['first.outline',0],['first.marked',1],['second.outline',0],['second.marked',1]])
   assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,parts:packet.parts.slice(1)}},'test',result.canvasGeometry,value),false)
+  const actualChild=packet.parts.find(part=>part.path.join('.')==='first')!
+  assert.notEqual(actualChild.frame.instance,result.demand.root)
+  assert.equal(validDemand(plan.selective!,{...result.demand,root:actualChild.frame.instance},'test',result.canvasGeometry,value),false)
+  // The ordinary eager parser allows a Style census row from an executed
+  // undrawn Part; selective evaluation cannot claim that execution.
+  const emitted=new Set(packet.parts.map(part=>part.frame.instance))
+  const coldFrame=result.demand.frames.find(frame=>!emitted.has(frame.instance))!
+  assert.ok(coldFrame)
+  const extra=structuredClone(packet.returned) as {style:{census:{owner:typeof coldFrame}[]}}
+  extra.style.census.push({...extra.style.census.find(row=>row.owner.instance===actualChild.frame.instance)!,owner:coldFrame})
+  assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,returned:extra}},'test',result.canvasGeometry,value),false)
+
   const omitted=structuredClone(packet.returned) as {style?:unknown};delete omitted.style
   assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,returned:omitted}},'test',result.canvasGeometry,value),false)
 })
