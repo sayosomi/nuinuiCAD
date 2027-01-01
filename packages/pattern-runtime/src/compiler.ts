@@ -1,4 +1,5 @@
 import { proveDemand } from './demand-proof.ts'
+import { inspectFormalPartRoot } from './formal-source.ts'
 import {sealStyleRevision} from './style-revision.ts'
 import { demandTransformRoles,demandTransformOptions } from './demand-operands.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -253,6 +254,13 @@ export function collectCanvasSources(entry:string,read:(file:string)=>string):re
   }
   visit(entry)
   return [...seen].map(([path,text])=>({path,text}))
+}
+
+// Internal formal root discovery shares the installed SDK and source
+// snapshot compiler. This is a static check, not an output grant.
+export function inspectFormalOutputRoot(snapshot:PatternSnapshot,entry:Entry):void{
+  if(snapshot.dependencies.length)throw Error('External formal output dependencies are not admitted')
+  inspectFormalPartRoot(fileMap(snapshot.files),readSdk(),entry)
 }
 
 export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMarkers?:Parameters<typeof discoverCanvasEntries>[3]):readonly string[] {
