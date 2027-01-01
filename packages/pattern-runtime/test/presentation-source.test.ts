@@ -19,7 +19,7 @@ function inspect(text:string){
   const result:unknown[]=[]
   function visit(node:ts.Node){
     if(ts.isCallExpression(node)&&actual('style')(node.expression)){
-      const proof=presentationTargetProof(checker,node,actual('definePart'),actual('style'))
+      const proof=presentationTargetProof(checker,node,actual('definePart'),actual('style'),()=>false,()=>false,e=>ts.isIdentifier(e)&&e.text==='p'?'body':undefined)
       result.push(proof&&{path:proof.path,mode:proof.mode})
     }
     ts.forEachChild(node,visit)
@@ -45,6 +45,7 @@ test('unique immutable forwarding and named record statements have one concrete 
 test('ambiguous aliases, mutable/escaping or dynamic records and unowned apps do not prove membership',()=>{
   for(const text of [
     `const P=definePart(()=>{const edge=style(p,red);return {a:edge,b:edge}})`,
+    `const P=definePart(()=>{const box={edge:p};const styled=style(box,red);box.edge={x:1,y:0};return {styled}})`,
     `const P=definePart(()=>{const edge=p;style(edge,red);return {a:edge,b:edge}})`,
     `const P=definePart(()=>{let edge=p;style(edge,red);return {edge}})`,
     `const P=definePart(()=>{const edge=style(p,red);void edge;return {edge}})`,

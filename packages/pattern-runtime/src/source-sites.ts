@@ -212,6 +212,13 @@ function referenceType(checker:ts.TypeChecker,type:ts.Type):ArgumentSite['refere
   if(sdkMember('start')&&sdkMember('end')&&sdkMember('length')&&sdkMember('kind'))return 'path'
   return undefined
 }
+function presentationTargetKind(checker:ts.TypeChecker,expression:ts.Expression):'body'|'part'|'group'|undefined{
+  const type=checker.getTypeAtLocation(expression)
+  if(referenceType(checker,type))return 'body'
+  if(type.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never))return
+  const brand=(name:string)=>checker.getPropertiesOfType(type).some(p=>p.declarations?.some(d=>ts.isPropertySignature(d)&&ts.isComputedPropertyName(d.name)&&d.name.expression.getText()===name&&d.getSourceFile().fileName===SDK_GEOMETRY))
+  return brand('partKind')?'part':brand('groupKind')?'group':undefined
+}
 function referenceContainer(checker:ts.TypeChecker,type:ts.Type,depth=0):boolean{
   if(depth>8||type.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never))return false
   if(referenceType(checker,type))return true
@@ -275,7 +282,7 @@ function stableLiteralRecordUses(checker:ts.TypeChecker,decl:ts.VariableDeclarat
       const parent=selection.parent
       if(ts.isCallExpression(parent)&&parent.arguments.some(a=>a===selection)&&ts.isIdentifier(parent.expression)&&sdkValue(checker,parent.expression,'group'))return true
       if(ts.isCallExpression(parent)&&parent.arguments[0]===selection&&sdkValue(checker,parent.expression,'style')
-        &&presentationTargetProof(checker,parent,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))}))return true
+        &&presentationTargetProof(checker,parent,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)))return true
       if(ts.isParenthesizedExpression(parent)&&parent.expression===selection
         ||ts.isArrayLiteralExpression(parent)&&parent.elements.some(element=>element===selection)&&parent.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element))
         ||ts.isShorthandPropertyAssignment(parent)&&parent.name===selection
@@ -476,7 +483,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
           const partOptions=part&&decl&&ts.isVariableDeclaration(decl)&&decl.initializer&&ts.isCallExpression(decl.initializer)?decl.initializer.arguments[0]:undefined
           const explicitPart=partOptions&&ts.isObjectLiteralExpression(partOptions)&&partOptions.properties.length===1
             &&ts.isPropertyAssignment(partOptions.properties[0]!)&&ts.isIdentifier(partOptions.properties[0]!.name)&&partOptions.properties[0]!.name.text==='draw'
-          const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))}):undefined
+          const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)):undefined
           calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),...(presentation?{presentation:proof??null}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
         }
       }
@@ -648,7 +655,7 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
   const edits=sites.flatMap(site=>[
     {start:site.call.start,end:site.call.start,text:(site.operation==='style'?names!.styleName!:helper)+'('+JSON.stringify(site.id)+','},
     {start:site.calleeEnd,end:site.argsStart,text:', ['},
-    {start:site.call.end-1,end:site.call.end-1,text:site.operation==='style'?'],'+JSON.stringify(site.presentation?.path??null):']'},
+    {start:site.call.end-1,end:site.call.end-1,text:site.operation==='style'?'],'+JSON.stringify(site.presentation?{path:site.presentation.path,kind:site.presentation.kind}:null):']'},
   ])
   for(const binding of bindings){
     if(binding.arrayMap){

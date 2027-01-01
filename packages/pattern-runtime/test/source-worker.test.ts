@@ -3999,3 +3999,51 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(rejected.result.status,'error')
   if(rejected.result.status==='error')assert.match(rejected.result.diagnostic,/Style requires a certified drawing occurrence/)
 }))
+
+test('mandatory Style census rejects complete omission and coordinated transfer to a different same-file Part',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,style} from '@nuinuicad/sdk'
+const A=definePart(()=>({edge:style(segment(point(0,0),point(10,0)),{color:'#cc3311'})}))
+const B=definePart(()=>({edge:segment(point(0,0),point(10,0))}))
+const Root=definePart(()=>({a:A({}),b:B({})}))
+export const view=canvas({draw:()=>Root({})})`
+  const snap:PatternSnapshot={projectId:'style-mandatory',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snap,entry,auth(snap),{canvasPreview:true})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+  assert.ok(actual.tree?.styles&&actual.receipt&&actual.publication)
+  assert.deepEqual(actual.tree.styles.map(row=>row.path),[['a','edge']])
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const accept=(raw:unknown)=>acceptReturnedParts(raw,actual.publication!,pattern.sourceSites!,actual.result.status==='success'?actual.result.value:{},actual.result.status==='success'?actual.result.canvasGeometry!:[])
+  type StyleRow={owner:SourceOutput['frames'][number];ownerPath?:string[];path?:string[]}
+  const raw=actual.receipt as {style?:{rows:StyleRow[];census:StyleRow[]}}
+  assert.deepEqual(accept(raw),actual.tree)
+  const omitted=structuredClone(raw);delete omitted.style
+  assert.equal(accept(omitted),undefined)
+  assert.equal(accept({...raw,style:{rows:[],census:[]}}),undefined)
+  const moved=structuredClone(raw),other=actual.tree.parts.find(part=>part.path.join('.')==='b')!.frames.at(-1)!
+  moved.style!.census[0]!.owner=other
+  moved.style!.rows[0] = {...moved.style!.rows[0]!,owner:other,ownerPath:['b'],path:['b','edge']}
+  assert.equal(accept(moved),undefined)
+}))
+
+test('named record Style coexists with a Group wrapper but never partially styles a mixed crossing record',()=>withSourceWorker(async page=>{
+  const prefix=`import {canvas,definePart,point,segment,group,style} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const edge=segment(point(0,0),point(10,0)),other=segment(point(0,10),point(10,10))\n`
+  const suffix=`\n})\nexport const view=canvas({draw:()=>Drawing({})})`
+  const run=async(text:string,revision:string)=>{
+    const snap:PatternSnapshot={projectId:'style-record-safety',revision,dependencies:[],files:[{path:'entry.ts',text:prefix+text+suffix}]}
+    const pattern=await preparePattern(snap,entry,auth(snap),{canvasPreview:true})
+    return page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  }
+  const actual=await run(`const cutting={edge};style(cutting,{color:'accent'});const selected=group([cutting]);return {cutting,selected}`,'1')
+  if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+  assert.ok(actual.tree?.styles&&actual.tree.groups)
+  assert.deepEqual(actual.tree.styles.map(row=>row.members),[[0]])
+  assert.deepEqual(actual.tree.groups.members,[[0]])
+  const mixed=await run(`const set={edge,cross:group([other])};style(set,{color:'accent'});return {set,other}`,'2')
+  assert.equal(mixed.result.status,'error')
+  const mutated=await run(`const box={edge};const styled=style(box,{color:'accent'});box.edge=other;return {styled}`,'3')
+  assert.equal(mutated.result.status,'error')
+  if(mutated.result.status==='error')assert.match(mutated.result.diagnostic,/Style requires a certified drawing occurrence/)
+}))

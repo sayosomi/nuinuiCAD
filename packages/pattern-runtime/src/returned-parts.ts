@@ -156,12 +156,49 @@ function matchesSnapshot(actual:unknown,expected:unknown,depth=0):boolean{
     Object.hasOwn(actual,key)&&matchesSnapshot((actual as Record<string,unknown>)[key],value,depth+1))
 }
 
+// Every admitted application in an ordinary successfully returned Part is
+// unconditional: a direct return slot, unique top-level const forwarding,
+// or top-level statement, with one final return. Independently require its
+// census row for each actual defining Part instance; aliases are projected
+// later. Neither a matching filename nor equal geometry proves ownership.
+function mandatoryReturnedStyles(tree:ReturnedParts,sites:SourceSites){
+  const calls=new Map(sites.calls.map(call=>[call.id,call]))
+  const partKey=(file:string,range:{start:number;end:number})=>JSON.stringify([file,range.start,range.end])
+  const byDefinition=new Map<string,SourceSites['calls'][number][]>()
+  for(const call of sites.calls){
+    if(call.operation!=='style'||!call.presentation)continue
+    const id=partKey(call.file,call.presentation.part),group=byDefinition.get(id)??[]
+    group.push(call);byDefinition.set(id,group)
+  }
+  for(const group of byDefinition.values())group.sort((a,b)=>a.call.start-b.call.start)
+  const required=new Map<string,Readonly<{site:string;order:number}>>()
+  const definitionFor=(frame:SourceOutput['frames'][number]|undefined)=>{
+    const definition=frame&&calls.get(frame.site)?.definition
+    return definition&&partKey(definition.file,definition.range)
+  }
+  for(const part of tree.parts){
+    if(part.derived){
+      const original=definitionFor(part.derived.original.at(-1))
+      if(original&&byDefinition.has(original))return
+      continue
+    }
+    const frame=part.frames.at(-1),id=definitionFor(frame)
+    if(!frame||!id)continue
+    for(const [order,call] of (byDefinition.get(id)??[]).entries()){
+      const key=JSON.stringify([frame.instance,call.id]);required.set(key,{site:call.id,order})
+    }
+  }
+  return {required,calls,definitionFor,byDefinition}
+}
+
 // Style execution and returned membership are separate ledgers. Project each
 // actually invoked application onto every emitted alias of its concrete Part,
 // and check the runtime row against that compiler-proved path and roster.
 function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:SourceSites,value:unknown):readonly ReturnedStyleApplication[]|undefined{
   if(!exact(raw,['rows','census'])||!list(raw.rows,10000)||!list(raw.census,10000))return
-  const calls=new Map(sites.calls.map(call=>[call.id,call]))
+  const mandatory=mandatoryReturnedStyles(tree,sites)
+  if(!mandatory)return
+  const {calls,required,byDefinition}=mandatory
   const bodies=returnedTargetIndex(tree),parts=new Map(tree.parts.map(p=>[JSON.stringify(p.path),p]))
   const byInstance=new Map<string,Part[]>()
   for(const part of tree.parts){
@@ -181,6 +218,10 @@ function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:SourceSites,val
       const group=tree.groups?.members[aliases[0]!.id];return group??undefined
     }
     if(kind!=='record')return
+    // A nested Group may select bodies outside this record. Until an exact
+    // union contract is admitted, reject instead of silently styling only
+    // one part of a mixed record/Group target. Direct Group remains valid.
+    if(tree.groups?.aliases.some(alias=>alias.path.length>path.length&&path.every((segment,i)=>alias.path[i]===segment)))return
     if(key===JSON.stringify(owner.path))return interval(owner.start,owner.end)
     const range=bodies.recordRange(path)
     if(range)return interval(range.start,range.end)
@@ -203,8 +244,15 @@ function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:SourceSites,val
     if(call?.operation!=='style'||!call.presentation||ownerCall?.operation!=='part'||ownerCall.definition?.file!==call.file
       ||call.call.start<call.presentation.owner.start||call.call.end>call.presentation.owner.end)return
     const {instance}=entry.owner
+    const definition=ownerCall.definition
+    if(!definition||definition.range.start!==call.presentation.part.start||definition.range.end!==call.presentation.part.end)return
+    const definitionKey=JSON.stringify([definition.file,definition.range.start,definition.range.end])
+    const ordered=byDefinition.get(definitionKey)
+    if(ordered?.[entry.order]?.id!==entry.site)return
     const unique=JSON.stringify([instance,entry.site])
-    if(seen.has(unique)||entry.order!==(orders.get(instance)??0))return
+    const expectedCall=required.get(unique)
+    if(seen.has(unique)||entry.order!==(orders.get(instance)??0)||expectedCall&&expectedCall.order!==entry.order)return
+    required.delete(unique)
     seen.add(unique);orders.set(instance,entry.order+1)
     if(!entry.properties||typeof entry.properties!=='object'||Array.isArray(entry.properties))return
     const properties:Record<string,string|number>={}
@@ -214,7 +262,7 @@ function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:SourceSites,val
       properties[key]=field
     }
     Object.freeze(properties)
-    if(!['body','part','record','group'].includes(String(entry.kind)))return
+    if(entry.kind!==call.presentation.kind)return
     for(const part of byInstance.get(instance)??[]){
       if(!matchesSnapshot(entry.owner,part.frames.at(-1)))return
       const path=Object.freeze([...part.path,...call.presentation.path]),resolved=members(entry.kind,path,part)
@@ -229,7 +277,7 @@ function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:SourceSites,val
         wire:{...entry,ownerPath:part.path,path}})
     }
   }
-  if(expected.size!==raw.rows.length)return
+  if(required.size||expected.size!==raw.rows.length)return
   const result:ReturnedStyleApplication[]=[]
   for(const row of raw.rows){
     if(!exact(row,['site','owner','ownerPath','path','kind','properties','order'])||typeof row.site!=='string'||!index(row.order)||!list(row.ownerPath,1024)||!row.ownerPath.every((k):k is string=>typeof k==='string'))return
@@ -310,6 +358,10 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceS
     for(const part of parts)Object.freeze(part)
     const groups=readGroups(raw.groups,bodies.length)
     const tree={parts:Object.freeze(parts),bodies:Object.freeze(bodies),...(groups?{groups}:{})}
+    if(raw.style===undefined&&sites.calls.some(call=>call.operation==='style'&&call.presentation)){
+      const mandatory=mandatoryReturnedStyles(tree,sites)
+      if(!mandatory||mandatory.required.size)return
+    }
     const styles=raw.style===undefined?undefined:readReturnedStyles(raw.style,tree,sites,value)
     if(raw.style!==undefined&&!styles)return
     return Object.freeze({...tree,...(styles?{styles}:{})})

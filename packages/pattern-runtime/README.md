@@ -496,6 +496,7 @@ census and the existing body roster, then projects canonical property winners
 through the shared Language Core resolver. Source proposals retain the original
 geometry owner. Ordinary numeric previews admit the transparent presentation
 operation only within their existing certified drawing proof. Presentation
-values do not add geometry sites to that proof. Normal current Canvas paint
-consumes the same resolved attributes; selective demand and zero-construction
+values do not add geometry sites to that proof. Mixed record targets that contain crossing Group handles are held rather than
+partially styled; direct Group applications remain supported. Normal current Canvas paint
+consumes the same resolved attributes; selective demand, presentation-only visibility/Reveal and zero-construction
 style-only revision equivalence are separate held boundaries.

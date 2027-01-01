@@ -28,8 +28,10 @@ export type OccurrenceStyleBody = Readonly<{
   applications: readonly OccurrenceStyleApplication[];
 }>;
 
-// Style is presentation only; the removed authored enabled/visible gates
-// are not reintroduced. Unspecified (including optional undefined) leaves
+// This first ordinary TypeScript presentation stage admits only paint.
+// The canonical legacy presentation-only visible property is retained; its
+// TypeScript admission is held for shared visibility/Reveal integration.
+// Unspecified (including optional undefined) leaves
 // the previous property in place; explicit "none" clears paint.
 export function occurrenceStyleProperties(input: unknown): DrawingModifierProperties | undefined {
   if (!input || typeof input !== "object" || Array.isArray(input)

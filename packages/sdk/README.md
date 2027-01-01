@@ -290,6 +290,6 @@ its geometry object and normal reference identity; here the separately returned
 `helper` receives its own presentation. A standalone application to an object
 returned at several ambiguous aliases is rejected rather than styling all of
 those aliases accidentally. The ordinary Canvas supports this bounded named
-record, Part, Group and leaf path; unproved dynamic/escaping selectors, styled
-transformed Part propagation, the selective evaluator and presentation-only
+record, Part, Group and leaf path; unproved dynamic/escaping selectors, mixed record targets containing Group handles,
+styled transformed Part propagation, the selective evaluator, presentation-only visibility/Reveal and
 source-revision reuse are not certified by this ordinary-stage contract.

@@ -2260,14 +2260,14 @@ export function runCanvas(view: unknown): Part<object> {
 // Only the compiler-injected development entry can call this wrapper. Both
 // callee and arguments have already evaluated. Runtime identity is checked
 // against the actual SDK functions before recording a geometry occurrence.
-export function tracePresentationCall(site:string,fn:(...args:never[])=>unknown,args:never[],presentation:readonly string[]|null):unknown{
+export function tracePresentationCall(site:string,fn:(...args:never[])=>unknown,args:never[],presentation:{path:readonly string[];kind:'body'|'part'|'group'|'record'}|null):unknown{
   if(fn!==style)throw new TypeError('Expected the SDK Style application')
   const target:unknown=args[0]
   if(!presentation||args.length!==2||!target||typeof target!=='object')throw new TypeError('Style requires a certified drawing occurrence')
   const kind=points.has(target)||paths.has(target)?'body':partResults.has(target)?'part':groups.has(target)?'group':
     Object.getPrototypeOf(target)===Object.prototype||Object.getPrototypeOf(target)===null?'record':undefined
-  if(!kind)throw new TypeError('Expected a named drawing target')
-  recordPresentationApplication(site,presentation,target,kind,styleValue(args[1]))
+  if(!kind||kind!==presentation.kind)throw new TypeError('Expected the certified named drawing target')
+  recordPresentationApplication(site,presentation.path,target,kind,styleValue(args[1]))
   return target
 }
 
