@@ -55,15 +55,21 @@ export function acceptedPickCandidates(requested: readonly SourceOutput[], candi
 // A fitted drawing may put its top point directly under the mode bar or
 // floating ribbons. Leave a manually panned/zoomed drawing entirely alone.
 export function fitPickViewport(
-  bounds: CanvasDrawingBounds, size: ViewportSize, current: Viewport, top: number, force = false
+  bounds: CanvasDrawingBounds, size: ViewportSize, current: Viewport, top: number, force = false, lastFit?: Viewport
 ): Viewport | undefined {
   if (top <= 0 || size.height <= top) return;
   const fit = (height: number) => fitCanvasViewportToBounds({
     bounds, size: { width: size.width, height }, currentZoom: current.zoom
   });
   if (!force) {
-    const normal = fit(size.height);
-    if (!normal || normal.zoom !== current.zoom || normal.panX !== current.panX || normal.panY !== current.panY) return;
+    // Editing geometry leaves the previous fit in place. A new pan,
+    // zoom or reveal creates a different viewport and owns that view.
+    if (lastFit) {
+      if (current !== lastFit) return;
+    } else {
+      const normal = fit(size.height);
+      if (!normal || normal.zoom !== current.zoom || normal.panX !== current.panX || normal.panY !== current.panY) return;
+    }
     if (size.height / 2 + current.panY - bounds.maxY * current.zoom > top) return;
   }
   const next = fit(size.height - top);

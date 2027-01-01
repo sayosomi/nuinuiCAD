@@ -6,6 +6,49 @@ required arguments and options are available for Beziers, arcs and polylines. Al
 validation and synchronous native operation; they are not distinct geometry
 commands.
 
+## Picking references on Canvas
+
+Open [pickMarkers.ts](examples/pickMarkers.ts) in a trusted workspace with
+the matching SDK. Run **Open Canvas**. In your own file import `pick` from
+`@nuinuicad/sdk` alongside your geometry functions.
+
+```ts
+const length = pathDistance(pick.path(), a, pick.point())
+const marker = offset(a, length, -8)
+const edge = segment(a, pick.point())
+```
+
+Place the caret inside a framed marker or select the entire marker.
+Press **Option+Enter** on macOS or **Alt+Enter** on other platforms.
+Click a highlighted shape on Canvas. If several overlap, choose one at
+the click. Press **Enter** to confirm, or **Esc** to cancel. In the
+example choose the path `other` and the endpoint `c` in either order.
+The dependent point appears immediately. The separate segment can still
+wait for its own endpoint. Each confirmation replaces one marker. Save,
+reopen or undo individual choices and continue from any remaining marker.
+
+Use direct SDK arguments in a local `const` inside a `definePart` drawing
+body and return explicit drawing members. While a call waits, choose
+named, already initialized geometry with a unique binding. The preview
+withholds pending declarations and their dependents. A callback part
+that returns unfinished members must be a local top-level constant called directly by
+`canvas({ draw: () => Piece({}) })`. For shared parts use an explicit
+private `drawing` and keep the public `refs` complete. Use distinct,
+explicit properties in each record enclosing a pending member. Getters,
+spreads and computed keys there can hide a missing member or expose a
+different shape. The preview rejects those records before drawing.
+
+You can select the endpoint in `bezier(a, pick.point(), opts)` or
+`between(a, pick.point(), opts)` when `opts` is a local plain data
+object used only as SDK options. Its fields stay untouched. Intermediate
+knots in that record may reference directly constructed SDK points.
+Record aliases, potentially observable reads in nested calls, conditions,
+callbacks, arbitrary functions and unverified property reads such as
+author getters cannot be safely suspended. Ordinary execution outside
+the preview fails on an unassigned marker. Empty
+arguments in old snippets are ordinary incomplete TypeScript and do not
+have this persistence.
+
 ## Private drawings and public references
 
 Use the object form of `definePart` to choose which names callers can use.
@@ -298,3 +341,35 @@ body membership are unchanged. Source Reveal can temporarily display a hidden
 emitted shape without making it normally selectable or changing Style. The
 internal selective evaluator has a separate bounded literal-only revision
 contract; the normal VS Code Canvas does not yet use that private mode.
+
+### Named Layers
+
+The checked local Canvas compiler admits direct immutable declarations
+`layer("cutting")` and transparent `inLayer(target, handle)` applications:
+
+```typescript
+const Panel = definePart(() => {
+  const cutting = {
+    top: segment(point(0, 0), point(40, 0)),
+    side: segment(point(40, 0), point(40, 30))
+  }
+  const cuttingLayer = layer("cutting")
+  return {
+    cutting: inLayer(style(cutting, { widthPx: 2 }), cuttingLayer),
+    layers: { cutting: cuttingLayer }
+  }
+})
+```
+
+The exact same named record, Part, body or Group is used for both Layer and
+Style; no extra drawing occurrence is introduced. A Layer handle is opaque,
+not a geometry value. Repeated declarations inside independent Parts have
+different concrete identity even with the same name. A needed handle can be
+published explicitly in `refs` of an explicit Part. `defaultLayer` is the
+existing builtin identity, not a redeclarable name. Initially all Layers are
+shown; visibility is Canvas view state rather than an authored Layer option.
+The current supported path is a literal-name immutable declaration and an
+application at the statically certified returned target. Dynamic Layer
+declarations and unproven transformed owners are refused rather than guessed.
+This stage supplies canonical membership and view/output-target projection;
+the registered Layer panel and formal output encoders are separate stages.

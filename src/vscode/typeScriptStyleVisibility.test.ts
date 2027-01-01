@@ -5,6 +5,8 @@ import {projectTypeScriptPresentation} from '../geometry/typeScriptPresentation'
 import {styleVisibleGeometry,typeScriptRevealShape} from './typeScriptStyleVisibility'
 import {createCanvasRanges} from './typeScriptCanvasRange'
 import {canvasSelection} from './typeScriptCanvasSelection'
+import {typeScriptLayerPresentation} from './typeScriptLayerPresentation'
+import {projectTypeScriptLayers} from '../geometry/typeScriptLayer'
 
 const geometry:CanvasGeometry[]=[
   {kind:'segment',path:['part','edge'],start:{x:0,y:0},end:{x:10,y:0}},
@@ -36,6 +38,25 @@ describe('TypeScript Style visibility is presentation only',()=>{
   const choices=ranges.next(canvasSelection([['part','alias']]),true)!
   expect(choices[0]?.paths).toEqual([['part','alias'],['part','guide']])
   expect(ranges.next(canvasSelection([['part','edge']]),true)).toBeUndefined()
+ })
+ it('composes Layer visibility with Style, preserves formal membership and keeps coincident aliases independent',()=>{
+  const layered:ReturnedParts={...tree,layers:{
+    definitions:[{id:'cut',name:'cut',frames:[root,child]}],
+    published:[],
+    applications:[
+      {site:'edge-layer',ownerPath:['part'],path:['part','edge'],order:0,kind:'body',layer:'cut',members:[0]},
+      {site:'guide-layer',ownerPath:['part'],path:['part','guide'],order:1,kind:'body',layer:'cut',members:[2]}
+    ]
+  }}
+  const off=typeScriptLayerPresentation(layered,new Map([['cut',{rowId:'cut',sourceVisible:true,visible:false}]]))
+  const styles=projectTypeScriptPresentation(layered,geometry)
+  expect(styleVisibleGeometry(geometry,undefined,off).map(g=>g.path.join('.'))).toEqual(['part.alias'])
+  expect(styleVisibleGeometry(geometry,styles,off).map(g=>g.path.join('.'))).toEqual(['part.alias'])
+  expect(styleVisibleGeometry(geometry,styles,typeScriptLayerPresentation(layered)).map(g=>g.path.join('.'))).toEqual(['part.alias','part.guide'])
+  const formal=projectTypeScriptLayers(layered).select([{kind:'name',value:'cut'}])
+  expect(formal).toEqual([JSON.stringify(['part','edge']),JSON.stringify(['part','guide'])])
+  expect(geometry).toHaveLength(5)
+  expect(layered.bodies).toHaveLength(3)
  })
  it('projects exact immutable hidden path and point for the shared read-only overlay',()=>{
   expect(typeScriptRevealShape(geometry[0]!)).toEqual({kind:'path',segments:[{kind:'line',start:{x:0,y:0},end:{x:10,y:0}}],displayName:'part.edge'})

@@ -660,6 +660,16 @@ the sidecar only for the admitted current execution and resolves selection
 against the matching source table. For traced Canvas previews the same
 serialization records actual returned Part objects, their invocation frames
 and emitted containment separately from geometry construction provenance.
+For TypeScript Canvas only, the source-site compiler recognizes typed
+SDK Pick markers and traces dependencies through local const declarations
+and explicit drawing members. It omits the affected constructions from
+the temporary Worker bundle. Independent constructions still execute
+from the current source. A suspended operand can acquire edit evidence
+from a binding observed at its use site. A released construction needs
+the usual actual consumption evidence. The Source editor decorates the
+compiler's ranges. Neither decoration state nor a prior drawing can
+authorize a marker edit. Ordinary SDK execution rejects unassigned values.
+
 An aggregate transform has one invocation with distinct geometry members.
 Aliases and path projections resolve through those members during serialization.
 Derived Parts retain the original construction frames and each transform
@@ -735,6 +745,16 @@ ordinary SourceOutput, Part membership, Canvas hit region or drawing output;
 ambiguous and unsupported scopes remain unavailable, and no geometry is
 recomputed to obtain it. It shares the Canvas painter, viewport and hit-testing
 without synthesizing a legacy document or enabling legacy edit commands.
+ Layer declaration
+identity and assignments are independent presentation evidence attached to
+the same authenticated body roster, using the existing shared contribution
+ordering and effective Layer semantics. The private receipt records actual
+declarations, applications and independently observed published handles; a
+concrete Layer is not its name. Formal name/identity selection consumes that
+membership, with initial all-shown Canvas view baselines and the shared
+view-only row/group projection. Registered panel integration and output
+encoding are distinct owners.
+
 Unapproved external imports are refused by this initial UI; output, writes
 and other execution entries are not enabled. The actual isolated automated
 VS Code Extension Host test verifies command, rendering, cancellation,

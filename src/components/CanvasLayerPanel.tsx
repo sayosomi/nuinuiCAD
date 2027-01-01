@@ -1,4 +1,4 @@
-import type { CanvasLayerRow, CanvasNamedLayerGroup } from "../model/canvasLayerPresentation";
+import {canToggleCanvasLayerView, type CanvasLayerRow, type CanvasNamedLayerGroup} from "../model/canvasLayerPresentation";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -353,6 +353,7 @@ export const CanvasLayerPanel = ({
   onNamedReset,
   onGroupDefinition,
   onLayerDefinition,
+  onLayerAssignment,
   sourceEdits = false,
   viewOnly = false,
   sourceEditsDisabled = false,
@@ -369,6 +370,7 @@ export const CanvasLayerPanel = ({
   onNamedReset?: (name: string) => void;
   onGroupDefinition?: (bindingId: string) => void;
   onLayerDefinition?: (group: CanvasNamedLayerGroup | CanvasLayerRow) => void;
+  onLayerAssignment?: (group: CanvasNamedLayerGroup | CanvasLayerRow) => void;
   sourceEdits?: boolean;
   viewOnly?: boolean;
   sourceEditsDisabled?: boolean;
@@ -398,7 +400,7 @@ export const CanvasLayerPanel = ({
     if (!sourceEdits || sourceEditsDisabled || !panelExpanded) return false;
     if (viewOnly) return target.kind === "name"
       ? namedMode && !!onNamedReset && namedGroups.includes(target.group) && target.group.rows.some(row => row.hasViewOverride)
-      : !!onResetToModuleDefault && layers.includes(target.layer) && !!target.layer.sourceTarget && target.layer.hasViewOverride === true;
+      : !!onResetToModuleDefault && layers.includes(target.layer) && canToggleCanvasLayerView(target.layer) && target.layer.hasViewOverride === true;
     if (target.kind === "name") return namedMode && !!onNamedReset && target.group.setting !== undefined &&
       namedSettingFor(target.group.name) === target.group.setting;
     const { layer } = target;
@@ -408,7 +410,10 @@ export const CanvasLayerPanel = ({
   const canNavigate = (target: LayerContextTarget) => namedMode && panelExpanded && !!onLayerDefinition &&
     (target.kind === "name" ? namedGroups.includes(target.group) && target.group.rows.some(row => row.definition)
       : layers.includes(target.layer) && !!target.layer.definition);
-  const hasActions = (target: LayerContextTarget) => canNavigate(target) || canReset(target);
+  const canNavigateAssignment = (target: LayerContextTarget) => namedMode && panelExpanded && !!onLayerAssignment &&
+    (target.kind === "name" ? namedGroups.includes(target.group) && target.group.rows.some(row => row.assignmentSites?.length)
+      : layers.includes(target.layer) && !!target.layer.assignmentSites?.length);
+  const hasActions = (target: LayerContextTarget) => canNavigate(target) || canNavigateAssignment(target) || canReset(target);
   const currentMenu = contextMenu && hasActions(contextMenu) && !contextMenu.anchor.closest("[hidden]") ? contextMenu : null;
   const closeMenu = (menu: LayerContextMenu, restore: boolean) => {
     setContextMenu(null);
@@ -779,7 +784,7 @@ export const CanvasLayerPanel = ({
     const visibilityUnknown = viewOnly ? typeof layer.viewVisible !== "boolean" : originalUnknown;
     const originalDescription = originalUnknown ? (ja ? "個別設定: 不明" : "Individual setting: unknown") : undefined;
     const reason = !sourceEdits ? undefined : viewOnly
-      ? (!layer.sourceTarget ? (ja ? "同名レイヤーの一括操作を使ってください。" : "Use the matching layer group.")
+      ? (!canToggleCanvasLayerView(layer) ? (ja ? "同名レイヤーの一括操作を使ってください。" : "Use the matching layer group.")
         : typeof layer.viewVisible !== "boolean" ? (ja ? "現在のSourceでは表示を確認できません。" : "Visibility unavailable in the current Source.") : undefined)
       : overridden
       ? (ja ? "名前の設定が優先されています。" : "The name setting takes precedence.")
@@ -1023,7 +1028,14 @@ export const CanvasLayerPanel = ({
             closeMenu(currentMenu, false);
             onLayerDefinition?.(currentMenu.kind === "name" ? currentMenu.group : currentMenu.layer);
           }}>{ja ? "レイヤー定義へ移動" : "Go to Layer Definition"}</button>}
-        {canReset(currentMenu) && <button ref={canNavigate(currentMenu) ? undefined : actionRef} type="button" role="menuitem" aria-label={resetLabel || undefined}
+        {canNavigateAssignment(currentMenu) && <button ref={canNavigate(currentMenu) ? undefined : actionRef} type="button" role="menuitem"
+          onClick={event => {
+            event.stopPropagation();
+            if (!currentMenu.anchor.isConnected || currentMenu.anchor.closest("[hidden]") || !canNavigateAssignment(currentMenu)) return;
+            closeMenu(currentMenu, false);
+            onLayerAssignment?.(currentMenu.kind === "name" ? currentMenu.group : currentMenu.layer);
+          }}>{ja ? "レイヤー割当へ移動" : "Go to Layer Assignment"}</button>}
+        {canReset(currentMenu) && <button ref={canNavigate(currentMenu) || canNavigateAssignment(currentMenu) ? undefined : actionRef} type="button" role="menuitem" aria-label={resetLabel || undefined}
           onClick={event => {
             event.stopPropagation();
             if (!currentMenu.anchor.isConnected || currentMenu.anchor.closest("details")?.open === false ||

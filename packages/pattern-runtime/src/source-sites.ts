@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { markerKind, pendingPickProjection, pendingPickEdits, heldByPick, type PendingPick } from './pick-markers.ts'
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
@@ -6,7 +7,7 @@ import { isEndpointChoice, isTransform } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
 import type { SourceRecordShape } from '@nuinuicad/sdk/development'
-import {presentationTargetProof,type PresentationTargetProof} from './presentation-source.ts'
+import {presentationTargetProof,layerDeclarationProof,layerPublicationPath,type PresentationTargetProof,type LayerDeclarationProof} from './presentation-source.ts'
 
 export type Span = Readonly<{ start: number; end: number }>
 export type Definition = Readonly<{ file: string; range: Span }>
@@ -15,15 +16,22 @@ export type ArgumentSite = Readonly<{
   kind: 'literal' | 'reference' | 'expression' | 'missing'
   definition?: Definition
   referenceKind?: 'point'|'path'
+  marker?:true
 }>
+export type LayerHandleProof=Readonly<{site:string;scope:"root"|"local"}|{builtin:true}>
+export type LayerPublicationProof=Readonly<{file:string;part:Span;path:readonly string[];handle:LayerHandleProof}>
 export type CallSite = Readonly<{
   id: string; file: string; fileHash: string; call: Span; operation: string
-  calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null
+  calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null;layerOperand?:LayerHandleProof
   arguments: readonly ArgumentSite[]
 }>
 export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
 export type SourceSites = Readonly<{
   hasAuthorDiagnostics?:true
+  // Filled only by the executable bundle compiler, not the TS type graph.
+  rootLayerSites?:readonly string[]
+  layerPublications?:readonly LayerPublicationProof[]
+  pendingPicks?:readonly PendingPick[]
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
   helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]
   bindings?: readonly BindingSite[]
@@ -32,7 +40,7 @@ const AUTHOR = '/author/'
 const SDK = '/sdk/'
 const SDK_GEOMETRY = SDK + 'geometry.ts'
 const SDK_INDEX = SDK + 'index.ts'
-const operations = new Set(['point', 'offset', 'polar', 'between', 'segment', 'polarLine', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'transform', 'mirrorMove', 'reverse', 'extract', 'split', 'extendTrim', 'edge', 'corner', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'lineDistance', 'lineAngle', 'pathDistance', 'tangentAngle', 'spreadAngle'])
+const operations = new Set(['layer','point', 'offset', 'polar', 'between', 'segment', 'polarLine', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'transform', 'mirrorMove', 'reverse', 'extract', 'split', 'extendTrim', 'edge', 'corner', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'lineDistance', 'lineAngle', 'pathDistance', 'tangentAngle', 'spreadAngle'])
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function containsComment(text: string): boolean {
   const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)
@@ -98,7 +106,9 @@ function valueDeclaration(checker: ts.TypeChecker, expression: ts.Expression, se
     const ns = checker.getSymbolAtLocation(expression.expression)
     if (ns?.declarations?.length !== 1 || !ts.isNamespaceImport(ns.declarations[0]!)) return undefined
   }
-  let symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(expression) ? expression.name : expression)
+  let symbol = ts.isIdentifier(expression)&&ts.isShorthandPropertyAssignment(expression.parent)&&expression.parent.name===expression
+    ?checker.getShorthandAssignmentValueSymbol(expression.parent)
+    :checker.getSymbolAtLocation(ts.isPropertyAccessExpression(expression) ? expression.name : expression)
   if (symbol?.flags && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
   if (!symbol || seen.has(symbol)) return undefined
   seen.add(symbol)
@@ -117,12 +127,43 @@ function sdkValue(checker: ts.TypeChecker, expression: ts.Expression, operation:
     && declaration.getSourceFile().fileName === SDK_GEOMETRY && declaration.name?.text === operation
 }
 
+function layerHandleProof(checker:ts.TypeChecker,expression:ts.Expression,part:Span|undefined,path:string):LayerHandleProof|undefined{
+  const operand=valueDeclaration(checker,expression)
+  if(!operand||!ts.isVariableDeclaration(operand)||!ts.isIdentifier(operand.name))return
+  if(operand.getSourceFile().fileName===SDK_GEOMETRY&&operand.name.text==='defaultLayer')return {builtin:true}
+  if(!operand.initializer||!ts.isCallExpression(operand.initializer)||!sdkValue(checker,operand.initializer.expression,'layer'))return
+  const declared=layerDeclarationProof(operand.initializer,e=>!!sdkValue(checker,e,'definePart')),file=authorPath(operand.getSourceFile().fileName)
+  if(declared&&file&&(!declared.part||part&&file===path&&declared.part.start===part.start&&declared.part.end===part.end))
+    return {site:file+':'+operand.initializer.getStart(),scope:declared.part?'local':'root'}
+}
+
 // Only an actual SDK canvas() construction in a const declaration belonging
 // to the selected module is an eligible named preview. This is compiler-only
 // discovery; neither author imports nor callbacks execute here.
-export function discoverCanvasEntries(sources:ReadonlyMap<string,string>, sdk:ReadonlyMap<string,string>, file:string):readonly string[] {
+export function discoverCanvasEntries(sources:ReadonlyMap<string,string>, sdk:ReadonlyMap<string,string>, file:string,
+  onMarkers?:(markers:readonly ArgumentSite[])=>void):readonly string[] {
   if(!sources.has(file))return []
-  return canvasEntriesFromProgram(createProgram(sources,sdk,file),file)
+  const program=createProgram(sources,sdk,file)
+  const source=program.getSourceFile(AUTHOR+file)
+  if(source&&onMarkers){
+    const checker=program.getTypeChecker(),markers:ArgumentSite[]=[]
+    function visit(node:ts.Node){
+      if(ts.isCallExpression(node)&&!node.questionDotToken&&node.arguments.length===0
+        &&markerKind(node,e=>valueDeclaration(checker,e))){
+        let parent:ts.Node=node.parent
+        while(parent&&!ts.isCallExpression(parent))parent=parent.parent
+        if(!parent||parent.questionDotToken)return
+        const sig=checker.getResolvedSignature(parent),op=sdkOperation(sig?.getDeclaration())
+        if(!op||!sig||!sdkValue(checker,parent.expression,op))return
+        const target=argumentsFor(checker,sig,parent)?.find(a=>a.marker&&a.value.start===node.getStart())
+        if(target)markers.push(target)
+      }
+      ts.forEachChild(node,visit)
+    }
+    visit(source)
+    onMarkers(markers)
+  }
+  return canvasEntriesFromProgram(program,file)
 }
 export function canvasEntriesFromProgram(program:ts.Program,file:string):readonly string[] {
   const checker=program.getTypeChecker()
@@ -281,8 +322,8 @@ function stableLiteralRecordUses(checker:ts.TypeChecker,decl:ts.VariableDeclarat
     while(true){
       const parent=selection.parent
       if(ts.isCallExpression(parent)&&parent.arguments.some(a=>a===selection)&&ts.isIdentifier(parent.expression)&&sdkValue(checker,parent.expression,'group'))return true
-      if(ts.isCallExpression(parent)&&parent.arguments[0]===selection&&sdkValue(checker,parent.expression,'style')
-        &&presentationTargetProof(checker,parent,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)))return true
+      if(ts.isCallExpression(parent)&&parent.arguments[0]===selection&&(sdkValue(checker,parent.expression,'style')||sdkValue(checker,parent.expression,'inLayer'))
+        &&presentationTargetProof(checker,parent,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)))return true
       if(ts.isParenthesizedExpression(parent)&&parent.expression===selection
         ||ts.isArrayLiteralExpression(parent)&&parent.elements.some(element=>element===selection)&&parent.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element))
         ||ts.isShorthandPropertyAssignment(parent)&&parent.name===selection
@@ -338,8 +379,9 @@ function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expr
   const actual=checker.getTypeAtLocation(expression)
   const kind = containsComment(expression.getText()) || actual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? 'expression' : literal(expression)||(endpoint&&endpointLiteral(expression)) ? 'literal' : def ? 'reference' : 'expression'
   const referenceKind=referenceType(checker,expected)
+  const marker=!!referenceKind&&!containsComment(expression.getText())&&markerKind(expression,e=>valueDeclaration(checker,e))===referenceKind
   const numericOption=expected.isUnion()&&expected.types.every(member=>!!(member.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.Undefined)))
-  return { role, type: checker.typeToString(numericOption?checker.getNonNullableType(expected):expected), value: range(expression), kind,
+  return { role, type: checker.typeToString(numericOption?checker.getNonNullableType(expected):expected), value: range(expression), kind:marker?'reference':kind, ...(marker?{marker:true as const}:{}),
     ...(referenceKind?{referenceKind}:{}),
     ...(key ? { key: range(key) } : {}), ...(shorthand ? { shorthand: true } : {}),
     ...(def ? { definition: def } : {}) }
@@ -398,7 +440,12 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
       }
     } else if(!referenceArray(expression,expected,parameter.name))result.push(argument(checker, parameter.name, expected, expression,undefined,undefined,isEndpointChoice(op,parameter.name)))
   }
-  return opaque ? result.map(a=>({...a,kind:'expression'})) : result
+  // Variable options have no individually editable fields. Independently
+  // resolved positional references still have exact author ranges, both
+  // before and after replacing a marker. Keep all other opaque roles closed.
+  return opaque ? result.map(a=>a.kind==='reference'&&a.referenceKind&&
+    call.arguments.some(e=>e.getStart()===a.value.start&&e.end===a.value.end)
+    ?a:{...a,kind:'expression'}) : result
 }
 
 // This table is revision-owned, not derived from rendered coordinates or
@@ -420,6 +467,8 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
   let hasAuthorDiagnostics=false
   const calls: CallSite[] = []
   const bindings:BindingSite[]=[]
+  const layerPublications:LayerPublicationProof[]=[]
+  const pendingPicks:PendingPick[]=[]
   const helpers:{file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]=[]
   const entryFile=program.getSourceFile(AUTHOR+identity.entry.file)
   const entryModule=entryFile&&checker.getSymbolAtLocation(entryFile)
@@ -439,6 +488,18 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
     if(diagnostics.length)hasAuthorDiagnostics=true
     const visit = (node: ts.Node) => {
       if(ts.isIdentifier(node))identifiers.add(node.text)
+      if(bindingsEnabled&&(ts.isIdentifier(node)||ts.isPropertyAccessExpression(node))&&!(ts.isPropertyAccessExpression(node.parent)&&node.parent.expression===node)){
+        const publication=layerPublicationPath(node,e=>!!sdkValue(checker,e,'definePart'),e=>{
+          const declaration=valueDeclaration(checker,e)
+          return !!declaration&&ts.isVariableDeclaration(declaration)&&ts.isIdentifier(declaration.name)
+            &&(declaration.getSourceFile().fileName===SDK_GEOMETRY&&declaration.name.text==='defaultLayer'
+              ||!!declaration.initializer&&ts.isCallExpression(declaration.initializer)&&!!sdkValue(checker,declaration.initializer.expression,'layer'))
+        })
+        if(publication){
+          const handle=layerHandleProof(checker,node,publication.part,path)
+          if(handle)layerPublications.push({file:path,...publication,handle})
+        }
+      }
       if(bindingsEnabled&&ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer
         &&ts.isVariableDeclarationList(node.parent)&&node.parent.flags&ts.NodeFlags.Const&&!ambientDeclaration(node)){
         const type=checker.getTypeAtLocation(node.name)
@@ -475,8 +536,8 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         const part = decl && ts.isVariableDeclaration(decl) && decl.initializer && ts.isCallExpression(decl.initializer)
           && ts.isVariableDeclarationList(decl.parent) && decl.parent.flags & ts.NodeFlags.Const
           && sdkValue(checker,decl.initializer.expression,'definePart')
-        const presentation=!!sig&&sdkValue(checker,node.expression,'style')
-        const operation = presentation?'style':sdkOperation(sig?.getDeclaration()) ?? (part ? 'part' : undefined)
+        const presentation=!!sig&&(sdkValue(checker,node.expression,'style')?'style':sdkValue(checker,node.expression,'inLayer')?'inLayer':undefined)
+        const operation = presentation||sdkOperation(sig?.getDeclaration()) || (part ? 'part' : undefined)
         const call = range(node)
         if (operation && sig && (part || sdkValue(checker,node.expression,operation)) && !diagnostics.some(d => d.start !== undefined && d.start < call.end
           && d.start + (d.length ?? 0) >= call.start)) {
@@ -488,13 +549,16 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
           const partOptions=part&&decl&&ts.isVariableDeclaration(decl)&&decl.initializer&&ts.isCallExpression(decl.initializer)?decl.initializer.arguments[0]:undefined
           const explicitPart=partOptions&&ts.isObjectLiteralExpression(partOptions)&&partOptions.properties.length===1
             &&ts.isPropertyAssignment(partOptions.properties[0]!)&&ts.isIdentifier(partOptions.properties[0]!.name)&&partOptions.properties[0]!.name.text==='draw'
-          const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)):undefined
-          calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),...(presentation?{presentation:proof??null}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
+          const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)):undefined
+          const layerOperand=operation==='inLayer'&&node.arguments[1]?layerHandleProof(checker,node.arguments[1],proof?.part,path):undefined
+          calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),...(presentation?{presentation:proof??null}:{}),...(operation==='layer'?{layerDeclaration:layerDeclarationProof(node,e=>!!sdkValue(checker,e,'definePart'))??null}:{}),...(layerOperand?{layerOperand}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
         }
       }
       ts.forEachChild(node, visit)
     }
     visit(file)
+    if(bindingsEnabled)pendingPicks.push(...pendingPickProjection(checker,file,path,calls.slice(initialCount),
+      e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'canvas'),bindings))
     if(calls.length!==initialCount||bindings.length!==initialBindings){
       let name='__nuiTraceSourceCall'
       // TypeScript normalizes escaped identifier spelling. Text searching
@@ -507,10 +571,10 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
       let styleName='__nuiTracePresentation'
       while(identifiers.has(styleName))styleName+='_'
       helpers.push({file:path,name,...(bindings.length!==initialBindings?{bindingName}:{}),
-        ...(bindings.slice(initialBindings).some(b=>b.arrayMap)?{mapName}:{}),...(calls.slice(initialCount).some(c=>c.operation==='style')?{styleName}:{})})
+        ...(bindings.slice(initialBindings).some(b=>b.arrayMap)?{mapName}:{}),...(calls.slice(initialCount).some(c=>(c.operation==='style'||c.operation==='inLayer'))?{styleName}:{})})
     }
   }
-  return { identity, calls, helpers, ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
+  return { identity, calls, helpers, ...(layerPublications.length?{layerPublications}:{}), ...(pendingPicks.length?{pendingPicks}:{}), ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
 }
 
 // The cursor is allowed only in an actual omitted positional slot, not
@@ -656,13 +720,16 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
   const names=table.helpers.find(h=>h.file===path)
   const helper=names?.name
   const currentHash=hash(text)
-  if(!helper||sites.some(site=>site.fileHash!==currentHash)||bindings.some(site=>site.fileHash!==currentHash)||bindings.length&&!names?.bindingName||sites.some(site=>site.operation==='style')&&!names?.styleName)throw new Error('Source trace table is stale')
-  const edits=sites.flatMap(site=>[
-    {start:site.call.start,end:site.call.start,text:(site.operation==='style'?names!.styleName!:helper)+'('+JSON.stringify(site.id)+','},
+  if(!helper||sites.some(site=>site.fileHash!==currentHash)||bindings.some(site=>site.fileHash!==currentHash)||bindings.length&&!names?.bindingName||sites.some(site=>(site.operation==='style'||site.operation==='inLayer'))&&!names?.styleName)throw new Error('Source trace table is stale')
+  const pending=table.pendingPicks?.filter(p=>p.file===path)??[]
+  const edits=sites.filter(site=>!heldByPick(pending,site.call)).flatMap(site=>[
+    {start:site.call.start,end:site.call.start,text:((site.operation==='style'||site.operation==='inLayer')?names!.styleName!:helper)+'('+JSON.stringify(site.id)+','},
     {start:site.calleeEnd,end:site.argsStart,text:', ['},
-    {start:site.call.end-1,end:site.call.end-1,text:site.operation==='style'?'],'+JSON.stringify(site.presentation?{path:site.presentation.path,kind:site.presentation.kind}:null):']'},
+    {start:site.call.end-1,end:site.call.end-1,text:(site.operation==='style'||site.operation==='inLayer')?'],'+JSON.stringify(site.presentation?{path:site.presentation.path,kind:site.presentation.kind}:null):']'},
   ])
+  edits.push(...pendingPickEdits(pending,text,names!.bindingName!))
   for(const binding of bindings){
+    if(heldByPick(pending,binding.initializer))continue
     if(binding.arrayMap){
       if(!names?.mapName)throw Error('Missing bound array map helper')
       edits.push({start:binding.initializer.start,end:binding.initializer.start,text:names.mapName+'('+JSON.stringify(binding.id)+','},
