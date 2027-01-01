@@ -3361,12 +3361,30 @@ const testCartesian=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 const testStyleVisibility=async()=>{
-  const doc=await open('style-visibility.ts'),original=doc.getText(),version=doc.version
+  const doc=await open('style-visibility.ts'),original=doc.getText();let version=doc.version
   await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0);assert.ok(!view.diagnostic,view.diagnostic)
   const barrier=name=>until(()=>fs.existsSync(path.join(root,'visibility-'+name)),'actual style visibility '+name)
   const click=(v,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:v.size.width/2+v.viewport.panX+x*v.viewport.zoom,y:v.size.height/2+v.viewport.panY-y*v.viewport.zoom})
   write({step:'style visibility hidden paint',view:{viewport:view.viewport,size:view.size}});await barrier('hidden')
+  // Named Style visibility must not disable the established certified
+  // drag of an unrelated visible point.
+  const pointer=(x,y)=>({x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...pointer(0,0)})
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...pointer(2,3)})
+  const draggedFrame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'?o:undefined},'named hidden Style unrelated visible point transient drag')
+  const moved=draggedFrame.geometry.find(g=>g.path.join('.')==='anchor').point
+  assert.ok(Math.abs(moved.x-2)<1e-8&&Math.abs(moved.y-3)<1e-8)
+  assert.equal(doc.version,version)
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...pointer(2,3)})
+  await until(()=>doc.getText()!==original,'named hidden Style one visible point drag write')
+  assert.equal(doc.version,version+1)
+  view=await renderedAfter(view.generation)
+  assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='anchor').point,moved)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  view=await renderedAfter(view.generation);version=doc.version
+  assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='anchor').point,{x:0,y:0})
+  write({step:'named hidden Style unrelated visible point drag and Undo PASS'})
   await click(view,0,0)
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='anchor'},'visible anchor selection')
   await click(view,25,10)

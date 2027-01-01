@@ -127,6 +127,30 @@ export const view=canvas({draw:()=>Panel({})})`
   }
 })
 
+test('named Style visibility preserves certified numeric geometry targets without admitting captured geometry inputs', async () => {
+  for (const visibility of ['', ',visible:true', ',visible:false']) {
+    const text=`import {canvas,definePart,point,segment,style} from '@nuinuicad/sdk'
+const paint={widthPx:2${visibility}}
+const Panel=definePart(()=>{
+  const p=point(3,4),q=point(10,12)
+  const edge=segment(p,q)
+  style(edge,paint)
+  return {p,q,edge}
+})
+export const view=canvas({draw:()=>Panel({})})`
+    const sources=new Map([['entry.ts',text]])
+    const proof=proveReusableCanvasParts(sources,entry)
+    assert.ok(proof)
+    const snapshotValue={...snapshot(),files:[{path:'entry.ts',text}]}
+    const normal=await preparePattern(snapshotValue,entry,auth(snapshotValue),{canvasPreview:true})
+    assert.ok(normal.sourceSites)
+    const targets=certifiedDragTargets(normal.sourceSites,sources,proof).filter(t=>t.operation==='point')
+    assert.deepEqual(targets.map(t=>t.original),[{dx:3,dy:4},{dx:10,dy:12}])
+    assert.equal(proveReusableCanvasParts(new Map([['entry.ts',text.replace('point(3,4)','point(paint.widthPx,4)')]]),entry),undefined)
+    if(visibility)assert.equal(proveReusableCanvasParts(new Map([['entry.ts',text.replace(/visible:(?:true|false)/,'visible:1')]]),entry),undefined)
+  }
+})
+
 test('Cartesian targets retain references and omit calls with no literal coordinate',async()=>{
   const text=`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
 const Panel=definePart(()=>{

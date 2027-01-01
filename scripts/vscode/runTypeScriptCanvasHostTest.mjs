@@ -619,12 +619,13 @@ const Drawing=definePart(()=>{
 export const view=canvas({draw:()=>Drawing({})})
 `)
 writeFileSync(join(workspace,'style-visibility.ts'),`import {canvas,definePart,point,segment,style} from '@nuinuicad/sdk'
+const hiddenPaint={visible:false,color:'#cc3311',widthPx:4}
 const Drawing=definePart(()=>{
  const anchor=point(0,0),far=point(40,0)
  const hidden=point(20,5)
  const edge=segment(point(20,10),point(30,10))
  const box={hidden,edge}
- style(box,{visible:false,color:'#cc3311',widthPx:4})
+ style(box,hiddenPaint)
  const guide=segment(point(0,25),point(40,25))
  return {anchor,far,box,guide}
 })
