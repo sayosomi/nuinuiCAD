@@ -150,7 +150,7 @@ Object.assign(temporaryRevealLayer.style,{position:'absolute',inset:'0',pointerE
 viewportElement.append(temporaryRevealLayer)
 const temporaryRevealRoot=createRoot(temporaryRevealLayer)
 let temporaryReveal:TemporaryRevealPresentation|undefined
-function retireTemporaryReveal(){if(temporaryReveal){temporaryReveal=undefined;temporaryRevealRoot.render(null)}}
+function retireTemporaryReveal(){pendingReveal=undefined;if(temporaryReveal){temporaryReveal=undefined;temporaryRevealRoot.render(null)}}
 const canvasFocusRef={current:viewportElement}
 const implementedRibbonCommands=new Set<VscodeCanvasRibbonCommandId>([
   'zoomInCanvas','zoomOutCanvas','resetCanvasView','fitDrawing','toggleCanvasGrid','toggleCanvasGridSnap','configureCanvasGrid',
@@ -1675,7 +1675,7 @@ canvas.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&activeCopy){resetCopy(true);status.textContent=initialEntry?.split(':').at(-1)??'';paint();event.preventDefault();return}
   if(event.key==='Escape'&&activePick){const request=activePick.request,base=!!activePick.baseCandidates;resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint();send({type:base?'pointConversionBaseCancelled':'referencePickCancelled',generation,request});event.preventDefault();return}
   if(event.key==='Escape'&&document.activeElement===canvas&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey){
-    if(temporaryReveal){temporaryReveal=undefined;status.textContent=selection.single?selection.paths[0]!.join('.'):selection.paths.length?selection.paths.length+' selected':initialEntry?.split(':').at(-1)??'';paint();event.preventDefault();event.stopPropagation();return}
+    if(temporaryReveal||pendingReveal){retireTemporaryReveal();status.textContent=selection.single?selection.paths[0]!.join('.'):selection.paths.length?selection.paths.length+' selected':initialEntry?.split(':').at(-1)??'';paint();event.preventDefault();event.stopPropagation();return}
     if(event.repeat){event.preventDefault();event.stopPropagation();return}
     if(showDraggableTargets&&!provisionalDisplay&&!commitDisplay){toggleDraggableTargets();event.preventDefault();event.stopPropagation();return}
     if(clearSelection()){event.preventDefault();event.stopPropagation()}
