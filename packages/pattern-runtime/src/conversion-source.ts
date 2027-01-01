@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { indexedOrigin } from './indexed-conversion.ts'
 import { qualifiedOwners } from './qualified-conversion.ts'
 import { polarConversionWitness } from '@nuinuicad/sdk/development'
 import { AUTHOR, programReferenceExpressions, sdkValue } from './source-sites.ts'
@@ -42,6 +43,12 @@ export function literal(node:ts.Expression):number|undefined{
 }
 
 function baseReference(node:ts.Expression,checker:ts.TypeChecker,table:SourceSites){
+  // TypeScript with noUncheckedIndexedAccess requires an explicit
+  // non-null assertion for an arithmetic tuple index. It does not grant
+  // authority: the exact immutable tuple and bounded index are proved below.
+  const access=ts.isNonNullExpression(node)?node.expression:node
+  if(ts.isElementAccessExpression(access)&&!access.questionDotToken&&ts.isIdentifier(access.expression))
+    return {root:access.expression,access,authoredAccess:node,projection:'result' as const,member:undefined}
   if(ts.isIdentifier(node))return {root:node,projection:'result' as const,member:undefined}
   if(!ts.isPropertyAccessExpression(node)||node.questionDotToken||!ts.isIdentifier(node.name))return
   const projection=node.name.text,receiver=node.expression
@@ -165,20 +172,21 @@ function importedConstructor(program:ts.Program,symbol:ts.Symbol,operation:'poin
   return decl
 }
 
-export function qualifiedReferences(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
+export function qualifiedReferences(source:ts.SourceFile,program:ts.Program,table:SourceSites,sites:readonly CallSite[],
   receiver:ts.Declaration|undefined){
   const checker=program.getTypeChecker()
   if(!receiver||!ts.isVariableDeclaration(receiver)||!ts.isIdentifier(receiver.name)
     ||!receiver.initializer||!ts.isCallExpression(receiver.initializer)||!ts.isIdentifier(receiver.initializer.expression)
-    ||receiver.end>site.call.start||receiver.getSourceFile()!==source)return
+    ||sites.some(site=>receiver.end>site.call.start)||receiver.getSourceFile()!==source)return
   const childSymbol=checker.getSymbolAtLocation(receiver.initializer.expression)
   if(!childSymbol)return
   const child=childSymbol.flags&ts.SymbolFlags.Alias?importedConstructor(program,childSymbol,'definePart'):childSymbol.valueDeclaration
   if(!child||!ts.isVariableDeclaration(child))return
-  return qualifiedOwners(source,program,table,site,childSymbol,child)
+  return qualifiedOwners(source,program,table,sites,childSymbol,child)
 }
 
-export function conversionOperands(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite){
+export function conversionOperands(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
+  resolveQualified?:NonNullable<ReturnType<typeof qualifiedReferences>>){
   const checker=program.getTypeChecker()
   const from=site.operation as PointOperation,file=site.file
   if(!Object.hasOwn(roles,from)||site.arguments.length!==(from==='point'?2:3))return
@@ -204,16 +212,20 @@ export function conversionOperands(source:ts.SourceFile,program:ts.Program,table
   const imported=!!symbol&&(symbol.flags&ts.SymbolFlags.Alias)!==0
   if(from==='point'&&axes.some(a=>!a||a.base.projection!==projection||a.base.member!==reference.member
     ||checker.getSymbolAtLocation(a.base.root)!==symbol))return
-  const operands={call,first,second,x,y,axes,base,projection}
+  const references=from==='point'?axes.map(a=>a!.base):[reference]
+  const accesses=references.flatMap(r=>'access' in r&&r.access?[r.access]:[])
+  const tuple=accesses.length?indexedOrigin(source,checker,table,call,accesses):undefined
+  if(accesses.length&&(!tuple||accesses.length!==references.length))return
+  const operands={call,first,second,x,y,axes,base,projection,indexed:tuple?.indexed,access:'authoredAccess' in reference?reference.authoredAccess:undefined}
   if(reference.member){
     if(imported||!symbol||from==='point'&&axes.some(a=>a?.bare))return
     const receiver=symbol.valueDeclaration
-    const qualified=qualifiedReferences(source,program,table,site,receiver)?.(receiver,reference.member,projection)
+    const qualified=(resolveQualified??qualifiedReferences(source,program,table,[site],receiver))?.(receiver,reference.member,projection)
     if(qualified)return {...operands,qualified,baseSite:qualified.base,aliased:false,member:reference.member}
     return
   }
   if(imported&&projection!=='result')return
-  const authored=imported?importedConstructor(program,symbol,'point'):symbol?.valueDeclaration
+  const authored=tuple?.declaration??(imported?importedConstructor(program,symbol,'point'):symbol?.valueDeclaration)
   let declaration=authored
   // A direct local immutable identifier alias preserves the same Point
   // identity. Keep its authored spelling; resolve the terminal SDK producer
@@ -294,10 +306,11 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
     if(!polar)return
   }
   // Removed ranges retain their comments separately. Copy only the tokens.
-  const name=base.getText()+(member?'.'+member:'')+(projection==='result'?'':'.'+projection)
+  const name=operands.access?operands.access.getText().replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,' '):base.getText()+(member?'.'+member:'')+(projection==='result'?'':'.'+projection)
   const edits=rewritePointCall(source,site,to,callee,first,second,x,y,name,polar,axes)
   if(!edits)return
-  return {edits,next:applyConversionEdits(source.text,edits),baseSite,projection,polar,aliased,qualified}
+  const offset=operands.indexed&&!polar?numeric:undefined
+  return {offset,edits,next:applyConversionEdits(source.text,edits),baseSite,projection,polar,aliased,qualified,indexed:operands.indexed}
 }
 
 export function applyConversionEdits(text:string,edits:readonly ArgumentEdit[]){

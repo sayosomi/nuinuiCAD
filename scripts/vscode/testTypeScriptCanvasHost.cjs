@@ -2274,6 +2274,88 @@ const testSourceResidual=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 
+const testIndexedRelative=async()=>{
+  const doc=await open('indexed-relative.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic)
+  const geometry=view.geometry,states=[initial]
+  const select=async()=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const start=doc.getText().indexOf('const T=')+6
+    await cmd('workbench.action.focusActiveEditorGroup')
+    editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+1))
+    await until(async()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)==='T'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'exact indexed Source target')
+  }
+  for(const [command,old,next] of [
+    ['convertPointToXYOffset','point(Points[i].x + 3, Points[(i)].y + 0)','offset(Points[i], 3, 0)'],
+    ['convertPointToAngleDistanceOffset','offset(Points[i], 3, 0)','polar(Points[i], 0, 3)'],
+    ['convertPointToCoordinate','polar(Points[i], 0, 3)','point(Points[i].x + 3, Points[i].y + 0)'],
+    ['convertPointToXYOffset','point(Points[i].x + 3, Points[i].y + 0)','offset(Points[i], 3, 0)']
+  ]){
+    await select();const version=doc.version
+    assert.ok(text.includes(old));text=text.replace(old,next);states.push(text)
+    await cmd('nuinuiCAD.'+command)
+    try{await until(()=>doc.getText()===text,'actual indexed reference '+command)}catch(error){write({actual:doc.getText(),expected:text});throw error}
+    assert.equal(doc.version,version+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,geometry)
+  }
+  for(const expected of states.slice(0,-1).reverse())await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+  for(const expected of states.slice(1))await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0)
+  const moved=text.replace('Q=point(10,20)','Q=point(30,40)')
+  await replace(doc,moved);view=await renderedAfter(view.generation)
+  const point=name=>view.geometry.find(g=>g.path.join('.')===name).point
+  assert.deepEqual(point('Points.0'),{x:10,y:20});assert.deepEqual(point('Points.1'),{x:30,y:40})
+  assert.deepEqual(point('T'),{x:33,y:40});assert.deepEqual(point('D'),{x:35,y:43})
+  const refusal=initial.replace('Points[(i)].y','Points[j].y')
+  await replace(doc,refusal);view=await renderedAfter(view.generation);await select()
+  const version=doc.version,start=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await cmd('nuinuiCAD.convertPointToXYOffset')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(start).some(o=>o.type==='pointConversionStatus'&&o.state==='finished'&&o.diagnostic),'separate index binding refused')
+  assert.equal(doc.getText(),refusal);assert.equal(doc.version,version)
+  write({step:'TS indexed Source exact immutable index, coincident siblings distinguish moved selected producer, downstream unchanged, four native Undo/Redo and independent index rejection'})
+  await doc.save();await cmd('workbench.action.closeAllEditors')
+  const sum=await open('indexed-relative-sum.ts'),sumText=sum.getText(),sumVersion=sum.version
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic)
+  const sumGeometry=view.geometry
+  const editor=await vscode.window.showTextDocument(sum,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=sumText.indexOf('const T=')+6
+  await cmd('workbench.action.focusActiveEditorGroup')
+  editor.selection=new vscode.Selection(sum.positionAt(at),sum.positionAt(at+1))
+  await until(async()=>vscode.window.activeTextEditor===editor&&sum.getText(editor.selection)==='T'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'actual valid arithmetic tuple index')
+  await cmd('nuinuiCAD.convertPointToXYOffset')
+  const sumExpected=sumText.replace('point(Points[i + 1]!.x + 3, Points[(i + 1)]!.y + 0)','offset(Points[i + 1]!, 3, 0)')
+  await until(()=>sum.getText()===sumExpected,'arithmetic tuple index retains explicit non-null and exact expression')
+  assert.equal(sum.version,sumVersion+1)
+  view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,sumGeometry)
+  await sourceUndoOrRedo(sum,'undo',()=>sum.getText()===sumText)
+  await sourceUndoOrRedo(sum,'redo',()=>sum.getText()===sumExpected)
+  write({step:'TS valid TypeScript arithmetic tuple index preserves non-null assertion, all geometry and native Undo/Redo'})
+  await sum.save();await cmd('workbench.action.closeAllEditors')
+}
+
+const testQualifiedMulti=async()=>{
+  const doc=await open('qualified-multi.ts'),initial=doc.getText(),version=doc.version
+  const childPath=path.join(root,'qualified-multi-child.ts'),childBefore=fs.readFileSync(childPath,'utf8')
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);await until(canvasActive,'qualified multi Canvas active')
+  const geometry=view.geometry
+  const pos=name=>{const g=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(g);return {x:view.size.width/2+view.viewport.panX+g.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-g.point.y*view.viewport.zoom}}
+  fs.writeFileSync(path.join(root,'ts-qualified-multi-positions.json'),JSON.stringify({one:pos('T'),two:pos('U'),base:pos('right.edge.end')}))
+  write({step:'TS qualified multi target one'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='T'},'actual first ordinary target')
+  write({step:'TS qualified multi target two'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.paths?.some(p=>p.join('.')==='T')&&o.paths?.some(p=>p.join('.')==='U')&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'actual second ordinary target, common conversion offer')
+  write({step:'TS qualified multi Canvas common base'});await cmd('nuinuiCAD.convertPointToXYOffset')
+  const expected=initial.replace('point(48,40)','offset(second.edge.end, 13,0)').replace('point(48,50)','offset(second.edge.end, 13,10)')
+  try{await until(()=>doc.getText()===expected,'one native atomic qualified multi conversion')}catch(error){write({actual:doc.getText(),expected});throw error}
+  assert.equal(doc.version,version+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,geometry)
+  assert.equal(fs.readFileSync(childPath,'utf8'),childBefore)
+  assert.ok(view.selectedPaths.some(p=>p.join('.')==='T')&&view.selectedPaths.some(p=>p.join('.')==='U'))
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+  write({step:'TS physical qualified multi pick exact one common second caller endpoint, both selected geometry and downstream unchanged, provider unchanged and one native Undo/Redo'})
+  await doc.save();await cmd('workbench.action.closeAllEditors')
+}
+
 const testQualifiedAbsolute=async()=>{
   const local=await open('qualified-absolute-local.ts'),initial=local.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic)
@@ -3820,6 +3902,8 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointOverlap'){await testEndpointOverlap();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideExtracted'){await testExtractedCurveSide();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='indexedRelative'){await testIndexedRelative();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='qualifiedMulti'){await testQualifiedMulti();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='qualifiedAbsolute'){await testQualifiedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedAbsolute'){await testSharedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedRelative'){await testSharedRelative();write({pass:true});return}

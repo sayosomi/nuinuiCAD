@@ -328,6 +328,34 @@ one-edit burst/Undo/Redo, held native receipt/late key, and no write for
 nonfinite or cancelling input. Other operation inner-expression leaves
 remain outside this scoped route.
 
+Existing indexed relative Source conversion is additionally supported for
+a prior immutable readonly tuple of directly authored distinct Point values
+returned under one private root. `Points[i]` and `Points[(i)]` identify the
+same immutable index binding; independent equal-valued identifiers do not.
+Finite safe integer arithmetic +/− is admitted only with exact static index
+identity and valid ordinary TypeScript. For example use `Points[i + 1]!`
+when TypeScript requires a non-null assertion; the assertion itself grants
+no authority and an out-of-bounds or unproved index is still refused.
+Both native publications verify every tuple member, concrete path/binding,
+selected input, signed operands, unchanged downstream and complete roster.
+Mutable/escaped/aliased or generated collections, dynamic index calls,
+shared owners and indexed absolute-base chooser remain held.
+The `--indexed-relative` registered Host verifies exact Source conversions,
+coincident siblings, subsequent source move of the selected member,
+standard assertion syntax, independent-index refusal and native Undo/Redo.
+
+Common-base conversion also permits multiple ordinary constant coordinate
+points in one private root to share a prior direct published Part point or
+ordinary segment/simple Bezier endpoint. Every target must resolve that same
+caller/member/projection at its own lexical position; a later caller cannot
+enter the intersection. The request-local native roster and fresh proposal
+verify all targets, their operands and downstream results together.
+Approximate polar witnesses are retained in selection order and explicitly
+confirmed before the one native edit. Shared targets, nested, omitted or
+dynamic publications remain held. `--qualified-multi` exercises the physical
+Canvas base pick with two selected points, exact second caller endpoint,
+unchanged provider/downstream geometry, and one native Undo/Redo.
+
 ## Projected fixed-operand motion proof (#3634)
 
 Run the native-only explicit Node Worker fixture with the same locked geometry WASM used by the extension preview:
