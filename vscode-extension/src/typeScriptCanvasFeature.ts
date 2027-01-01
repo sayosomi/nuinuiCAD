@@ -497,7 +497,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         proposal?:{sites:SourceSites;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
       let pendingDrag:DragRequest|undefined
       const editable=focus?.attach(panel.webview)
-      if(editable){subscriptions.push(editable);editable.setHostFocused(panel.active)}
+      // Panel activation is not editable focus. The shared attachment is
+      // driven by the actual webview input focus messages.
+      if(editable)subscriptions.push(editable)
       const writes=nativeWrites(()=>{if(!disposed)refreshPending()})
       const nativeEditPending=()=>writes.pending()||!!pendingDrag&&!pendingDrag.step
       const submit=(operation:string,doc:vscode.TextDocument,write:()=>Thenable<boolean>)=>{
@@ -1682,7 +1684,6 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
       subscriptions.push(panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{
-        editable?.setHostFocused(panel.active)
         if(pendingPointConversion&&(!panel.visible||pendingPointConversion.canvasFocus&&!panel.active&&!pendingPointConversion.transition))finishPointConversion()
         if(pointCreation&&(!panel.visible||!panel.active&&(pointCreation.inFlight||pointCreation.waiting)))finishPointCreation()
         refreshContext()

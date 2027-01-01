@@ -792,6 +792,12 @@ try{
     for(const phase of ['provisional','submitted']){
       for(const key of ['s','z','Shift+z','y']){
         await waitCommandStep('TS native fence '+phase+' '+key)
+        const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+        const canvas=frame.locator('canvas')
+        // Busy notices may temporarily move workbench focus. Route the
+        // next shortcut to the actual same Canvas without a pointer click.
+        await canvas.focus()
+        assert.ok(await canvas.evaluate(el=>el.ownerDocument.activeElement===el))
         await window.keyboard.press(mod+'+'+key)
       }
     }
