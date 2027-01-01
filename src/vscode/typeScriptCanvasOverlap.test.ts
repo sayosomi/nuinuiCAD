@@ -612,6 +612,29 @@ function hoverFrames(){
   const raf=vi.spyOn(window,'requestAnimationFrame').mockImplementation(cb=>callbacks.push(cb))
   return {callbacks,flush:(index=callbacks.length-1)=>act(()=>callbacks[index]!(0)),restore:()=>raf.mockRestore()}
 }
+it('uses the last queued pointer when Escape repaints before the hover frame',()=>{
+  const frames=hoverFrames()
+  canvas.focus()
+  try{
+    click(280)
+    pointer('pointermove',400,280);pointer('pointermove',120,160)
+    key('Escape')
+    expect(canvas.dataset.pointCursor).toBeUndefined()
+    frames.flush()
+    expect(canvas.dataset.pointCursor).toBeUndefined()
+    click(280)
+    pointer('pointermove',120,160);frames.flush()
+    pointer('pointermove',400,280)
+    key('Escape')
+    expect(canvas.dataset.pointCursor).toBe('grab')
+    frames.flush()
+    expect(canvas.dataset.pointCursor).toBe('grab')
+    expect(hoveredLabels()).toEqual([])
+    pointer('pointermove',400,280);pointer('pointerleave');command('resetCanvasView')
+    frames.flush()
+    expect(canvas.dataset.pointCursor).toBeUndefined()
+  }finally{frames.restore()}
+})
 it('coalesces passive moves and retains coincident actual owners without messages or canvas redraw',()=>{
   const frames=hoverFrames()
   try{

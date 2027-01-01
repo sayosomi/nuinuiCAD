@@ -836,7 +836,7 @@ let clearContextLane:'selection-blank'|'selection-element'|undefined
 let lastSelectionAvailability:{selected:typeof selection;generation:number;available:boolean;instanceAvailable:boolean;rangeAvailable:boolean}|undefined
 function paint(){
   const stationaryHits=pointCursorHits
-  hover.clear(true)
+  const pendingPointer=hover.clear(true)
   overlap.invalidate()
   publishCurrentContext()
   const d=data(),s=size(),dpr=window.devicePixelRatio||1
@@ -863,10 +863,13 @@ function paint(){
     ...(presentation?{effectiveDrawingModifierStrokes:presentation.strokes,effectiveDrawingModifierResolutions:presentation.resolutions,canvasFills:fillProjection!.fills}:{}),
     canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,showCanvasFills:display.showCanvasFills,isPointPickActive:!!activePick?.baseCandidates,isNumericReferencePickActive:false,isLinePickActive:false})
   // A keyboard choice or Escape can repaint without moving the mouse.
-  // Reuse only the point hits from this layout, with the new drag roster.
-  const retainCursor=stationaryHits&&(ordinaryHover()||overlap.preview)&&displayFrame?.samePointLayout(s)
+  // A move queued before this repaint supersedes the last displayed hits.
+  // Reuse only the same point layout, with the new drag roster.
+  const cursorHits=(pendingPointer||stationaryHits)&&(ordinaryHover()||overlap.preview)&&displayFrame?.samePointLayout(s)
+    ? pendingPointer?displayFrame.hits(pendingPointer):stationaryHits
+    : undefined
   paintDisplay(d,s,theme,shown)
-  if(retainCursor)updatePointCursor(stationaryHits)
+  if(cursorHits)updatePointCursor(cursorHits)
   temporaryRevealRoot.render(temporaryReveal?createElement(ImmutableGeometryRevealOverlay,{shape:temporaryReveal,size:s,viewport,theme,showPointNames:true,showGeometryNames:true}):null)
   paintRibbon(s)
   paintLayerPanel()

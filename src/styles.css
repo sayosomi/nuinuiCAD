@@ -2009,9 +2009,13 @@ textarea {
 .drawing-overlay polyline,
 .drawing-overlay path.overlay-offset-run {
   fill: none;
+  pointer-events: stroke;
+}
+
+/* The transparent hit stroke must yield to both selection and Pick feedback. */
+.drawing-overlay :where(line, polyline, path.overlay-offset-run) {
   stroke: transparent;
   stroke-width: 10;
-  pointer-events: stroke;
 }
 
 .drawing-overlay .overlay-direction-arrow {
@@ -2088,8 +2092,7 @@ textarea {
   fill: var(--canvas-accent);
 }
 
-.drawing-overlay .overlay-selected-line,
-.drawing-overlay path.overlay-selected-line {
+.drawing-overlay .overlay-selected-line {
   stroke: color-mix(in srgb, var(--canvas-selection) 30%, transparent);
 }
 

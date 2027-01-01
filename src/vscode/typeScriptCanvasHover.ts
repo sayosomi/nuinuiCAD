@@ -62,11 +62,13 @@ export function createCanvasHover(capture:()=>Frame, labels:(ids:ReadonlySet<str
     popup=visible
   }
   function clear(repainting=false){
+    const pointer=pending?.pointer
     if(pending)window.cancelAnimationFrame(pending.id)
     pending=undefined
     frame=undefined
     cursor([])
     present(null,repainting)
+    return pointer
   }
   function move(pointer:ScreenPoint){
     if(pending){pending.pointer=pointer;return}

@@ -9,9 +9,8 @@ import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { CanvasIdentityCandidate, CanvasOverlayText, CanvasOverlayLine, CanvasOverlayPolyline } from "./DrawingCanvasTypes";
 import { CanvasOverlay } from "./CanvasOverlay";
-import { CanvasSelectionStroke } from "./CanvasDisplayMarkers";
 import { LEGACY_CANVAS_THEME } from "./canvasTheme";
-import type { ComputedBezierCurve, ComputedLine, DrawingModifierStroke } from "../types/geometry";
+import type { ComputedBezierCurve, ComputedLine, ComputedOffsetLine, DrawingModifierStroke } from "../types/geometry";
 
 const overlayLine = (elementId: string, x = 20): CanvasOverlayLine => {
   const line: ComputedLine = {
@@ -736,11 +735,31 @@ describe("#2326 selected stroke in production CSS", () => {
       const bright = await measure(renderCase(true, false, false, false, "#cc9966"));
       expect.soft(bright[2]?.[0]?.[3]).toBe("color(srgb 0.8 0.6 0.4 / 0.3)");
       // A disconnected path also matches the transparent offset hit-target rule.
-      const split = render(<svg className="drawing-overlay" style={{"--canvas-selection":"#6699cc"} as React.CSSProperties}>
-        <CanvasSelectionStroke shape={{d:"M 10,50 L 60,50 M 100,50 L 150,50"}} width={6}/>
-      </svg>);
-      await measure(split.container.innerHTML);
-      split.unmount();
+      const endpoint = (x: number) => ({...lines[0]!.line.start, x, y: 50});
+      const runs = [[endpoint(10), endpoint(60)], [endpoint(100), endpoint(150)]];
+      const splitOffset: ComputedOffsetLine = {
+        kind: "offsetLine", elementId: "split", name: "split", baseLineIds: ["line"],
+        start: endpoint(10), end: endpoint(150), closed: false, length: 100, startTangentAngleDeg: 0, endTangentAngleDeg: 0,
+        segments: runs.map(run => ({kind: "line", start: run[0]!, end: run[1]!, length: 50}))
+      };
+      const showSplit = async (candidate?: "line" | "numeric", picked = false) => {
+        const split = renderOverlay([], {
+          overlayOffsetLines: [{line: splitOffset, points: runs[0]!, runs}],
+          canvasTheme: {...LEGACY_CANVAS_THEME, selection: "#6699cc", pickCandidate: "#336699"},
+          effectiveDrawingModifierStrokes: new Map([["split", {...sample, widthPx: 6}]]),
+          selectedElementIdSet: new Set(["split"]), selectedElementId: "split",
+          pickSelectedElementIdSet: new Set(picked ? ["split"] : []),
+          pickCandidateLineIds: new Set(candidate ? ["split"] : []),
+          isLinePickActive: candidate === "line", isNumericReferencePickActive: candidate === "numeric"
+        });
+        await measure(split.container.innerHTML);
+        split.unmount();
+        return page.locator("path.overlay-offset-run").evaluateAll(nodes => nodes.map(node => {
+          const style = getComputedStyle(node);
+          return [style.stroke, style.strokeWidth, style.pointerEvents];
+        }));
+      };
+      await showSplit();
       expect(await page.locator("path.overlay-selected-line").evaluate(node => {
         const path = node as SVGPathElement;
         const style = getComputedStyle(path);
@@ -752,6 +771,13 @@ describe("#2326 selected stroke in production CSS", () => {
       const pickGlow = "drop-shadow(color(srgb 0.2 0.4 0.6 / 0.62) 0px 0px 3px)";
       const pickStroke = ["8px", "stroke", "1", "rgb(51, 102, 153)", "round", "round", pickGlow];
       const candidateColor = "color(srgb 0.2 0.4 0.6 / 0.34)";
+      for (const kind of ["line", "numeric"] as const) {
+        expect(await showSplit(kind)).toEqual([[candidateColor, "13px", "stroke"]]);
+        expect(await showSplit(kind, true)).toEqual([
+          ["color(srgb 0.4 0.6 0.8 / 0.3)", "15px", "none"],
+          ["rgb(51, 102, 153)", "13px", "stroke"]
+        ]);
+      }
       const candidateStroke = ["13px", "stroke", "1", candidateColor, "butt", "miter", "none"];
       const pickedCandidateStroke = ["13px", "stroke", "1", "rgb(51, 102, 153)", "round", "round", pickGlow];
       const normalWithPick = ["13px", "13px", "16px", "24px", "16px", "13px"].map(width =>
