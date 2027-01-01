@@ -1,3 +1,4 @@
+import { referencePickFrame, referencePickPoint, referencePickStroke } from "../components/referencePickVisuals";
 import {
   activeBrowseRow,
   navigateReferencePickTree,
@@ -952,25 +953,7 @@ export const VSCodeReferencePickOverlay = ({
 
   const geometryStyle = (elementId: string) => {
     const state = geometryStateByElementId.get(elementId);
-    if (!state) return null;
-    if (state.draft) return {
-      stroke: "var(--canvas-selection)",
-      strokeWidth: 5,
-      opacity: 0.9,
-      strokeDasharray: undefined
-    };
-    if (state.hover) return {
-      stroke: "var(--canvas-pick-candidate)",
-      strokeWidth: 4,
-      opacity: 0.95,
-      strokeDasharray: "8 4"
-    };
-    return {
-      stroke: "var(--canvas-pick-candidate)",
-      strokeWidth: 2.5,
-      opacity: 1,
-      strokeDasharray: undefined
-    };
+    return state ? referencePickStroke(state.draft, state.hover) : null;
   };
 
   const renderGeometry = (previewElementId?: string) => {
@@ -978,10 +961,7 @@ export const VSCodeReferencePickOverlay = ({
       ? geometryStyle(elementId)
       : elementId === previewElementId ? {
         "data-reference-pick-menu-preview": elementId,
-        stroke: "var(--canvas-pick-candidate)",
-        strokeWidth: 4,
-        opacity: 0.95,
-        strokeDasharray: "8 4"
+        ...referencePickStroke(false, true)
       } : null;
     return (
       <>
@@ -1268,11 +1248,7 @@ export const VSCodeReferencePickOverlay = ({
               key={`reference-pick-point-${candidateElementId}-${referencePickCandidateOptionKey(option)}`}
               cx={screen.x}
               cy={screen.y}
-              r={isDraft ? 7 : isHover ? 8 : 6}
-              fill={isDraft ? "var(--canvas-selection)" : "var(--canvas-background)"}
-              stroke={isDraft ? "var(--canvas-selection)" : "var(--canvas-pick-candidate)"}
-              strokeWidth={isDraft ? 2.5 : isHover ? 3 : 1.5}
-              opacity={isDraft || isHover ? 0.95 : 0.72}
+              {...referencePickPoint(isDraft, isHover)}
             />
           );
         })}
@@ -1287,12 +1263,7 @@ export const VSCodeReferencePickOverlay = ({
             aria-hidden="true"
             style={{
               ...canvasThemeCssVariables(canvasTheme),
-              position: "absolute",
-              inset: 0,
-              boxSizing: "border-box",
-              border: "4px solid var(--canvas-accent)",
-              pointerEvents: "none",
-              zIndex: 4
+              ...referencePickFrame
             }}
           />
         </>

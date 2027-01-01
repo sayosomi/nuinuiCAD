@@ -10,6 +10,8 @@ export type CanvasModeStatusModel = {
   instruction: string;
   targetLabel?: string | null;
   currentCandidate?: string | null;
+  candidateLabel?: string;
+  selectionLabel?: string;
   currentSelection?: string | null;
   currentValue?: string | null;
   orderedDraft?: {
@@ -178,10 +180,10 @@ export const CanvasModeStatus = ({ model }: { model: CanvasModeStatusModel }) =>
         {model.targetLabel ? <strong>{model.targetLabel}</strong> : <strong>{model.instruction}</strong>}
         {model.targetLabel ? <small>{model.instruction}</small> : null}
         {model.compactReferencePick && model.currentCandidate ? (
-          <span className="canvas-mode-status-current-candidate" aria-label="現在の候補">候補: <b>{model.currentCandidate}</b></span>
+          <span className="canvas-mode-status-current-candidate" aria-label={model.candidateLabel ?? "現在の候補"}>{model.candidateLabel ?? "候補"}: <b>{model.currentCandidate}</b></span>
         ) : null}
         {model.compactReferencePick && model.currentSelection !== null && model.currentSelection !== undefined ? (
-          <span className="canvas-mode-status-current-reference" aria-label="選択した参照">{model.currentSelection}</span>
+          <span className="canvas-mode-status-current-reference" aria-label={model.selectionLabel ?? "選択した参照"}>{model.currentSelection}</span>
         ) : model.compactReferencePick && model.currentValue !== null && model.currentValue !== undefined ? (
           <span className="canvas-mode-status-current-reference" aria-label="選択した値">{model.currentValue}</span>
         ) : model.currentSelection !== null && model.currentSelection !== undefined ? (

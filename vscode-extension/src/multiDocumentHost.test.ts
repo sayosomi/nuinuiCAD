@@ -1935,33 +1935,23 @@ describe("VS Code completion with the active Module host", () => {
     [1, 1024 * 1024 - 1, true], [1, 1024 * 1024, false],
     [8, 1024 * 1024 - 1, true], [9, 1024 * 1024 - 1, false]
   ] as const)("#2167 verifies actual files at the per-file and total budget including EOF (%d files, %d bytes)", async (numberOfFiles, fileBytes, expected) => {
-    const folder = mkdtempSync(join(realpathSync(tmpdir()), "nui-2167-read-cap-"));
-    const header = "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}\n//";
-    const content = header + "z".repeat(fileBytes - header.length);
-    const bytes = encoder.encode(content);
-    expect(bytes.length).toBe(fileBytes);
-    const lines = ["nui 1"];
-    for (let index = 0; index < numberOfFiles; index++) {
-      const file = join(folder, `part-${index}.nui`);
-      writeFileSync(file, bytes);
-      mocks.files.set(file, bytes);
-      lines.push(`import "./part-${index}.nui" as p${index}`);
-    }
-    lines.push("const Value: number = 12");
-    const root = documentFor(join(folder, "root.nui"), lines.join("\n"));
-    mocks.textDocuments = [root];
-    const host = createVscodeModuleMultiDocumentHost();
-    host.start();
-    try {
-      const doc = root as unknown as vscode.TextDocument;
-      await vi.waitFor(() => expect(host.captureGraphScalarEvaluation(doc)).not.toBeNull());
-      const proof = host.captureGraphScalarEvaluation(doc)!;
-      expect(await proof.verifySaved(() => true)).toBe(expected);
-      expect(host.captureGraphScalarEvaluation(doc)?.snapshot).toBe(proof.snapshot);
-    } finally {
-      host.dispose();
-      rmSync(folder, { recursive: true, force: true });
-    }
+    const {fingerprintFor,verifyScalarInspectionSavedFiles}=await import("./scalarInspectionSavedFiles");
+    const folder=mkdtempSync(join(realpathSync(tmpdir()),"nui-2167-read-cap-"));
+    try{
+      const header="nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}\n//";
+      const content=header+"z".repeat(fileBytes-header.length),bytes=encoder.encode(content);
+      expect(bytes.length).toBe(fileBytes);
+      const files=Array.from({length:numberOfFiles},(_,index)=>{
+        const filePath=join(folder,`part-${index}.nui`);
+        writeFileSync(filePath,bytes);
+        return {filePath,fingerprint:fingerprintFor(bytes),normalizedSource:content};
+      });
+      // The actual production verifier used by captureGraphScalarEvaluation
+      // owns byte/EOF/hash/current checks, not the unrelated multi-MiB parse.
+      const actualOpen=vi.fn(promiseFs.open);
+      expect(await verifyScalarInspectionSavedFiles(files,()=>true,actualOpen)).toBe(expected);
+      expect(actualOpen).toHaveBeenCalledTimes(fileBytes===1024*1024?0:Math.min(numberOfFiles,8));
+    }finally{rmSync(folder,{recursive:true,force:true})}
   });
 
   it("#2167 tolerates bounded short reads, closes on read errors or cancellation, and never attempts a seventeenth read", async () => {
