@@ -5,13 +5,17 @@ import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, Sou
 const MAX_EVIDENCE=2*1024*1024
 type Cell = {read:()=>unknown}
 type Fields = Record<string,Cell>
-type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];inputCount:number;consumer:number}
+type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];inputCount:number;consumer:number}
+type StyleProof={path:readonly string[];kind:'body'|'part'|'record';order:number;standalone:boolean}
+type PendingStyle={order:number;apply:()=>void}
+type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 export type DemandReceipt = {
   counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number}
   angles:readonly SpreadAngleInvocation[]
   id:string;identity:string;root:string
   frames:SourceFrame[];work:Work[];reads:Read[];branches:Branch[]
+  presentation?:{returned:unknown;parts:readonly EmittedPart[]}
   pairPaths:readonly string[]
   outputs:readonly SourceOutput[];inputs:readonly SourceUse[]
 }
@@ -23,7 +27,9 @@ type Read = {slot:string;instance:string;consumer:number;cell:number}
 export function createDemand(context:{
   capture:()=> <T>(read:()=>T)=>T
   pair:(value:object,fn:(...args:never[])=>unknown)=>object[]|undefined
+  presentation?:(site:string,fn:(...args:never[])=>unknown,args:never[],proof:StyleProof)=>unknown
   geometry:(value:object)=>boolean
+  transformOperands?:(fn:(...args:never[])=>unknown,values:unknown[])=>unknown[]|undefined
   drawing:(value:object)=>object
   trace:(site:string,fn:(...args:never[])=>unknown,args:never[])=>unknown
 }){
@@ -36,6 +42,7 @@ export function createDemand(context:{
     work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[]
     next:number;consumer:number;budget:number;remaining:number;root?:object
     attempts:number;dispatches:number;disposals:number;native:string[]|undefined
+    styles:Map<string,PendingStyle[]>;drawingRecords:WeakMap<object,object>
   }|undefined
   // Charge repeated strings before serialization. Deep frames and repeated
   // reads can exceed the wire limit long before the operation limit.
@@ -101,13 +108,25 @@ export function createDemand(context:{
       if(!partDrawings.has(value)){
         const root=part.drawing!.read()
         if(!root||typeof root!=='object'||!records.has(root))throw Error('Expected selective Part drawing')
-        partDrawings.set(value,context.drawing(materialize(root,true,depth+1) as object))
+        const projected=materialize(root,true,depth+1) as object
+        // Style properties are forced only for a Part entering an actual
+        // drawing. Apply explicit authored order, not deferred read order.
+        const instance=selectiveFrame(value).instance
+        for(const style of (current().styles.get(instance)??[]).sort((a,b)=>a.order-b.order))style.apply()
+        partDrawings.set(value,context.drawing(projected))
       }
       return value
     }
     const fields=records.get(value)
     if(!fields)throw Error('Unsupported selective record')
-    return Object.fromEntries(Object.keys(fields).map(key=>[key,materialize(field(value,key),drawing,depth+1)]))
+    if(drawing){
+      const actual=current().drawingRecords.get(value)
+      if(actual)return actual
+      const projected=Object.fromEntries(Object.keys(fields).map(key=>[key,materialize(field(value,key),true,depth+1)]))
+      current().drawingRecords.set(value,projected)
+      return projected
+    }
+    return Object.fromEntries(Object.keys(fields).map(key=>[key,materialize(field(value,key),false,depth+1)]))
   }
   return {
     memo,record,field,
@@ -118,7 +137,7 @@ export function createDemand(context:{
     },
     begin(){
       if(state||!sourceRecordingActive())throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,native:undefined}
+      state={work:[],reads:[],frames:[],branches:[],next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,native:undefined,styles:new Map(),drawingRecords:new WeakMap()}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
@@ -158,10 +177,33 @@ export function createDemand(context:{
       current(frame.site.length+frame.instance.length+48).frames.push(frame)
       return value
     },
+    style(site:string,fn:(...args:never[])=>unknown,target:Cell,properties:Cell,proof:StyleProof){
+      const owner=current(),instance=selectiveInstance()
+      if(instance==='entry'||!context.presentation)throw Error('Missing selective Style owner')
+      const restore=captureSourceProducer(),invoke=context.capture()
+      const rows=owner.styles.get(instance)??[]
+      if(rows.some(row=>row.order===proof.order))throw Error('Duplicate selective Style application')
+      const apply=()=>restore(()=>invoke(()=>{
+        if(current()!==owner)throw Error('Stale selective Style')
+        const value=target.read()
+        if(!value||typeof value!=='object')throw Error('Missing selective Style target')
+        const actual=records.has(value)?owner.drawingRecords.get(value):value
+        if(!actual)throw Error('Selective Style target is not drawn')
+        context.presentation!(site,fn,[actual as never,materialize(properties.read(),false) as never],proof)
+      }))
+      rows.push({order:proof.order,apply});owner.styles.set(instance,rows)
+      if(!proof.standalone)return target.read()
+    },
     call(site:string,fn:(...args:never[])=>unknown,args:unknown[]){
       const values=args.map(arg=>materialize(arg,false))
       const owner=current(),instance=selectiveInstance(),native:string[]=[]
       const first=selectiveUseCount()
+      const authoredTransform=context.transformOperands?.(fn,values)?.map(value=>{
+        const origin=selectiveOrigin(value,first)
+        if(!origin||origin.projection==='scalar')throw Error('Missing authored transform geometry')
+        current(JSON.stringify(origin).length)
+        return origin
+      })
       owner.attempts++
       owner.native=native
       try{
@@ -179,20 +221,34 @@ export function createDemand(context:{
         current(origin.frames.reduce((n,f)=>n+f.site.length+f.instance.length+48,2*(site.length+instance.length)+96))
         const operands=selectiveOperands(first)
         current(operands.reduce((n,key)=>n+key.length,0))
-        owner.work.push({site,instance,native,operands,origin,...(members?{members}:{}),inputCount:operands.length,consumer:owner.consumer})
+        owner.work.push({site,instance,native,operands,origin,...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },
-    receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[]):DemandReceipt{
+    receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown):DemandReceipt{
       const {root,work,reads,frames,branches,attempts,dispatches,disposals}=current()
       if(!root||!id||!partDrawings.has(root))throw Error('Missing selective root')
-      const {angles,parts,constructions}=selectiveCensus()
-      const counts={parts,constructions,attempts,dispatches,disposals}
+      const {angles,parts:partCount,constructions}=selectiveCensus()
+      const counts={parts:partCount,constructions,attempts,dispatches,disposals}
       if(counts.parts!==frames.length||counts.constructions!==work.length||attempts!==work.length
         ||dispatches!==work.reduce((n,row)=>n+row.native.length,0)
         ||disposals!==Number(work.some(row=>row.native.includes('nativePathInit'))))
         throw Error('Incomplete selective construction census')
-      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths}
+      const emitted:EmittedPart[]=[]
+      function collect(value:unknown,path:readonly string[],depth=0){
+        current()
+        if(depth>128||emitted.length>10000)throw Error('Selective Style projection limit')
+        if(!value||typeof value!=='object'||context.geometry(value)||pairs.has(value))return
+        if(parts.has(value)){
+          const frame=selectiveFrame(value),drawing=partDrawings.get(value)
+          if(!drawing)throw Error('Missing emitted selective Part')
+          emitted.push({path,frame})
+          value=drawing
+        }
+        for(const [key,item] of Object.entries(value as object))collect(item,[...path,key],depth+1)
+      }
+      if(returned!==undefined)collect(root,[])
+      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths,...(returned!==undefined?{presentation:{returned,parts:emitted}}:{})}
       if(JSON.stringify(receipt).length>MAX_EVIDENCE)throw Error('Selective evidence exceeds limit')
       return receipt
     },

@@ -62,7 +62,9 @@ geometry calls are `point`, `offset`, `polar`, `segment`, `polarLine`,
 `between`, `arc`, `through`, `bezier`, `polyline`, `join`, `reverse`,
 `onLine`, `tangentOffset`, `intersection`, `offsetLine`, `extract`,
 `commonTangent`, `extendTrim`, `split`, `edge`, `corner`, `bezierExtremePoint` and `bezierBulgePoint`,
-positional or named. The scalar measurements `distance`, `angle`, `lineDistance`,
+positional or named. Single Point/Path `transform` and `mirrorMove`
+with statically known authored operand roles are also supported.
+The scalar measurements `distance`, `angle`, `lineDistance`,
 `lineAngle`, `pathDistance`, `tangentAngle` and `spreadAngle` use their separate actual
 invocation coordinates. A Part's callback returns a
 literal containing `drawing` and optional `refs`. Drawing a child demands
@@ -97,11 +99,49 @@ arc splits, edge results, endpoint trims and certified reversals instead
 create fresh centers. Selective evaluation records each generated pair
 center after the ordinary triples and extras, with its owning path ID.
 The center can be drawn or consumed as a Point. This does not add ordinary
-Source projections or change ordinary allocation order. Transforms and
-groups remain outside this mode. Receipts are limited to one current
-request. Selective execution has no cross-generation reuse,
-Source/Pick or drag authority, returned-Part membership or Style/Layer
-update contract. Ordinary Canvas and reusable sessions keep their existing
+Source projections or change ordinary allocation order. A single-shape
+transform or mirror keeps the exact native dispatch and the new path
+certificate, with independent generated arc centers. Actual materialized
+author operands are witnessed before the SDK records consumed inputs.
+Direct local construction operands additionally require their exact
+compiler-proved producer and concrete invocation frame. Public refs and
+projected operands instead rely on this independently observed private
+Worker witness; they are not statically pinned to arbitrary external
+paths. The consistency receipt cannot authenticate a hypothetical fully
+rewritten payload; generic transports remain inadmissible. Opaque transform
+options and aggregate (array, record, Group or Part) transforms remain
+outside this mode. A certified transparent Style on a named record, body
+or Part in an explicit drawing is projected only when that Part is
+actually drawn; style-only input expressions are not forced for an
+undrawn imported Part. The authored occurrence order and actual target
+identity are checked against a private emitted-part/presentation packet,
+using the same ordinary Style resolver and no separate paint semantics.
+Only a structurally validated drawing-style projection can be read from
+the current session; effective paint values are still validated by the
+shared canonical presentation adapter before any display. Ordinary
+returned-Part membership and Source authority remain
+unavailable. Group targets remain outside this bound.
+
+A private selective session may reuse its last verified geometry for a
+strictly literal-only Style revision. The type-checked compiler masks only
+the exact literal Style operands or immutable named bindings whose every
+runtime use is a certified Style operand; all other reachable author text,
+SDK bytes, entry and dependency identity must match. A compiler artifact
+hash binds this certificate to the actual current bundle, not an authored
+cache key. The first result must have been accepted from the real private
+Worker and its executed Style values must match the compiler certificate.
+The next trusted revision receives a newly mapped presentation-only
+publication (`presentationReuse.nativeDispatches === 0`), not the previous
+demand receipt or any old Source authority. Exact compiler call ordinals
+and independently verified Part frame chains remap paired-path carrier
+site/instance metadata to the current source offsets. Geometry and Style values
+match the fresh ordinary oracle; changing a geometry expression, opaque
+or shared style value, artifact, input, WASM, dependency, trust or entry
+cannot take this lane. Explicit stop clears its single bounded snapshot.
+Full effective paint still goes through the shared canonical adapter.
+Other selective executions remain fresh and receipts limited to one
+current request; no general cross-generation reuse, Source/Pick or drag
+authority, ordinary returned-Part membership or Layer update contract. Ordinary Canvas and reusable sessions keep their existing
 contracts.
 
 ## Verification

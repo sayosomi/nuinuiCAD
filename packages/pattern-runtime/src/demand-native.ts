@@ -1,5 +1,5 @@
 import type { SourceOccurrence } from '@nuinuicad/sdk/development'
-import { sourcePathKind } from './source-operation.ts'
+import { sourcePathKind,isTransform } from './source-operation.ts'
 
 type PathEvidence={
   kind:NonNullable<SourceOccurrence['pathKind']>
@@ -68,7 +68,15 @@ export function nativeSequence(){
         }
       }
       let retained=false,exact=false
-      if(operation==='split'){
+      if(isTransform(operation)){
+        if(!kind){if(sources.length)return false;expected.push('transformPoint')}
+        else{
+          if(sources.length!==1||source.kind!==kind)return false
+          retained=source.retained;exact=true
+          if(retained){init();expected.push('nativePathTransform','nativePathVerifyExact')}
+          else{issue(source);expected.push(...(kind==='bezier'?bezier:ordinary),'ordinaryPresentation')}
+        }
+      }else if(operation==='split'){
         retained=source.retained
         exact=source.exact
         if(!retained&&exact){

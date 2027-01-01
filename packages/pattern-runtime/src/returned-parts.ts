@@ -1,6 +1,7 @@
 import type { CanvasGeometry, SourceOutput } from '@nuinuicad/sdk/development'
 import { canvasBodyKeys } from './canvas-geometry.ts'
 import type { SourceSites } from './source-sites.ts'
+export type ReturnedPartSites=Readonly<{calls:readonly Pick<SourceSites['calls'][number],'id'|'operation'|'definition'|'file'|'call'|'presentation'>[]}>
 
 type Path=readonly string[]
 type Producer=Pick<SourceOutput,'site'|'instance'|'ordinal'|'frames'>&{readonly member:number}
@@ -13,6 +14,19 @@ type Groups=Readonly<{
 }>
 export type ReturnedStyleApplication=Readonly<{site:string;ownerPath:Path;path:Path;order:number;properties:Readonly<Record<string,string|number>>;members:readonly number[]}>
 export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[];groups?:Groups;styles?:readonly ReturnedStyleApplication[]}>
+// Presentation consumers need only named drawing body membership and
+// concrete owner paths, never author-edit/returned-Part authority.
+export type DrawingStyleProjection=Readonly<{bodies:readonly Readonly<{path:Path;instancePath:Path}>[];styles:readonly ReturnedStyleApplication[]}>
+export function drawingStyleProjection(tree:ReturnedParts):DrawingStyleProjection{
+  const styles=tree.styles??Object.freeze([])
+  if(!styles.length)return Object.freeze({bodies:Object.freeze([]),styles})
+  return Object.freeze({bodies:Object.freeze(tree.bodies.map(body=>{
+    const owner=tree.parts[body.owner]
+    if(!owner)throw Error('Style body does not match the current drawing')
+    return Object.freeze({path:body.path,instancePath:owner.path})
+  })),styles})
+}
+
 
 // Each emitted subtree occupies a contiguous half-open interval. Visibility
 // never changes canonical offsets. Index zero anchors the drawing only.
@@ -161,10 +175,10 @@ function matchesSnapshot(actual:unknown,expected:unknown,depth=0):boolean{
 // or top-level statement, with one final return. Independently require its
 // census row for each actual defining Part instance; aliases are projected
 // later. Neither a matching filename nor equal geometry proves ownership.
-function mandatoryReturnedStyles(tree:ReturnedParts,sites:SourceSites){
+function mandatoryReturnedStyles(tree:ReturnedParts,sites:ReturnedPartSites){
   const calls=new Map(sites.calls.map(call=>[call.id,call]))
   const partKey=(file:string,range:{start:number;end:number})=>JSON.stringify([file,range.start,range.end])
-  const byDefinition=new Map<string,SourceSites['calls'][number][]>()
+  const byDefinition=new Map<string,ReturnedPartSites['calls'][number][]>()
   for(const call of sites.calls){
     if(call.operation!=='style'||!call.presentation)continue
     const id=partKey(call.file,call.presentation.part),group=byDefinition.get(id)??[]
@@ -194,7 +208,7 @@ function mandatoryReturnedStyles(tree:ReturnedParts,sites:SourceSites){
 // Style execution and returned membership are separate ledgers. Project each
 // actually invoked application onto every emitted alias of its concrete Part,
 // and check the runtime row against that compiler-proved path and roster.
-function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:SourceSites,value:unknown):readonly ReturnedStyleApplication[]|undefined{
+function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSites,value:unknown):readonly ReturnedStyleApplication[]|undefined{
   if(!exact(raw,['rows','census'])||!list(raw.rows,10000)||!list(raw.census,10000))return
   const mandatory=mandatoryReturnedStyles(tree,sites)
   if(!mandatory)return
@@ -291,7 +305,7 @@ function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:SourceSites,val
 // The actual private Worker channel supplies separate emitted Part and body
 // observations, independent of derived parent labels. Never derive Part calls
 // from geometry construction origin. This parser does not grant authority.
-export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceSites,value:unknown,geometry:readonly CanvasGeometry[]):ReturnedParts|undefined{
+export function acceptReturnedParts(raw:unknown,publication:string,sites:ReturnedPartSites,value:unknown,geometry:readonly CanvasGeometry[]):ReturnedParts|undefined{
   try{
     if(!publication||!(exact(raw,['rows','census'])||exact(raw,['rows','census','groups'])||exact(raw,['rows','census','style'])||exact(raw,['rows','census','groups','style']))||typeof raw.census!=='string'||raw.census.length>1024*1024
       ||!list(raw.rows,10000)||!raw.rows.length)return

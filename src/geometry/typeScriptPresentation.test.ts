@@ -1,7 +1,7 @@
 import {describe,expect,it} from 'vitest'
 import type {CanvasGeometry} from '@nuinuicad/sdk/development'
-import type {ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
-import {projectTypeScriptPresentation} from './typeScriptPresentation'
+import {drawingStyleProjection,type ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
+import {projectTypeScriptPresentation,projectTypeScriptStyleProjection} from './typeScriptPresentation'
 const frame=(site:string)=>({site,instance:site,definition:1,ordinal:0})
 const geometry:CanvasGeometry[]=[
   {kind:'segment',path:['front','line'],start:{x:0,y:0},end:{x:1,y:0}},
@@ -25,6 +25,7 @@ describe('TypeScript current-publication style projection',()=>{
     expect(actual.resolutions.get(id('front','line'))?.fill.value).toEqual({kind:'fixed',hex:'#aaaaaa'})
     expect(actual.resolutions.get(id('back','line'))?.fill.value).toEqual({kind:'none'})
     expect(actual.resolutions.get(id('back','line'))?.fillOpacity.value).toBe(0.4)
+    expect(projectTypeScriptStyleProjection(drawingStyleProjection(tree),geometry)).toEqual(actual)
   })
   it('does not accept Style visibility or invalid values or an unrelated occurrence',()=>{
     for(const properties of [{visible:false},{widthPx:-1},{color:'#bad'},{fillOpacity:2}]){
@@ -32,6 +33,7 @@ describe('TypeScript current-publication style projection',()=>{
     }
     expect(()=>projectTypeScriptPresentation(tree,geometry.slice(1))).toThrow('Style body')
     expect(()=>projectTypeScriptPresentation({...tree,styles:[{...tree.styles![0]!,members:[1]}]},geometry)).toThrow('Invalid Style')
+    expect(()=>projectTypeScriptPresentation({...tree,styles:[{...tree.styles![0]!,members:[3]}]},geometry)).toThrow('Invalid Style')
     expect(projectTypeScriptPresentation({...tree,styles:[]},geometry)).toBeUndefined()
   })
 })

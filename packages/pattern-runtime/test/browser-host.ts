@@ -63,6 +63,8 @@ const host = {
     }finally{transport.dispose()}
   },
   occurrence: (path:readonly string[],evaluation?:number) => session.sourceOccurrence(path,evaluation),
+  selectivePresentation:()=>session.result&&session.selectivePresentation(session.result),
+  membership:()=>session.result&&session.returnedParts(session.result),
   stop: () => session.stop(),
   stats: () => ({ latest: session.result, traffic: transports.map(t => t.traffic), frames: document.querySelectorAll('iframe').length }),
 }

@@ -1014,3 +1014,310 @@ test('displayed path endpoint evidence cannot be swapped with a coincident sibli
     assert.equal(validDemand(result.plan,{...result.demand,outputs:missing,pairPaths:ledger(missing)},'test',geometry.filter((_,i)=>i!==left)),false,a+' missing')
   }
 })
+
+test('selective single Point and Path transformations preserve exact native dispatch and independent centers',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {transform,mirrorMove,arc,bezier,polyline,join,offsetLine} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const base=point(0,0),dest=point(12,0),a=point(3,4)
+ const moved=transform(a,{from:base,to:dest})
+ const edge=segment(base,a)
+ const rotated=transform(edge,{from:base,to:dest,angle:90})
+ const circle=arc(base,4)
+ const reflected=mirrorMove(circle,base,dest)
+ const curve=bezier(base,a,{startAngle:30,endAngle:10,startLength:2,endLength:2})
+ const curveCopy=transform({source:curve,from:base,to:dest,scale:2})
+ const poly=polyline([base,a,dest])
+ const polyCopy=mirrorMove({source:poly,axisPoint1:base,axisPoint2:dest})
+ const joined=join([edge,segment(a,dest)])
+ const joinedCopy=transform(joined,{from:base,angle:30})
+ const allowance=offsetLine([edge],2)
+ const allowanceCopy=transform(allowance,{from:base,to:dest,mirrorX:true})
+ const unused=transform(point(99,0),{from:base,to:dest})
+ return {drawing:{moved,rotated,reflected,curveCopy,polyCopy,joinedCopy,allowanceCopy}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const transforms=result.demand.work.filter(w=>['transform','mirrorMove'].includes(result.plan.calls.find(c=>c.id===w.site)!.operation))
+  assert.equal(transforms.length,7)
+  assert.equal(transforms[0]!.origin.resultKind,'point')
+  assert.deepEqual(transforms[0]!.native,['transformPoint'])
+  const outputs=result.demand.outputs,geometry=result.canvasGeometry
+  const input=result.demand.inputs.find(use=>use.target.site===transforms[1]!.site&&use.role==='from')!
+  assert.ok(input)
+  assert.equal(validDemand(result.plan,{...result.demand,inputs:result.demand.inputs.map(use=>use===input?{...use,invocationCount:999}:use)},'test',geometry),false)
+  const center=outputs.find(o=>o.path.join('.')==='reflected.center')!
+  assert.equal(center.site,transforms[2]!.site)
+  assert.equal(validDemand(result.plan,{...result.demand,outputs:outputs.map(o=>o===center?{...o,site:transforms[1]!.site}:o)},'test',geometry),false)
+})
+
+test('single transform certification keeps the exact authored operand roster across repeated Part instances',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {transform} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({origin}:{origin:Point})=>{
+ const p=offset(origin,3,4)
+ const moved=transform(p,{from:origin})
+ const unused=transform(offset(origin,99,0),{from:origin})
+ return {drawing:{moved}}
+}})
+const Drawing=definePart({draw:()=>{
+ const a=Piece({origin:point(0,0)}),b=Piece({origin:point(10,10)})
+ return {drawing:{a,b}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`))
+  const rows=result.demand.work.filter(w=>result.plan.calls.find(c=>c.id===w.site)?.operation==='transform')
+  assert.equal(rows.length,2);assert.equal(rows[0]!.site,rows[1]!.site);assert.notEqual(rows[0]!.instance,rows[1]!.instance)
+  const inputs=result.demand.inputs.filter(use=>use.target.site===rows[0]!.site)
+  assert.equal(inputs.length,4);assert.ok(inputs.every(use=>use.invocationCount===2))
+  const wrong=result.demand.inputs.map(use=>use===inputs[0]?{...use,invocationCount:1}:use)
+  assert.equal(validDemand(result.plan,{...result.demand,inputs:wrong},'test',result.canvasGeometry),false)
+  const swapped=result.demand.inputs.map(use=>use===inputs[0]?{...use,input:inputs[2]!.input!}:use)
+  assert.equal(validDemand(result.plan,{...result.demand,inputs:swapped},'test',result.canvasGeometry),false)
+  // Changing both the consumed ledger and its serialized work duplicate
+  // cannot substitute the other Part's local source object.
+  const forged=structuredClone(result.demand)
+  const targets=forged.work.filter(w=>w.site===rows[0]!.site)
+  const prior=forged.inputs.find(use=>use.target.site===rows[0]!.site&&use.target.instance===rows[0]!.instance&&use.role==='source')!
+  const index=forged.inputs.findIndex(use=>use.target.site===rows[1]!.site&&use.target.instance===rows[1]!.instance&&use.role==='source')
+  const use={...forged.inputs[index]!,input:prior.input!}
+  const changedInputs=forged.inputs.map((row,i)=>i===index?use:row)
+  targets[1]!.operands[0]=JSON.stringify([use.role,use.input.instance,use.input.site,use.input.projection,use.input.splitId,use.cornerArguments])
+  assert.equal(validDemand(result.plan,{...forged,inputs:changedInputs},'test',result.canvasGeometry),false)
+  // Even a coordinated edit to the independent authored operand witness
+  // cannot violate the compiler's exact lexical source and current frame.
+  targets[1]!.authoredTransform![0]=prior.input!
+  const site=result.plan.calls.find(c=>c.id===rows[0]!.site)!
+  assert.equal(site.transformLocalSources?.source,prior.input!.site)
+  assert.equal(validDemand(result.plan,{...forged,inputs:changedInputs},'test',result.canvasGeometry),false)
+
+})
+
+test('aggregate sources and opaque transform options remain outside the bounded selective contract',async()=>{
+  for(const expr of ['transform({a,b},{from:a})','transform(a,opts)','mirrorMove([a,b],a,b)']){
+    const files=hand(`
+import {transform,mirrorMove} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(1,2),b=point(2,3),opts={from:a}
+ const selected=${expr}
+ return {drawing:{selected}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+    await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective Canvas/,expr)
+  }
+})
+
+test('selective transforms can consume paired paths, exact transformed centers and another transformed result',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {transform,mirrorMove,arc,split,onLine,reverse} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const base=point(0,0),dest=point(10,0)
+ const circle=arc(base,4)
+ const moved=transform(circle,{from:base,to:dest,angle:25})
+ const reflected=mirrorMove(moved,base,dest)
+ const centerLine=segment(moved.center,reflected.center)
+ const side=segment(base,dest)
+ const pieces=split(side,onLine(side,.5))
+ const near=transform(pieces.near,{from:base,to:dest})
+ const far=reverse(transform(pieces.far,{from:base,to:dest}))
+ const marker=mirrorMove(dest,base,point(0,10))
+ return {drawing:{moved,reflected,centerLine,near,far,marker}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const outputs=result.demand.outputs
+  const center1=outputs.find(o=>o.path.join('.')==='moved.center')!,center2=outputs.find(o=>o.path.join('.')==='reflected.center')!
+  assert.notEqual(center1.site,center2.site)
+  const uses=result.demand.inputs.filter(u=>u.input?.projection==='center')
+  assert.equal(uses.length,2)
+  assert.equal(uses[0]!.input?.site,center1.site);assert.equal(uses[1]!.input?.site,center2.site)
+})
+
+test('selective authored transform operands keep real public-reference owners without forcing child drawings',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {transform,mirrorMove} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({origin}:{origin:Point})=>{
+ const p=offset(origin,3,4)
+ const unused=segment(origin,p)
+ return {drawing:{unused},refs:{p}}
+}})
+const Drawing=definePart({draw:()=>{
+ const base=point(0,0),dest=point(10,0)
+ const left=Piece({origin:base}),right=Piece({origin:dest})
+ const x=transform({source:left.p,from:base,to:dest})
+ const y=mirrorMove({source:right.p,axisPoint1:base,axisPoint2:dest})
+ return {drawing:{x,y}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`))
+  const rows=result.demand.work.filter(w=>['transform','mirrorMove'].includes(result.plan.calls.find(c=>c.id===w.site)!.operation))
+  assert.equal(rows.length,2)
+  assert.notEqual(rows[0]!.authoredTransform![0]!.instance,rows[1]!.authoredTransform![0]!.instance)
+  assert.notEqual(rows[0]!.instance,rows[0]!.authoredTransform![0]!.instance)
+  assert.equal(result.demand.work.some(w=>result.plan.calls.find(c=>c.id===w.site)?.operation==='segment'),false)
+  const forged=structuredClone(result.demand)
+  // Substitute an earlier already-certified producer into the later call.
+  // A later producer would fail the topological work check for another reason.
+  const target=forged.work.find(w=>w.site===rows[1]!.site)!
+  const source=rows[0]!.authoredTransform![0]!
+  const inputs=forged.inputs.map(use=>use.target.site===target.site&&use.role==='source'?{...use,input:source}:use)
+  target.operands[0]=JSON.stringify(['source',source.instance,source.site,source.projection,source.splitId,undefined])
+  assert.equal(validDemand(result.plan,{...forged,inputs},'test',result.canvasGeometry),false)
+})
+
+test('selective Style projects only drawn named occurrences, with authored order and no cold private computation',async()=>{
+  const files=hand(`
+import {style,type Style} from '@nuinuicad/sdk'
+const cuttingStyle:Style={color:'#ff0000',widthPx:0,fill:'#123456'}
+const Piece=definePart({draw:({origin}:{origin:Point})=>{
+ const tip=offset(origin,5,3)
+ const outline={edge:segment(origin,tip),guide:segment(tip,offset(tip,1,0))}
+ style(outline,cuttingStyle)
+ const marked=style(outline.edge,{color:'#0000ff'})
+ return {drawing:{outline,marked},refs:{tip}}
+}})
+const Drawing=definePart({draw:()=>{
+ const base=point(0,0)
+ const cold=Piece({origin:base}),visible=Piece({origin:offset(base,10,0)})
+ const connector=segment(base,cold.tip)
+ return {drawing:{first:style(visible,{widthPx:3}),connector,second:visible}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`)
+  const plan=await fixture('Hand.ts',true,files)
+  assert.ok(plan.selective?.presentationSites&&!plan.sourceSites)
+  const result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(result.demand?.presentation)
+  const value=JSON.parse(result.json)
+  assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value),true)
+  const ordinary=await run(await fixture('Hand.ts',false,files))
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(result.json,ordinary.json)
+  assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  assert.equal(result.calls.filter(c=>c.op==='segment').length,3)
+  assert.equal(ordinary.calls.filter(c=>c.op==='segment').length,5)
+  const packet=result.demand.presentation
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const tree=acceptReturnedParts(packet.returned,'test',plan.selective!.presentationSites!,value,result.canvasGeometry)
+  assert.ok(tree?.styles)
+  assert.deepEqual(tree.styles.map(s=>[s.path.join('.'),s.order]),[['first',0],['first.outline',0],['first.marked',1],['second.outline',0],['second.marked',1]])
+  assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,parts:packet.parts.slice(1)}},'test',result.canvasGeometry,value),false)
+  const actualChild=packet.parts.find(part=>part.path.join('.')==='first')!
+  assert.notEqual(actualChild.frame.instance,result.demand.root)
+  assert.equal(validDemand(plan.selective!,{...result.demand,root:actualChild.frame.instance},'test',result.canvasGeometry,value),false)
+  // The ordinary eager parser allows a Style census row from an executed
+  // undrawn Part; selective evaluation cannot claim that execution.
+  const emitted=new Set(packet.parts.map(part=>part.frame.instance))
+  const coldFrame=result.demand.frames.find(frame=>!emitted.has(frame.instance))!
+  assert.ok(coldFrame)
+  const extra=structuredClone(packet.returned) as {style:{census:{owner:typeof coldFrame}[]}}
+  extra.style.census.push({...extra.style.census.find(row=>row.owner.instance===actualChild.frame.instance)!,owner:coldFrame})
+  assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,returned:extra}},'test',result.canvasGeometry,value),false)
+
+  const omitted=structuredClone(packet.returned) as {style?:unknown};delete omitted.style
+  assert.equal(validDemand(plan.selective!,{...result.demand,presentation:{...packet,returned:omitted}},'test',result.canvasGeometry,value),false)
+})
+
+test('a style in an undrawn Part never forces its target or property-only measurement',async()=>{
+  const files=hand(`
+import {style,distance} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({origin}:{origin:Point})=>{
+ const tip=offset(origin,5,3)
+ const edge=segment(origin,tip)
+ const outline={edge}
+ style(outline,{widthPx:distance(point(0,0),point(7,0))})
+ return {drawing:{outline},refs:{tip}}
+}})
+const Drawing=definePart({draw:()=>{
+ const base=point(0,0)
+ const cold=Piece({origin:base})
+ const link=segment(base,cold.tip)
+ return {drawing:{link}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`)
+  const plan=await fixture('Hand.ts',true,files),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(result.demand?.presentation)
+  const value=JSON.parse(result.json)
+  let projection:import('../src/returned-parts.ts').DrawingStyleProjection|undefined
+  assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value,p=>{projection=p}),true)
+  assert.deepEqual(projection,{bodies:[],styles:[]})
+  assert.deepEqual(result.calls.map(c=>c.op),['point','offset','segment'])
+  assert.equal(result.demand.frames.length,2)
+  assert.equal(result.demand.presentation.parts.length,1)
+})
+
+test('selective Style on an entire private drawing and forwarded local record uses its exact emitted slot',async()=>{
+  const files=hand(`
+import {style} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(5,0),edge=segment(a,b)
+ const outline={edge}
+ const forwarded=style(outline,{color:'#ff0000'})
+ return {drawing:{forwarded},refs:{a}}
+}})
+const Root=definePart({draw:()=>{
+ const child=Hand({})
+ const plain=segment(child.a,offset(child.a,5,0))
+ return {drawing:style({child,plain},{widthPx:2})}
+}})
+export const view=canvas({draw:()=>Root({})})`)
+  const plan=await fixture('Hand.ts',true,files),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(result.demand?.presentation)
+  const value=JSON.parse(result.json)
+  let styleProjection:import('../src/returned-parts.ts').DrawingStyleProjection|undefined
+  assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value,p=>{styleProjection=p}),true)
+  assert.deepEqual(styleProjection?.styles.map(s=>[s.path,s.order,s.members]),[[[],0,[0,1]],[['child','forwarded'],0,[0]]])
+  const fake=structuredClone(result.demand.presentation)
+  const raw=fake.returned as {style:{rows:{path:string[]}[]}}
+  raw.style.rows.find(row=>row.path.join('.')==='child.forwarded')!.path=['plain']
+  assert.equal(validDemand(plan.selective!,{...result.demand,presentation:fake},'test',result.canvasGeometry,value),false)
+})
+
+test('style-only revision certificate masks exact immutable literal paint slots, never geometry or shared values',async()=>{
+  const source=`
+import {style,type Style} from '@nuinuicad/sdk'
+const paint:Style={color:'#ff0000',widthPx:1}
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(7,0)
+ const cutting={edge:segment(a,b)}
+ style(cutting,paint)
+ return {drawing:{cutting,guide:style(a,{color:'accent'})}}
+}})
+export const view=canvas({draw:()=>Hand({})})`
+  const plan=(text:string)=>fixture('Hand.ts',true,hand(text))
+  const a=(await plan(source)).selective!.styleRevision!
+  const b=(await plan(source.replace("widthPx:1","widthPx:250").replace("'accent'","'#123456'"))).selective!.styleRevision!
+  assert.ok(a&&b);assert.equal(a.geometryKey,b.geometryKey)
+  assert.notEqual(a.styles[0]!.site,b.styles[0]!.site)
+  assert.deepEqual(a.styles.map(s=>s.key),b.styles.map(s=>s.key))
+  assert.deepEqual(b.styles.map(s=>s.properties),[{color:'#ff0000',widthPx:250},{color:'#123456'}])
+  const geometryChanged=(await plan(source.replace('point(7,0)','point(8,0)'))).selective!.styleRevision!
+  assert.notEqual(a.geometryKey,geometryChanged.geometryKey)
+  const shared=(await plan(source.replace('point(7,0)','point(paint.widthPx??7,0)'))).selective!
+  assert.equal(shared.styleRevision,undefined)
+  const dynamic=(await plan(source.replace("{color:'accent'}","{widthPx:a.x}"))).selective!
+  assert.equal(dynamic.styleRevision,undefined)
+})
+
+test('imported literal Style binding is eligible only with exclusive paint uses and an exact compiler artifact seal',async()=>{
+  const source=`
+import {style} from '@nuinuicad/sdk'
+import {paint as cuttingStyle} from './Face.ts'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(7,0),edge=segment(a,b)
+ const cutting={edge}
+ style(cutting,cuttingStyle)
+ return {drawing:{cutting}}
+}})
+export const view=canvas({draw:()=>Hand({})})`
+  const files={...hand(source),'Face.ts':"export const paint={color:'#123456',widthPx:1}"}
+  const first=await fixture('Hand.ts',true,files)
+  const next=await fixture('Hand.ts',true,{...files,'Face.ts':"export const paint={color:'#654321',widthPx:250}"})
+  const old=first.selective!.styleRevision!,changed=next.selective!.styleRevision!
+  assert.ok(old&&changed);assert.equal(old.geometryKey,changed.geometryKey)
+  const {verifyStyleRevision}=await import('../src/style-revision-cache.ts')
+  assert.equal(await verifyStyleRevision(changed,next.selective!.identity,next.bundle),true)
+  assert.equal(await verifyStyleRevision({...changed,styles:changed.styles.map(row=>({...row,properties:{color:'#ffffff'}}))},next.selective!.identity,next.bundle),false)
+  assert.equal(await verifyStyleRevision(changed,next.selective!.identity,next.bundle+'//changed'),false)
+  assert.equal(await verifyStyleRevision(changed,{...next.selective!.identity,revision:'other'},next.bundle),false)
+  const shared=await fixture('Hand.ts',true,{...files,'Hand.ts':source.replace('point(7,0)','point(cuttingStyle.widthPx,0)')})
+  assert.equal(shared.selective!.styleRevision,undefined)
+})

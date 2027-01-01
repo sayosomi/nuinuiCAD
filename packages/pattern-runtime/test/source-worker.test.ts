@@ -3919,6 +3919,46 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(verifyReferenceProposal(sites,next.sites,edit,target,'path',other,keyboard,next.outputs,next.uses),false)
 }))
 
+test('selective single-shape transformations preserve actual centers and geometry in Chromium without Source authority',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {arc,transform,mirrorMove,split,onLine} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const base=point(0,0),dest=point(12,0)
+ const ring=arc(base,4)
+ const moved=transform(ring,{from:base,to:dest,angle:25})
+ const reflected=mirrorMove(moved,base,point(0,10))
+ const centerLine=segment(moved.center,reflected.center)
+ const path=segment(base,dest)
+ const pieces=split(path,onLine(path,.5))
+ const half=transform(pieces.near,{from:base,to:dest})
+ const unused=transform(point(99,99),{from:base})
+ return {drawing:{moved,reflected,centerLine,half}}
+}})
+export const view=canvas({draw:()=>Hand({})})`}
+  const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(result.demand)
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(result.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['moved','center'])),undefined)
+  const {work,outputs,inputs}=result.demand
+  const transformation=work.filter(row=>['transform','mirrorMove'].includes(selective.selective!.calls.find(c=>c.id===row.site)!.operation))
+  assert.equal(transformation.length,3)
+  const first=outputs.find(o=>o.path.join('.')==='moved.center')!,second=outputs.find(o=>o.path.join('.')==='reflected.center')!
+  assert.equal(first.site,transformation[0]!.site)
+  assert.equal(second.site,transformation[1]!.site)
+  assert.notEqual(first.site,second.site)
+  const centers=inputs.filter(use=>use.input?.projection==='center')
+  assert.deepEqual(centers.map(use=>use.input?.site),[first.site,second.site])
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm})
+  if(eager.status!=='success')assert.fail(JSON.stringify(eager))
+  assert.deepEqual(result.value,eager.value)
+  assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
+}))
+
 test('actual named presentation capture distinguishes aliases of the same returned Part and its private record',()=>withSourceWorker(async page=>{
   const text=`import {canvas,definePart,point,segment,style,type Style} from '@nuinuicad/sdk'
 const red:Style={color:'#ff0000',widthPx:0},blue:Style={color:'#0000ff'}
@@ -4046,4 +4086,162 @@ const Drawing=definePart(()=>{
   const mutated=await run(`const box={edge};const styled=style(box,{color:'accent'});box.edge=other;return {styled}`,'3')
   assert.equal(mutated.result.status,'error')
   if(mutated.result.status==='error')assert.match(mutated.result.diagnostic,/Style requires a certified drawing occurrence/)
+}))
+
+test('selective Style supplies checked private presentation without ordinary Source authority',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {style,distance} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({origin}:{origin:Point})=>{
+ const tip=offset(origin,5,3)
+ const edge=segment(origin,tip)
+ const cutting={edge}
+ style(cutting,{widthPx:distance(origin,tip)})
+ return {drawing:{cutting,helper:style(edge,{color:'#123456'})},refs:{tip}}
+}})
+const Root=definePart({draw:()=>{
+ const base=point(0,0)
+ const cold=Piece({origin:base}),visible=Piece({origin:offset(base,10,0)})
+ const link=segment(base,cold.tip)
+ return {drawing:{visible,link}}
+}})
+export const view=canvas({draw:()=>Root({})})`}
+  const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(result.demand?.presentation)
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(result.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['visible','cutting','edge'])),undefined)
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const checked=acceptReturnedParts(result.demand.presentation.returned,result.demand.id,selective.selective!.presentationSites!,result.value,result.canvasGeometry!)
+  assert.deepEqual(checked?.styles?.map(s=>s.path.join('.')),['visible.cutting','visible.helper'])
+  assert.equal(result.demand.work.filter(w=>selective.selective!.calls.find(c=>c.id===w.site)?.operation==='distance').length,1)
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  if(eager.result.status!=='success')assert.fail(JSON.stringify(eager.result))
+  assert.deepEqual(result.value,eager.result.value)
+  assert.deepEqual(result.canvasGeometry,eager.result.canvasGeometry)
+  assert.deepEqual(checked?.styles,eager.tree?.styles)
+  const styleProjection=await page.evaluate(()=>window.patternTest.selectivePresentation())
+  assert.ok(styleProjection)
+  assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+  const {drawingStyleProjection}=await import('../src/returned-parts.ts')
+  assert.deepEqual(styleProjection,drawingStyleProjection(eager.tree!))
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),{...selective.selective!.identity,trusted:true})
+  assert.equal(await page.evaluate(()=>window.patternTest.selectivePresentation()),undefined)
+}))
+
+test('literal-only Style revision reuses verified geometry with zero native execution, never stale Source authority',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,style,type Style} from '@nuinuicad/sdk'
+const paint:Style={color:'#ff0000',widthPx:1}
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(7,0)
+ const cutting={edge:segment(a,b)}
+ style(cutting,paint)
+ return {drawing:{cutting,guide:style(a,{color:'accent'})}}
+}})
+export const view=canvas({draw:()=>Hand({})})`
+  const snap:PatternSnapshot={projectId:'style-revision',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const prepare=(s:PatternSnapshot)=>preparePattern(s,entry,auth(s),{canvasPreview:true,selective:true})
+  const initial=await prepare(snap)
+  assert.ok(initial.selective?.styleRevision)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snap))
+  const first=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:initial,wasm})
+  if(first.status!=='success')assert.fail(JSON.stringify(first))
+  assert.equal(first.demand?.counts.constructions,3)
+  assert.equal(first.presentationReuse,undefined)
+  const nextText=text.replace('widthPx:1','widthPx:25').replace("'accent'","'#123456'")
+  const revised={...snap,revision:'2',files:[{path:'entry.ts',text:nextText}]}
+  const current=await prepare(revised)
+  assert.equal(current.selective!.styleRevision!.geometryKey,initial.selective!.styleRevision!.geometryKey)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(revised))
+  assert.equal(await page.evaluate(()=>window.patternTest.stats().latest),undefined)
+  const reused=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:current,wasm})
+  if(reused.status!=='success')assert.fail(JSON.stringify(reused))
+  assert.equal(reused.presentationReuse?.nativeDispatches,0)
+  assert.equal(reused.presentationReuse?.geometrySource.revision,'1')
+  assert.equal(reused.presentationReuse?.identity.revision,'2')
+  assert.equal(reused.demand,undefined)
+  assert.equal(reused.sourceOutputs,undefined)
+  assert.equal(reused.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['cutting','edge'])),undefined)
+  const actual=await page.evaluate(()=>({projection:window.patternTest.selectivePresentation(),traffic:window.patternTest.stats().traffic}))
+  assert.equal(actual.traffic.length,1,'no second Worker created')
+  assert.deepEqual(actual.projection?.styles.map(s=>s.properties),[{color:'#ff0000',widthPx:25},{color:'#123456'}])
+  assert.deepEqual(reused.value,first.value)
+  assert.deepEqual(reused.canvasGeometry,first.canvasGeometry)
+  const ordinary=await preparePattern(revised,entry,auth(revised),{canvasPreview:true})
+  const oracle=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  if(oracle.result.status!=='success')assert.fail(JSON.stringify(oracle.result))
+  const {drawingStyleProjection}=await import('../src/returned-parts.ts')
+  assert.deepEqual(actual.projection,drawingStyleProjection(oracle.tree!))
+  assert.deepEqual(reused.canvasGeometry,oracle.result.canvasGeometry)
+  const geom={...revised,revision:'3',files:[{path:'entry.ts',text:nextText.replace('point(7,0)','point(8,0)')}]}
+  const changed=await prepare(geom)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(geom))
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changed,wasm})
+  if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
+  assert.equal(fresh.presentationReuse,undefined)
+  assert.equal(fresh.demand?.counts.constructions,3)
+  assert.notDeepEqual(fresh.canvasGeometry,reused.canvasGeometry)
+  const fourth={...geom,revision:'4',files:[{path:'entry.ts',text:geom.files[0]!.text.replace('widthPx:25','widthPx:3')}]}
+  const afterRevoke=await prepare(fourth)
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),auth(geom))
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(fourth))
+  const revoked=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:afterRevoke,wasm})
+  if(revoked.status!=='success')assert.fail(JSON.stringify(revoked))
+  assert.equal(revoked.presentationReuse,undefined)
+  assert.equal(revoked.demand?.counts.constructions,3)
+  // Corrupt only compiled artifact text: seal no longer matches, so a
+  // same-geometry revision cannot bypass actual isolated evaluation.
+  const fifth={...fourth,revision:'5',files:[{path:'entry.ts',text:fourth.files[0]!.text.replace('widthPx:3','widthPx:4')}]}
+  const tampered=await prepare(fifth)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(fifth))
+  const rerun=await page.evaluate(({pattern,wasm})=>window.patternTest.run({...pattern,bundle:pattern.bundle+'\n// different compiler artifact'},wasm,{}),{pattern:tampered,wasm})
+  if(rerun.status!=='success')assert.fail(JSON.stringify(rerun))
+  assert.equal(rerun.presentationReuse,undefined)
+  assert.equal(rerun.demand?.counts.constructions,3)
+}))
+
+test('literal Style revision remaps paired-path carriers and nested Part frames exactly to fresh Worker',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,split,style} from '@nuinuicad/sdk'
+const paint={widthPx:1}
+const Piece=definePart({draw:()=>{
+ const a=point(0,0),b=point(10,0),path=segment(a,b),halves=split(path,point(4,0))
+ const cutting={near:halves.near,far:halves.far}
+ style(cutting,paint)
+ return {drawing:{cutting}}
+}})
+const Root=definePart({draw:()=>({drawing:{first:Piece({}),second:Piece({})}})})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot:PatternSnapshot={projectId:'style-pair-revision',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const prepare=(s:PatternSnapshot)=>preparePattern(s,entry,auth(s),{canvasPreview:true,selective:true})
+  const first=await prepare(snapshot)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const original=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:first,wasm})
+  if(original.status!=='success')assert.fail(JSON.stringify(original))
+  assert.ok(original.canvasGeometry?.some(item=>'pairOccurrence'in item))
+  const second={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('widthPx:1','widthPx:10000')}]}
+  const next=await prepare(second)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(second))
+  const reused=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:next,wasm})
+  if(reused.status!=='success')assert.fail(JSON.stringify(reused))
+  assert.equal(reused.presentationReuse?.nativeDispatches,0)
+  assert.notDeepEqual(reused.canvasGeometry,original.canvasGeometry,'source IDs changed even though physical geometry did not')
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:next,wasm})
+  if(actual.status!=='success')assert.fail(JSON.stringify(actual))
+  assert.deepEqual(reused.value,actual.value)
+  assert.deepEqual(reused.canvasGeometry,actual.canvasGeometry)
+  assert.equal((await page.evaluate(()=>window.patternTest.stats())).traffic.length,1)
+  const third={...second,revision:'3',files:[{path:'entry.ts',text:second.files[0]!.text.replace('widthPx:10000','widthPx:2')}]}
+  const nextAgain=await prepare(third)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(third))
+  const again=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:nextAgain,wasm})
+  const oracle=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:nextAgain,wasm})
+  if(again.status!=='success'||oracle.status!=='success')assert.fail(JSON.stringify({again,oracle}))
+  assert.equal(again.presentationReuse?.geometrySource.revision,'1')
+  assert.equal(again.presentationReuse?.nativeDispatches,0)
+  assert.deepEqual(again.canvasGeometry,oracle.canvasGeometry)
 }))

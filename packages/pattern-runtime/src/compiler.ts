@@ -1,4 +1,6 @@
 import { proveDemand } from './demand-proof.ts'
+import {sealStyleRevision} from './style-revision.ts'
+import { demandTransformRoles } from './demand-operands.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { stationGeometryKey } from '@nuinuicad/sdk/development'
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
@@ -50,6 +52,7 @@ self.addEventListener('message', async (event) => {
   const close = port.close.bind(port);
   const stringify = JSON.stringify.bind(JSON);
   const selective = __NUI_SELECTIVE__;
+  const selectivePresentation = __NUI_SELECTIVE_PRESENTATION__;
   const persistent = __NUI_REUSABLE__;
   const recording = __NUI_SOURCE_RECORDING__;
   const canvasPreview = __NUI_CANVAS_PREVIEW__;
@@ -84,19 +87,20 @@ self.addEventListener('message', async (event) => {
         geometry.push(item);
         return item.kind;
       } : undefined;
-      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,("expressionRole" in dragTarget||"geometryKey" in dragTarget||dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview&&!selective?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined,canvasPreview) : {json:stringify(value)};
+      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,("expressionRole" in dragTarget||"geometryKey" in dragTarget||dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview&&!selective?sourceBindingLeaves:undefined,(recording&&canvasPreview||selectivePresentation)?event.data.publication:undefined,canvasPreview) : {json:stringify(value)};
       if (serialized.returned && capture) {
         try {
           const groups = capture.finish(geometry,serialized.returned,stringify);
           if (groups) serialized.returned.groups = groups;
         } catch { /* Keep the structural receipt alone. */ }
       }
+      if (selectivePresentation && !serialized.returned)throw new Error('Missing selective presentation packet');
       if (selective && serialized.outputs.length !== geometry.length)
         throw new Error('Missing selective Canvas geometry projection');
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       if (!persistent || evaluation.fallback) disposeNativePathReferences();
-      post({status:'success',requestId,json,demand:selective?demand.receipt(event.data.publication,__NUI_DEMAND_ID__,serialized.outputs,serialized.uses,serialized.pairPaths):undefined,bezierEvidence:evaluation.bezier,consumed:evaluation.consumed,stepOperands:evaluation.stepOperands,polarEvidence:evaluation.polar,returnedParts:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview&&!selective?serialized.uses:undefined,sourceInspections:canvasPreview&&!selective?serialized.inspections:undefined,bindingInspections:canvasPreview&&!selective?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview&&!selective?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview&&!selective?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview&&!selective?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview&&!selective?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview&&!selective?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      post({status:'success',requestId,json,demand:selective?demand.receipt(event.data.publication,__NUI_DEMAND_ID__,serialized.outputs,serialized.uses,serialized.pairPaths,selectivePresentation?serialized.returned:undefined):undefined,bezierEvidence:evaluation.bezier,consumed:evaluation.consumed,stepOperands:evaluation.stepOperands,polarEvidence:evaluation.polar,returnedParts:selective?undefined:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview&&!selective?serialized.uses:undefined,sourceInspections:canvasPreview&&!selective?serialized.inspections:undefined,bindingInspections:canvasPreview&&!selective?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview&&!selective?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview&&!selective?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview&&!selective?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview&&!selective?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview&&!selective?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent || evaluation.fallback) close();
     } catch(error) {
       try { disposeNativePathReferences(); } catch {}
@@ -294,8 +298,10 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
       :dragTarget.operation==='polar'
       ?',from:{x:'+numberLiteral(dragTarget.from.x)+',y:'+numberLiteral(dragTarget.from.y)+'},original:{angle:'+numberLiteral(dragTarget.original.angle)+',distance:'+numberLiteral(dragTarget.original.distance)
       :',original:{dx:'+numberLiteral(dragTarget.original.dx)+',dy:'+numberLiteral(dragTarget.original.dy))+'}})':'undefined'
+  const selectivePresentation=!!demandPlan?.sites.calls.some(call=>call.operation==='style')
   const bootstrap=WORKER_BOOTSTRAP
     .replace('__NUI_SELECTIVE__',String(!!demandPlan))
+    .replace('__NUI_SELECTIVE_PRESENTATION__',String(selectivePresentation))
     .replace('__NUI_REUSABLE__',String(certified!==undefined))
     .replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined))
     .replace('__NUI_CANVAS_PREVIEW__',String(options.canvasPreview===true))
@@ -376,8 +382,8 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
   // Deliberately omit argument spans, binding tables and edit helpers.
-  const selective=demandPlan&&{identity,slots:demandPlan.slots,calls:demandPlan.sites.calls.map(
-    ({id,operation,definition})=>({id,operation,...(definition?{definition}:{})}))}
+  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle)}:{}),...(selectivePresentation?{presentationSites:{calls:demandPlan.sites.calls.map(({id,operation,file,call,presentation,definition})=>({id,operation,file,call,...(presentation?{presentation}:{}),...(definition?{definition}:{})}))}}:{}),calls:demandPlan.sites.calls.map(
+    site=>{const {id,operation,definition}=site,transformRoles=demandTransformRoles(site);return {id,operation,...(definition?{definition}:{}),...(transformRoles?{transformRoles,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:{})}})}
   return Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
 }
 
