@@ -56,9 +56,14 @@ initialization order. Invoke Parts inside explicit draw callbacks.
 The initial subset covers acyclic local `.ts` modules with direct named
 imports, immutable identifier declarations, explicit `definePart({draw})`
 and `canvas({draw})` arrow callbacks, named or flat destructured parameters,
-literal records, static fields, scalar expressions and conditional or
-short-circuit branches. Supported geometry calls are `point`, `offset`,
-`polar` and `segment`, positional or named. A Part's callback returns a
+literal records, static fields, bounded literal arrays in SDK operands,
+scalar expressions and conditional or short-circuit branches. Supported
+geometry calls are `point`, `offset`, `polar`, `segment`, `polarLine`,
+`between`, `arc`, `through`, `bezier`, `polyline`, `join`, `reverse`,
+`onLine`, `tangentOffset` and `intersection`, positional or named.
+The six scalar measurements `distance`, `angle`, `lineDistance`,
+`lineAngle`, `pathDistance` and `tangentAngle` use their separate actual
+invocation coordinates. A Part's callback returns a
 literal containing `drawing` and optional `refs`. Drawing a child demands
 its private drawing. Reading a public field demands that field alone.
 A shared initializer runs at most once per lexical invocation. Unused
@@ -67,9 +72,12 @@ executing them. Unsupported syntax, effects, dynamic access, cycles and
 unproven calls fail preparation. Demanded errors abort the generation.
 
 The successful `demand` receipt relates actual source frames, read slots,
-branches and consumed Point occurrences to native work and emitted paths.
-Each supported constructor currently dispatches once. A new constructor
-needs explicit proof and native-count coverage. Receipts are limited to
+branches and consumed Point/Path occurrences in exact operand order to
+native work and emitted paths. Scalar results have no geometry identity.
+Each supported operation currently dispatches once. A new operation
+needs explicit proof and native-count coverage. Multi-output operations,
+aggregate transforms and retained-path `offsetLine`/`extract` (with extra
+native verification dispatches) remain unsupported. Receipts are limited to
 one current request. Selective execution has no cross-generation reuse,
 Source/Pick or drag authority, returned-Part membership or Style/Layer
 update contract. Ordinary Canvas and reusable sessions keep their existing
