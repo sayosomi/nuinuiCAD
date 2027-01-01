@@ -48,3 +48,35 @@ export function fixture(file:keyof typeof modules, selective=true, files=modules
   const options={canvasPreview:true,selective}
   return preparePattern(snapshot,entry,{...inspectPatternIdentity(snapshot,entry),trusted:true},options)
 }
+
+export const stationModules={...modules,
+  'Face.ts':modules['Face.ts'].replace('return {drawing:{eye,neck},refs:{neck}}',
+      'const otherSeam=segment(eye,neck)\n  return {drawing:{eye,neck,otherSeam},refs:{neck,otherSeam}}'),
+  'BodyFront.ts':`
+import {Face} from './Face.ts'
+import {between,bezier,onLine,pathDistance} from '@nuinuicad/sdk'
+export const Body=definePart({draw:({neck,seamPath}:{neck:Point,seamPath:Path})=>{
+  const end=offset(neck,8,0)
+  const knots=[{point:between(neck,end,{ratio:0.5}),angle:0,incoming:1,outgoing:1}]
+  const outline=bezier(neck,end,{startAngle:45,endAngle:-45,startLength:1,endLength:1,intermediates:knots})
+  const span=pathDistance(outline,outline.start,outline.end)
+  const joint=onLine(outline,(span+outline.length)/4)
+  const corner=segment(seamPath.start,outline.end)
+  const drawnNotch=segment(joint,offset(joint,0,1))
+  const allowance=offset(joint,0,5)
+  const seam={joint,bad:point(88,0)}
+  return {drawing:{outline,allowance,corner,drawnNotch},refs:{outline,seam,alias:seam}}
+}})
+export const view=canvas({draw:()=>{
+  const face=Face({base:point(1,0),expression:point(90,0)})
+  return Body({neck:face.neck,seamPath:face.otherSeam})
+}})`,
+  'Hand.ts':modules['Hand.ts'].replace("import {Body} from './BodyFront.ts'", "import {Body} from './BodyFront.ts'\nimport {Face} from './Face.ts'")
+      .replace('extra}:{start:Point,again:Point,extra:Point}', 'extra,upper}:{start:Point,again:Point,extra:Point,upper:Path}')
+      .replace('const body=Body({size,show:false})', 'const face=Face({base:point(size,0),expression:point(90,0)})\n  const body=Body({neck:face.neck,seamPath:face.otherSeam})')
+      .replace('extra:point(91,0)', 'extra:point(91,0),upper:body.outline'),
+  'Assembly.ts':modules['Assembly.ts'].replace("import {Body} from './BodyFront.ts'", "import {Body} from './BodyFront.ts'\nimport {Face} from './Face.ts'")
+      .replace('const body=Body({size:1,show:true})','const face=Face({base:point(1,0),expression:point(90,0)})\n  const body=Body({neck:face.neck,seamPath:face.otherSeam})')
+      .replace('extra:point(91,0)','extra:point(91,0),upper:body.outline')
+      .replace('drawing:{body,hand}','drawing:{face,body,hand}'),
+}

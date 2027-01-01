@@ -3646,10 +3646,10 @@ test('ordinary Worker source recording preserves explicit public result instead 
 }))
 
 test('selective Canvas binds actual cold work to the private Worker reply and denies source authority',()=>withSourceWorker(async page=>{
-  const {fixture}=await import('./demand-fixture.ts')
+  const {fixture,stationModules}=await import('./demand-fixture.ts')
   let initial=true
-  for(const file of ['Hand.ts','Assembly.ts','Hand.ts'] as const){
-    const pattern=await fixture(file),ordinary=await fixture(file,false)
+  for(const [file,files] of [['Hand.ts'],['Assembly.ts'],['Hand.ts'],['Hand.ts',stationModules]] as const){
+    const pattern=await fixture(file,true,files),ordinary=await fixture(file,false,files)
     const authority={...pattern.selective!.identity,trusted:true}
     if(initial)await page.evaluate(auth=>window.patternTest.reset(auth,5000),authority)
     else await page.evaluate(auth=>window.patternTest.notifyAuthority(auth),authority)
@@ -3660,7 +3660,10 @@ test('selective Canvas binds actual cold work to the private Worker reply and de
     assert.equal(selected.sourceUses,undefined)
     assert.ok(selected.demand)
     const work=selected.demand.work
-    if(file==='Hand.ts'){
+    if(files){
+      assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['line'])),undefined)
+      assert.deepEqual(work.map(row=>row.native),['point','offset','offset','between','bezier','pathDistance','onLine','offset','segment'].map(op=>[op]))
+    }else if(file==='Hand.ts'){
       assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['line'])),undefined)
       assert.deepEqual(work.map(row=>[row.site.split(':')[0],row.native]),[
         ['BodyFront.ts',['point']],['Face.ts',['offset']],['BodyFront.ts',['offset']],['Hand.ts',['offset']],['Hand.ts',['segment']],

@@ -7,27 +7,33 @@ import { PatternSession } from '../src/session.ts'
 import { beginSourceEvaluation, demand, endSourceEvaluation } from '@nuinuicad/sdk/development'
 import type { CanvasGeometry, DemandReceipt } from '@nuinuicad/sdk/development'
 import type { WorkerReply } from '../src/contracts.ts'
-import { fixture, fixtureHeader, modules } from './demand-fixture.ts'
+import { fixture, fixtureHeader, modules, stationModules } from './demand-fixture.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
 async function run(pattern:Awaited<ReturnType<typeof fixture>>){
   // Probe both boundaries independently of the selective receipt, including
   // eager and throwing calls. Only these fixed fixtures run in Node.
   const bundle=pattern.bundle.replace('function traceSourceCall(site, fn, args) {',
-    '$& if(!partFunctions.has(fn)) calls.push({site,instance:currentFrame()?.instance??"entry",op:fn.name,native:[]});')
-    .replace('const output = wasm.nui_geometry_run()', 'calls.at(-1).native.push(op); $&')
-  assert.ok(bundle.includes('calls.push(')&&bundle.includes('calls.at(-1).native.push(op)'))
+    `$& if(partFunctions.has(fn)) return probedCall(site,fn,args);
+      const previous=activeCall;
+      activeCall={site,instance:currentFrame()?.instance??"entry",op:fn.name,native:[]};
+      calls.push(activeCall);
+      try{return probedCall(site,fn,args)}finally{activeCall=previous}
+    }
+    function probedCall(site, fn, args) {`)
+    .replace('const output = wasm.nui_geometry_run()', '(activeCall?.native??outside).push(op); $&')
+  assert.ok(bundle.includes('calls.push(')&&bundle.includes('(activeCall?.native??outside).push(op)'))
   const worker=new Worker(`
-    const {parentPort}=require('node:worker_threads'),calls=[]
+    const {parentPort}=require('node:worker_threads'),calls=[],outside=[];let activeCall;
     globalThis.self={origin:'null',addEventListener(_,start){
       parentPort.once('message',data=>start({data,ports:[{
-        close(){},postMessage(reply){parentPort.postMessage({...reply,calls})}
+        close(){},postMessage(reply){parentPort.postMessage({...reply,calls,outside})}
       }]}))
     }};
     ${bundle}`,{eval:true,execArgv:[]})
   const timer=setTimeout(()=>void worker.terminate(),10000)
   try{
-    return await new Promise<{status:string;json:string;demand?:DemandReceipt;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
+    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
       worker.once('error',reject).once('message',resolve).once('exit',()=>reject(Error('Worker exited')))
       worker.postMessage({wasm,exportName:'view',requestId:1,publication:'test',maxResultChars:1000000})
     })
@@ -52,6 +58,7 @@ async function compare(file:File,files=modules){
   assert.ok(pattern.selective&&!pattern.reusable&&!pattern.sourceSites)
   const r=await run(pattern)
   assert.equal(r.status,'success',r.diagnostic)
+  assert.deepEqual(r.outside,[])
   assert.ok(r.demand&&validDemand(pattern.selective,r.demand,'test',r.canvasGeometry))
   assert.deepEqual(r.demand.work.map(({site,instance,native})=>({site,instance,native})),
     r.calls.map(({site,instance,native})=>({site,instance,native})))
@@ -63,7 +70,7 @@ async function compare(file:File,files=modules){
   }
   assert.equal(r.json,eager.json)
   assert.deepEqual(r.canvasGeometry,eager.canvasGeometry)
-  return {...r,demand:r.demand}
+  return {...r,demand:r.demand,plan:pattern.selective,eagerCalls:eager.calls}
 }
 const hand=(text:string)=>({...modules,'Hand.ts':text})
 const body=(text:string)=>({...modules,'BodyFront.ts':text})
@@ -135,34 +142,23 @@ test('public path and endpoint aliases share the same real Segment without proje
 // independently required by the attachment point, even though Hand does not
 // read its upper-path formal. The other seam/corner/notch must remain cold.
 test('required upper path executes once while unrelated Face seam and Body corner/notch remain cold',async()=>{
-  const files={...modules,
-    'Face.ts':modules['Face.ts'].replace('return {drawing:{eye,neck},refs:{neck}}',
-      'const otherSeam=segment(eye,neck)\n  return {drawing:{eye,neck,otherSeam},refs:{neck,otherSeam}}'),
-    'BodyFront.ts':`
-import {Face} from './Face.ts'
-export const Body=definePart({draw:({neck,seamPath}:{neck:Point,seamPath:Path})=>{
-  const outline=segment(neck,offset(neck,3,0))
-  const joint=offset(outline.end,1,0)
-  const corner=segment(seamPath.start,outline.end)
-  const drawnNotch=segment(joint,offset(joint,0,1))
-  const allowance=offset(joint,0,5)
-  const seam={joint,bad:point(88,0)}
-  return {drawing:{outline,allowance,corner,drawnNotch},refs:{outline,seam,alias:seam}}
-}})
-export const view=canvas({draw:()=>{
-  const face=Face({base:point(1,0),expression:point(90,0)})
-  return Body({neck:face.neck,seamPath:face.otherSeam})
-}})`,
-    'Hand.ts':modules['Hand.ts'].replace("import {Body} from './BodyFront.ts'", "import {Body} from './BodyFront.ts'\nimport {Face} from './Face.ts'")
-      .replace('extra}:{start:Point,again:Point,extra:Point}', 'extra,upper}:{start:Point,again:Point,extra:Point,upper:Path}')
-      .replace('const body=Body({size,show:false})', 'const face=Face({base:point(size,0),expression:point(90,0)})\n  const body=Body({neck:face.neck,seamPath:face.otherSeam})')
-      .replace('extra:point(91,0)', 'extra:point(91,0),upper:body.outline'),
-    'Assembly.ts':modules['Assembly.ts'].replace("import {Body} from './BodyFront.ts'", "import {Body} from './BodyFront.ts'\nimport {Face} from './Face.ts'")
-      .replace('const body=Body({size:1,show:true})','const face=Face({base:point(1,0),expression:point(90,0)})\n  const body=Body({neck:face.neck,seamPath:face.otherSeam})')
-      .replace('extra:point(91,0)','extra:point(91,0),upper:body.outline')
-      .replace('drawing:{body,hand}','drawing:{face,body,hand}'),
-  }
+  const files=stationModules
   const cold=await compare('Hand.ts',files),whole=await compare('Assembly.ts',files)
+  const expected=['point','offset','offset','between','bezier','pathDistance','onLine','offset','segment']
+  assert.equal(cold.eagerCalls.length,18)
+  assert.equal(cold.eagerCalls.flatMap(c=>c.native).length,18)
+  assert.deepEqual(cold.calls.map(c=>c.native),expected.map(op=>[op]))
+  const anchor=cold.demand.work.find(row=>row.native[0]==='onLine')!
+  assert.equal(cold.demand.inputs.filter(use=>use.input?.site===anchor.site).length,2)
+  const twice={...files,'Hand.ts':files['Hand.ts'].replace('return Hand({','const second=Body({neck:face.neck,seamPath:face.otherSeam})\n  return Hand({')
+    .replace('again:body.alias','again:second.alias')}
+  const pair=await compare('Hand.ts',twice)
+  assert.equal(pair.calls.length,14)
+  for(const op of ['bezier','pathDistance','onLine']){
+    const rows=pair.calls.filter(c=>c.op===op)
+    assert.equal(rows.length,2)
+    assert.notEqual(rows[0]!.instance,rows[1]!.instance)
+  }
   // Independent site oracle: inspect the original common prefix + source
   // positions rather than treating counts of emitted shapes as execution.
   const headerLength=fixtureHeader.length
@@ -172,12 +168,20 @@ export const view=canvas({draw:()=>{
     const id=file+':'+(headerLength+start)
     return id
   }
-  const required=[siteFor('BodyFront.ts','segment(neck,offset'),siteFor('BodyFront.ts','offset(outline.end,1,0)')]
+  const required=[siteFor('BodyFront.ts','bezier(neck,end'),siteFor('BodyFront.ts','onLine(outline,')]
   const unrelated=[siteFor('Face.ts','segment(eye,neck)'),siteFor('BodyFront.ts','segment(seamPath.start,outline.end)'),siteFor('BodyFront.ts','segment(joint,offset')]
   for(const id of required){assert.equal(cold.calls.filter(c=>c.site===id).length,1);assert.equal(whole.calls.filter(c=>c.site===id).length,1)}
   for(const id of unrelated){assert.equal(cold.calls.filter(c=>c.site===id).length,0);assert.equal(whole.calls.filter(c=>c.site===id).length,1)}
   assert.deepEqual(Object.keys(JSON.parse(cold.json)),['line'])
-  assert.equal(JSON.parse(cold.json).line.start.x,7)
+  assert.ok(Math.abs(JSON.parse(cold.json).line.start.x-7)<1e-9)
+  const bezier=cold.demand.work.find(row=>row.native[0]==='bezier')!
+  const operands=cold.demand.inputs.filter(use=>use.target.site===bezier.site)
+  assert.deepEqual(operands.map(use=>use.role),['intermediates[0].point','start','end'])
+  assert.equal(validDemand(cold.plan,{...cold.demand,inputs:cold.demand.inputs.filter(use=>use!==operands[0])},'test',cold.canvasGeometry),false)
+  const station=cold.demand.inputs.find(use=>use.target.site===anchor.site)!
+  assert.deepEqual(station.input,bezier.origin)
+  const wrongPath=cold.demand.inputs.map(use=>use===station?{...use,input:{...station.input!,projection:'end' as const}}:use)
+  assert.equal(validDemand(cold.plan,{...cold.demand,inputs:wrongPath},'test',cold.canvasGeometry),false)
 })
 
 test('module Part call cannot defer an eagerly captured later binding past initialization',async()=>{
@@ -215,7 +219,7 @@ test('count oracle detects an irrelevant construction even when rendered geometr
 })
 
 test('proof rejects unsupported author code before execution and defers imported top-level geometry',async()=>{
-  for(const text of ['let x=0','const x=Date.now()','const x={get y(){return 2}}','const x={...{a:1}}',
+  for(const text of ['const x=[...[]]','const x=[,]', 'const x=['+'1,'.repeat(257)+']','let x=0','const x=Date.now()','const x={get y(){return 2}}','const x={...{a:1}}',
     'const x=new Proxy({},{})','const x=y;const y=x','const x=point(0,0);x.x=1','throw Error()']){
     await assert.rejects(fixture('Hand.ts',true,hand(modules['Hand.ts']+'\n'+text)),/Unsupported selective|Cyclic selective/)
   }
@@ -276,4 +280,74 @@ test('no generic transport can replay selective work, including after cancellati
   trusted=true
   assert.deepEqual(await session.run(pattern,wasm,{}),{status:'error',diagnostic:'Invalid selective Canvas receipt'})
   assert.equal(session.sourceOccurrence(['line']),undefined)
+})
+
+test('ordinary geometry and scalar calls retain exact operands and native identities',async()=>{
+  const files=hand(`
+import {polarLine,through,arc,polyline,join,reverse,tangentOffset,intersection,distance,angle,lineDistance,lineAngle,pathDistance,tangentAngle} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+  const a=point(0,0)
+  const b=point(10,0)
+  const c=point(10,10)
+  const d=point(0,10)
+  const side=polarLine(a,0,10)
+  const tail=polyline([b,c,d])
+  const border=join([side,tail])
+  const back=reverse(border)
+  const circle=through(a,b,c,0,90)
+  const round=arc(circle.center,3,0,90)
+  const cross=intersection(segment(a,c),segment(b,d))
+  const along=tangentOffset(side,side.start,3)
+  const width=distance(a,b)
+  const height=distance(b,c)
+  const turn=angle(a,c)+lineAngle(side,'end',tail,'start')+tangentAngle(side,b)
+  const size=lineDistance(c,side)+pathDistance(back,back.start,back.end)
+  const mark=offset(cross,width+height+size,turn)
+  return {drawing:{back,round,circle,cross,along,mark}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+  const result=await compare('Hand.ts',files)
+  const expected=['point','polarLine','point','point','point','polyline','join','reverse','through','arc',
+    'segment','segment','intersection','tangentOffset','distance','distance','lineDistance','pathDistance','angle','lineAngle','tangentAngle','offset']
+  assert.deepEqual(result.calls.map(c=>[c.op,c.native]),expected.map(op=>[op,[op]]))
+  const {work,inputs}=result.demand
+  const scalars=work.filter(row=>row.origin.projection==='scalar')
+  assert.deepEqual(scalars.map(row=>row.native[0]),expected.slice(14,21))
+  assert.notEqual(scalars[0]!.site,scalars[1]!.site)
+  const reject=(change:Partial<DemandReceipt>)=>assert.equal(validDemand(result.plan,{...result.demand,...change},'test',result.canvasGeometry),false)
+  for(const row of work){
+    reject({work:work.map(item=>item===row?{...item,native:['nativePathInit',...item.native]}:item)})
+    if(row.inputCount)reject({inputs:inputs.filter(use=>use.target.site!==row.site)})
+  }
+  for(const use of inputs){
+    reject({inputs:inputs.map(item=>item===use?{...item,role:item.role+'0'}:item)})
+    if(use.pathKinds)reject({inputs:inputs.map(item=>item===use?{...item,pathKinds:{input:'segment',result:'segment'}}:item)})
+  }
+  reject({work:work.map(row=>row===scalars[0]?{...row,origin:scalars[1]!.origin}:row)})
+  const invalid=hand(files['Hand.ts'].replace('const mark=', 'const invalid=pathDistance(side,a,c)\n  const mark='))
+  const unused=await run(await fixture('Hand.ts',true,invalid))
+  assert.equal(unused.status,'success')
+  assert.equal(unused.json,result.json)
+  assert.deepEqual(unused.calls.map(c=>c.op),expected)
+  const failed=await run(await fixture('Hand.ts',true,hand(invalid['Hand.ts'].replace('size,turn','size,invalid'))))
+  assert.equal(failed.status,'error')
+  assert.deepEqual(failed.calls.at(-1)?.native,['pathDistance'])
+  assert.equal(failed.demand,undefined)
+})
+
+test('retained path issuance, verification and disposal stay outside ordinary selective proof',async()=>{
+  const files=hand(`
+import {offsetLine,extract} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+  const base=segment(point(0,0),point(10,0))
+  const seam=offsetLine([base],1)
+  const section=extract(seam,'start','end')
+  return {drawing:{section}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+  const eager=await run(await fixture('Hand.ts',false,files))
+  assert.equal(eager.status,'success',eager.diagnostic)
+  assert.deepEqual(eager.calls.slice(-2).map(c=>c.native),[['nativePathInit','offsetLine'],['extract','nativePathVerifyOffsetJoined']])
+  assert.deepEqual(eager.outside,['nativePathDispose'])
+  await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective/)
 })
