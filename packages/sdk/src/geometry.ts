@@ -1,7 +1,7 @@
 import { namedTargetMembers, normalizeNamedTarget } from './named-target.ts'
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -1445,7 +1445,7 @@ export type TransformInput<S extends TransformTarget=TransformTarget> = Readonly
 export type MirrorMoveInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
 const transformedCollections=new WeakMap<object,(site:string)=>void>()
-const transformedBindingContainers=new WeakSet<object>()
+const sdkBindingContainers=new WeakSet<object>()
 type SelectionField = object | number | string | boolean | null | undefined
 type CollectionShape =
   | {kind:'group';members:readonly GroupMember[];owner:object|undefined}
@@ -1462,6 +1462,7 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
   // its Part. Recheck that boundary even on a memoized visit.
   const requiresPart=new Set<object>()
   let hasGroup=false
+  let hasPrivateDrawing=false
 
   function captureGroup(root:Group){
     // Group edges are already immutable and acyclic. Keep deep shared DAGs
@@ -1497,12 +1498,14 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
     const owner=partResults.get(value)
     const identity=owner&&Object.freeze({})
     if(owner&&identity)derived.set(owner,identity)
-    const array=Array.isArray(value)
-    if(Object.getPrototypeOf(value)!==(array?Array.prototype:Object.prototype))
+    const fields=partDrawings.get(value)??value
+    if(fields!==value)hasPrivateDrawing=true
+    const array=Array.isArray(fields)
+    if(Object.getPrototypeOf(fields)!==(array?Array.prototype:Object.prototype))
       throw new TypeError('Expected an array or named geometry record')
-    const keys=Reflect.ownKeys(value)
-    if(array&&keys.length!==value.length+1)throw new TypeError('Expected a dense geometry array')
-    const names=array?Array.from({length:value.length},(_,i)=>String(i)):keys
+    const keys=Reflect.ownKeys(fields)
+    if(array&&keys.length!==fields.length+1)throw new TypeError('Expected a dense geometry array')
+    const names=array?Array.from({length:fields.length},(_,i)=>String(i)):keys
     const entries:[string,SelectionField][]=[]
     visiting.add(value)
     const metadata=insidePart||!!owner
@@ -1510,7 +1513,7 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
       if(owner&&name===partKind)continue
       if(typeof name!=='string')throw new TypeError('Expected named geometry fields')
       // Never invoke an accessor while determining the native target roster.
-      const descriptor=Object.getOwnPropertyDescriptor(value,name)
+      const descriptor=Object.getOwnPropertyDescriptor(fields,name)
       if(!descriptor||!('value' in descriptor)||!descriptor.enumerable)throw new TypeError('Expected a geometry field: '+name)
       const field=descriptor.value
       if(field!==null&&typeof field==='object'){
@@ -1556,6 +1559,14 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
         copies.set(target,projection.role==='center'?(owner as Arc).center:owner[projection.role])
       }
     }
+    // A public endpoint can refer to a path projection without itself
+    // being a selected transform target.
+    if(hasPrivateDrawing)for(const target of selected)if(paths.has(target)){
+      const path=target as Path,copy=copies.get(target) as Path
+      copies.set(path.start,copy.start)
+      copies.set(path.end,copy.end)
+      if(path.kind==='arc')copies.set((path as Arc).center,(copy as Arc).center)
+    }
     function resolve(field:SelectionField){
       return field!==null&&typeof field==='object'?copies.get(field)!:field
     }
@@ -1567,12 +1578,15 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
         copies.set(original,Object.freeze(shape.entries.map(([,member])=>resolve(member))))
       }else{
         const fields=Object.fromEntries(shape.entries.map(([name,member])=>[name,resolve(member)]))
-        copies.set(original,shape.identity?registerPart(fields,shape.identity):Object.freeze(fields))
+        if(shape.identity&&partDrawings.has(original)){
+          const refs=referenceRecord(original,leaf=>copies.get(leaf)??leaf)
+          copies.set(original,registerPart(refs,shape.identity,fields))
+        }else copies.set(original,shape.identity?registerPart(fields,shape.identity):Object.freeze(fields))
       }
     }
     const result=copies.get(source)!
     if(sourceRecordingActive()){
-      for(const [original,shape] of shapes)if(shape.kind==='fields')transformedBindingContainers.add(copies.get(original)!)
+      for(const [original,shape] of shapes)if(shape.kind==='fields')sdkBindingContainers.add(copies.get(original)!)
       transformedCollections.set(result,site=>{
         const call=beginCollectionSource(site,selected.size===0)
         if(!call)return
@@ -1995,14 +2009,60 @@ export function returnedGroupOccurrences(observations: readonly GroupObservation
   }))
 }
 
-function registerPart<O extends object>(result: O, identity: object): Part<O> {
+type NamedFields = { readonly [partKind]?:never; readonly [pointKind]?:never; readonly [groupKind]?:never }
+type PublicRefs = NamedFields & { readonly [name:string]: Point | Path | number | PublicRefs }
+type ReadonlyRefs<R> = R extends Point | Path | number ? R : {readonly [K in keyof R]:ReadonlyRefs<R[K]>}
+type ExplicitResult<R extends PublicRefs> = { drawing: NamedFields & Readonly<Record<string,unknown>>; refs?: R }
+
+function namedPartRecord(value:unknown): asserts value is Record<string,unknown> {
+  if(!value||typeof value!=='object'||Object.getPrototypeOf(value)!==Object.prototype
+    ||points.has(value)||paths.has(value)||groups.has(value)||partResults.has(value))
+    throw new TypeError('Expected a named Part record')
+}
+
+// Snapshot public containers only. Geometry is always the actual SDK object.
+// Remapping an existing Part never adds a leaf to the transform selection.
+function referenceRecord(root:object,remap?:(leaf:object)=>object){
+  const seen=new Map<object,object>()
+  const active=new Set<object>()
+  function visit(value:object):object{
+    if(active.has(value))throw new TypeError('Cyclic Part refs')
+    const prior=seen.get(value)
+    if(prior)return prior
+    if(value!==root)namedPartRecord(value)
+    active.add(value)
+    const fields:Record<string,unknown>={}
+    for(const name of Reflect.ownKeys(value)){
+      if(remap&&value===root&&name===partKind)continue
+      const slot=Object.getOwnPropertyDescriptor(value,name)
+      if(typeof name!=='string'||name==='__proto__'||!slot?.enumerable||!('value' in slot))
+        throw new TypeError('Expected named Part refs')
+      const field=slot.value
+      if(field&&typeof field==='object'){
+        fields[name]=points.has(field)||paths.has(field)?remap?.(field)??field:visit(field)
+      }else fields[name]=finite(field,'Part ref')
+    }
+    active.delete(value)
+    seen.set(value,fields)
+    if(value!==root&&sourceRecordingActive())sdkBindingContainers.add(fields)
+    return Object.freeze(fields)
+  }
+  return visit(root)
+}
+
+function registerPart<O extends object>(result: O, identity: object, drawing?:object): Part<O> {
   const value = Object.freeze({ ...result, [partKind]: true as const })
   partResults.set(value, identity)
+  if(drawing)partDrawings.set(value,Object.freeze(drawing))
   return value
 }
 
 const applySourceFunction=Reflect.apply
-export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O> {
+export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O>
+export function definePart<I extends object, R extends PublicRefs = Record<never,never>>(options:{draw:(input:I)=>ExplicitResult<R>}):(input:I)=>Part<ReadonlyRefs<R>>
+export function definePart<I extends object>(definitionOrDraw: ((input:I)=>object) | {draw:(input:I)=>object}) {
+  const explicit=typeof definitionOrDraw!=='function'
+  const draw=explicit?objectRecord(definitionOrDraw,['draw']).draw:definitionOrDraw
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
   const definition = allocatePartDefinition()
   const part = (input: I, site: string | undefined = undefined, token?:symbol) => {
@@ -2014,7 +2074,13 @@ export function definePart<I extends object, O extends object>(draw: (input: I) 
       try {
         const result = draw(input)
         if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
-        return registerPart(result, activeInvocation)
+        if(!explicit)return registerPart(result, activeInvocation)
+        const output=objectRecord(result,['drawing'],['refs'])
+        const drawing=output.drawing
+        namedPartRecord(drawing)
+        const refs=Object.hasOwn(output,'refs')?output.refs:{}
+        namedPartRecord(refs)
+        return registerPart(referenceRecord(refs),activeInvocation,{...drawing})
       } finally {
         activeInvocation = parent
       }
@@ -2210,7 +2276,7 @@ const bindingDescriptor=Object.getOwnPropertyDescriptor
 export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:T,inspection?:'number'|'point'|'path'):T{
   if(inspection!=='number'&&typeof value==='object'&&value!==null){
     if(literalArray)bindingArrays.add(value)
-    if(points.has(value)||paths.has(value)||partResults.has(value)||cornerResults.has(value)||edgePairs.has(value)||splitPairs.has(value)||bindingArrays.has(value)||transformedBindingContainers.has(value))recordSourceBinding(binding,value)
+    if(points.has(value)||paths.has(value)||partResults.has(value)||cornerResults.has(value)||edgePairs.has(value)||splitPairs.has(value)||bindingArrays.has(value)||sdkBindingContainers.has(value))recordSourceBinding(binding,value)
   }
   if(inspection&&bindingInspectionActive()){
     if(inspection==='number'&&typeof value==='number'&&Number.isFinite(value))recordBindingInspection(binding,inspectionValue(value))
@@ -2244,9 +2310,9 @@ export function sourceBindingLeaves(value:object,visit:(object:object,members:re
       }
       return
     }
-    const transformed=transformedBindingContainers.has(object)
-    const array=bindingArrays.has(object)||transformed&&Array.isArray(object)
-    if(!array&&!partResults.has(object)&&!transformed)return
+    const container=sdkBindingContainers.has(object)
+    const array=bindingArrays.has(object)||container&&Array.isArray(object)
+    if(!array&&!partResults.has(object)&&!container)return
     seen.add(object)
     // A literal array may have been extended or made sparse. Do not
     // enumerate an unbounded array merely to collect optional edit evidence.
