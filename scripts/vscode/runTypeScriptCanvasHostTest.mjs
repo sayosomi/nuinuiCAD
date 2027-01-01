@@ -3552,7 +3552,14 @@ try{
       const submenu=menu.getByText('nuinuiCAD',{exact:true}).first()
       await submenu.waitFor({state:'visible',timeout:15000})
       process.stdout.write('Source menu: '+JSON.stringify(await menu.locator('.action-label').allTextContents())+'\n')
-      await submenu.hover()
+      const subRow=submenu.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      // A programmatically opened context menu does not guarantee a new
+      // mouse-enter event on the submenu at the previous pointer position.
+      // Navigate the real contributed submenu with its native keyboard
+      // route, and require the observable expansion before selecting a row.
+      await subRow.focus()
+      await window.keyboard.press('ArrowRight')
+      await subRow.locator('xpath=self::*[@aria-expanded="true"]').waitFor({state:'visible',timeout:15000})
       const names=label==='Open Canvas'?/^(Open Canvas|Canvasを開く)$/:/^(Reveal in Canvas|Canvasで表示)$/
       const item=menu.getByText(names,{exact:true}).first()
       await item.waitFor({state:'visible',timeout:15000})
