@@ -41,7 +41,7 @@ const Drawing=definePart(()=>{
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
 writeFileSync(join(workspace,'preview-width.ts'),'export const width=10\n')
-writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,offset,segment,polyline,bezier,arc,through,distance,polar,between,polarLine} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,offset,segment,polyline,bezier,arc,through,distance,polar,between,polarLine,onLine,tangentOffset} from '@nuinuicad/sdk'
 const Drawing=definePart({draw:()=>{
   const base=point(0,0)
   const tip=offset(base,40,0)
@@ -51,7 +51,8 @@ const Drawing=definePart({draw:()=>{
   const line=${process.env.NUI_TS_SELECTIVE_ARC==='1'?'arc({center:base,radius:20,startAngle:0,endAngle:180})':process.env.NUI_TS_SELECTIVE_THROUGH==='1'?'through(base,tip,knot,{startAngle:0,endAngle:180})':process.env.NUI_TS_SELECTIVE_BEZIER==='1'?'bezier(base,tip,{startAngle:0,startLength:10,endAngle:0,endLength:10})':process.env.NUI_TS_SELECTIVE_POLYLINE==='1'?'polyline([base,tip])':'segment(base,tip)'}
   ${process.env.NUI_TS_SELECTIVE_SCALAR==='1'?'const length=distance(base,tip)\n  const measured=point(length,10)':''}
   ${process.env.NUI_TS_SELECTIVE_DERIVED==='1'?'const measured=between(base,tip,{distance:10})\n  const polarPoint=polar(base,90,-5)\n  const ray=polarLine(tip,90,-10)':''}
-  return {drawing:{base,tip,alt,line${process.env.NUI_TS_SELECTIVE_THROUGH==='1'?',knot':''}${process.env.NUI_TS_SELECTIVE_SCALAR==='1'?',measured':''}${process.env.NUI_TS_SELECTIVE_DERIVED==='1'?',measured,polarPoint,ray':''}}}
+  ${process.env.NUI_TS_SELECTIVE_STATION?'const lower=point(20,-20)\n  const alternative=segment(lower,alt)\n  '+(process.env.NUI_TS_SELECTIVE_STATION==='tangent'?'const stationBase=point(20,0)\n  const measured=tangentOffset(line,stationBase,10,90)':'const measured=onLine(line,10)'):''}
+  return {drawing:{base,tip,alt,line${process.env.NUI_TS_SELECTIVE_THROUGH==='1'?',knot':''}${process.env.NUI_TS_SELECTIVE_SCALAR==='1'?',measured':''}${process.env.NUI_TS_SELECTIVE_DERIVED==='1'?',measured,polarPoint,ray':''}${process.env.NUI_TS_SELECTIVE_STATION?',lower,alternative,measured'+(process.env.NUI_TS_SELECTIVE_STATION==='tangent'?',stationBase':''):''}}}
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
@@ -1334,7 +1335,7 @@ try{
     await window.keyboard.press('F12')
     await sourceKey('selective native inspection',process.platform==='darwin'?'Control+Shift+V':'Control+Shift+Alt+V')
     const picker=window.locator('.quick-input-widget:visible')
-    await picker.getByText(process.env.NUI_TS_SELECTIVE_DERIVED==='1'?'10 mm':process.env.NUI_TS_SELECTIVE_ARC==='1'?'20 mm':'40 mm',{exact:true}).first().click({timeout:8000})
+    await picker.getByText(process.env.NUI_TS_SELECTIVE_DERIVED==='1'||process.env.NUI_TS_SELECTIVE_STATION?'10 mm':process.env.NUI_TS_SELECTIVE_ARC==='1'?'20 mm':'40 mm',{exact:true}).first().click({timeout:8000})
     await sourceKey('selective native reveal',process.platform==='darwin'?'Control+Shift+c':'Control+Shift+Alt+c')
     await sourceKey('selective native pick','Alt+Enter')
     await mouse('selective native alt')

@@ -1249,12 +1249,15 @@ export function extract(input:unknown,...rest:unknown[]):ExtractedPath{
   const stations=objectRecord(result.extractionStations,['left','right'])
   return retainInputs(recordDirectOrdinaryOrigin(joinedPathResult({path:result.path},Object.freeze({left:extractStation(stations.left),right:extractStation(stations.right)})),{kind:'extract',source:path,left,right}),inputs)
 }
-/** Place a point a signed distance in mm along a measured path. */
-export function onLine(path:Path,distance:number,from?:PathEndpoint):Point
-/** Place a point by signed distance or length ratio from a chosen endpoint. */
-export function onLine<O extends object & OnLineOptions>(path:Path,options:CheckedAngularOptions<O,OnLineOptions>):Point
-export function onLine(input:OnLineInput):Point
-export function onLine(input:unknown,...rest:unknown[]):Point{
+function onLinePlacement(raw:Record<string,unknown>):{from:PathEndpoint;kind:'distance'|'ratio';amount:unknown}{
+  const endpoint=Object.hasOwn(raw,'from')?raw.from:undefined,from=endpoint===undefined?'start':endpoint
+  if(from!=='start'&&from!=='end')throw new TypeError('from must be start or end')
+  const distance=Object.hasOwn(raw,'distance'),ratio=Object.hasOwn(raw,'ratio')
+  if(distance===ratio)throw new TypeError('Specify exactly one of distance or ratio')
+  const kind=distance?'distance' as const:'ratio' as const
+  return {from,kind,amount:raw[kind]}
+}
+function onLineRaw(input:unknown,rest:readonly unknown[]){
   const positional=rest.length>0
   let raw:Record<string,unknown>
   if(!positional)raw=objectRecord(input,['path'],['distance','ratio','from'])
@@ -1266,18 +1269,23 @@ export function onLine(input:unknown,...rest:unknown[]):Point{
     const options=objectRecord(rest[0],[],['distance','ratio','from'])
     raw={path:input,...(Object.hasOwn(options,'distance')?{distance:options.distance}:{}),...(Object.hasOwn(options,'ratio')?{ratio:options.ratio}:{}),...(Object.hasOwn(options,'from')?{from:options.from}:{})}
   }
+  return raw
+}
+/** Place a point a signed distance in mm along a measured path. */
+export function onLine(path:Path,distance:number,from?:PathEndpoint):Point
+/** Place a point by signed distance or length ratio from a chosen endpoint. */
+export function onLine<O extends object & OnLineOptions>(path:Path,options:CheckedAngularOptions<O,OnLineOptions>):Point
+export function onLine(input:OnLineInput):Point
+export function onLine(input:unknown,...rest:unknown[]):Point{
+  const raw=onLineRaw(input,rest)
   const value=raw.path
   if(!value||typeof value!=='object'||!paths.has(value))throw new TypeError('Expected a constructed Path')
-  const path=value as Path,endpoint=Object.hasOwn(raw,'from')?raw.from:undefined,from=endpoint===undefined?'start':endpoint
-  if(from!=='start'&&from!=='end')throw new TypeError('from must be start or end')
-  const distance=Object.hasOwn(raw,'distance'),ratio=Object.hasOwn(raw,'ratio')
-  if(distance===ratio)throw new TypeError('Specify exactly one of distance or ratio')
+  const path=value as Path,{from,kind,amount}=onLinePlacement(raw)
   const inputs=stationDragActive()?[]:captureInputs()
   inputs?.push({role:'path',value:path})
   if(inputs&&(sourceInspectionActive()||stationDragActive()))inputs.push({role:'from',value:from})
-  const kind=distance?'distance':'ratio'
-  const amount=measuredNumber(raw[kind],kind,inputs)
-  return retainInputs(pointResult(construct('onLine',{...measurementPath(path),from,placement:{kind,value:amount}})),inputs)
+  const number=measuredNumber(amount,kind,inputs)
+  return retainInputs(pointResult(construct('onLine',{...measurementPath(path),from,placement:{kind,value:number}})),inputs)
 }
 /** Two constructed points in the Y-up drafting plane. */
 export type PointMeasurementInput = Readonly<{point1:Point;point2:Point}>
@@ -1373,28 +1381,39 @@ export function bezierBulgePoint(input:unknown,...rest:unknown[]):Point{
   const source=nativePathInput(named?o.source:input,inputs,'source'),segmentIndex=featureSegmentIndex(o,inputs)
   return retainInputs(pointResult(construct('bezierBulgePoint',{source,segmentIndex})),inputs)
 }
-/** Offset from a path at a base point, using relative tangent angle or cubic curvature side. */
-export function tangentOffset(input:TangentOffsetInput):Point
-export function tangentOffset(line:Path,base:Point,distance:number,angle?:number):Point
-export function tangentOffset<O extends TangentOffsetOptions>(line:Path,base:Point,options:CheckedAngularOptions<O,TangentOffsetOptions>):Point
-export function tangentOffset(input:unknown,...rest:unknown[]):Point{
+function tangentOffsetArguments(input:unknown,rest:readonly unknown[]){
   const named=rest.length===0
   if(!named&&(rest.length<2||rest.length>3))throw new TypeError('Expected named inputs or line, base, and distance/options')
   const o=named?objectRecord(input,['line','base','distance'],['angle','curveSide']):
     rest.length===2&&typeof rest[1]==='object'&&rest[1]!==null?objectRecord(rest[1],['distance'],['angle','curveSide']):
       {distance:rest[1],angle:rest[2]}
-  const inputs=tangentDragActive()?[]:captureInputs()
-  const line=nativePathInput(named?o.line:input,inputs,'line'),base=tuple(named?o.base:rest[0],inputs,'base')
-  const distance=measuredNumber(o.distance,'distance',inputs)
+  return {line:named?o.line:input,base:named?o.base:rest[0],options:o}
+}
+function tangentOffsetMode(o:Record<string,unknown>):{kind:'curveSide';side:CurveSide}|{kind:'angle';angle:unknown}{
   const angle=Object.hasOwn(o,'angle')?o.angle:undefined,curveSide=Object.hasOwn(o,'curveSide')?o.curveSide:undefined
   if(curveSide!==undefined&&angle!==undefined)throw new TypeError('Specify either angle or curveSide, not both')
-  let mode:object
   if(curveSide!==undefined){
     if(curveSide!=='convex'&&curveSide!=='concave')throw new TypeError('curveSide must be convex or concave')
-    if(inputs&&(sourceInspectionActive()||tangentDragActive()))inputs.push({role:'curveSide',value:curveSide})
-    mode={kind:'curveSide',side:curveSide}
-  }else mode={kind:'angle',angle:measuredNumber(angle===undefined?0:angle,'angle',inputs)}
-  if(curveSide===undefined&&(sourceInspectionActive()||tangentDragActive())){
+    return {kind:'curveSide',side:curveSide}
+  }
+  return {kind:'angle',angle:angle===undefined?0:angle}
+}
+/** Offset from a path at a base point, using relative tangent angle or cubic curvature side. */
+export function tangentOffset(input:TangentOffsetInput):Point
+export function tangentOffset(line:Path,base:Point,distance:number,angle?:number):Point
+export function tangentOffset<O extends TangentOffsetOptions>(line:Path,base:Point,options:CheckedAngularOptions<O,TangentOffsetOptions>):Point
+export function tangentOffset(input:unknown,...rest:unknown[]):Point{
+  const args=tangentOffsetArguments(input,rest)
+  const inputs=tangentDragActive()?[]:captureInputs()
+  const line=nativePathInput(args.line,inputs,'line'),base=tuple(args.base,inputs,'base')
+  const distance=measuredNumber(args.options.distance,'distance',inputs)
+  const placement=tangentOffsetMode(args.options)
+  let mode:object
+  if(placement.kind==='curveSide'){
+    if(inputs&&(sourceInspectionActive()||tangentDragActive()))inputs.push({role:'curveSide',value:placement.side})
+    mode=placement
+  }else mode={kind:'angle',angle:measuredNumber(placement.angle,'angle',inputs)}
+  if(placement.kind==='angle'&&(sourceInspectionActive()&&!demand.privateDemandActive()||tangentDragActive())){
     const receipt=objectRecord(construct('tangentOffset',{line,base,distance,mode:{...mode,includeTangent:true}}),['point','tangentAngleDeg'])
     const result=pointFromPair(receipt.point)
     tangentDirections.set(result,finite(receipt.tangentAngleDeg,'native tangent'))
@@ -2187,11 +2206,16 @@ export const demand=createDemand({
   layer:value=>layerHandles.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
-  constructionNumbers(fn,values){
-    if(fn===between){const args=betweenArguments(values[0],values.slice(1));return [{role:args.kind,value:finite(args.value,args.kind)}]}
+  constructionInputs(fn,values){
+    if(fn===tangentOffset){
+      const args=tangentOffsetArguments(values[0],values.slice(1)),distance={role:'distance',value:finite(args.options.distance,'distance')},placement=tangentOffsetMode(args.options)
+      return placement.kind==='angle'?{numbers:[distance,{role:'angle',value:finite(placement.angle,'angle')}]}:{numbers:[distance],choices:[{role:'curveSide',value:placement.side}]}
+    }
+    if(fn===onLine){const args=onLinePlacement(onLineRaw(values[0],values.slice(1)));return {numbers:[{role:args.kind,value:finite(args.amount,args.kind)}],choices:[{role:'from',value:args.from}]}}
+    if(fn===between){const args=betweenArguments(values[0],values.slice(1));return {numbers:[{role:args.kind,value:finite(args.value,args.kind)}]}}
     if(fn===polar||fn===polarLine){
       const role=fn===polar?'distance':'length',args=namedOrPositional(values[0],values.slice(1),[fn===polar?'from':'start','angle',role])
-      return [{role:'angle',value:finite(args.angle,'angle')},{role,value:finite(args[role],role)}]
+      return {numbers:[{role:'angle',value:finite(args.angle,'angle')},{role,value:finite(args[role],role)}]}
     }
   },
   scalarSelectors(fn,values){
@@ -2447,7 +2471,7 @@ function recordConsumedInputs(value:object,inputs:readonly ConsumedInput[],trans
   }))
   if(sourceInspectionActive()){
     const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
-    if(operation===onLine||operation===tangentOffset){
+    if((operation===onLine||operation===tangentOffset)&&!demand.privateDemandActive()){
       const path=references[0]!.value as Path
       recordPathInspections(value,rows,path,()=>stationPath(path),operation===onLine?undefined:
         {base:references[1]!.value as Point,...(tangentDirections.has(value)?{tangentAngleDeg:tangentDirections.get(value)!}:{})})

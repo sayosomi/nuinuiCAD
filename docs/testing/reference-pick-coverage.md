@@ -434,3 +434,35 @@ from two separate Part occurrences. Unused public geometry is not forced.
 and complete between-point Pick, changed dependent Point and untouched line,
 Undo/Redo, overlap menu and stale held proof refusal in real VS Code.
 This is a read/reference slice, not private polar/path motion enablement.
+
+## Private read-only station and tangent observations (#3763)
+
+The private demand lane for `onLine` and `tangentOffset` now uses the same
+actual materialized input parsers as ordinary construction: exact signed
+number and endpoint/curvature selectors, exact consumed Path occurrence
+and point summary, existing native geometry result. Its read/Pick capability
+is separate from optional station/curve-side drag/Step evidence. On the
+private demand recording boundary, omit optional `stationPath` materialization
+and tangent-only native result metadata; reject any imported station motion
+packet in private read. Ordinary continues generating its existing station
+motion evidence. The private Cartesian allowlist is still unchanged; any
+future private station motion capability needs its own explicit evidence.
+
+An actual instrumented fixed-fixture Node Worker tests short (4 vertices)
+and long (200 vertices) polyline station/tangent operations, comparing
+ordinary, unobserved and observed private modes. Ordinary stationPath sees
+2 calls with 3/199 materialized segments (one cached path), both private
+modes see 0 calls/0 elements, exactly the same actual native dispatch sequence
+(8/204) with observation disabled and enabled, and ordinary-identical geometry.
+Actual private observed receipt bytes were 8,093/140,669 compared to
+unobserved 4,798/82,348. These are work/transport observations, not full
+application latency claims. Optional station evidence is absent regardless
+of size; the ordinary path budget and existing direct static size bounds
+remain, so an over-cap private station packet is rejected rather than used
+for motion. Source Worker cases prove distance/ratio/from, reversed path,
+angular/default and convex/concave tangent modes, forged selectors/Path
+summaries, same-coordinate distinct Pick and changed geometry, and refusal
+of ordinary station/curve-side evidence in the private read lane.
+The real Host `NUI_TS_SELECTIVE_STATION=onLine|tangent` private read checks
+native inspection Copy, actual geometry-argument Pick/UndoRedo and stale
+held proof; ordinary station and tangent drag remain separate scenarios.

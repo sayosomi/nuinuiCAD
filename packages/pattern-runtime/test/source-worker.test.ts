@@ -5837,3 +5837,107 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,args,'end',left),false)
   assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
 }))
+
+test('private onLine read admits actual path consumption without station motion evidence',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,polyline,onLine} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(10,10)
+  const path=polyline([a,b,c]),equal=polyline([a,b,c]),back=polyline([c,b,a])
+  const forward=onLine(path,4)
+  const rear=onLine({path,ratio:.25,from:'end'})
+  const reverse=onLine(back,{distance:4})
+  return {drawing:{a,b,c,path,equal,back,forward,rear,reverse}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-station-read',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,observation=receipt.sourceObservation!,outputs=observedSourceOutputs(receipt)!
+  assert.equal(receipt.counts.constructions,9)
+  const points=result.canvasGeometry!.filter(row=>row.kind==='point'&&['forward','rear','reverse'].includes(row.path.join('.')))
+  assert.deepEqual(points.map(row=>row.kind==='point'&&row.point),[{x:4,y:0},{x:10,y:5},{x:10,y:6}])
+  const stationSites=sites.calls.filter(site=>site.operation==='onLine')
+  const works=receipt.work.filter(row=>stationSites.some(site=>site.id===row.site))
+  assert.deepEqual(works.map(row=>row.constructionChoices),[[{role:'from',value:'start'}],[{role:'from',value:'end'}],[{role:'from',value:'start'}]])
+  assert.ok(observation.inspections.every(row=>!row.onLinePath&&!row.onLineSource))
+  const forward=stationSites[0]!,work=works[0]!
+  const reject=(candidate:typeof receipt)=>assert.equal(validDemand(pattern.selective!,candidate,receipt.id,result.canvasGeometry!,result.value),false)
+  reject({...receipt,work:receipt.work.map(row=>row===work?{...row,constructionChoices:[{role:'from',value:'end'}]}:row)})
+  reject({...receipt,sourceObservation:{...observation,inspections:observation.inspections.map(row=>row.target.site===forward.id&&row.role==='path'&&row.value.kind==='path'?{...row,value:{...row.value,length:row.value.length+1}}:row)}})
+  const original=outputs.find(row=>row.path.join('.')==='path')!,equal=outputs.find(row=>row.path.join('.')==='equal')!
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),forward.id,'path','equal','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,forward,'path',equal))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,forward,'path',original),false)
+  assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
+  assert.deepEqual(selectiveCartesianRoster(pattern.selective!,snapshot,entry,auth(snapshot),outputs),[])
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const full=await run(ordinary)
+  if(full.status!=='success')assert.fail(JSON.stringify(full))
+  assert.deepEqual(result.value,full.value);assert.deepEqual(result.canvasGeometry,full.canvasGeometry)
+  const fullStation=full.sourceInspections!.find(row=>row.target.site===forward.id&&row.role==='result')!
+  assert.ok(fullStation.onLinePath&&fullStation.onLineSource,'ordinary station motion evidence remains present')
+  reject({...receipt,sourceObservation:{...observation,inspections:observation.inspections.map(row=>row.target.site===forward.id&&row.role==='result'?{...row,onLinePath:fullStation.onLinePath!,onLineSource:fullStation.onLineSource!}:row)}})
+}))
+
+test('private tangent offset read keeps angular and curvature choice without station geometry',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,bezier,tangentOffset} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),base=point(5,0)
+  const line=segment(a,b),vertical=segment(point(5,-5),point(5,5))
+  const displaced=tangentOffset(line,base,2,90)
+  const defaultAngle=tangentOffset({line,base,distance:-2})
+  const curve=bezier(a,b,{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  const arcBase=point(5,7.5)
+  const convex=tangentOffset({line:curve,base:arcBase,distance:1,curveSide:'convex'})
+  const concave=tangentOffset(curve,arcBase,{distance:1,curveSide:'concave'})
+  return {drawing:{a,b,base,line,vertical,curve,arcBase,displaced,defaultAngle,convex,concave}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-tangent-read',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,observation=receipt.sourceObservation!,outputs=observedSourceOutputs(receipt)!
+  const points=result.canvasGeometry!.filter(row=>row.kind==='point'&&['displaced','defaultAngle','convex','concave'].includes(row.path.join('.')))
+  assert.ok(points.length===4)
+  const approx=(name:string,x:number,y:number)=>{const p=points.find(row=>row.path.join('.')===name);assert.ok(p?.kind==='point'&&Math.abs(p.point.x-x)<1e-9&&Math.abs(p.point.y-y)<1e-9)}
+  approx('displaced',5,2);approx('defaultAngle',3,0)
+  const tangentSites=sites.calls.filter(site=>site.operation==='tangentOffset')
+  const works=receipt.work.filter(row=>tangentSites.some(site=>site.id===row.site))
+  assert.deepEqual(works.map(row=>row.constructionChoices??null),[null,null,[{role:'curveSide',value:'convex'}],[{role:'curveSide',value:'concave'}]])
+  assert.ok(observation.inspections.every(row=>!row.tangentMotion&&!row.curveSideInputs))
+  const reject=(candidate:typeof receipt)=>assert.equal(validDemand(pattern.selective!,candidate,receipt.id,result.canvasGeometry!,result.value),false)
+  const convex=works[2]!
+  reject({...receipt,work:receipt.work.map(row=>row===convex?{...row,constructionChoices:[{role:'curveSide',value:'concave'}]}:row)})
+  const tangent=tangentSites[0]!,vertical=outputs.find(row=>row.path.join('.')==='vertical')!
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),tangent.id,'line','vertical','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,tangent,'line',vertical))
+  const moved=next.canvasGeometry!.find(row=>row.path.join('.')==='displaced')
+  assert.ok(moved?.kind==='point'&&Math.abs(moved.point.x-3)<1e-9&&Math.abs(moved.point.y)<1e-9)
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const full=await run(ordinary)
+  if(full.status!=='success')assert.fail(JSON.stringify(full))
+  assert.deepEqual(result.value,full.value);assert.deepEqual(result.canvasGeometry,full.canvasGeometry)
+  const ordinaryOffset=full.sourceInspections!.find(row=>row.target.site===tangent.id&&row.role==='result')!
+  assert.ok(ordinaryOffset.tangentMotion,'ordinary angular drag evidence stays present')
+  const ordinarySide=full.sourceInspections!.find(row=>row.target.site===convex.site&&row.role==='result')!
+  assert.ok(ordinarySide.curveSideInputs,'ordinary curve-side motion evidence stays present')
+  reject({...receipt,sourceObservation:{...observation,inspections:observation.inspections.map(row=>row.target.site===tangent.id&&row.role==='result'?{...row,tangentMotion:ordinaryOffset.tangentMotion!}:row)}})
+}))

@@ -13,7 +13,8 @@ export type AggregateTransformEvidence=Readonly<{
 }>
 type ScalarSelectors=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end'}>
 type ConstructionNumber=Readonly<{role:string;value:number}>
-type Work = {constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
+type ConstructionChoice=Readonly<{role:string;value:string}>
+type Work = {constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
 type MotionLiteral=Readonly<{site:string;operands:readonly Readonly<{role:string;original:number;value:number}>[]}>
@@ -44,7 +45,7 @@ export function createDemand(context:{
   geometry:(value:object)=>boolean
   pathParts:(value:object)=>readonly (readonly ['start'|'end'|'center',object])[]|undefined
   layer:(value:object)=>boolean
-  constructionNumbers?:(fn:(...args:never[])=>unknown,values:unknown[])=>readonly ConstructionNumber[]|undefined
+  constructionInputs?:(fn:(...args:never[])=>unknown,values:unknown[])=>Readonly<{numbers:readonly ConstructionNumber[];choices?:readonly ConstructionChoice[]}>|undefined
   scalarSelectors?:(fn:(...args:never[])=>unknown,values:unknown[])=>ScalarSelectors|undefined
   transformOperands?:(fn:(...args:never[])=>unknown,values:unknown[])=>unknown[]|undefined
   drawing:(value:object)=>object
@@ -244,6 +245,10 @@ export function createDemand(context:{
       })
     },
     end(){state=undefined;observeNativeDispatch(undefined)},
+    // The private demand capability cannot grant station
+    // motion authority. Ordinary recording retains full optional path
+    // evidence. A future station-motion lane needs its own explicit proof.
+    privateDemandActive(){return state!==undefined},
     motionLiteral(site:string,role:string,original:number){
       const owner=current(),motion=owner.motion
       const operand=motion?.operands.find(o=>o.role===role)
@@ -340,9 +345,9 @@ export function createDemand(context:{
         const scalarResult=owner.observeSource&&origin.projection==='scalar'?finite(value,'selective scalar result'):undefined
         const scalarSelectors=scalarResult===undefined?undefined:context.scalarSelectors?.(fn,values)
         if(scalarResult!==undefined)current(32+(scalarSelectors?48:0))
-        const constructionNumbers=owner.observeSource?context.constructionNumbers?.(fn,values):undefined
-        if(constructionNumbers)current(constructionNumbers.reduce((n,row)=>n+row.role.length+32,0))
-        owner.work.push({site,instance,native,operands,origin,...(constructionNumbers?{constructionNumbers}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
+        const constructionInputs=owner.observeSource?context.constructionInputs?.(fn,values):undefined
+        if(constructionInputs)current(constructionInputs.numbers.reduce((n,row)=>n+row.role.length+32,0)+(constructionInputs.choices?.reduce((n,row)=>n+row.role.length+row.value.length+32,0)??0))
+        owner.work.push({site,instance,native,operands,origin,...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },
