@@ -37,7 +37,7 @@ function pointImport(source:ts.SourceFile,checker:ts.TypeChecker,location:ts.Nod
 
 // Follow the selected canvas declaration into its sole direct Part call.
 // A visible child or a similarly named callback cannot choose the scope.
-function rootCall(source:ts.SourceFile,table:SourceSites,checker:ts.TypeChecker){
+export function rootCall(source:ts.SourceFile,table:SourceSites,checker:ts.TypeChecker){
   const declaration=source.statements.filter(ts.isVariableStatement).flatMap(s=>[...s.declarationList.declarations])
     .find(d=>d.name.getStart(source)===table.entryDefinition?.range.start)
   const init=declaration?.initializer

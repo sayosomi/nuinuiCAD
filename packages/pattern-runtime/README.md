@@ -186,3 +186,51 @@ The isolated real Extension Host test also checks separate part calls,
 array generation, cross-file navigation and repeated/deleted/stale cases
 through the actual registered commands, plus the built-in TS definition
 provider.
+
+### Absolute point conversion (#3634, package only)
+
+Call `pointConversionBaseCandidates(table, snapshot, entry, authority, accepted,
+selection, to, wasm)` on invocation using one current accepted ordinary Canvas
+publication (`PointConversionEvidence`). Use `'offset'` or `'polar'`. Polar needs
+the same native module as the proposal. Source takes `{file, selection:{start,end}}`
+with a caret, exact identifier, call or identifier-through-call span. Canvas
+takes `{outputs: SourceOutput[]}` from the accepted selection. Stale or duplicate
+selections fail closed. Inspect `selected` and `skipped` before offering the
+common candidates. All selected sites, including skipped sites, are excluded
+as bases. An absent result or empty candidates means no conversion.
+
+Keep the original candidate objects in the compiler process while the native
+Quick Pick is open. Search by `label` (the lexical `expression`). For a first
+action that hands off to visual picking, match the actual `path` and
+`occurrence` against current Canvas hits. Keep coincident points separate.
+Hidden bases without a path remain searchable by name. Never infer a binding
+from a rendered name or choose by coordinates. Cancel by discarding the roster
+and proposal. Invalidate both on source, selection, dependency, panel or
+accepted generation changes.
+
+1. Pass the retained choice to `planBaseConversion(candidate)`. Keep the original
+   plan locally. Evaluate its complete `snapshot` in fresh ordinary Canvas
+   isolation before applying any edit.
+2. If `requiresConfirmation`, present the indexed native displacement
+   `witnesses` for the corresponding `selected` targets. Pass literal true to
+   `verifyBaseConversion(plan, freshTable, freshEvidence, confirmed)` only after
+   explicit approval. Undefined means no write. Success returns the corresponding
+   fresh outputs in target order.
+3. Revalidate the pinned editor and session authority and every old text range
+   immediately before one editor transaction containing all `edits`. Restore
+   selection against the newly accepted publication. The package performs no
+   writes, interaction, generation management or Undo handling.
+
+The bounded route requires existing destination imports, direct local const
+calls and unique target outputs in one file and invocation frame chain. Static
+coordinates allow finite literals, parentheses, unary signs and finite numeric
+`+`, `-`, `*`, `/`, `%` expressions matching accepted operands exactly.
+Subtraction must round-trip including zero signs. Polar uses Y-up degrees,
+zero angle at coincidence and the direct conversion's native tolerance and sign
+checks. Approximation additionally requires a private exclusive root Part
+returned directly by draw and no target reads outside its direct returned
+member. Computed references, aliases as bases, projected or nested member
+expressions, repeated occurrences, cross-Part choices and multi-Part
+approximation remain outside this proof. The Node WASM fixtures above cover
+the package boundary only. Registered commands, search, visual picking and
+editor transactions require separate Host evidence.

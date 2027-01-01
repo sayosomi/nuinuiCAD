@@ -14,9 +14,11 @@ export function admissible(a:number,b:number){
     (Object.is(a,b)||b!==0&&(a===0?Object.is(a,-0)?b<0:b>0:Math.sign(a)===Math.sign(b)))
 }
 
-function polarChange(values:Pair,reverse:boolean,module:WebAssembly.Module){
+export function polarChange(values:Pair,reverse:boolean,module:WebAssembly.Module,normalize=false){
   const [a,b]=values
-  const angle=reverse?a:Math.atan2(b,a)*180/Math.PI,distance=reverse?b:Math.hypot(a,b)
+  const degrees=Math.atan2(b,a)*180/Math.PI
+  const angle=reverse?a:!normalize?degrees:a===0&&b===0?0:degrees<0?degrees+360:degrees||0
+  const distance=reverse?b:Math.hypot(a,b)
   const radians=angle*Math.PI/180
   const reference:Pair=[Math.cos(radians)*distance,Math.sin(radians)*distance]
   if(![...values,angle,distance,...reference].every(Number.isFinite))return
@@ -46,7 +48,7 @@ function relative(node:ts.Expression,axis:string){
   return {base:node.left.expression,term:node.right,negative:sign===ts.SyntaxKind.MinusToken,operator:node.operatorToken}
 }
 
-function destinationName(source:ts.SourceFile,checker:ts.TypeChecker,call:ts.CallExpression,to:PointOperation){
+export function destinationName(source:ts.SourceFile,checker:ts.TypeChecker,call:ts.CallExpression,to:PointOperation){
   const callee=call.expression
   if(ts.isPropertyAccessExpression(callee)&&ts.isIdentifier(callee.expression)&&!callee.questionDotToken){
     const owner=checker.getSymbolAtLocation(callee.expression)?.declarations?.[0]
@@ -68,7 +70,7 @@ function destinationName(source:ts.SourceFile,checker:ts.TypeChecker,call:ts.Cal
   if(names.length===1)return {node:callee,name:names[0]!}
 }
 
-function expressionAt(call:ts.CallExpression,start:number){
+export function expressionAt(call:ts.CallExpression,start:number){
   const first=call.arguments[0]
   if(first&&ts.isObjectLiteralExpression(first)){
     for(const p of first.properties){
@@ -81,7 +83,7 @@ function expressionAt(call:ts.CallExpression,start:number){
 
 export function conversionSource(source:ts.SourceFile,checker:ts.TypeChecker,table:SourceSites,site:CallSite,
   to:PointOperation,module?:WebAssembly.Module){
-  const from=site.operation as PointOperation,file=site.file,text=source.text
+  const from=site.operation as PointOperation,file=site.file
   if(from===to||!Object.hasOwn(roles,to)||!Object.hasOwn(roles,from)||site.arguments.length!==(from==='point'?2:3))return
   function locate(node:ts.Node):ts.CallExpression|undefined{
     if(node.pos>site.call.start||node.end<site.call.end)return
@@ -120,12 +122,27 @@ export function conversionSource(source:ts.SourceFile,checker:ts.TypeChecker,tab
     polar=polarChange([numeric[0],numeric[1]],from==='polar',module)
     if(!polar)return
   }
+  const name=base.getText()
+  const edits=rewritePointCall(source,site,to,callee,first,second,x,y,name,polar,axes)
+  if(!edits)return
+  return {edits,next:applyConversionEdits(source.text,edits),baseSite,polar}
+}
+
+export function applyConversionEdits(text:string,edits:readonly ArgumentEdit[]){
+  return edits.reduceRight((s,e)=>s.slice(0,e.range.start)+e.newText+s.slice(e.range.end),text)
+}
+
+export function rewritePointCall(source:ts.SourceFile,site:CallSite,to:PointOperation,
+  callee:NonNullable<ReturnType<typeof destinationName>>,first:CallSite['arguments'][number],second:CallSite['arguments'][number],
+  x:ts.Expression,y:ts.Expression,name:string,polar:ReturnType<typeof polarChange>,
+  axes:ReturnType<typeof relative>[],absolute?:Pair){
+  const from=site.operation,file=site.file,text=source.text
+  const origin=site.arguments.find(a=>a.role==='from')
   const edits:ArgumentEdit[]=[]
   function replace(start:number,end:number,newText:string){
     edits.push({file,range:{start,end},oldText:text.slice(start,end),newText})
   }
   replace(callee.node.getStart(),callee.node.end,callee.name)
-  const name=base.getText()
   if(to==='point'){
     if(!origin)return
     const ordered=[...site.arguments].sort((a,b)=>a.value.start-b.value.start)
@@ -156,6 +173,8 @@ export function conversionSource(source:ts.SourceFile,checker:ts.TypeChecker,tab
     if(polar){
       const value=to==='polar'?(i===0?polar.angle:polar.distance):polar.proposed[i]!
       replace(arg.value.start,arg.value.end,lead+prefix+spelling(value))
+    }else if(absolute){
+      replace(arg.value.start,arg.value.end,lead+spelling(absolute[i]!))
     }else if(from==='point'&&axis){
       const wrap=axis.negative&&!ts.isNumericLiteral(axis.term)&&!ts.isIdentifier(axis.term)
       replace(arg.value.start,axis.operator.end,lead+(axis.negative?wrap?'-(':'-':''))
@@ -179,6 +198,5 @@ export function conversionSource(source:ts.SourceFile,checker:ts.TypeChecker,tab
     }
     edits[i]={...edit,newText:comments+edit.newText}
   }
-  const next=edits.reduceRight((s,e)=>s.slice(0,e.range.start)+e.newText+s.slice(e.range.end),text)
-  return {edits,next,baseSite,polar}
+  return edits
 }

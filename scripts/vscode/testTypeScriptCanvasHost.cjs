@@ -1922,6 +1922,7 @@ const testSourceConvert=async()=>{
   const originalGeometry=view.geometry
   const select=async(name)=>{
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await cmd('workbench.action.focusActiveEditorGroup')
     const start=doc.getText().indexOf('const '+name+'=')+'const '.length
     assert.ok(start>=0)
     editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+name.length))
@@ -1937,11 +1938,32 @@ const testSourceConvert=async()=>{
     view=await renderedAfter(view.generation);text=doc.getText()
     assert.deepEqual(view.geometry,originalGeometry)
   }
+  const refactorActions=async(name)=>{
+    const editor=await select(name),before=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    const actions=await cmd('vscode.executeCodeActionProvider',doc.uri,editor.selection,'refactor.rewrite')
+    const own=actions.filter(a=>a.command?.command==='nuinuiCAD.tsConvertPointRefactor')
+    assert.equal(doc.version,before)
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='pointConversionStatus').length,0)
+    return own
+  }
+  const byForm=async(name)=> (await refactorActions(name)).map(a=>a.command.arguments[0].to).sort()
+  assert.deepEqual(await byForm('absolute'),['offset','polar'])
+  assert.deepEqual(await byForm('a'),['point','polar'])
+  assert.deepEqual(await byForm('f'),['offset','point'])
+  const stale=(await refactorActions('a')).find(a=>a.command.arguments[0].to==='point')
+  await select('absolute');await cmd(stale.command.command,...stale.command.arguments)
+  assert.equal(doc.getText(),initial)
+  write({step:'Registered Source Refactor excludes same form, no conversion starts on listing, stale action refused'})
   await direct('a','convertPointToCoordinate','CAD.offset(base, /* keep */ dx, dx+2)','CAD.point(/* keep */ base.x + dx, base.y + (dx+2))','palette')
   await direct('b','convertPointToXYOffset','CAD.point(base.x + dx, base.y - 2)','CAD.offset(base, dx, -2)','key')
   await direct('c','convertPointToAngleDistanceOffset','CAD.point({x: base.x + 3, y: base.y + 0})','CAD.polar({from: base, angle: 0, distance: 3})','key')
   await direct('e','convertPointToXYOffset','CAD.polar({from:base, angle:0, distance:-4})','CAD.offset({from:base, dx:-4, dy:-0})')
-  await direct('f','convertPointToCoordinate','CAD.polar(base, 0, 4)','CAD.point(base.x + 4, base.y + 0)')
+  const action=(await refactorActions('f')).find(a=>a.command.arguments[0].to==='point')
+  assert.ok(action);const actionVersion=doc.version,actionExpected=text.replace('CAD.polar(base, 0, 4)','CAD.point(base.x + 4, base.y + 0)')
+  await cmd(action.command.command,...action.command.arguments)
+  await until(()=>doc.getText()===actionExpected,'actual registered Refactor action writes expected source')
+  assert.equal(doc.version,actionVersion+1);view=await renderedAfter(view.generation);text=doc.getText()
+  assert.deepEqual(view.geometry,originalGeometry);write({step:'Current registered Source Refactor executes exact conversion'})
   await select('d');const before=text,version=doc.version
   // The registered command returns after creating the asynchronous proof.
   const waitConfirmation=async(history,step)=>{
@@ -1977,6 +1999,73 @@ const testSourceConvert=async()=>{
   assert.equal(doc.getText(),oldText);assert.equal(doc.version,oldVersion)
   write({step:'TS pending conversion caret departure and return refuses late actual proof'})
   write({step:'TS direct point conversion six source routes, test-host approximation decision cancel/accept, exact geometry and Undo/Redo PASS'})
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'Canvas enabled for target eligibility witness')
+  const targetView=await renderedAfter(0)
+  const edge=targetView.geometry.find(g=>g.path.join('.')==='probeEdge')
+  assert.ok(edge&&edge.kind==='segment')
+  const x=(edge.start.x+edge.end.x)/2,y=(edge.start.y+edge.end.y)/2
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:targetView.size.width/2+targetView.viewport.panX+x*targetView.viewport.zoom,y:targetView.size.height/2+targetView.viewport.panY-y*targetView.viewport.zoom})
+  const targetState=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  await until(async()=>{const o=await observation(),s=await targetState();return o?.type==='selection'&&o.path?.join('.')==='probeEdge'&&s.clearSelection===true&&s.pointConversion===false},'line-only selection cannot convert points')
+  write({step:'TS conversion select formula point'})
+  await until(async()=>{const o=await observation(),s=await targetState();return o?.type==='selection'&&o.path?.join('.')==='computed'&&s.clearSelection===true&&s.pointConversion===false},'formula-only selection cannot introduce a new base')
+  write({step:'TS conversion mix absolute and formula'})
+  await until(async()=>{const o=await observation(),s=await targetState();return o?.type==='selection'&&o.paths?.some(p=>p.join('.')==='absolute')&&o.paths?.some(p=>p.join('.')==='computed')&&s.pointConversion===true},'mixed selection permits its absolute point')
+  write({step:'Canvas conversion target context distinguishes line, formula, and mixed valid target'})
+  for(const action of ['cancel','stale','visualEscape','visual','multiStale','multi','hidden','decline','visible']){
+    const multi=action.startsWith('multi')
+    const source=multi?undefined:await select('absolute'),startVersion=doc.version
+    const generation=(await observation()).generation
+    if(multi){
+      if(action==='multiStale')await cmd('nuinuiCAD.testTsPointConversionHold',true)
+      write({step:'TS select two absolute points '+action})
+      await until(async()=>{
+        const o=await observation()
+        return o?.type==='selection'&&JSON.stringify(o.paths?.map(p=>p.join('.')).sort())===JSON.stringify(['absolute','second'])&&
+          (await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection
+      },'Canvas Shift selection of both targets')
+    }
+    const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    const polar=action==='decline'||action==='visible'
+    if(polar)await cmd('nuinuiCAD.testTsPointConversionDecision',action==='visible')
+    write({step:'TS base '+action})
+    if(action==='stale'){
+      await until(()=>fs.existsSync(path.join(root,'ts-base-open')),'base picker open')
+      source.selection=new vscode.Selection(0,0,0,0)
+    }
+    if(action==='multiStale'){
+      const status=async state=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state===state)
+      await until(()=>status('verification held'),'verified multi-target proposal')
+      write({step:'TS replace selection during actual proof'})
+      await until(()=>status('finished'),'second selection cancels multi-target proposal')
+      await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='absolute'},'replacement Canvas selection')
+      await cmd('nuinuiCAD.testTsPointConversionHold',false)
+      assert.equal(doc.version,startVersion);assert.equal(doc.getText(),expected)
+      continue
+    }
+    if(polar)await waitConfirmation(history,'base approximation '+action)
+    if(action==='cancel'||action==='stale'||action==='visualEscape'||action==='decline'){
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state==='finished'&&!o.diagnostic),'base cancelled '+action)
+      assert.equal(doc.version,startVersion);assert.equal(doc.getText(),expected)
+      continue
+    }
+    let converted=expected.replace('CAD.point(20,30)',polar?'CAD.polar(visibleOrigin, 90,4)':action==='visual'?'CAD.offset(twinOrigin, 0,4)':'CAD.offset(hiddenOrigin, 0,4)')
+    if(action==='multi')converted=converted.replace('CAD.point(30,30)','CAD.offset(hiddenOrigin, 10,4)')
+    await until(()=>doc.getText()===converted,'exact chosen base '+action)
+    assert.equal(doc.version,startVersion+1)
+    if(action==='multi'||action==='visual'){
+      const accepted=await renderedAfter(generation)
+      assert.deepEqual(accepted.geometry,originalGeometry)
+      if(action==='multi')assert.deepEqual(accepted.selectedPaths.map(p=>p.join('.')).sort(),['absolute','second'])
+    }
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===converted)
+    if(!polar){
+      await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+      await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'reopened base Canvas')
+    }
+  }
+  write({step:'TS absolute point base search, Canvas Escape, overlapping bases, atomic multi selection, cancel, stale caret, hidden XY, visible polar decline/accept and Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
 

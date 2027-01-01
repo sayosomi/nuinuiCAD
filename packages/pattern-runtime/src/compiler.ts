@@ -643,3 +643,20 @@ export function planPointConversion(table:SourceSites,snapshot:PatternSnapshot,e
   if(!authorized(authority,identityFor(snapshot,entry,sources)))return
   return conversionPlan(table,snapshot,sources,readSdk(),accepted,file,selection,to,module)
 }
+
+import { baseChoices } from './base-conversion.ts'
+import type { BaseSelection } from './base-conversion.ts'
+export type { BaseSelection, BaseCandidate, BaseConversionPlan } from './base-conversion.ts'
+export { planBaseConversion, verifyBaseConversion, absolutePointBaseTargetOffer } from './base-conversion.ts'
+
+export function pointConversionBaseCandidates(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  accepted:PointConversionEvidence,selection:BaseSelection,to:'offset'|'polar',module?:WebAssembly.Module){
+  if(snapshot.dependencies.length||!authorized(authority,table.identity))return
+  const sources=fileMap(snapshot.files)
+  if(!authorized(authority,identityFor(snapshot,entry,sources)))return
+  return baseChoices(table,snapshot,sources,readSdk(),accepted,selection,to,module)
+}
+
+// Menu availability is a cheap projection of an already accepted source table;
+// executing a conversion still requires its complete native evidence receipt.
+export { selectedCall as pointConversionSourceSite } from './point-conversion.ts'

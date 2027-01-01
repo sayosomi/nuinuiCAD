@@ -27,6 +27,7 @@ import {
   messageHandlerFor,
   mockTabGroup,
   mocks,
+  isNuiRefactorRegistration,
   observationInstrumentation,
   openOutputPreviewPanelFor,
   openPanelFor,
@@ -3373,7 +3374,7 @@ it.each([0, 1000])("#2105 registered provider filters the five target-dependent 
     await vi.waitFor(() => expect(host.diagnosticsStateFor(document)).toMatchObject({
       status: "current", owner: "local", documentVersion: 1
     }));
-    const provider = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!
+    const provider = mocks.codeActionRegistrations.find(isNuiRefactorRegistration)!
       .provider as vscode.CodeActionProvider;
     const onlyFive = (triggerKind: vscode.CodeActionTriggerKind, only?: string, cancel = false) =>
       (provider.provideCodeActions(document, undefined as never,
@@ -3462,17 +3463,43 @@ it.each([0, 1000])("#2105 registered provider filters the five target-dependent 
 }, 30000);
 
 describe("VS Code native Refactor Code Action lifecycle", () => {
+  it("dispatches the new TS provider only to matching source and a current ticket", async () => {
+    const context = setup(false, null, []);
+    const {registerTypeScriptPointConversionRefactor}=await import("./typeScriptPointConversionRefactor");
+    const document=documentFor("/tmp/registered-ts.ts","file:///tmp/registered-ts.ts","const p=point(1,2)\n");
+    document.languageId="typescript";
+    const editor=editorFor(document),at=document.positionAt(6);
+    editor.selection={anchor:at,active:at,start:at,end:at};mocks.activeTextEditor=editor;
+    let offer={operation:"point" as const,fingerprint:"accepted-1",generation:1,session:"test-session"};
+    const convert=vi.fn(()=>true),readOffer=vi.fn(()=>offer);
+    context.subscriptions.push(registerTypeScriptPointConversionRefactor(readOffer,convert));
+    const provider=mocks.codeActionRegistrations.at(-1)!.provider as vscode.CodeActionProvider;
+    const native=document as unknown as vscode.TextDocument,position=new vscode.Position(at.line,at.character),range=new vscode.Range(position,position);
+    const actions=(doc:vscode.TextDocument,only:string)=>provider.provideCodeActions(doc,range,
+      {diagnostics:[],triggerKind:vscode.CodeActionTriggerKind.Invoke,only:only as unknown as vscode.CodeActionKind},
+      {isCancellationRequested:false} as vscode.CancellationToken) as vscode.CodeAction[];
+    expect(actions(documentFor() as unknown as vscode.TextDocument,"refactor")).toEqual([]);
+    expect(actions(native,"quickfix")).toEqual([]);
+    expect(readOffer).not.toHaveBeenCalled();
+    const offered=actions(native,"refactor");expect(offered).toHaveLength(2);expect(convert).not.toHaveBeenCalled();
+    const invoke=mocks.registerCommand.mock.calls.at(-1)![1] as (ticket:unknown)=>void;
+    const ticket=offered[0]!.command!.arguments![0];offer={...offer,generation:2};invoke(ticket);expect(convert).not.toHaveBeenCalled();
+    const fresh=actions(native,"refactor.rewrite")[0]!.command!.arguments![0];invoke(fresh);expect(convert).toHaveBeenCalledTimes(1);
+  });
   it("registers exactly one nui/file provider with the current Refactor child kinds while preserving Quick Fix", () => {
     const context = setup(false, null, []);
     const quickFixRegistrations = mocks.codeActionRegistrations.filter((registration) =>
       registration.providedCodeActionKinds.includes("quickfix")
     );
-    const refactorRegistrations = mocks.codeActionRegistrations.filter((registration) =>
-      registration.providedCodeActionKinds.every((kind) => kind !== "quickfix")
-    );
+    const refactorRegistrations = mocks.codeActionRegistrations.filter(isNuiRefactorRegistration);
+    const tsRefactorRegistrations = mocks.codeActionRegistrations.filter(registration=>Array.isArray(registration.selector)&&registration.providedCodeActionKinds.includes("refactor.rewrite"));
 
     expect(quickFixRegistrations).toHaveLength(1);
     expect(refactorRegistrations).toHaveLength(1);
+    expect(tsRefactorRegistrations).toHaveLength(1);
+    expect(tsRefactorRegistrations[0]!.selector).toEqual([{language:"typescript",scheme:"file",pattern:"**/*.ts"},{language:"typescript",scheme:"file",pattern:"**/*.mts"}]);
+    expect(tsRefactorRegistrations[0]!.providedCodeActionKinds).toEqual(["refactor.rewrite"]);
+    expect(mocks.codeActionRegistrations).toHaveLength(3);
     expect(refactorRegistrations[0]!.selector).toEqual({ language: "nui", scheme: "file" });
     expect(refactorRegistrations[0]!.providedCodeActionKinds).toEqual([
       "refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite"
@@ -3519,7 +3546,7 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
     const documentHandle = document as unknown as vscode.TextDocument;
     const host = hostModule.activeVscodeMultiDocumentHost();
     await vi.waitFor(() => expect(host?.diagnosticsStateFor(documentHandle)).toMatchObject({ status: "current", owner: "local", documentVersion: 1 }));
-    const registration = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"));
+    const registration = mocks.codeActionRegistrations.find(isNuiRefactorRegistration);
     const provider = registration!.provider as vscode.CodeActionProvider;
     const actions = (triggerKind: vscode.CodeActionTriggerKind, only?: string) => provider.provideCodeActions(
       documentHandle, undefined as never,
@@ -3631,7 +3658,7 @@ it.each([
     const observe = observeReferenceSpellingWork(host);
     try {
       if (imported) {
-        const registration = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!;
+        const registration = mocks.codeActionRegistrations.find(isNuiRefactorRegistration)!;
         const provider = registration.provider as vscode.CodeActionProvider;
         const actions = (triggerKind: vscode.CodeActionTriggerKind, only?: string) => provider.provideCodeActions(native, undefined as never,
           { diagnostics: [], triggerKind, only: only as unknown as vscode.CodeActionKind },
@@ -6517,7 +6544,7 @@ it.each([false, true])("#2620 lists only the applicable conversions in a Module 
       status: "current", owner: saved ? "multi-document" : "local", documentVersion: document.version
     }));
     expect(mocks.diagnosticCollections.find(d => d.name === "nuinuiCAD")?.entries.get(document.uri.toString())).toEqual([]);
-    const provider = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!
+    const provider = mocks.codeActionRegistrations.find(isNuiRefactorRegistration)!
       .provider as vscode.CodeActionProvider;
     const conversionIds = ["nuinuiCAD.convertPointToCoordinate", "nuinuiCAD.convertGeometryToConst",
       "nuinuiCAD.convertConstToDrawableGeometry", "nuinuiCAD.convertPointToAngleDistanceOffset"];
@@ -6803,7 +6830,7 @@ it.each([false, true])("#1624 measures native Source/Canvas work separately from
     const compilerDiagnostics = mocks.diagnosticCollections.find(d => d.name === "nuinuiCAD");
     expect(compilerDiagnostics?.entries.get(document.uri.toString())).toEqual([]);
 
-    const registration = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"));
+    const registration = mocks.codeActionRegistrations.find(isNuiRefactorRegistration);
     const provider = registration!.provider as vscode.CodeActionProvider;
     const listing = (triggerKind: vscode.CodeActionTriggerKind) => provider.provideCodeActions(
       native, undefined as never,
@@ -6907,7 +6934,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Aliases": "webview.showCanvasPointNames webview.hideCanvasPointNames webview.showCanvasGeometryNames webview.hideCanvasGeometryNames webview.showCanvasDirectionArrows webview.hideCanvasDirectionArrows webview.showCanvasFills webview.hideCanvasFills webview.showCanvasDraggableTargets webview.hideCanvasDraggableTargets webview.showCanvasPoints webview.hideCanvasPoints webview.showCanvasGrid webview.hideCanvasGrid webview.canvasGridSettings webview.enableCanvasGridSnap webview.disableCanvasGridSnap",
   };
   const manifestIds = Object.values(inventory).flatMap(ids => ids.split(" ").map(id => "nuinuiCAD." + id));
-  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "goToSourceDefinitionFromCanvasShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix", "canvasNativeEditBusy"]
+  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "goToSourceDefinitionFromCanvasShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix", "canvasNativeEditBusy", "tsConvertPointRefactor"]
     .map(id => "nuinuiCAD." + id);
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
@@ -7237,7 +7264,7 @@ it.each([
     }));
     const command=polar?"nuinuiCAD.convertPointToAngleDistanceOffset":"nuinuiCAD.convertPointToXYOffset";
     if(polar)mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>entry==="absolute polar cancel"?undefined:choices[0]);
-    const provider = mocks.codeActionRegistrations.find(item => item.providedCodeActionKinds.includes("refactor.rewrite"))!
+    const provider = mocks.codeActionRegistrations.find(isNuiRefactorRegistration)!
       .provider as vscode.CodeActionProvider;
     const work = () => ({
       rust: mocks.rustProcesses.reduce((count, process) => count + process.request.mock.calls.length, 0),
@@ -7373,7 +7400,7 @@ it.each(["round trip", "pending dependency"] as const)(
     await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
       status: "current", owner: "multi-document", documentVersion: 1
     }));
-    const provider = mocks.codeActionRegistrations.find(item => item.providedCodeActionKinds.includes("refactor.rewrite"))!
+    const provider = mocks.codeActionRegistrations.find(isNuiRefactorRegistration)!
       .provider as vscode.CodeActionProvider;
     const actionsFor = (trigger: vscode.CodeActionTriggerKind, only?: vscode.CodeActionKind) =>
       provider.provideCodeActions(native, undefined as never, { diagnostics: [], triggerKind: trigger, only },
@@ -8845,7 +8872,7 @@ it.each([
     const anchorId = compiled.statementMap?.elementIdByStatementIndex.get(anchor);
     expect(anchorId).toBeTruthy();
     expect(compiled.sourceElementsByStatementIndex.get(line)).toMatchObject({type: "line", startPoint: {mode: "reference", pointId: anchorId}});
-    const provider = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+    const provider = mocks.codeActionRegistrations.find(isNuiRefactorRegistration)!.provider as vscode.CodeActionProvider;
     const spelling = (triggerKind: number, only?: string, cancelled = false) => (provider.provideCodeActions(
       native, undefined as never, { diagnostics: [], triggerKind, only: only as unknown as vscode.CodeActionKind },
       {isCancellationRequested: cancelled} as vscode.CancellationToken
@@ -8923,7 +8950,7 @@ it.each(["new graph", "silent saved change", "silent saved deletion", "anchor dr
       };
       await vi.waitFor(() => expect(current()?.snapshot.graph.valid).toBe(true));
       const initial = current()!.snapshot;
-      const provider = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+      const provider = mocks.codeActionRegistrations.find(isNuiRefactorRegistration)!.provider as vscode.CodeActionProvider;
       const listing = (cancelled = false) => (provider.provideCodeActions(target as unknown as vscode.TextDocument, undefined as never, {
         diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: undefined
       }, {isCancellationRequested: cancelled} as vscode.CancellationToken) as vscode.CodeAction[]).filter(a =>
@@ -9083,7 +9110,7 @@ it.each([
     await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
       status: "current", owner: saved ? "multi-document" : "local", documentVersion: doc.version
     }));
-    const provider = mocks.codeActionRegistrations.find(registration => registration.providedCodeActionKinds.includes("refactor.rewrite"))!
+    const provider = mocks.codeActionRegistrations.find(isNuiRefactorRegistration)!
       .provider as vscode.CodeActionProvider;
     const available = (triggerKind: vscode.CodeActionTriggerKind) => (provider.provideCodeActions(
       native, undefined as never, {
@@ -10734,7 +10761,7 @@ it.each([
       return {ids:targets.map(row=>row.elementId),reader:[...result.computedGeometry.values()].filter(row=>row.name==="Reader").map(row=>row.elementId)};
     };
     const before=await evaluate(await settled());
-    const provider=mocks.codeActionRegistrations.find(item=>item.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+    const provider=mocks.codeActionRegistrations.find(isNuiRefactorRegistration)!.provider as vscode.CodeActionProvider;
     const actions=await provider.provideCodeActions(native,undefined as never,{diagnostics:[],triggerKind:vscode.CodeActionTriggerKind.Invoke,
       only:vscode.CodeActionKind.RefactorRewrite},{isCancellationRequested:false} as vscode.CancellationToken);
     const action=actions?.find(item=>"command" in item&&typeof item.command==="object"&&item.command.command===pointCommandFor[entry.to as keyof typeof pointCommandFor]);

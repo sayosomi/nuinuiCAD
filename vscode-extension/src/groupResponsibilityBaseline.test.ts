@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import * as vscode from "vscode";
-import { mocks,emitDocumentChange,commandHandlerFor } from "./extensionTestFixture";
+import { mocks,emitDocumentChange,commandHandlerFor,isNuiRefactorRegistration } from "./extensionTestFixture";
 import { afterAll, describe, expect, inject, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -748,7 +748,7 @@ describe("#2948 registered geometry/const conversion with saved dependencies",()
       };
       const before=await observe(raw,direction==="to-const");
       const command=direction==="to-const"?"nuinuiCAD.convertGeometryToConst":"nuinuiCAD.convertConstToDrawableGeometry";
-      const provider=mocks.codeActionRegistrations.find(row=>row.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+      const provider=mocks.codeActionRegistrations.find(isNuiRefactorRegistration)!.provider as vscode.CodeActionProvider;
       const actions=await provider.provideCodeActions(doc as unknown as vscode.TextDocument,undefined as never,
         {diagnostics:[],triggerKind:1 as vscode.CodeActionTriggerKind,only:"refactor" as unknown as vscode.CodeActionKind},
         {isCancellationRequested:false} as vscode.CancellationToken) as vscode.CodeAction[];
