@@ -1557,3 +1557,23 @@ export const view=canvas({draw:()=>Drawing({})})`)
     assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,JSON.parse(result.json)),false)
   }else assert.equal(result.status,'error')
 })
+
+test('aggregate native sequence accounts for distinct path members before standalone points',async()=>{
+  const {nativeSequence}=await import('../src/demand-native.ts')
+  const key=(id:string)=>(projection:string)=>id+':'+projection
+  function initial(){
+    const seq=nativeSequence()
+    assert.equal(seq.check(key('path'), 'segment', 'segment', [], ['segment']),true)
+    return seq
+  }
+  const members=[{key:key('point1'),kind:undefined},{key:key('moved'),kind:'segment' as const,input:'path:result'},{key:key('point2'),kind:undefined}]
+  const expected=['nativePathInit','certifiedPrimitive','verifyCertifiedPrimitive','ordinaryDerive','ordinaryVerifyDerived','ordinaryPresentation','transformPoint','transformPoint']
+  const seq=initial()
+  assert.equal(seq.checkTransforms('transform',members,expected),true)
+  assert.equal(seq.disposals(),1)
+  assert.equal(seq.check(key('again'),'transform','segment',['moved:result'],['ordinaryDerive','ordinaryVerifyDerived','ordinaryPresentation']),true)
+  assert.equal(initial().checkTransforms('transform',members,['transformPoint',...expected.slice(0,-1)]),false)
+  assert.equal(initial().checkTransforms('transform',members,[...expected,'transformPoint']),false)
+  assert.equal(initial().checkTransforms('transform',members.slice(0,2),expected),false)
+  assert.equal(initial().checkTransforms('transform',[{key:key('bad'),kind:'segment',input:'missing:result'}],expected),false)
+})

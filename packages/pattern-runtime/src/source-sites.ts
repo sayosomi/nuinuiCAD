@@ -250,7 +250,7 @@ function propertyKey(name: ts.PropertyName) {
 
 // Identify the SDK type by its real declaration, not its printed alias or
 // the editor's inlay text. Point is branded, while path variants share Path.
-function referenceType(checker:ts.TypeChecker,type:ts.Type):ArgumentSite['referenceKind']{
+export function referenceType(checker:ts.TypeChecker,type:ts.Type):ArgumentSite['referenceKind']{
   const sdkMember=(name:string)=>checker.getPropertyOfType(type,name)?.declarations?.some(d=>d.getSourceFile().fileName===SDK_GEOMETRY)
   if(type.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never))return undefined
   if(checker.getPropertiesOfType(type).some(p=>p.declarations?.some(d=>ts.isPropertySignature(d)&&ts.isComputedPropertyName(d.name)

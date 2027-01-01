@@ -19,11 +19,9 @@ export function nativeSequence(){
   const paths=new Map<string,PathEvidence>()
   const issuedReversals=new Set<PathEvidence>()
   let initialized=false
-  return {
-    disposals:()=>Number(initialized),
-    check(key:(projection:string)=>string,operation:string,dynamic:SourceOccurrence['pathKind'],inputs:string[],native:string[]){
+  function advance(key:(projection:string)=>string,operation:string,dynamic:SourceOccurrence['pathKind'],inputs:string[]):string[]|undefined{
       const sources=inputs.map(input=>paths.get(input)!)
-      if(sources.some(path=>!path))return false
+      if(sources.some(path=>!path))return undefined
       const source=sources[0]!
       const kind=dynamic??sourcePathKind(operation)
       const expected:string[]=[]
@@ -69,9 +67,9 @@ export function nativeSequence(){
       }
       let retained=false,exact=false
       if(isTransform(operation)){
-        if(!kind){if(sources.length)return false;expected.push('transformPoint')}
+        if(!kind){if(sources.length)return undefined;expected.push('transformPoint')}
         else{
-          if(sources.length!==1||source.kind!==kind)return false
+          if(sources.length!==1||source.kind!==kind)return undefined
           retained=source.retained;exact=true
           if(retained){init();expected.push('nativePathTransform','nativePathVerifyExact')}
           else{issue(source);expected.push(...(kind==='bezier'?bezier:ordinary),'ordinaryPresentation')}
@@ -99,7 +97,7 @@ export function nativeSequence(){
         for(const path of sources){
           // These SDK consumers require an existing retained reference.
           // Unlike extendTrim they cannot issue a raw reversal themselves.
-          if(path.kind==='offsetLine'&&path.operation==='reverse'&&!path.exact&&!issuedReversals.has(path))return false
+          if(path.kind==='offsetLine'&&path.operation==='reverse'&&!path.exact&&!issuedReversals.has(path))return undefined
           issue(path)
         }
         const corner=operation==='corner'
@@ -148,9 +146,29 @@ export function nativeSequence(){
           if(operation==='reverse')expected.push('ordinaryPresentation')
         }else expected.push(operation)
       }else expected.push(operation)
-      if(expected.length!==native.length||expected.some((op,i)=>native[i]!==op))return false
       if(kind&&!['split','edge','corner'].includes(operation))paths.set(key('result'),{kind,operation,sources,retained,exact})
-      return true
+      return expected
+  }
+  const matches=(expected:string[]|undefined,actual:string[])=>!!expected&&expected.length===actual.length&&expected.every((op,i)=>actual[i]===op)
+  return {
+    disposals:()=>Number(initialized),
+    check(key:(projection:string)=>string,operation:string,dynamic:SourceOccurrence['pathKind'],inputs:string[],native:string[]){
+      return matches(advance(key,operation,dynamic,inputs),native)
+    },
+    // The canonical collection transformer constructs Paths in authored
+    // leaf order before standalone Points. Aliases/projected Points have
+    // already been verified against their actual owner by the caller;
+    // they must not be sent here as additional native members.
+    checkTransforms(operation:'transform'|'mirrorMove',members:readonly {key:(projection:string)=>string;kind:SourceOccurrence['pathKind'];input?:string}[],native:string[]){
+      const expected:string[]=[]
+      if(!members.length||members.some(member=>Boolean(member.kind)!==Boolean(member.input)))return false
+      const ordered=[...members.filter(m=>m.kind),...members.filter(m=>!m.kind)]
+      for(const member of ordered){
+        const steps=advance(member.key,operation,member.kind,member.input?[member.input]:[])
+        if(!steps)return false
+        expected.push(...steps)
+      }
+      return matches(expected,native)
     },
   }
 }
