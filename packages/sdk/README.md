@@ -108,8 +108,10 @@ cargo rustc --locked --manifest-path rust-evaluator/Cargo.toml --lib --release -
 export NUI_GEOMETRY_WASM="$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/nuinuicad_rust_evaluator.wasm"
 node --test rust-evaluator/tests/direct-geometry-wasm.mjs
 ./node_modules/.bin/tsc -p packages/sdk/tsconfig.json --noEmit
-TSX_TSCONFIG_PATH=packages/sdk/tsconfig.json node --import tsx --test packages/sdk/test/hand.test.ts
+TSX_TSCONFIG_PATH=packages/sdk/tsconfig.json node --import tsx --test packages/sdk/test/hand.test.ts packages/sdk/test/native-tangent-motion.ts
 ```
+
+The native tangent-motion test also checks that ordinary calls and curve-side offsets keep their existing results while inspected angle-mode offsets retrieve the native tangent in the same call. These WASM-backed Node tests are run with the explicit command above, not the ordinary Vitest shards.
 
 The SDK tests also compare positional/named/mixed hand and dart geometry, validate incorrect author arguments, and check the actual TypeScript Language Service resolved signatures, active arguments, parameter documentation and mixed option completions. The native comparison runs the synthetic consumer in an isolated directory containing
 only the SDK, examples and explicitly initialized WASM (no legacy compiler
