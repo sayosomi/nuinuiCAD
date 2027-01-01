@@ -1,9 +1,40 @@
 import { canvasIdentityLabelPosition, type ScreenPoint } from "./DrawingCanvasHitTest";
 import type { CanvasTheme } from "./canvasTheme";
 
+const canvasLineSelectionStyle = (width: number, pickSelected = false) => ({
+  pointerEvents: "none" as const,
+  strokeWidth: Math.max(pickSelected ? 13 : 10, width + 9)
+});
+
+export type CanvasSelectionShape =
+  | { x1: number; y1: number; x2: number; y2: number }
+  | { points: string } | { d: string };
+
+export const CanvasSelectionStroke = ({ shape, width = 1, pickSelected = false, mirrorOwner }: {
+  shape: CanvasSelectionShape; width?: number; pickSelected?: boolean; mirrorOwner?: string
+}) => {
+  const Stroke = "points" in shape ? "polyline" : "d" in shape ? "path" : "line";
+  return <Stroke {...shape} data-mirror-copy-selection={mirrorOwner} aria-hidden={mirrorOwner!==undefined || undefined}
+    className={["d" in shape ? "overlay-offset-run" : "", "overlay-selected-line",
+      pickSelected ? "overlay-normal-selection-layer" : ""].filter(Boolean).join(" ")}
+    data-normal-selection={pickSelected ? "true" : undefined}
+    style={canvasLineSelectionStyle(width, pickSelected)}/>;
+};
+
+/** The TypeScript webview captures gestures on its canvas, never on this SVG. */
+export const CanvasPointMarker = ({screen, selected, primary, fixed, passive}: {
+  screen: ScreenPoint; selected: boolean; primary: boolean; fixed?: boolean; passive?: boolean
+}) => <>
+  {selected && <circle cx={screen.x} cy={screen.y} r={primary ? 9 : 7.5}
+    className="overlay-selected-point-glow"/>}
+  <circle cx={screen.x} cy={screen.y} r={primary ? 3.5 : selected ? 3.25 : 6}
+    className={`overlay-draggable-point ${selected ? "overlay-selected-point" : ""}${fixed ? " overlay-fixed-point" : ""}`}
+    style={passive ? {pointerEvents:"none"} : undefined}/>
+</>;
+
 /** Name and arrow appearance is shared by the legacy and TypeScript surfaces. */
-export const CanvasIdentityNameLabel = ({elementId,name,anchor,primary=false,hovered=false}:{
-  elementId:string;name:string|null;anchor:ScreenPoint;primary?:boolean;hovered?:boolean
+export const CanvasIdentityNameLabel = ({elementId,name,anchor,primary=false,hovered=false,obscured=false}:{
+  elementId:string;name:string|null;anchor:ScreenPoint;primary?:boolean;hovered?:boolean;obscured?:boolean
 }) => (
   <text
     className={[
@@ -12,6 +43,7 @@ export const CanvasIdentityNameLabel = ({elementId,name,anchor,primary=false,hov
       hovered ? "overlay-element-identity-hovered" : ""
     ].filter(Boolean).join(" ")}
     data-element-identity={elementId}
+    visibility={obscured ? 'hidden' : undefined}
     {...canvasIdentityLabelPosition(anchor)}
     fill="var(--canvas-foreground)"
     style={{fontSize:12,pointerEvents:"none"}}
