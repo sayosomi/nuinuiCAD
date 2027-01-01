@@ -40,8 +40,8 @@ export function typeScriptLayerPanelProps(frame:TypeScriptLayerViewFrame,topInse
     onResetToModuleDefault:id=>change('row',id,'reset'),
     onNamedToggle:name=>change('name',name,'toggle'),
     onNamedReset:name=>change('name',name,'reset'),
-    onLayerDefinition:target=>navigate(target,'definition'),
-    onLayerAssignment:target=>navigate(target,'assignment'),
+    ...(live()?{onLayerDefinition:(target:CanvasLayerRow|CanvasNamedLayerGroup)=>navigate(target,'definition'),
+      onLayerAssignment:(target:CanvasLayerRow|CanvasNamedLayerGroup)=>navigate(target,'assignment')}:{}),
     // A real, completed primary mouse toggle may replace its projection
     // synchronously. The focus action belongs to the same accepted generation,
     // not the exact previous projection; keyboard toggles never call this.

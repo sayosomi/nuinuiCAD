@@ -633,6 +633,22 @@ const Drawing=definePart(()=>{
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
+if(testScenario==='layerNested')writeFileSync(join(workspace,'layer-panel.ts'),`import {canvas,definePart,point,offset,segment,layer,inLayer,style} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+const Piece=definePart(({base}:{base:Point})=>{
+ const cutLayer=layer("cut")
+ const edge=segment(base,offset(base,20,0))
+ return {edge:inLayer(style(edge,{color:'#cc3311',widthPx:4}),cutLayer)}
+})
+const Drawing=definePart(()=>{
+ const left=Piece({base:point(0,0)}),right=Piece({base:point(0,20)})
+ const baseline=style(segment(point(0,40),point(20,40)),{color:'#0055aa',widthPx:4})
+ const thirdLayer=layer("cut")
+ const third=segment(point(0,60),point(20,60))
+ return {left,right,baseline,third:inLayer(style(third,{color:'#cc3311',widthPx:4}),thirdLayer)}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'style-visibility.ts'),`import {canvas,definePart,point,segment,style} from '@nuinuicad/sdk'
 const hiddenPaint={visible:false,color:'#cc3311',widthPx:4}
 const Drawing=definePart(()=>{
@@ -1954,6 +1970,71 @@ try{
     await waitCommandStep('nested public overlapping instances')
     await popup.getByText('front.cutting.outline.top',{exact:true}).waitFor()
     await popup.getByText('other.cutting.outline.top',{exact:true}).click()
+    if(testScenario==='layerNested'){
+      await waitCommandStep('layer panel ready')
+      const panel=frame.locator('.canvas-layer-panel'),canvas=frame.locator('canvas').first()
+      await panel.waitFor({state:'visible'})
+      const group=panel.getByRole('checkbox',{name:'Show all layers named cut'})
+      const initial=readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step==='layer panel ready')
+      const {viewport,size}=initial.view
+      const pixel=async(y,color,expected)=>{
+        const p={x:size.width/2+viewport.panX+10*viewport.zoom,y:size.height/2+viewport.panY-y*viewport.zoom}
+        const pixels=await canvas.evaluate((el,p)=>{const dpr=el.width/el.clientWidth;return Array.from(el.getContext('2d').getImageData(Math.round(p.x*dpr)-1,Math.round(p.y*dpr)-1,3,3).data)},p)
+        assert.equal(Array.from({length:9},(_,i)=>pixels.slice(i*4,i*4+3)).some(rgb=>rgb.every((v,i)=>Math.abs(v-color[i])<=4)),expected,JSON.stringify({y,expected,pixels}))
+      }
+      const marker=name=>writeFileSync(join(workspace,'layer-panel-'+name),'ok')
+      const waitPaint=()=>canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+      const red=[204,51,17],blue=[0,85,170]
+      await group.waitFor();assert.equal(await group.isChecked(),true)
+      await pixel(0,red,true);await pixel(20,red,true);await pixel(40,blue,true);await pixel(60,red,true)
+      await group.click();await waitPaint();assert.equal(await group.isChecked(),false)
+      await pixel(0,red,false);await pixel(20,red,false);await pixel(40,blue,true);await pixel(60,red,false)
+      assert.equal(await canvas.evaluate(el=>el.ownerDocument.activeElement===el),true)
+      await canvas.hover({position:{x:size.width/2+viewport.panX+10*viewport.zoom,y:size.height/2+viewport.panY}})
+      await waitPaint()
+      assert.equal(await frame.locator('.overlay-element-identity-hovered').count(),0,'hidden Layer does not hover')
+      marker('group-hidden');await waitCommandStep('layer hidden hit rejected')
+      await group.click();await waitPaint();assert.equal(await group.isChecked(),true)
+      await panel.getByRole('button',{name:'Individual layers for cut'}).click()
+      const left=panel.getByRole('checkbox',{name:'Show layer left.cut'})
+      const right=panel.getByRole('checkbox',{name:'Show layer right.cut'})
+      await left.waitFor();await left.focus();await window.keyboard.press('Space');await waitPaint()
+      assert.equal(await left.isChecked(),false);assert.equal(await right.isChecked(),true)
+      assert.equal(await group.evaluate(el=>el.indeterminate),true)
+      assert.equal(await left.evaluate(el=>el.ownerDocument.activeElement===el),true)
+      await pixel(0,red,false);await pixel(20,red,true)
+      await panel.getByText('left.cut',{exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Restore Source visibility for left.cut'}).click()
+      await waitPaint();assert.equal(await left.isChecked(),true);await pixel(0,red,true)
+      marker('reset');await waitCommandStep('layer panel source navigation ready')
+      await panel.getByText('right.cut',{exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Go to Layer Definition'}).click()
+      await waitCommandStep('layer panel definition current')
+      await panel.getByText('right.cut',{exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Go to Layer Assignment'}).click()
+      await waitCommandStep('layer panel assignment current')
+      await panel.locator('.canvas-layer-named-header').getByText('cut',{selector:'.canvas-layer-name',exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Go to Layer Definition'}).click()
+      const picker=window.locator('.quick-input-widget:visible')
+      const target=readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step==='layer panel assignment current').rootLabel
+      const choice=picker.getByText(target,{exact:true})
+      await choice.waitFor()
+      assert.equal(await picker.locator('.quick-input-list .monaco-list-row').count(),2,'same declaration in two instances appears only once')
+      await choice.click()
+      await waitCommandStep('layer hidden reveal ready')
+      await group.click()
+      await waitPaint()
+      assert.equal(await group.isChecked(),false)
+      marker('reveal-hide')
+      await waitCommandStep('layer hidden reveal visible')
+      const revealOverlay=frame.locator('canvas[data-immutable-geometry-reveal]')
+      await revealOverlay.waitFor({state:'visible'})
+      await frame.locator('text[data-immutable-geometry-reveal-name]').getByText('third',{exact:true}).waitFor()
+      await canvas.focus();await window.keyboard.press('Escape')
+      await revealOverlay.waitFor({state:'detached'})
+      assert.equal(await group.isChecked(),false,'temporary Reveal never unhides a Layer')
+      marker('reveal-cleared')
+    }
   }
   if(testScenario==='styleVisibility'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
