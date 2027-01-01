@@ -861,7 +861,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(!creationRequestCurrent(mode,request)||!pattern.sourceSites||document.getText()!==old.text){if(pointCreation===mode)finishPointCreation();return}
           request.proposal={plan,sites:pattern.sourceSites,fingerprint:pattern.sourceFingerprint,file:file.path,document,version:document.version,text:file.text}
           request.state='verifying';creationObservation(mode.run,'verifying')
-          post({type:'verifyPointCreation',generation,run:mode.run,request:request.id,pattern,authority:nextAuthority,wasm})
+          post({type:'verifyPointCreation',generation,run:mode.run,request:request.id,pattern,authority:nextAuthority})
         }catch(error){if(pointCreation===mode)finishPointCreation('Coordinate point creation: '+message(error))}
       }
       const verifyPointCreation=async(raw:Extract<PreviewViewMessage,{type:'pointCreationVerified'}>)=>{
