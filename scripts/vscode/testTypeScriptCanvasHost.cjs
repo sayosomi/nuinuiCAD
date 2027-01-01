@@ -3677,7 +3677,7 @@ const testNestedRecord=async()=>{
   const geometry=(v,name)=>v.geometry.find(g=>g.path.join('.')===name)
   await selectReturn()
   let view=await renderedAfter(0);assert.ok(!view.diagnostic,view.diagnostic)
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleNested'){
+  if(['styleNested','layerNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){
     write({step:'style pixels ready',view:{viewport:view.viewport,size:view.size}})
     await until(()=>fs.existsSync(path.join(root,'style-pixels-verified')),'actual Canvas Style colors')
   }
@@ -4449,7 +4449,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='computedReveal'){await testComputedReveal();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();write({pass:true});return}
-  if(['nestedRecord','styleNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();write({pass:true});return}
+  if(['nestedRecord','styleNested','layerNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();await testAggregateTransform();write({pass:true});return}

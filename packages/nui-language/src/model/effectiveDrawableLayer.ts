@@ -23,6 +23,28 @@ const effectiveMembership = ({ layerIdentity, layerName, layerDocumentId,ownerIn
   ...(ownerInstancePath===undefined?{}:{ownerInstancePath})
 });
 
+export function defaultEffectiveDrawableLayer():EffectiveDrawableLayer{
+  return {layerIdentity:DEFAULT_SOURCE_LAYER_ID,layerName:"default"};
+}
+
+/** Shared renderer-independent precedence. The caller certifies actual
+ * concrete body membership and supplies enclosing scopes nearest first.
+ * A scope's name does not identify its Layer. */
+export function resolveOccurrenceLayer(
+  own:SourceLayerAssignment|undefined,
+  ancestors:Iterable<Readonly<{kind:"part"|"group"|"other";assignment:SourceLayerAssignment|undefined}>>,
+  defaultLayer=defaultEffectiveDrawableLayer()
+):EffectiveDrawableLayer{
+  if(own?.explicit)return effectiveMembership(own);
+  let nearestGroup:SourceLayerAssignment|undefined;
+  for(const {kind,assignment} of ancestors){
+    if(!assignment?.explicit)continue;
+    if(kind==="part")return effectiveMembership(assignment);
+    if(kind==="group"&&!nearestGroup)nearestGroup=assignment;
+  }
+  return nearestGroup?effectiveMembership(nearestGroup):defaultLayer;
+}
+
 /**
  * Project one effective Layer for each runtime element from canonical source
  * assignments and existing runtime parent/for-occurrence provenance. A
@@ -43,10 +65,7 @@ export const projectEffectiveDrawableLayers = ({
   const elementsById = new Map(elements.map(element => [element.id, element] as const));
   const resolved = new Map<ElementId, EffectiveDrawableLayer>();
   const resolving = new Set<ElementId>();
-  const defaultLayer: EffectiveDrawableLayer = {
-    layerIdentity: DEFAULT_SOURCE_LAYER_ID,
-    layerName: "default"
-  };
+  const defaultLayer=defaultEffectiveDrawableLayer();
 
   const resolve = (elementId: ElementId): EffectiveDrawableLayer => {
     const known = resolved.get(elementId);
@@ -70,31 +89,17 @@ export const projectEffectiveDrawableLayers = ({
       return membership;
     }
 
-    let nearestGroup: SourceLayerAssignment | undefined;
-    const element = elementsById.get(elementId);
-    for (const parent of element ? runtimeAncestors(elementsById, element) : []) {
-      const parentAssignment = assignmentByElementId.get(parent.id);
-      if (parent.type === "moduleInstance" && parentAssignment?.explicit) {
-        const membership = effectiveMembership(parentAssignment);
-        resolved.set(elementId, membership);
-        resolving.delete(elementId);
-        return membership;
-      }
-      if (parent.type === "group" && !nearestGroup && parentAssignment?.explicit) {
-        nearestGroup = parentAssignment;
-      }
-    }
-
-    if (nearestGroup) {
-      const membership = effectiveMembership(nearestGroup);
-      resolved.set(elementId, membership);
-      resolving.delete(elementId);
-      return membership;
-    }
-
-    resolved.set(elementId, defaultLayer);
+    const element=elementsById.get(elementId);
+    const ancestors=element?runtimeAncestors(elementsById,element):[];
+    const membership=resolveOccurrenceLayer(undefined,(function*(){
+      for(const parent of ancestors)yield {
+        kind:parent.type==="moduleInstance"?"part" as const:parent.type==="group"?"group" as const:"other" as const,
+        assignment:assignmentByElementId.get(parent.id)
+      };
+    })(),defaultLayer);
+    resolved.set(elementId,membership);
     resolving.delete(elementId);
-    return defaultLayer;
+    return membership;
   };
 
   for (const element of elements) if(!calculationOnlyElementIds.has(element.id))resolve(element.id);

@@ -560,9 +560,25 @@ const projectSourceCanvasLayers = (
     if (unmappedModuleDrawableIds.has(templateId)) unmappedModuleDrawableIds.add(generatedId);
   }
   const effective = projectEffectiveDrawableLayers({ elements, assignmentByElementId, generatedTemplateById,calculationOnlyElementIds:evaluation.calculationOnlyElementIds });
+  return {
+    ...resolveCanvasLayerRows([...rows.values()],namedVisibility,viewOverrides),
+    layerIdByElementId: new Map([...effective].map(([id, layer]) => [id, layer.layerIdentity])),
+    unmappedModuleDrawableIds,
+    ...(evaluation.calculationOnlyElementIds ? { calculationOnlyElementIds: evaluation.calculationOnlyElementIds } : {})
+  };
+};
+
+// Shared view-only resolution. Source/default baselines are supplied by the
+// caller; the panel does not grant or modify any formal output membership.
+export const resolveCanvasLayerRows = (
+  rows: readonly CanvasLayerRow[],
+  namedVisibility: ReadonlyMap<string,boolean>,
+  viewOverrides?: ReadonlyMap<string,CanvasLayerViewOverride>,
+  editableName: (name:string)=>boolean = isDslNamedLayerVisibilityName
+): Pick<CanvasLayerPresentation,'layers'|'namedGroups'|'hiddenLayerIds'|'viewOverrides'> => {
   const rowsByName = new Map<string, CanvasLayerRow[]>();
   const appliedViewOverrides = new Map<string, CanvasLayerViewOverride>();
-  for (const row of rows.values()) {
+  for (const row of rows) {
     const baseline = canvasLayerSourceDefault(row);
     const override = viewOverrides?.get(row.id);
     if (typeof baseline === "boolean" && override?.sourceVisible === baseline && override.visible !== baseline) {
@@ -571,6 +587,7 @@ const projectSourceCanvasLayers = (
       appliedViewOverrides.set(row.id, override);
     } else {
       row.viewVisible = baseline;
+      delete row.hasViewOverride;
     }
     if (row.isDefault) continue;
     const group = rowsByName.get(row.name);
@@ -586,17 +603,14 @@ const projectSourceCanvasLayers = (
       .filter(value => !viewOverrides || typeof value === "boolean"));
     const state = members.length === 0 && setting !== undefined ? (setting ? "on" : "off")
       : values.size > 1 ? "mixed" : values.has(true) ? "on" : values.has(false) ? "off" : "unavailable";
-    return { name, rows: members, state, editableName: isDslNamedLayerVisibilityName(name), ...(setting === undefined ? {} : { setting }) };
+    return { name, rows: members, state, editableName: editableName(name), ...(setting === undefined ? {} : { setting }) };
   });
   return {
-    layers: [...rows.values()],
+    layers: [...rows],
     namedGroups,
     ...(viewOverrides ? { viewOverrides: appliedViewOverrides } : {}),
-    hiddenLayerIds: new Set([...rows.values()].filter(row => row.viewVisible === false)
-      .map(row => row.id)),
-    layerIdByElementId: new Map([...effective].map(([id, layer]) => [id, layer.layerIdentity])),
-    unmappedModuleDrawableIds,
-    ...(evaluation.calculationOnlyElementIds ? { calculationOnlyElementIds: evaluation.calculationOnlyElementIds } : {})
+    hiddenLayerIds: new Set(rows.filter(row => row.viewVisible === false)
+      .map(row => row.id))
   };
 };
 

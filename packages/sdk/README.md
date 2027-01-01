@@ -341,3 +341,35 @@ body membership are unchanged. Source Reveal can temporarily display a hidden
 emitted shape without making it normally selectable or changing Style. The
 internal selective evaluator has a separate bounded literal-only revision
 contract; the normal VS Code Canvas does not yet use that private mode.
+
+### Named Layers
+
+The checked local Canvas compiler admits direct immutable declarations
+`layer("cutting")` and transparent `inLayer(target, handle)` applications:
+
+```typescript
+const Panel = definePart(() => {
+  const cutting = {
+    top: segment(point(0, 0), point(40, 0)),
+    side: segment(point(40, 0), point(40, 30))
+  }
+  const cuttingLayer = layer("cutting")
+  return {
+    cutting: inLayer(style(cutting, { widthPx: 2 }), cuttingLayer),
+    layers: { cutting: cuttingLayer }
+  }
+})
+```
+
+The exact same named record, Part, body or Group is used for both Layer and
+Style; no extra drawing occurrence is introduced. A Layer handle is opaque,
+not a geometry value. Repeated declarations inside independent Parts have
+different concrete identity even with the same name. A needed handle can be
+published explicitly in `refs` of an explicit Part. `defaultLayer` is the
+existing builtin identity, not a redeclarable name. Initially all Layers are
+shown; visibility is Canvas view state rather than an authored Layer option.
+The current supported path is a literal-name immutable declaration and an
+application at the statically certified returned target. Dynamic Layer
+declarations and unproven transformed owners are refused rather than guessed.
+This stage supplies canonical membership and view/output-target projection;
+the registered Layer panel and formal output encoders are separate stages.
