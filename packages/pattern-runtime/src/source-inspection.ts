@@ -152,9 +152,10 @@ function choiceDomain(operation:string,role:string):readonly string[]|undefined{
   if((operation==='commonTangent'||operation==='offsetLine')&&role==='side')return ['left','right']
   return undefined
 }
-export function validInspectionSites(sites:SourceSites,values:readonly SourceInspection[]):boolean{
+export function validInspectionSites(sites:SourceSites,values:readonly SourceInspection[],admittedKind?:(origin:SourceOccurrence)=>'point'|'path'|undefined):boolean{
   if(!validSourceInspections(values)||!completeTransformRosters(sites,values,true))return false
   const calls=new Map(sites.calls.map(call=>[call.id,call]))
+  const referenceKind=admittedKind??((origin:SourceOccurrence)=>sourceReferenceKind(calls.get(origin.site)?.operation??'',origin))
   const seen=new Set<string>()
   const reverseKinds=new Map<string,{input?:string;result?:string}>()
   const tangentOffsets=new Map<string,{roles:Set<string>;motion?:boolean;side?:boolean;lineKind?:string}>()
@@ -224,7 +225,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     }
     if(call.operation==='offsetLine'){
       if(target.pathKind!==undefined||!validOffsetInspection(item)||(item.offsetSources!==undefined)!==(item.role==='result'))return false
-      if(item.offsetSources?.some(origin=>origin!==null&&sourceReferenceKind(calls.get(origin.site)?.operation??'',origin)!=='path'))return false
+      if(item.offsetSources?.some(origin=>origin!==null&&referenceKind(origin)!=='path'))return false
       continue
     }
     if(call.operation==='split'){
@@ -260,15 +261,15 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     if(call.operation==='polarLine'){
       const expected:Readonly<Record<string,string>>={start:'point',angle:'number',length:'number',result:'path'}
       if(!Object.hasOwn(expected,item.role)||expected[item.role]!==item.value.kind||(item.polarLineSources!==undefined)!==(item.role==='result')||item.role==='result'&&(item.value.kind!=='path'||item.value.pathKind!=='segment'))return false
-      if(item.polarLineSources?.some(origin=>origin!==null&&sourceReferenceKind(calls.get(origin.site)?.operation??'',origin)!=='point'))return false
+      if(item.polarLineSources?.some(origin=>origin!==null&&referenceKind(origin)!=='point'))return false
       const key=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
       const roles=polarLines.get(key)??new Set<string>();roles.add(item.role);polarLines.set(key,roles)
     }
     const tangent=item.tangentMotion??item.curveSideInputs
     if(tangent&&(call.operation!=='tangentOffset'
-      ||sourceReferenceKind(calls.get(tangent.line.site)?.operation??'',tangent.line)!=='path'
-      ||sourceReferenceKind(calls.get(tangent.base.site)?.operation??'',tangent.base)!=='point'))return false
-    if(item.onLineSource&&(call.operation!=='onLine'||sourceReferenceKind(calls.get(item.onLineSource.site)?.operation??'',item.onLineSource)!=='path'))return false
+      ||referenceKind(tangent.line)!=='path'
+      ||referenceKind(tangent.base)!=='point'))return false
+    if(item.onLineSource&&(call.operation!=='onLine'||referenceKind(item.onLineSource)!=='path'))return false
     if(call.operation==='onLine'){
       const expected:Readonly<Record<string,string>>={path:'path',from:'choice',ratio:'number',distance:'number',result:'point'}
       if(!Object.hasOwn(expected,item.role)||expected[item.role]!==item.value.kind)return false
@@ -282,7 +283,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
       if(!Object.hasOwn(expected,item.role)||expected[item.role]!==item.value.kind||(item.betweenSources!==undefined)!==(item.role==='result'))return false
       const explicit=call.arguments.filter(a=>a.role==='ratio'||a.role==='distance')
       if(explicit.length>1||(item.role==='ratio'||item.role==='distance')&&explicit.length===1&&explicit[0]!.role!==item.role)return false
-      if(item.betweenSources?.some(origin=>origin!==null&&sourceReferenceKind(calls.get(origin.site)?.operation??'',origin)!=='point'))return false
+      if(item.betweenSources?.some(origin=>origin!==null&&referenceKind(origin)!=='point'))return false
       const key=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
       const roles=betweenPoints.get(key)??new Set<string>();roles.add(item.role);betweenPoints.set(key,roles)
     }
@@ -370,7 +371,7 @@ export function validBindingInspections(values:unknown):values is readonly Bindi
     return chars<=2*1024*1024
   })
 }
-export function validBindingInspectionSites(sites:SourceSites,values:readonly BindingInspection[]):boolean{
+export function validBindingInspectionSites(sites:SourceSites,values:readonly BindingInspection[],admittedKind?:(origin:SourceOccurrence)=>'point'|'path'|undefined):boolean{
   if(!validBindingInspections(values))return false
   const declarations=new Map(sites.bindings?.map(binding=>[binding.id,binding])??[])
   const calls=new Map(sites.calls.map(call=>[call.id,call]))
@@ -382,7 +383,7 @@ export function validBindingInspectionSites(sites:SourceSites,values:readonly Bi
     if(!expected||!validScope(item.instance,item.frames)||item.value.kind!=='unavailable'&&item.value.kind!==expected)return false
     if(item.geometry){
       const origin=calls.get(item.geometry.site)
-      if(!origin||!validScope(item.geometry.instance,item.geometry.frames)||sourceReferenceKind(origin.operation,item.geometry)!==item.value.kind)return false
+      if(!origin||!validScope(item.geometry.instance,item.geometry.frames)||(admittedKind?admittedKind(item.geometry):sourceReferenceKind(origin.operation,item.geometry))!==item.value.kind)return false
       if(item.value.kind==='path'&&(!sourceMatchesPathKind(origin.operation,item.value.pathKind)||hasDynamicPathKind(origin.operation)&&item.geometry.pathKind!==item.value.pathKind))return false
     }
     const key=JSON.stringify([item.binding,item.instance]),ordinals=census.get(key)??new Set<number>()
@@ -486,8 +487,8 @@ function inspectionOutput(outputs:readonly DisplayOutput[],target:SourceInvocati
 }
 
 function inspectBinding(sites:SourceSites,binding:NonNullable<SourceSites['bindings']>[number],receipts:readonly BindingInspection[]|undefined,
-  outputs:readonly DisplayOutput[],selected?:SelectedOccurrence):InspectionQuery{
-  if(!receipts||!validBindingInspectionSites(sites,receipts))return {status:'unavailable'}
+  outputs:readonly DisplayOutput[],selected?:SelectedOccurrence,admittedKind?:(origin:SourceOccurrence)=>'point'|'path'|undefined):InspectionQuery{
+  if(!receipts||!validBindingInspectionSites(sites,receipts,admittedKind))return {status:'unavailable'}
   let matches=receipts.filter(receipt=>receipt.binding===binding.id)
   if(!matches.length)return {status:'not-executed'}
   if(selected){
@@ -519,7 +520,7 @@ function inspectBinding(sites:SourceSites,binding:NonNullable<SourceSites['bindi
 // Current receipt lookup only. Static spans identify the authored role;
 // the executed occurrence (not identical numeric coordinates) owns values.
 export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly SourceInspection[]|undefined,selection:InspectionSelection,
-  outputs:readonly DisplayOutput[],selected?:SelectedOccurrence,bindingReceipts?:readonly BindingInspection[]):InspectionQuery{
+  outputs:readonly DisplayOutput[],selected?:SelectedOccurrence,bindingReceipts?:readonly BindingInspection[],admittedKind?:(origin:SourceOccurrence)=>'point'|'path'|undefined):InspectionQuery{
   const {file,offset,start,end}=selection
   if(![offset,start,end].every(Number.isSafeInteger)||start<0||end<start||offset<start||offset>end)return {status:'outside'}
   const exact=(range:{start:number;end:number})=>start!==end&&range.start===start&&range.end===end
@@ -543,7 +544,7 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
     // the independent binding ledger overflows or is unavailable.
     // A directly bound spreadAngle uses the checked invocation (including
     // its degree unit), never an independent unitless binding fallback.
-    if(!directInitializer||binding.inspection==='number'&&authored(binding.name)&&directInitializer.operation!=='spreadAngle')return inspectBinding(sites,binding,bindingReceipts,outputs,selected)
+    if(!directInitializer||binding.inspection==='number'&&authored(binding.name)&&directInitializer.operation!=='spreadAngle')return inspectBinding(sites,binding,bindingReceipts,outputs,selected,admittedKind)
   }else if(bindingCandidates.length>1)return {status:'outside'}
   const bound=direct.length?[]:calls.filter(call=>named.some(binding=>binding.initializer.start===call.call.start&&binding.initializer.end===call.call.end))
   const terminal=direct.length||bound.length?[]:calls.filter(call=>offset===call.call.end)
@@ -563,7 +564,7 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   const role=roleMatches[0]?.role??'result'
   // Opaque object values have no canonical editable/inspectable scalar slot.
   if(role==='result'&&!exactCall.length&&!bound.length&&call.arguments.some(argument=>hit(argument.value,offset)))return {status:'outside'}
-  if(!receipts||!validInspectionSites(sites,receipts))return {status:'unavailable'}
+  if(!receipts||!validInspectionSites(sites,receipts,admittedKind))return {status:'unavailable'}
   let matches=receipts.filter(receipt=>receipt.target.site===call.id&&receipt.role===role)
   if(!matches.length)return {status:'not-executed'}
   if(selected){

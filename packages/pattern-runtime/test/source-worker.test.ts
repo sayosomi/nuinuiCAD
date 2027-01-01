@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, selectiveCartesianRoster, inspectReferencePick, prepareReferencePick, verifySelectiveReferenceProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, selectiveCartesianRoster, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -6479,4 +6479,61 @@ export const view=canvas({draw:()=>Drawing({})})`
   const first=outputs.find(row=>row.path.join('.')==='first.cut.center')!,second=outputs.find(row=>row.path.join('.')==='second.cut.center')!
   assert.ok(first&&second&&first.instance!==second.instance)
   assert.equal(first.projection,'center');assert.equal(second.projection,'center')
+}))
+
+test('private generated endpoint arc centers feed fixed Point constructions with exact native custody',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,arc,extendTrim,between,polarLine} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),same=point(0,0)
+  const original=arc(a,5,{startAngle:0,endAngle:180})
+  const cut=extendTrim(original,'end',point(0,5))
+  const midpoint=between(cut.center,b,{ratio:.5}),ray=polarLine(cut.center,0,2),extra=between(same,b,{ratio:.5})
+  return {drawing:{a,b,same,cut,midpoint,ray,extra}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-extend-center-use',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  const center=outputs.find(row=>row.path.join('.')==='cut.center')!,same=outputs.find(row=>row.path.join('.')==='same')!
+  const between=sites.calls.find(call=>call.operation==='between')!,polar=sites.calls.find(call=>call.operation==='polarLine')!
+  for(const operation of [between,polar]){
+    const actual=receipt.inputs.find(use=>use.target.site===operation.id&&use.role==='start')!
+    assert.equal(actual.input?.site,center.site);assert.equal(actual.input?.projection,'center')
+    const altered=structuredClone(receipt)
+    const inspection=altered.sourceObservation!.inspections.find(row=>row.target.site===operation.id&&row.role==='result')!
+    const roster=operation.operation==='between'?'betweenSources':'polarLineSources'
+    const {path:_,bindings:__,...origin}=same
+    Object.assign(inspection,{[roster]:[origin,...inspection[roster]!.slice(1)]})
+    assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)
+  }
+  const extra=sites.calls.filter(call=>call.operation==='between')[1]!
+  const scope=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),extra.id,'start',pattern.selective)
+  assert.ok(scope?.([center],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='cut.center'))
+  assert.equal(prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),extra.id,'start')?.([center],receipt.inputs).length,0)
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),extra.id,'start','cut.center','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,extra,'start',center))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,extra,'start',same),false)
+  const alternative=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),between.id,'start',pattern.selective)
+  assert.ok(alternative?.([same],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='same'))
+  const replacement=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),between.id,'start','same','3',pattern.selective)
+  assert.ok(replacement?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),replacement.authority)
+  const replaced=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:replacement.pattern,wasm:wasmBase64})
+  if(replaced.status!=='success')assert.fail(JSON.stringify(replaced))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,replacement.pattern.selective!,receipt,replaced.demand!,replacement.edit,between,'start',same))
+  const updated=observedSourceOutputs(replaced.demand!)!
+  assert.ok(verifyPrivateReferenceTransportProposal(pattern.selective!,replacement.pattern.selective!,replacement.edit,between,'start',same,receipt.inputs,updated,replaced.demand!.inputs))
+  assert.equal(verifyPrivateReferenceTransportProposal(pattern.selective!,replacement.pattern.selective!,replacement.edit,between,'start',center,receipt.inputs,updated,replaced.demand!.inputs),false)
+  assert.equal(verifyReferenceProposal(sites,replacement.pattern.selective!.sourceObservationSites!,replacement.edit,between,'start',same,receipt.inputs,updated,replaced.demand!.inputs),false)
+
+
 }))

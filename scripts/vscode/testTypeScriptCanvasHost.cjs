@@ -58,10 +58,10 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
 const testSelectiveRead=async()=>{
-  const complex=process.env.NUI_TS_SELECTIVE_COMPLEX,joining=complex==='join',reversing=complex==='reverse',offsetting=complex==='offset',extracting=complex==='extract',trimming=complex==='extend',feature=process.env.NUI_TS_SELECTIVE_FEATURE==='1',station=process.env.NUI_TS_SELECTIVE_STATION,tangent=station==='tangent',derived=process.env.NUI_TS_SELECTIVE_DERIVED==='1',scalar=process.env.NUI_TS_SELECTIVE_SCALAR==='1',polyline=process.env.NUI_TS_SELECTIVE_POLYLINE==='1',bezier=process.env.NUI_TS_SELECTIVE_BEZIER==='1',arc=process.env.NUI_TS_SELECTIVE_ARC==='1',through=process.env.NUI_TS_SELECTIVE_THROUGH==='1'
-  const call=joining?'join([initial,second])':reversing?'reverse(initial)':offsetting?'offsetLine([initial],5)':trimming?"extendTrim(initial,'end',cut)":extracting?"extract(rail,'start',cut)":arc?'arc({center:base,radius:20,startAngle:0,endAngle:180})':through?'through(base,tip,knot,{startAngle:0,endAngle:180})':bezier?'bezier(base,tip,{startAngle:0,startLength:10,endAngle:0,endLength:10})':polyline?'polyline([base,tip])':'segment(base,tip)'
-  const targetCall=feature?'intersection(line,crossLine,{index:0})':station?(tangent?'tangentOffset(line,stationBase,10,90)':'onLine(line,10)'):derived?'between(base,tip,{distance:10})':scalar?'distance(base,tip)':call
-  const prefix=joining?'join([initial,':reversing?'reverse(':offsetting?'offsetLine([':trimming?"extendTrim(initial,'end',":extracting?"extract(rail,'start',":feature?'intersection(line,':station?(tangent?'tangentOffset(':'onLine('):derived?'between(base,':scalar?'distance(base,':arc?'arc({center:':through?'through(base,tip,':bezier?'bezier(base,':polyline?'polyline([base,':'segment(base,',slot=joining?'second':(reversing||offsetting)?'initial':(extracting||trimming)?'cut':feature?'crossLine':station?'line':arc?'base':through?'knot':'tip'
+  const complex=process.env.NUI_TS_SELECTIVE_COMPLEX,joining=complex==='join',reversing=complex==='reverse',offsetting=complex==='offset',extracting=complex==='extract',trimming=complex==='extend',centering=complex==='center',feature=process.env.NUI_TS_SELECTIVE_FEATURE==='1',station=process.env.NUI_TS_SELECTIVE_STATION,tangent=station==='tangent',derived=process.env.NUI_TS_SELECTIVE_DERIVED==='1',scalar=process.env.NUI_TS_SELECTIVE_SCALAR==='1',polyline=process.env.NUI_TS_SELECTIVE_POLYLINE==='1',bezier=process.env.NUI_TS_SELECTIVE_BEZIER==='1',arc=process.env.NUI_TS_SELECTIVE_ARC==='1',through=process.env.NUI_TS_SELECTIVE_THROUGH==='1'
+  const call=joining?'join([initial,second])':reversing?'reverse(initial)':offsetting?'offsetLine([initial],5)':centering?"extendTrim(circle,'end',arcTarget)":trimming?"extendTrim(initial,'end',cut)":extracting?"extract(rail,'start',cut)":arc?'arc({center:base,radius:20,startAngle:0,endAngle:180})':through?'through(base,tip,knot,{startAngle:0,endAngle:180})':bezier?'bezier(base,tip,{startAngle:0,startLength:10,endAngle:0,endLength:10})':polyline?'polyline([base,tip])':'segment(base,tip)'
+  const targetCall=centering?'between(line.center,tip,{ratio:.5})':feature?'intersection(line,crossLine,{index:0})':station?(tangent?'tangentOffset(line,stationBase,10,90)':'onLine(line,10)'):derived?'between(base,tip,{distance:10})':scalar?'distance(base,tip)':call
+  const prefix=centering?'between(':joining?'join([initial,':reversing?'reverse(':offsetting?'offsetLine([':trimming?"extendTrim(initial,'end',":extracting?"extract(rail,'start',":feature?'intersection(line,':station?(tangent?'tangentOffset(':'onLine('):derived?'between(base,':scalar?'distance(base,':arc?'arc({center:':through?'through(base,tip,':bezier?'bezier(base,':polyline?'polyline([base,':'segment(base,',slot=centering?'line.center':joining?'second':(reversing||offsetting)?'initial':(extracting||trimming)?'cut':feature?'crossLine':station?'line':arc?'base':through?'knot':'tip'
   const endpoint=row=>row.kind==='bezier'?row.segments.at(-1).end:row.kind==='arc'?row.center:row.end
   const expectedPoint=offsetting?{x:20+5*Math.SQRT1_2,y:20+5*Math.SQRT1_2}:reversing?{x:40,y:0}:(extracting||trimming)?{x:19,y:0}:through?{x:20,y:25/3}:{x:20,y:20}
   const expectPoint=actual=>assert.ok(Math.abs(actual.x-expectedPoint.x)<1e-9&&Math.abs(actual.y-expectedPoint.y)<1e-9,JSON.stringify({actual,expectedPoint}))
@@ -73,8 +73,8 @@ const testSelectiveRead=async()=>{
   await cmd('nuinuiCAD.openCanvas')
   const first=await renderedAfter(0)
   assert.ok(!first.diagnostic,first.diagnostic)
-  assert.deepEqual(first.paths.map(p=>p.join('.')).sort(),['alt','base','line','line.end','line.start','tip',...(arc||through?['line.center']:[]),...(through?['knot']:[]),...(scalar?['measured']:[]),...(derived?['measured','polarPoint','ray','ray.start','ray.end']:[]),...(station?['lower','alternative','alternative.start','alternative.end','measured',...(tangent?['stationBase']:[])]:[]),...(joining||reversing||offsetting?['far','second','second.start','second.end','alternative','alternative.start','alternative.end']:[]),...(extracting||trimming?['cut','alternative','upper']:[]),...(feature?['lower','alternative','alternative.start','alternative.end','rightBottom','rightTop','crossLine','crossLine.start','crossLine.end','measured','curve','curve.start','curve.end','extreme','bulge','arc1','arc1.start','arc1.end','arc1.center','arc2','arc2.start','arc2.end','arc2.center','tangent','tangent.start','tangent.end']:[])].sort())
-  assert.equal(first.selectiveNativeCalls,joining||reversing||offsetting?8:trimming?8:extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4,'unused point must never be evaluated')
+  assert.deepEqual(first.paths.map(p=>p.join('.')).sort(),['alt','base','line','line.end','line.start','tip',...(arc||through||centering?['line.center']:[]),...(through?['knot']:[]),...(scalar||centering?['measured']:[]),...(derived?['measured','polarPoint','ray','ray.start','ray.end']:[]),...(station?['lower','alternative','alternative.start','alternative.end','measured',...(tangent?['stationBase']:[])]:[]),...(joining||reversing||offsetting?['far','second','second.start','second.end','alternative','alternative.start','alternative.end']:[]),...(extracting||trimming?['cut','alternative','upper']:[]),...(feature?['lower','alternative','alternative.start','alternative.end','rightBottom','rightTop','crossLine','crossLine.start','crossLine.end','measured','curve','curve.start','curve.end','extreme','bulge','arc1','arc1.start','arc1.end','arc1.center','arc2','arc2.start','arc2.end','arc2.center','tangent','tangent.start','tangent.end']:[])].sort())
+  assert.equal(first.selectiveNativeCalls,centering?7:joining||reversing||offsetting?8:trimming?8:extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4,'unused point must never be evaluated')
   await until(canvasActive,'selective Canvas active')
   const {viewport,size}=first
   const curve=first.geometry.find(g=>g.path.join('.')==='line')
@@ -90,7 +90,8 @@ const testSelectiveRead=async()=>{
   const focused=vscode.window.activeTextEditor
   const oldSelection=focused.selection
   const dx=arc?original.indexOf('radius:20')+'radius:'.length:original.indexOf('offset(base,40,0)')+'offset(base,'.length
-  if(feature){const start=original.indexOf('index:0')+'index:'.length;focused.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+1))}
+  if(centering){const start=original.indexOf('ratio:.5')+'ratio:'.length;focused.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+2))}
+  else if(feature){const start=original.indexOf('index:0')+'index:'.length;focused.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+1))}
   else if(station){const start=original.indexOf(targetCall)+targetCall.indexOf(',10')+1;focused.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+2))}
   else if(derived){const start=original.indexOf('distance:10')+'distance:'.length;focused.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+2))}
   else if(scalar){const start=original.indexOf(targetCall);focused.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+targetCall.length))}
@@ -98,7 +99,7 @@ const testSelectiveRead=async()=>{
   await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal===true,'native selective inspection context')
   write({step:'selective native inspection'})
   const inspection=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='inspectionCopied')},'selective actual calculation copy')
-  assert.equal(inspection.copy,joining?'60':(extracting||trimming)?'20':feature?'0':station||derived?'10':arc?'20':'40')
+  assert.equal(inspection.copy,centering?'0.5':joining?'60':(extracting||trimming)?'20':feature?'0':station||derived?'10':arc?'20':'40')
   focused.selection=oldSelection
   write({step:'selective native reveal'})
   const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='line')?o:undefined},'selective actual reveal')
@@ -116,23 +117,24 @@ const testSelectiveRead=async()=>{
   await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='staged'},'actual selection staged')
   assert.equal(doc.getText(),original)
   write({step:'selective native confirm'})
-  const edited=original.replace(targetCall,targetCall.replace(slot,station||feature||complex?'alternative':'alt'))
+  const edited=original.replace(targetCall,targetCall.replace(slot,centering?'alt':station||feature||complex?'alternative':'alt'))
   await until(()=>doc.getText()===edited,'selective actual native write')
   assert.equal(doc.version,version+1)
   const second=await renderedAfter(first.generation)
   assert.ok(!second.diagnostic,second.diagnostic)
-  if(feature){const point=second.geometry.find(g=>g.path.join('.')==='measured').point;assert.deepEqual(point,{x:20,y:0});assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='line'),first.geometry.find(g=>g.path.join('.')==='line'))}
+  if(centering){assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='measured').point,{x:30,y:10});assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='line'),first.geometry.find(g=>g.path.join('.')==='line'))}
+  else if(feature){const point=second.geometry.find(g=>g.path.join('.')==='measured').point;assert.deepEqual(point,{x:20,y:0});assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='line'),first.geometry.find(g=>g.path.join('.')==='line'))}
   else if(station){const point=second.geometry.find(g=>g.path.join('.')==='measured').point;assert.ok(Math.abs(point.x-(tangent?10:20))<1e-9&&Math.abs(point.y-(tangent?0:-10))<1e-9);assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='line'),first.geometry.find(g=>g.path.join('.')==='line'))}
   else if(derived){const point=second.geometry.find(g=>g.path.join('.')==='measured').point;assert.ok(Math.abs(point.x-Math.SQRT1_2*10)<1e-9&&Math.abs(point.y-Math.SQRT1_2*10)<1e-9);assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='line'),first.geometry.find(g=>g.path.join('.')==='line'))}
   else if(scalar){const point=second.geometry.find(g=>g.path.join('.')==='measured').point;assert.ok(Math.abs(point.x-Math.hypot(20,20))<1e-9&&point.y===10);assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='line'),first.geometry.find(g=>g.path.join('.')==='line'))}
   else{const line=second.geometry.find(g=>g.path.join('.')==='line');expectPoint(endpoint(line));if(reversing)assert.deepEqual(line.start,{x:20,y:20})}
-  assert.equal(second.selectiveNativeCalls,offsetting?7:reversing?7:joining?8:trimming?8:extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4)
+  assert.equal(second.selectiveNativeCalls,centering?7:offsetting?7:reversing?7:joining?8:trimming?8:extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4)
   const proof=(await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='referencePickVerified'&&o.request===ready.request)
   assert.equal(proof?.selectiveVerified,true,'actual private two-session proof required')
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===edited)
   write({step:'selective complete Pick, fresh actual publication and Undo/Redo PASS'})
-  const reopened=vscode.window.activeTextEditor,editedSlot=station||feature||complex?'alternative':'alt'
+  const reopened=vscode.window.activeTextEditor,editedSlot=centering?'alt':station||feature||complex?'alternative':'alt'
   reopened.selection=new vscode.Selection(doc.positionAt(tip),doc.positionAt(tip+editedSlot.length))
   await cmd('nuinuiCAD.openCanvas')
   const beforeStale=await renderedAfter(0)
@@ -153,12 +155,13 @@ const testSelectiveRead=async()=>{
   const changedVersion=doc.version
   await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
   assert.equal(doc.getText(),external);assert.equal(doc.version,changedVersion)
-  if(feature)assert.deepEqual(fresh.geometry.find(g=>g.path.join('.')==='measured').point,{x:20,y:0})
+  if(centering)assert.deepEqual(fresh.geometry.find(g=>g.path.join('.')==='measured').point,{x:30,y:10})
+  else if(feature)assert.deepEqual(fresh.geometry.find(g=>g.path.join('.')==='measured').point,{x:20,y:0})
   else if(station){const point=fresh.geometry.find(g=>g.path.join('.')==='measured').point;assert.ok(Math.abs(point.x-(tangent?10:20))<1e-9&&Math.abs(point.y-(tangent?0:-10))<1e-9)}
   else if(derived){const point=fresh.geometry.find(g=>g.path.join('.')==='measured').point;assert.ok(Math.abs(point.x-Math.SQRT1_2*10)<1e-9&&Math.abs(point.y-Math.SQRT1_2*10)<1e-9)}
   else if(scalar){const point=fresh.geometry.find(g=>g.path.join('.')==='measured').point;assert.ok(Math.abs(point.x-Math.hypot(20,20))<1e-9&&point.y===10)}
   else{const line=fresh.geometry.find(g=>g.path.join('.')==='line');expectPoint(endpoint(line));if(reversing)assert.deepEqual(line.start,{x:20,y:20})}
-  assert.equal(fresh.selectiveNativeCalls,offsetting?7:reversing?7:joining?8:trimming?8:extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4)
+  assert.equal(fresh.selectiveNativeCalls,centering?7:offsetting?7:reversing?7:joining?8:trimming?8:extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4)
   write({step:'selective authority invalidated by external edit, held proof cannot write PASS'})
   await cmd('workbench.action.closeAllEditors')
   await cmd('nuinuiCAD.testTsSelectiveRead',false)

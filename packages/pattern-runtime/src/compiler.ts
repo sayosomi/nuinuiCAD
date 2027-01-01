@@ -4,7 +4,7 @@ import { demandTransformRoles,demandTransformOptions } from './demand-operands.t
 import { isDeepStrictEqual } from 'node:util'
 import {createHash} from 'node:crypto'
 import { stationGeometryKey } from '@nuinuicad/sdk/development'
-import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
+import { completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
@@ -19,8 +19,8 @@ import { literalRecordMemberKind } from './source-record-shape.ts'
 import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, programInputsCurrent, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
 import type { SourceSites, Span, ArgumentEdit, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange, CanvasSourceDiscovery } from './source-sites.ts'
 import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
-import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
-export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal,verifySelectiveReferenceProposal} from './reference-pick.ts'
+import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind, privateReferenceCandidateKind } from './reference-pick.ts'
+export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal,verifySelectiveReferenceProposal,verifyPrivateReferenceTransportProposal} from './reference-pick.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import type { BezierSelection } from './bezier-drag.ts'
 import { stepOf, certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, producerKey, instrumentDragTarget, cartesianDragLiterals } from './drag-target.ts'
@@ -609,16 +609,16 @@ export function referencePickExpressions(table:SourceSites,snapshot:PatternSnaps
 // A Pick owns this resolver only until its source, selection or request
 // changes. Never cache selected geometry or reuse the roster as proof.
 export function prepareReferencePickResolver(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
-  site:string,role:string){
+  site:string,role:string,readPlan?:SelectivePlan){
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length||!authorized(authority,identity))return
   const target=table.calls.find(c=>c.id===site),arg=target?.arguments.find(a=>a.role===role)
   if(!target||!arg)return
   const resolve=prepareScopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start)
   if(!resolve)return
-  const held=table.pendingPicks?.some(p=>p.site===site)
+  const held=table.pendingPicks?.some(p=>p.site===site),kind=privateReferenceCandidateKind(table,readPlan)
   return (selecteds:readonly SourceOutput[],uses:readonly SourceUse[])=>selecteds.map(selected=>{
-    const bindings=applicableReferenceBindings(table,target,role,selected,uses)
+    const bindings=applicableReferenceBindings(table,target,role,selected,uses,kind)
     const choices=bindings.length?[...resolve(bindings)].filter(c=>!held||c.sequentialInitialization)
       .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression)):[]
     return {selected,choices}
@@ -693,18 +693,19 @@ export function inspectNumericDragRoster(table:SourceSites,snapshot:PatternSnaps
 // for an exact actual SDK value slot, candidates that require one complete
 // hypothetical consuming evaluation. Share one lexical query for both.
 export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
-  file:string,selection:Span,selected:SourceOutput,uses:readonly SourceUse[]){
+  file:string,selection:Span,selected:SourceOutput,uses:readonly SourceUse[],readPlan?:SelectivePlan){
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length>0||!authorized(authority,identity)||!sources.has(file))return {target:undefined, choices:[]}
+  const kind=privateReferenceCandidateKind(table,readPlan)
   const target=referencePickArgument(table,identity,file,selection)
   if(target&&isEndpointOperation(target.call.operation)&&!endpointReferenceReady(table,target.call,target.argument.role,uses))return {target,choices:[]}
   if(target&&target.call.operation==='lineDistance'&&target.argument.role==='line'&&!scalarOperandAcceptsProducer(target.call.operation,target.argument.role,table.calls.find(c=>c.id===selected.site)?.operation??'',selected))return {target,choices:[]}
-  if(target&&(sourceProducesScalar(target.call.operation)&&!completeScalarRosters(table,uses,false)||target.call.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.call.operation==='between'&&!completeBetweenUses(table,uses)||target.call.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine')|| (sourceProducesScalar(target.call.operation)||target.call.operation==='offsetLine'||target.call.operation==='between'||target.call.operation==='polarLine')&&!uses.some(u=>u.target.site===target.call.id&&u.role===target.argument.role)))return {target,choices:[]}
+  if(target&&(sourceProducesScalar(target.call.operation)&&!completeScalarRosters(table,uses,false)||target.call.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.call.operation==='between'&&!completeFixedConstructionUses(table,uses,'between',kind)||target.call.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine',kind)|| (sourceProducesScalar(target.call.operation)||target.call.operation==='offsetLine'||target.call.operation==='between'||target.call.operation==='polarLine')&&!uses.some(u=>u.target.site===target.call.id&&u.role===target.argument.role)))return {target,choices:[]}
   if(isTransform(table.calls.find(c=>c.id===selected.site)?.operation??'')){
     const result={...selected,projection:'result' as const}
-    if(!referenceKind(table,selected)||uses.filter(u=>u.role==='source'&&sameReferenceOccurrence(u.target,result)).length!==1)return {target,choices:[]}
+    if(!referenceKind(table,selected,kind)||uses.filter(u=>u.role==='source'&&sameReferenceOccurrence(u.target,result)).length!==1)return {target,choices:[]}
   }
-  const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
+  const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses,kind):[]
   if(target&&(isEndpointOperation(target.call.operation)||isTransform(target.call.operation))&&!applicable.length)return {target,choices:[]}
   const validConstructionBinding=directConstructionBindingValidator(table,uses,true)
   const bindings=(selected.bindings??[]).filter(b=>validConstructionBinding(selected,b)&&(b.totalCount===1||applicable.includes(b)))
@@ -736,7 +737,7 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
         &&candidate.members.length>0
       const explicitPartMember=sdkInitializer?.operation==='part'&&sdkInitializer.explicitPart===true
         &&candidate.members.length>0&&candidate.members.every(member=>!(/^(0|[1-9][0-9]*)$/u.test(member)))
-      const stableMember=pairMember||aggregateMember||explicitPartMember||declaration.recordLiteral!==undefined&&literalRecordMemberKind(declaration.recordLiteral,candidate.members)===referenceKind(table,selected)||candidate.members.length===0||candidate.members.length===1
+      const stableMember=pairMember||aggregateMember||explicitPartMember||declaration.recordLiteral!==undefined&&literalRecordMemberKind(declaration.recordLiteral,candidate.members)===referenceKind(table,selected,kind)||candidate.members.length===0||candidate.members.length===1
         &&sdkInitializer!==undefined&&(sdkInitializer.operation==='part'||sourceProducesPath(sdkInitializer.operation)
           ||isTransform(sdkInitializer.operation)&&sdkInitializer.id===selected.site&&selected.pathKind!==undefined)
         &&!candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))

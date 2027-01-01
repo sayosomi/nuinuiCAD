@@ -579,3 +579,16 @@ witness: 18 dispatches in both observed and hidden-result runs, unchanged
 native dispatch roster on observation off/on; one visible digest (1.22 ms
 observed) and zero hidden digest or optional station materialization. This is
 a bounded workload observation, not overall operation latency.
+
+Generated endpoint arc centers can feed `between` and `polarLine`. Private
+inspection and fixed construction ledger validation use the positively
+admitted native occurrence resolver, while the ordinary Source predicate is
+unchanged. The detached private Canvas read projection indexes only actual
+generated center occurrences; candidate selection uses the current private
+plan, and the final edit requires both live admitted Worker proof and the
+Host's exact mapped transport roster. Actual Chromium verifies choosing the
+generated center or replacing an existing center reference with a distinct
+coincident Point, altered provenance refusal, and ordinary refusal of the
+private-only generated origin. Real VS Code center fixture covers calculating
+the fixed constructor's ratio, Copy/F12/Reveal, selecting a replacement,
+UndoRedo and refusing a held stale proof.

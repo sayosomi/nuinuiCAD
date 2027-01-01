@@ -483,7 +483,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     // Keep inspection separate from write authorization and account for the
     // consumed origin, not an arbitrary equal-coordinate object.
     if(!Array.isArray(packet.inspections)||!Array.isArray(packet.bindingInspections)
-      ||!validInspectionSites(sites,packet.inspections)||!validBindingInspectionSites(sites,packet.bindingInspections))return false
+      ||!validInspectionSites(sites,packet.inspections,kind)||!validBindingInspectionSites(sites,packet.bindingInspections,kind))return false
     const inspected=new Map<string,Map<string,import('@nuinuicad/sdk/development').InspectionValue>>()
     for(const row of packet.inspections){
       const target=row.target
@@ -720,7 +720,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     // inspection ledger must also carry the corresponding consumed origins.
     for(const operation of ['between','polarLine'] as const){
       const invocations=receipt.work.filter(row=>calls.get(row.site)?.operation===operation).map(row=>row.origin)
-      if(invocations.length&&!matchingFixedConstructionLedgers(sites,value,receipt.outputs,receipt.inputs,packet.inspections,packet.bindingInspections,invocations.filter((origin):origin is SourceOccurrence=>origin.projection!=='scalar'),operation))return false
+      if(invocations.length&&!matchingFixedConstructionLedgers(sites,value,receipt.outputs,receipt.inputs,packet.inspections,packet.bindingInspections,invocations.filter((origin):origin is SourceOccurrence=>origin.projection!=='scalar'),operation,kind))return false
     }
     const offsets=receipt.work.filter(row=>calls.get(row.site)?.operation==='offsetLine').map(row=>row.origin).filter((origin):origin is SourceOccurrence=>origin.projection!=='scalar')
     if(offsets.length&&!matchingOffsetLedgers(sites,value,receipt.outputs,receipt.inputs,packet.inspections,packet.bindingInspections,offsets))return false
