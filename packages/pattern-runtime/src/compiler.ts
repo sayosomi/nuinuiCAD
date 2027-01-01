@@ -16,8 +16,8 @@ import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
-import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
-import type { SourceSites, Span, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange, CanvasSourceDiscovery } from './source-sites.ts'
+import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, programInputsCurrent, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
+import type { SourceSites, Span, ArgumentEdit, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange, CanvasSourceDiscovery } from './source-sites.ts'
 import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
 import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal,verifySelectiveReferenceProposal} from './reference-pick.ts'
@@ -28,7 +28,7 @@ export type { CurveSideStepValues, StationDragValues, PolarDragValues, PolarEvid
 export type { CertifiedCurveSideStepTarget, CertifiedTangentDragTarget, CertifiedStationDragTarget, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
 export {authoredNumericSourceRanges,selectedAuthoredNumericSourceRange} from './expression-step.ts'
 export {planNumericDragEdits,verifyNumericDragProposal,selectedExpressionStep,selectedNumericDragLiteral,selectedPolarDragLiteral,selectedBezierDragLiteral,selectedStationDragLiteral,selectedCurveSideStepLiteral,selectedTangentDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
-import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern, SelectiveMotionRequest, SelectivePlan } from './contracts.ts'
+import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern, SelectiveMotionRequest, SelectiveMotionPlan, SelectivePlan } from './contracts.ts'
 import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
 import type { DependencySnapshot, SourceFile } from './dependencies.ts'
 export { selectedArgument } from './source-sites.ts'
@@ -285,12 +285,48 @@ export function createSelectiveAuthor(){
 }
 
 type PrepareOptions = Readonly<{ onCanvasDiscovery?:(data:CanvasSourceDiscovery)=>void; selective?:boolean; selectiveObserveSource?:boolean; selectiveMotion?:SelectiveMotionRequest; forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }>
+// The gesture owns its compiler Program only until an exact single-literal
+// final proposal. It never becomes a serialized pattern or source authority.
+type DemandProgramReceipt={program:ts.Program;identity:ExecutionIdentity;sources:ReadonlyMap<string,string>}
+const motionPrograms=new WeakMap<PreparedPattern,DemandProgramReceipt&{motion:SelectiveMotionPlan}>()
+// One current normal compiler-owned plan can seed successive gestures if
+// every input remains identical. Weak keys do not retain historical plans.
+const readPrograms=new WeakMap<SelectivePlan,DemandProgramReceipt>()
+export async function prepareSelectiveMotion(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,request:SelectiveMotionRequest){
+  const receipt=readPrograms.get(plan),options={canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:request} as const
+  if(receipt){
+    const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+    if(authorized(authority,identity)&&authorized({...receipt.identity,trusted:true},identity)&&!snapshot.dependencies.length&&
+      sources.size===receipt.sources.size&&[...sources].every(([file,text])=>receipt.sources.get(file)===text)&&programInputsCurrent(receipt.program,receipt.sources,readSdk()))
+      return preparePatternOwned(snapshot,entry,authority,options,undefined,receipt.program)
+  }
+  return preparePatternOwned(snapshot,entry,authority,options)
+}
+export async function prepareSelectiveMotionFinal(prepared:PreparedPattern,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,edit:ArgumentEdit){
+  const receipt=motionPrograms.get(prepared)
+  motionPrograms.delete(prepared)
+  const options={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  if(receipt){
+    const sources=fileMap(snapshot.files),next=identityFor(snapshot,entry,sources),old=receipt.sources.get(edit.file)
+    const exact=authorized(authority,next)&&receipt.identity.projectId===next.projectId&&receipt.identity.entry.file===entry.file&&receipt.identity.entry.exportName===entry.exportName&&
+      !snapshot.dependencies.length&&edit.file===receipt.motion.file&&edit.range.start===receipt.motion.range.start&&edit.range.end===receipt.motion.range.end&&
+      old!==undefined&&old.slice(edit.range.start,edit.range.end)===edit.oldText&&
+      /^[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u.test(edit.newText)&&Number.isFinite(Number(edit.newText.replace(/\s/gu,'')))&&
+      sources.size===receipt.sources.size&&[...receipt.sources].every(([file,text])=>sources.get(file)===(file===edit.file?text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end):text))
+    // TypeScript's oldProgram path rechecks all current semantic diagnostics
+    // and parses the changed source from exact bytes. Only the unmodified
+    // graph and installed library may reuse incremental checker structure.
+    if(exact&&programInputsCurrent(receipt.program,receipt.sources,readSdk()))return preparePatternOwned(snapshot,entry,authority,options,undefined,receipt.program)
+  }
+  return preparePatternOwned(snapshot,entry,authority,options)
+}
+
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
   options: PrepareOptions = {}): Promise<PreparedPattern> {
   return preparePatternOwned(snapshot,entry,authority,options)
 }
 async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options:PrepareOptions,pointCreation?:CoordinatePointPlan):Promise<PreparedPattern>{
+  options:PrepareOptions,pointCreation?:CoordinatePointPlan,previousDemandProgram?:ts.Program):Promise<PreparedPattern>{
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -312,7 +348,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   if(options.selective&&(!options.canvasPreview||options.sourceIdentity||options.numericDrag||deps.size))
     throw Error('Selective evaluation requires a separate local Canvas preview')
   if(options.selectiveMotion&&(!options.selective||!options.selectiveObserveSource))throw Error('Selective motion requires certified private Source observation')
-  const demandPlan=options.selective?proveDemand(identity,sources,sdk,options.selectiveObserveSource,options.selectiveMotion):undefined
+  const demandPlan=options.selective?proveDemand(identity,sources,sdk,options.selectiveObserveSource,options.selectiveMotion,previousDemandProgram):undefined
   // Only collect private evidence for the first bounded static constructors.
   // This variant does not export sourceSites or enable any Source command.
   if(options.selectiveObserveSource&&(!demandPlan||demandPlan.sites.calls.some(call=>!['part','point','offset','segment'].includes(call.operation))))
@@ -469,7 +505,10 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   // requirement. Traced const calls in those inputs have side effects.
   const rootLayerSites=sites?.calls.filter(call=>call.operation==='layer'&&call.layerDeclaration&&!call.layerDeclaration.part&&executableInputs.has('pattern:'+call.file)).map(call=>call.id)
   const executableSites=sites&&rootLayerSites?.length?{...sites,rootLayerSites:Object.freeze(rootLayerSites)}:sites
-  return Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(executableSites?{sourceSites:executableSites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
+  const prepared:PreparedPattern=Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(executableSites?{sourceSites:executableSites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
+  if(demandPlan?.motion)motionPrograms.set(prepared,{program:demandPlan.program,identity,sources,motion:structuredClone(demandPlan.motion)})
+  else if(demandPlan&&prepared.selective?.sourceObservationSites)readPrograms.set(prepared.selective,{program:demandPlan.program,identity,sources})
+  return prepared
 }
 
 // Test-only initial Cartesian target. A single literal is intentionally

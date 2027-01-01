@@ -2,7 +2,7 @@
 import { _electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1241,24 +1241,28 @@ try{
     const names=await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')))
     assert.deepEqual(names.sort(),[JSON.stringify(['base']),JSON.stringify(['tip'])])
     writeFileSync(join(workspace,'selective-motion-rings'),'ok')
+    // Atomically publish timestamp files to the real Extension Host reader.
+    // The file may otherwise exist before the synchronous write has finished.
+    const timestamp=file=>{writeFileSync(file+'.pending',JSON.stringify({sent:Date.now()}));renameSync(file+'.pending',file)}
     const drag=async(name,cancel,benchmark=true)=>{
       await waitCommandStep(name)
       const row=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step===name)
       await window.bringToFront();await canvas.focus();await waitForCanvasInput(canvas)
       const box=await canvas.boundingBox();assert.ok(box)
       await window.mouse.move(box.x+row.x,box.y+row.y)
+      timestamp(join(workspace,name.replaceAll(' ','-')+'-start'))
       await window.mouse.down()
       try{
         await window.mouse.move(box.x+row.x+24,box.y+row.y-20,{steps:8})
         await waitCommandStep(name+' live')
         if(benchmark)for(const dy of [24,28,32,36]){
           const file=join(workspace,name.replaceAll(' ','-')+'-sample-'+dy)
-          writeFileSync(file,JSON.stringify({sent:Date.now()}))
+          timestamp(file)
           await window.mouse.move(box.x+row.x+24,box.y+row.y-dy)
           await waitCommandStep(name+' sample '+dy)
         }
         if(cancel)await window.keyboard.press('Escape')
-      }finally{writeFileSync(join(workspace,name.replaceAll(' ','-')+'-release'),JSON.stringify({sent:Date.now()}));await window.mouse.up()}
+      }finally{timestamp(join(workspace,name.replaceAll(' ','-')+'-release'));await window.mouse.up()}
     }
     const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1'
     const pixel=()=>canvas.evaluate(el=>Array.from(el.getContext('2d').getImageData(1,1,1,1).data))

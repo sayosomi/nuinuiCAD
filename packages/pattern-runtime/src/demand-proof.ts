@@ -16,8 +16,8 @@ function admit(condition:unknown,node:ts.Node):asserts condition{
 
 // Emit only from the checked original tree. No second parse of instrumented
 // text, invented call IDs, or type-based substitution for a runtime callee.
-export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,observeSource=false,motionRequest?:SelectiveMotionRequest){
-  const program=createProgram(sources,sdk,identity.entry.file)
+export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,observeSource=false,motionRequest?:SelectiveMotionRequest,previousProgram?:ts.Program){
+  const program=createProgram(sources,sdk,identity.entry.file,previousProgram)
   const checker=program.getTypeChecker()
   const sites=analyzeProgramSites(identity,program,true)
   if(sites.hasAuthorDiagnostics||!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName))
@@ -405,5 +405,5 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     ...motionRequest,file:motionSite.file,range:motionArgument.value,frames:motionFrames,
     original:Object.is(motionLiteral.literal.value,-0)?'-0':motionLiteral.literal.value,
   }:undefined
-  return {files,sites,slots:[...slots],publicSourcePaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,motion,styleRevision:motion?undefined:proveStyleRevision(program,sites,sdk,identity)}
+  return {program,files,sites,slots:[...slots],publicSourcePaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,motion,styleRevision:motion?undefined:proveStyleRevision(program,sites,sdk,identity)}
 }

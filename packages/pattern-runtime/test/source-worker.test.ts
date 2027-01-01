@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, prepareReferencePick, verifySelectiveReferenceProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, inspectReferencePick, prepareReferencePick, verifySelectiveReferenceProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -5234,4 +5234,43 @@ test('selective retained motion skips 1024 unrelated native constructions in lar
   console.log('selective motion retained/fresh actual Browser samples ms',JSON.stringify({
     retained:measurements.retained.map(x=>Math.round(x.ms)),fresh:measurements.fresh.map(x=>Math.round(x.ms))
   }))
+}))
+
+test('exact selective motion final compiler and private publication preserve source revision and consume candidate once',()=>withSourceWorker(async page=>{
+  const baseText="import {point} from '@nuinuicad/sdk'\nexport const origin=point(3,4)"
+  const text=`import {canvas,definePart,offset,segment} from '@nuinuicad/sdk'
+import {origin} from './base.ts'
+const Draw=definePart({draw:()=>{
+  const tip=offset(origin,12,0)
+  return {drawing:{tip,edge:segment(origin,tip)}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'final-motion',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'base.ts',text:baseText}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const baseline=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  const site=baseline.selective!.sourceObservationSites!.calls.find(c=>c.operation==='offset')!
+  const motion=()=>preparePattern(snapshot,entry,auth(snapshot),{...opts,selectiveMotion:{site:site.id,role:'dy',path:['tip']}})
+  const request={site:site.id,role:'dy' as const,path:['tip']}
+  const moving=await prepareSelectiveMotion(baseline.selective!,snapshot,entry,auth(snapshot),request)
+  assert.deepEqual(moving,await motion())
+  assert.deepEqual(await prepareSelectiveMotion(baseline.selective!,snapshot,entry,auth(snapshot),request),moving)
+  assert.deepEqual(await prepareSelectiveMotion(structuredClone(baseline.selective!),snapshot,entry,auth(snapshot),request),moving)
+  await assert.rejects(prepareSelectiveMotion(baseline.selective!,snapshot,entry,{...auth(snapshot),trusted:false},request))
+  const sourceChanged={...snapshot,revision:'source changed',files:[{path:'entry.ts',text},{path:'base.ts',text:baseText.replace('3,4','8,9')}]}
+  assert.deepEqual(await prepareSelectiveMotion(baseline.selective!,sourceChanged,entry,auth(sourceChanged),request),await preparePattern(sourceChanged,entry,auth(sourceChanged),{...opts,selectiveMotion:request}))
+  const range=moving.selective!.motion!.range
+  const edit={file:'entry.ts',range,oldText:'0',newText:'-17.5'}
+  const edited=text.slice(0,range.start)+edit.newText+text.slice(range.end)
+  const proposed={...snapshot,revision:'2',files:[{path:'entry.ts',text:edited},{path:'base.ts',text:baseText}]}
+  const final=await prepareSelectiveMotionFinal(moving,proposed,entry,auth(proposed),edit)
+  const fresh=await preparePattern(proposed,entry,auth(proposed),opts)
+  assert.deepEqual(final,fresh)
+  assert.deepEqual(await prepareSelectiveMotionFinal(moving,proposed,entry,auth(proposed),edit),fresh,'consumed receipt must safely compile fresh')
+  const changed={...proposed,files:[{path:'entry.ts',text:edited},{path:'base.ts',text:baseText.replace('3,4','8,9')}]}
+  assert.deepEqual(await prepareSelectiveMotionFinal(await motion(),changed,entry,auth(changed),edit),await preparePattern(changed,entry,auth(changed),opts))
+  const broken={...proposed,files:[{path:'entry.ts',text:edited},{path:'base.ts',text:baseText.replace('point(3,4)','"wrong"')}]}
+  await assert.rejects(prepareSelectiveMotionFinal(await motion(),broken,entry,auth(broken),edit))
+  await assert.rejects(prepareSelectiveMotionFinal(await motion(),proposed,entry,{...auth(proposed),trusted:false},edit))
+  const result=await page.evaluate(({pattern,motion,wasm,authority})=>window.patternTest.selectiveFinalAdoption(pattern,motion,wasm,authority),{pattern:final,motion:moving,wasm:wasmBase64,authority:auth(proposed)})
+  assert.deepEqual(result,{status:'success',rejectsTransient:true,rejectsClone:true,rejectsSelf:true,rejectsUntrusted:true,rejectsWrongRevision:true,accepted:true,hasRead:true,consumed:true,revoked:true,rejectsRevokedCandidate:true})
 }))
