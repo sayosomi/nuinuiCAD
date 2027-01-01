@@ -16,6 +16,7 @@ const joined='nativePathVerifyOffsetJoined'
 // issuance affects every alias of the same path, only in this generation.
 export function nativeSequence(){
   const paths=new Map<string,PathEvidence>()
+  const issuedReversals=new Set<PathEvidence>()
   let initialized=false
   return {
     disposals:()=>Number(initialized),
@@ -51,10 +52,16 @@ export function nativeSequence(){
           }else pending.push([path,path.kind==='bezier'?bezier:['certifiedPrimitive','verifyCertifiedPrimitive']])
         }
       }
-      // A raw offset reversal has no retained reference. A later operation
-      // requiring one must fail, even if eager work certified the base.
-      if((operation==='extract'||operation==='extendTrim')&&source.kind==='offsetLine'
-        &&source.operation==='reverse'&&!source.exact)return false
+      // Replay only missing reverse receipts, once per actual producer.
+      // These references preserve ordinary geometry and do not promote it.
+      if(operation==='extract'||operation==='extendTrim'){
+        let path=source
+        while(path.kind==='offsetLine'&&path.operation==='reverse'&&!path.exact&&!issuedReversals.has(path)){
+          expected.push('reverse','nativePathVerifyExact')
+          issuedReversals.add(path)
+          path=path.sources[0]!
+        }
+      }
       let retained=false,exact=false
       if(operation==='extendTrim'){
         retained=source.retained

@@ -77,9 +77,11 @@ branches and consumed Point/Path occurrences in exact operand order to
 native work and emitted paths. Scalar results have no geometry identity.
 Each authored call has one work row. Its ordered native dispatches include
 any required initialization, path certification, verification and presentation.
-Terminal store disposal is counted separately. A raw reversed offset lacks
-the native reference needed by `extract` and `extendTrim`. These calls fail
-even if an unused eager operation would have certified the original path.
+Terminal store disposal is counted separately. For a raw reversal of a retained
+offset, the first `extract` or `extendTrim` that needs custody records one
+native reverse and exact verification per missing reversal in its work row.
+Aliases share verified references. If the exact path differs from the
+published path, evaluation fails without publishing a receipt.
 Multi-output operations and transforms remain unsupported. Receipts are limited to
 one current request. Selective execution has no cross-generation reuse,
 Source/Pick or drag authority, returned-Part membership or Style/Layer

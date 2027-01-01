@@ -517,18 +517,75 @@ test('cross-Part seam aliases preserve the station without eager endpoint certif
   assert.deepEqual(JSON.parse(cold.json).station,{x:5,y:-2})
 })
 
-test('an unowned raw offset reversal cannot borrow eager-only custody for extraction',async()=>{
+test('cross-Part raw reversal extracts without the unused endpoint or its certification',async()=>{
   const text=allowanceModules['Hand.ts'].replace("reverse(extract(path,'start',end))","extract(reverse(path),end,'end')")
   const graph={...allowanceModules,'Hand.ts':text}
+  const bodyText=graph['BodyFront.ts']
+  const clean={...graph,'BodyFront.ts':bodyText.replace("const unused=extendTrim(base,'end',point(8,0))",'').replace('unused,seam','seam')}
+  const baseline=await compare('Hand.ts',clean)
+  checkDispatches(baseline,['point','point','segment',['nativePathInit','offsetLine'],'reverse',
+    ['reverse','nativePathVerifyExact','extract','nativePathVerifyOffsetJoined'],'pathDistance','onLine','spreadAngle','offset'])
   const eager=await run(await fixture('Hand.ts',false,graph))
   assert.equal(eager.status,'success',eager.diagnostic)
   assert.deepEqual(eager.calls.find(c=>c.op==='reverse')?.native,['reverse','nativePathVerifyExact'])
-  const cold=await run(await fixture('Hand.ts',true,graph))
-  assert.equal(cold.status,'error')
-  assert.match(cold.diagnostic!,/Native offset extraction reference unavailable/)
-  assert.equal(cold.demand,undefined)
-  assert.deepEqual(cold.calls.slice(-2).map(c=>[c.op,c.native]),[['reverse',['reverse']],['extract',[]]])
-  assert.deepEqual(cold.outside,['nativePathDispose'])
+  assert.equal(eager.json,baseline.json)
+  assert.deepEqual(eager.canvasGeometry,baseline.canvasGeometry)
+  const poison={...graph,'BodyFront.ts':bodyText.replace('point(8,0)','point(8,9)')}
+  assert.equal((await run(await fixture('Hand.ts',false,poison))).status,'error')
+  for(const files of [graph,poison]){
+    const pattern=await fixture('Hand.ts',true,files)
+    const cold=await run(pattern)
+    assert.equal(cold.status,'success',cold.diagnostic)
+    assert.ok(pattern.selective&&cold.demand&&validDemand(pattern.selective,cold.demand,'test',cold.canvasGeometry))
+    assert.deepEqual(cold.calls.map(c=>c.native),baseline.calls.map(c=>c.native))
+    assert.deepEqual(cold.outside,['nativePathDispose'])
+    assert.equal(cold.json,baseline.json)
+    assert.deepEqual(cold.canvasGeometry,baseline.canvasGeometry)
+  }
+})
+
+test('two reversals issue both proofs once and aliases reuse only their own reference',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {offsetLine,reverse,extract,extendTrim} from '@nuinuicad/sdk'
+const Panel=definePart({draw:()=>{
+  const seam=offsetLine([segment(point(0,0),point(10,0))],2)
+  const back=reverse(seam)
+  const twice=reverse(back)
+  return {drawing:{seam,back,twice},refs:{back,twice,alias:twice}}
+}})
+const Hand=definePart({draw:()=>{
+  const panel=Panel({})
+  const cut=extendTrim(panel.twice,'end',point(8,-2))
+  const section=extract(panel.alias,'start','end')
+  const other=extract(panel.back,'start','end')
+  return {drawing:{cut,section,other}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const proof=['reverse','nativePathVerifyExact'],interval=['extract','nativePathVerifyOffsetJoined']
+  checkDispatches(result,['point','point','segment',['nativePathInit','offsetLine'],'reverse','reverse',
+    'point',[...proof,...proof,'extendTrim','nativePathVerifyEndpoint'],interval,interval])
+  const {section,other,cut}=JSON.parse(result.json)
+  assert.deepEqual(section.start,other.end)
+  assert.equal(cut.length,8)
+})
+
+test('normalized raw arc refuses mismatched custody and releases the unpublished reference',async()=>{
+  const files=hand(`
+import {arc,offsetLine,reverse,extract} from '@nuinuicad/sdk'
+const Panel=definePart({draw:()=>{
+  const seam=offsetLine([arc(point(0,0),5,300,390)],1)
+  const section=extract(reverse(seam),'start','end')
+  return {drawing:{section}}
+}})
+export const view=canvas({draw:()=>Panel({})})`)
+  for(const selective of [false,true]){
+    const failed=await run(await fixture('Hand.ts',selective,files))
+    assert.equal(failed.status,'error')
+    assert.match(failed.diagnostic!,/differs from published offset geometry/)
+    assert.equal(failed.demand,undefined)
+    assert.deepEqual(failed.calls.at(-1)?.native,['reverse','nativePathVerifyExact','nativePathRelease'])
+    assert.deepEqual(failed.outside,['nativePathDispose'])
+  }
 })
 
 test('two Part instances certify independent ordinary joins and retain their own endpoint inputs',async()=>{
