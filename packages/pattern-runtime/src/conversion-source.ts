@@ -1,0 +1,184 @@
+import ts from 'typescript'
+import { polarConversionWitness } from '@nuinuicad/sdk/development'
+import { sdkValue } from './source-sites.ts'
+import type { CallSite, SourceSites, ArgumentEdit } from './source-sites.ts'
+
+export type PointOperation='point'|'offset'|'polar'
+type Pair=readonly [number,number]
+const roles={point:['x','y'],offset:['dx','dy'],polar:['angle','distance']} as const
+const spelling=(n:number)=>Object.is(n,-0)?'-0':String(n)
+
+// Same signed-component and absolute tolerance as the legacy polar proof.
+export function admissible(a:number,b:number){
+  return Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=1e-9&&
+    (Object.is(a,b)||b!==0&&(a===0?Object.is(a,-0)?b<0:b>0:Math.sign(a)===Math.sign(b)))
+}
+
+function polarChange(values:Pair,reverse:boolean,module:WebAssembly.Module){
+  const [a,b]=values
+  const angle=reverse?a:Math.atan2(b,a)*180/Math.PI,distance=reverse?b:Math.hypot(a,b)
+  const radians=angle*Math.PI/180
+  const reference:Pair=[Math.cos(radians)*distance,Math.sin(radians)*distance]
+  if(![...values,angle,distance,...reference].every(Number.isFinite))return
+  let native:Pair
+  try{native=polarConversionWitness(module,angle,distance)}catch{return}
+  const xy=reverse?reference:values
+  const original=reverse?native:xy,proposed=reverse?xy:native
+  if(!original.every((n,i)=>admissible(n,proposed[i]!)&&(reverse||admissible(n,reference[i]!))))return
+  return {original,proposed,reference,angle,distance,
+    requiresConfirmation:original.some((n,i)=>!Object.is(n,proposed[i])||!Object.is(reference[i],xy[i]))}
+}
+
+function literal(node:ts.Expression):number|undefined{
+  if(ts.isParenthesizedExpression(node))return literal(node.expression)
+  if(ts.isNumericLiteral(node))return Number(node.text)
+  if(ts.isPrefixUnaryExpression(node)&&ts.isNumericLiteral(node.operand)){
+    if(node.operator===ts.SyntaxKind.MinusToken)return -Number(node.operand.text)
+    if(node.operator===ts.SyntaxKind.PlusToken)return Number(node.operand.text)
+  }
+}
+
+function relative(node:ts.Expression,axis:string){
+  if(!ts.isBinaryExpression(node)||!ts.isPropertyAccessExpression(node.left)||node.left.questionDotToken
+    ||node.left.name.text!==axis||!ts.isIdentifier(node.left.expression))return
+  const sign=node.operatorToken.kind
+  if(sign!==ts.SyntaxKind.PlusToken&&sign!==ts.SyntaxKind.MinusToken)return
+  return {base:node.left.expression,term:node.right,negative:sign===ts.SyntaxKind.MinusToken,operator:node.operatorToken}
+}
+
+function destinationName(source:ts.SourceFile,checker:ts.TypeChecker,call:ts.CallExpression,to:PointOperation){
+  const callee=call.expression
+  if(ts.isPropertyAccessExpression(callee)&&ts.isIdentifier(callee.expression)&&!callee.questionDotToken){
+    const owner=checker.getSymbolAtLocation(callee.expression)?.declarations?.[0]
+    if(owner&&ts.isNamespaceImport(owner))return {node:callee.name,name:to}
+  }
+  if(!ts.isIdentifier(callee))return
+  const names:string[]=[]
+  for(const statement of source.statements){
+    if(!ts.isImportDeclaration(statement)||!ts.isStringLiteral(statement.moduleSpecifier)
+      ||statement.moduleSpecifier.text!=='@nuinuicad/sdk'||statement.importClause?.isTypeOnly)continue
+    const bindings=statement.importClause?.namedBindings
+    if(!bindings||!ts.isNamedImports(bindings))continue
+    for(const binding of bindings.elements){
+      if(binding.isTypeOnly||(binding.propertyName??binding.name).text!==to)continue
+      if(checker.resolveName(binding.name.text,call,ts.SymbolFlags.Value,false)===checker.getSymbolAtLocation(binding.name))
+        names.push(binding.name.getText(source))
+    }
+  }
+  if(names.length===1)return {node:callee,name:names[0]!}
+}
+
+function expressionAt(call:ts.CallExpression,start:number){
+  const first=call.arguments[0]
+  if(first&&ts.isObjectLiteralExpression(first)){
+    for(const p of first.properties){
+      const value=ts.isPropertyAssignment(p)?p.initializer:ts.isShorthandPropertyAssignment(p)?p.name:undefined
+      if(value?.getStart()===start)return value
+    }
+  }
+  return call.arguments.find(arg=>arg.getStart()===start)
+}
+
+export function conversionSource(source:ts.SourceFile,checker:ts.TypeChecker,table:SourceSites,site:CallSite,
+  to:PointOperation,module?:WebAssembly.Module){
+  const from=site.operation as PointOperation,file=site.file,text=source.text
+  if(from===to||!Object.hasOwn(roles,to)||!Object.hasOwn(roles,from)||site.arguments.length!==(from==='point'?2:3))return
+  function locate(node:ts.Node):ts.CallExpression|undefined{
+    if(node.pos>site.call.start||node.end<site.call.end)return
+    if(ts.isCallExpression(node)&&node.getStart()===site.call.start&&node.end===site.call.end)return node
+    return ts.forEachChild(node,locate)
+  }
+  const call=locate(source)
+  if(!call||!sdkValue(checker,call.expression,from))return
+  const callee=destinationName(source,checker,call,to)
+  if(!callee)return
+  const args=roles[from].map(role=>site.arguments.find(a=>a.role===role))
+  const first=args[0],second=args[1]
+  if(!first||!second)return
+  const x=expressionAt(call,first.value.start),y=expressionAt(call,second.value.start)
+  if(!x||!y)return
+  const axes=[relative(x,'x'),relative(y,'y')]
+  const origin=site.arguments.find(a=>a.role==='from')
+  const base=origin?expressionAt(call,origin.value.start):axes[0]?.base
+  if(!base||!ts.isIdentifier(base))return
+  const symbol=ts.isShorthandPropertyAssignment(base.parent)?checker.getShorthandAssignmentValueSymbol(base.parent):checker.getSymbolAtLocation(base)
+  const declaration=symbol?.valueDeclaration
+  if(!declaration||!ts.isVariableDeclaration(declaration)||!declaration.initializer||!ts.isCallExpression(declaration.initializer)
+    ||!ts.isVariableDeclarationList(declaration.parent)||!(declaration.parent.flags&ts.NodeFlags.Const)
+    ||declaration.getSourceFile()!==source||declaration.end>call.getStart())return
+  const start=declaration.initializer.getStart()
+  const baseSite=table.calls.find(c=>c.file===file&&c.call.start===start&&c.call.end===declaration.initializer!.end)
+  if(!baseSite||from==='point'&&axes.some(a=>!a||checker.getSymbolAtLocation(a.base)!==symbol))return
+  const numeric=[x,y].map((n,i)=>{
+    const axis=from==='point'?axes[i]:undefined
+    const value=literal(axis?.term??n)
+    return value!==undefined&&axis?.negative?-value:value
+  })
+  let polar
+  if(from==='polar'||to==='polar'){
+    if(!module||numeric[0]===undefined||numeric[1]===undefined)return
+    polar=polarChange([numeric[0],numeric[1]],from==='polar',module)
+    if(!polar)return
+  }
+  const edits:ArgumentEdit[]=[]
+  function replace(start:number,end:number,newText:string){
+    edits.push({file,range:{start,end},oldText:text.slice(start,end),newText})
+  }
+  replace(callee.node.getStart(),callee.node.end,callee.name)
+  const name=base.getText()
+  if(to==='point'){
+    if(!origin)return
+    const ordered=[...site.arguments].sort((a,b)=>a.value.start-b.value.start)
+    const index=ordered.indexOf(origin),following=ordered[index+1],previous=ordered[index-1]
+    const left=following?origin.value.end:previous!.value.end,right=following?(following.key??following.value).start:(origin.key??origin.value).start
+    const scanner=ts.createScanner(ts.ScriptTarget.Latest,true,ts.LanguageVariant.Standard,text,undefined,left,right-left)
+    if(scanner.scan()!==ts.SyntaxKind.CommaToken)return
+    const comma=scanner.getTokenPos()
+    replace(comma,comma+1+(text[comma+1]===' '?1:0),'')
+    if(origin.key&&!origin.shorthand){
+      replace(origin.key.start,origin.key.end,'')
+      const colon=ts.createScanner(ts.ScriptTarget.Latest,true,ts.LanguageVariant.Standard,text,undefined,origin.key.end,origin.value.start-origin.key.end)
+      if(colon.scan()!==ts.SyntaxKind.ColonToken)return
+      const at=colon.getTokenPos()
+      replace(at,at+1+(text[at+1]===' '?1:0),'')
+    }
+    replace(origin.value.start,origin.value.end,'')
+  }
+  for(const [i,arg] of [first,second].entries()){
+    const node=i===0?x:y,axis=axes[i],role=roles[to][i]!
+    const prefix=to==='point'?name+'.'+roles.point[i]+' + ':''
+    const addBase=from==='point'&&arg===site.arguments[0]?(arg.key?'from: ':'')+name+', ':''
+    if(arg.key&&!arg.shorthand){
+      const token=text[arg.key.start],quote=token==="'"||token==='"'?token:''
+      replace(arg.key.start,arg.key.end,addBase+quote+role+quote)
+    }
+    const lead=arg.shorthand?role+': ':arg.key?'':addBase
+    if(polar){
+      const value=to==='polar'?(i===0?polar.angle:polar.distance):polar.proposed[i]!
+      replace(arg.value.start,arg.value.end,lead+prefix+spelling(value))
+    }else if(from==='point'&&axis){
+      const wrap=axis.negative&&!ts.isNumericLiteral(axis.term)&&!ts.isIdentifier(axis.term)
+      replace(arg.value.start,axis.operator.end,lead+(axis.negative?wrap?'-(':'-':''))
+      if(text[axis.operator.end]===' ')replace(axis.operator.end,axis.operator.end+1,'')
+      if(wrap)replace(arg.value.end,arg.value.end,')')
+    }else{
+      const wrap=ts.isBinaryExpression(node)||ts.isConditionalExpression(node)||ts.isAsExpression(node)||ts.isSatisfiesExpression(node)
+      replace(arg.value.start,arg.value.start,lead+prefix+(wrap?'(':''))
+      if(wrap)replace(arg.value.end,arg.value.end,')')
+    }
+  }
+  edits.sort((a,b)=>a.range.start-b.range.start)
+  // Preserve trivia even when collapsing a signed literal or base axis.
+  for(const [i,edit] of edits.entries()){
+    if(!edit.oldText.includes('/'))continue
+    const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,edit.oldText)
+    let comments=''
+    for(let token=scanner.scan();token!==ts.SyntaxKind.EndOfFileToken;token=scanner.scan()){
+      if(token===ts.SyntaxKind.MultiLineCommentTrivia)comments+=scanner.getTokenText()+' '
+      if(token===ts.SyntaxKind.SingleLineCommentTrivia)comments+=scanner.getTokenText()+(text.includes('\r\n')?'\r\n':'\n')
+    }
+    edits[i]={...edit,newText:comments+edit.newText}
+  }
+  const next=edits.reduceRight((s,e)=>s.slice(0,e.range.start)+e.newText+s.slice(e.range.end),text)
+  return {edits,next,baseSite,polar}
+}

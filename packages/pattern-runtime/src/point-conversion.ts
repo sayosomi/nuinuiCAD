@@ -1,0 +1,212 @@
+import { isDeepStrictEqual as equal } from 'node:util'
+import ts from 'typescript'
+import type { SourceInspection, SourceInvocation, SourceOutput } from '@nuinuicad/sdk/development'
+import type { PatternSnapshot } from './compiler.ts'
+import type { CoordinatePointEvidence } from './coordinate-point.ts'
+import type { ArgumentEdit, CallSite, SourceSites, Span } from './source-sites.ts'
+import { AUTHOR, analyzeProgramSites, createProgram } from './source-sites.ts'
+import { sameReferenceOccurrence, siteAfterEdits } from './reference-pick.ts'
+import { sourceFingerprint } from './dependencies.ts'
+import { validInspectionSites } from './source-inspection.ts'
+import { admissible, conversionSource } from './conversion-source.ts'
+import type { PointOperation } from './conversion-source.ts'
+
+export type { PointOperation }
+export type PointConversionEvidence=CoordinatePointEvidence & {readonly inspections:readonly SourceInspection[]}
+type Change=NonNullable<ReturnType<typeof conversionSource>>
+export type PointConversionPlan=Readonly<{
+  snapshot:PatternSnapshot; edits:readonly ArgumentEdit[]; selected:SourceOutput; to:PointOperation
+  requiresConfirmation:boolean; polar:Change['polar']
+}>
+const receipts=new WeakMap<PointConversionPlan,{
+  before:SourceSites; accepted:PointConversionEvidence; site:CallSite; base:CallSite; expected:SourceSites
+}>()
+
+function owner(item:Pick<SourceInvocation,'frames'|'instance'>){
+  let parent='entry'
+  for(const f of item.frames){
+    const component=f.definition+':'+f.site
+    if(f.instance!==parent+'/'+component.length+':'+component+'#'+f.ordinal)return false
+    parent=f.instance
+  }
+  return parent===item.instance
+}
+
+function singlePoint(e:PointConversionEvidence,site:string){
+  const results=e.inspections.filter(row=>row.target.site===site&&row.role==='result')
+  const row=results[0]
+  if(results.length!==1||row?.value.kind!=='point'||row.target.projection!=='result'
+    ||row.target.ordinal!==0||row.target.member!==undefined||!owner(row.target))return
+  return {occurrence:row.target,point:row.value.point}
+}
+
+function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite){
+  if(!Array.isArray(e.outputs)||!Array.isArray(e.uses)||!Array.isArray(e.geometry)
+    ||!validInspectionSites(table,e.inspections))return
+  const outputs:readonly SourceOutput[]=e.outputs.filter(o=>o.site===site.id),selected=outputs[0]
+  const result=singlePoint(e,site.id),origin=singlePoint(e,base.id)
+  if(!selected||outputs.length!==1||!result||!origin||!sameReferenceOccurrence(selected,result.occurrence)
+    ||!selected.path.length||!selected.frames.length||selected.frames.some(f=>{
+      const part=table.calls.find(c=>c.id===f.site&&c.operation==='part')
+      return f.ordinal!==0||!part?.definition||table.calls.filter(c=>equal(c.definition,part.definition)).length!==1
+    }))return
+  const paths=new Set(e.outputs.map(o=>JSON.stringify(o.path)))
+  if(paths.size!==e.outputs.length||new Set(e.geometry.map(g=>JSON.stringify(g.path))).size!==e.geometry.length
+    ||e.geometry.some(g=>!paths.has(JSON.stringify(g.path))))return
+  const point=e.geometry.find(g=>equal(g.path,selected.path))
+  if(point?.kind!=='point'||!equal(point.point,result.point))return
+  const uses=e.uses.filter(u=>u.target.site===site.id),use=uses[0]
+  const rows=e.inspections.filter(r=>r.target.site===site.id)
+  if(rows.length!==site.arguments.length+1||rows.some(r=>!sameReferenceOccurrence(r.target,selected)))return
+  if(site.operation==='point'){
+    if(uses.length)return
+  }else{
+    const from=rows.find(r=>r.role==='from')?.value
+    if(uses.length!==1||use?.role!=='from'||!use.input||Object.keys(use).length!==3||!sameReferenceOccurrence(use.target,selected)
+      ||!sameReferenceOccurrence(use.input,origin.occurrence)||from?.kind!=='point'||!equal(from.point,origin.point))return
+  }
+  const roles=site.operation==='point'?['x','y']:site.operation==='polar'?['angle','distance']:['dx','dy']
+  const numbers=roles.map(role=>rows.find(r=>r.role===role)?.value)
+  const [x,y]=numbers
+  if(x?.kind!=='number'||y?.kind!=='number')return
+  if(site.operation!=='polar'){
+    const coordinates=site.operation==='point'?{x:x.value,y:y.value}:{x:origin.point.x+x.value,y:origin.point.y+y.value}
+    if(!equal(coordinates,result.point))return
+  }
+  return {selected,point:point.point,base:origin.point,operands:[x.value,y.value]}
+}
+
+// An approximation can change a different instantiated view even when the
+// selected view rounds to the same coordinates. For this bounded route every
+// containing Part must have a private, exclusive invocation in its own file.
+function exclusiveConversionOwners(program:ts.Program,table:SourceSites,selected:SourceOutput){
+  for(const frame of selected.frames){
+    const part=table.calls.find(c=>c.id===frame.site&&c.operation==='part'),definition=part?.definition
+    if(!part||!definition||part.file!==definition.file)return false
+    const source=program.getSourceFile(AUTHOR+part.file)
+    if(!source)return false
+    let declaration:ts.VariableDeclaration|undefined,call:ts.CallExpression|undefined
+    const visit=(node:ts.Node)=>{
+      if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.getStart(source)===definition.range.start&&node.name.end===definition.range.end)declaration=node
+      if(ts.isCallExpression(node)&&node.getStart(source)===part.call.start&&node.end===part.call.end)call=node
+      ts.forEachChild(node,visit)
+    }
+    visit(source)
+    if(!declaration||!ts.isIdentifier(declaration.name)||!ts.isVariableDeclarationList(declaration.parent)||
+      !(declaration.parent.flags&ts.NodeFlags.Const)||!ts.isVariableStatement(declaration.parent.parent)||
+      declaration.parent.parent.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword)||!call||!ts.isIdentifier(call.expression))return false
+    const checker=program.getTypeChecker(),name=declaration.name,reference=call.expression
+    if(checker.getSymbolAtLocation(name)!==checker.getSymbolAtLocation(reference))return false
+    let repeated=false
+    const count=(node:ts.Node)=>{
+      if(ts.isIdentifier(node)&&node.text===name.text&&node!==name&&node!==reference)repeated=true
+      ts.forEachChild(node,count)
+    }
+    count(source)
+    if(repeated)return false
+  }
+  return selected.frames.length>0
+}
+
+export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,sdk:ReadonlyMap<string,string>,
+  accepted:PointConversionEvidence,file:string,selection:Span,to:PointOperation,module?:WebAssembly.Module):PointConversionPlan|undefined{
+  const {start,end}=selection
+  if(!before.bindings||!Number.isSafeInteger(start)||!Number.isSafeInteger(end))return
+  const sites=before.calls.filter(c=>{
+    if(c.file!==file)return false
+    const direct=before.bindings!.filter(b=>b.file===file&&b.initializer.start===c.call.start&&b.initializer.end===c.call.end)
+    const binding=direct.length===1?direct[0]:undefined
+    if(start===end)return c.call.start<=start&&start<=c.call.end||!!binding&&binding.name.start<=start&&start<binding.name.end
+    return start===c.call.start&&end===c.call.end||!!binding&&start===binding.name.start&&(end===binding.name.end||end===c.call.end)
+  })
+  const site=sites[0]
+  if(!site||sites.length!==1||!['point','offset','polar'].includes(site.operation))return
+  const program=createProgram(sources,sdk,before.identity.entry.file),source=program.getSourceFile(AUTHOR+file)
+  if(!source||program.getSyntacticDiagnostics(source).length||program.getSemanticDiagnostics(source).length)return
+  if(!equal(before,analyzeProgramSites(before.identity,program,true)))return
+  const change=conversionSource(source,program.getTypeChecker(),before,site,to,module)
+  if(!change)return
+  const {baseSite:base,edits,next,polar}=change
+  const old=evidenceFor(before,accepted,site,base)
+  if(!old||polar?.requiresConfirmation&&!exclusiveConversionOwners(program,before,old.selected))return
+  sources.set(file,next)
+  const patched=createProgram(sources,sdk,before.identity.entry.file),updated=patched.getSourceFile(AUTHOR+file)
+  if(!updated||patched.getSyntacticDiagnostics(updated).length||patched.getSemanticDiagnostics(updated).length)return
+  const expected=analyzeProgramSites({...before.identity,sourceFingerprint:sourceFingerprint(sources)},patched,true)
+  const target=expected.calls.find(c=>c.file===file&&c.call.start===site.call.start)
+  if(target?.operation!==to||target.arguments.length!==(to==='point'?2:3))return
+  for(const edit of edits){Object.freeze(edit.range);Object.freeze(edit)}
+  if(polar){
+    Object.freeze(polar.original);Object.freeze(polar.proposed);Object.freeze(polar.reference);Object.freeze(polar)
+  }
+  const candidate={...snapshot,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
+  const plan=Object.freeze({snapshot:candidate,edits:Object.freeze(edits),to,selected:old.selected,
+    requiresConfirmation:polar?.requiresConfirmation??false,polar})
+  receipts.set(plan,structuredClone({before,accepted,site,base,expected}))
+  return plan
+}
+
+// The source and destination calls have different SDK operations. Only this
+// one call may change operation. All other sites move through the exact edits.
+export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites,actual:PointConversionEvidence,
+  confirmed=false):SourceOutput|undefined{
+  const receipt=receipts.get(plan)
+  if(!receipt||plan.requiresConfirmation&&confirmed!==true)return
+  const {before,accepted,site,base,expected}=receipt
+  if(!equal(expected,after)
+    ||!after.bindings||before.calls.length!==after.calls.length)return
+  const {edits}=plan
+  const delta=edits.reduce((n,e)=>n+e.newText.length-e.oldText.length,0)
+  const target=after.calls.find(c=>c.file===site.file&&c.operation===plan.to&&c.call.start===site.call.start&&c.call.end===site.call.end+delta)
+  const origin=after.calls.find(c=>c.id===base.id&&c.operation===base.operation)
+  if(!target||!origin)return
+  const old=evidenceFor(before,accepted,site,base),next=evidenceFor(after,actual,target,origin)
+  if(!old||!next||!equal(old.base,next.base)||!equal(old.selected.path,next.selected.path))return
+  const p=plan.polar
+  if(p){
+    if(site.operation==='polar'&&!equal(old.operands,[p.angle,p.distance])
+      ||site.operation==='offset'&&!equal(old.operands,p.original)
+      ||plan.to==='polar'&&!equal(next.operands,[p.angle,p.distance])
+      ||plan.to==='offset'&&!equal(next.operands,p.proposed))return
+    const coordinates=([x,y]:readonly number[])=>({x:old.base.x+x!,y:old.base.y+y!})
+    if(!equal(old.point,coordinates(p.original))||!equal(next.point,coordinates(p.proposed))
+      ||!admissible(old.point.x,next.point.x)||!admissible(old.point.y,next.point.y))return
+  }else if(!equal(old.point,next.point))return
+  const map=new Map<string,string>()
+  for(const c of before.calls){
+    const id=c.id===site.id?target.id:siteAfterEdits(before,after,edits,c.id)
+    if(!id)return
+    map.set(c.id,id)
+  }
+  const frameMatch=(a:Pick<SourceInvocation,'frames'|'instance'>,b:Pick<SourceInvocation,'frames'|'instance'>)=>
+    owner(a)&&owner(b)&&a.frames.length===b.frames.length&&a.frames.every((f,i)=>{
+      const g=b.frames[i]!
+      return map.get(f.site)===g.site&&f.definition===g.definition&&f.ordinal===g.ordinal
+    })
+  const matches=(a:SourceInvocation,b:SourceInvocation)=>map.get(a.site)===b.site&&frameMatch(a,b)
+    &&a.ordinal===b.ordinal&&a.member===b.member&&a.projection===b.projection&&a.splitId===b.splitId
+    &&a.resultKind===b.resultKind&&a.pathKind===b.pathKind
+  if(accepted.outputs.length!==actual.outputs.length||accepted.geometry.length!==actual.geometry.length)return
+  for(const [i,a] of accepted.outputs.entries()){
+    const b=actual.outputs[i]!
+    if(!matches(a,b)||!equal(a.path,b.path)||a.bindings?.length!==b.bindings?.length)return
+    for(const [j,binding] of (a.bindings??[]).entries()){
+      const nextBinding=b.bindings![j]!
+      const index=before.bindings?.findIndex(row=>row.id===binding.binding)
+      if(index===undefined||index<0||after.bindings[index]?.id!==nextBinding.binding||!frameMatch(binding,nextBinding)
+        ||!equal(binding.members,nextBinding.members)||binding.count!==nextBinding.count
+        ||binding.totalCount!==nextBinding.totalCount||binding.ordinal!==nextBinding.ordinal)return
+    }
+  }
+  for(const [i,g] of accepted.geometry.entries()){
+    const expectedGeometry=equal(g.path,old.selected.path)?{...g,point:next.point}:g
+    if(!equal(expectedGeometry,actual.geometry[i]))return
+  }
+  const previous=accepted.uses.filter(u=>u.target.site!==site.id),current=actual.uses.filter(u=>u.target.site!==target.id)
+  if(previous.length!==current.length)return
+  for(const [i,{target:a,input,...rest}] of previous.entries()){
+    const {target:b,input:operand,...details}=current[i]!
+    if(!matches(a,b)||!equal(rest,details)||(input?!operand||!matches(input,operand):operand!==undefined))return
+  }
+  return next.selected
+}

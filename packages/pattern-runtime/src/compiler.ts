@@ -630,3 +630,16 @@ export function planCoordinatePointCreation(table:SourceSites,snapshot:PatternSn
   if(!authorized(authority,identityFor(snapshot,entry,sources)))return undefined
   return coordinatePointPlan(table,snapshot,sources,readSdk(),accepted,x,y)
 }
+
+import { conversionPlan } from './point-conversion.ts'
+import type { PointConversionEvidence, PointOperation } from './point-conversion.ts'
+export type { PointConversionEvidence, PointConversionPlan, PointOperation } from './point-conversion.ts'
+export { verifyPointConversion } from './point-conversion.ts'
+
+export function planPointConversion(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  accepted:PointConversionEvidence,file:string,selection:Span,to:PointOperation,module?:WebAssembly.Module){
+  if(snapshot.dependencies.length||!authorized(authority,table.identity))return
+  const sources=fileMap(snapshot.files)
+  if(!authorized(authority,identityFor(snapshot,entry,sources)))return
+  return conversionPlan(table,snapshot,sources,readSdk(),accepted,file,selection,to,module)
+}
