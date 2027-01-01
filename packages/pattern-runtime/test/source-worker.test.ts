@@ -4935,7 +4935,7 @@ const Piece=definePart({draw:({n}:{n:number})=>{
  const fromMember=arc(moved.centerAlias,2)
  const halves=split(edge,point(n+2,2)),fromPair=arc(halves.near.end,1)
  const later=transform({fromMember,memberCenter:fromMember.center,fromPair,pairCenter:fromPair.center},{from,to})
- return {drawing:{moved,reversed:reverse(moved.edge),later}}
+ return {drawing:{moved,reversed:reverse(moved.edge),later,picked:moved.points[2]}}
 }})
 const Drawing=definePart({draw:()=>({drawing:{first:Piece({n:1}),second:Piece({n:20})}})})
 export const view=canvas({draw:()=>Drawing({})})`}

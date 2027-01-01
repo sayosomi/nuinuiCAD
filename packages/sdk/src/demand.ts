@@ -161,6 +161,14 @@ export function createDemand(context:{
   }
   return {
     memo,record,field,
+    index(value:object,index:number){
+      current()
+      if(!Number.isSafeInteger(index)||index<0||index>=256)throw Error('Invalid selective array index')
+      const cells=arrays.get(value)
+      if(cells&&Object.hasOwn(cells,index))return cells[index]!.read()
+      if(aggregateRecords.has(value)&&Array.isArray(value)&&Object.hasOwn(value,index))return value[index]
+      throw Error('Unsupported selective array index')
+    },
     array(elements:Cell[]){
       const value=Object.freeze({})
       arrays.set(value,Object.freeze(elements))

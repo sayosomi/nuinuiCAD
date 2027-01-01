@@ -145,6 +145,13 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         admit(!node.questionDotToken,node)
         return helper+'.field('+emit(node.expression)+','+key(node.name)+')'
       }
+      if(ts.isElementAccessExpression(node)){
+        const type=checker.getTypeAtLocation(node.expression),index=node.argumentExpression
+        admit(!node.questionDotToken&&(checker.isArrayType(type)||checker.isTupleType(type))&&ts.isNumericLiteral(index),node)
+        const n=Number(index.getText(file))
+        admit(Number.isSafeInteger(n)&&n>=0&&n<arrayLimit,node)
+        return helper+'.index('+emit(node.expression)+','+n+')'
+      }
       if(ts.isConditionalExpression(node))return '('+helper+'.branch('+slotOf(node)+','+emit(node.condition)+')?'+emit(node.whenTrue)+':'+emit(node.whenFalse)+')'
       if(ts.isBinaryExpression(node)){
         admit(binary.has(node.operatorToken.kind),node)

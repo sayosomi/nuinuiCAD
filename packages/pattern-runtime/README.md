@@ -117,7 +117,10 @@ shared options consumed once and explicit alias/projection ownership.
 Retained arc centers follow their original Point producer and actual path
 owner; a separate observed drawing-leaf roster checks serialized member
 identity and cannot be replaced by same-coordinate members.
-A returned local collection may be read by named leaf or drawn (indexed reads remain outside this lane);
+A returned local collection may be read by named leaf or bounded literal
+array index, or drawn; ordinary lazy local arrays similarly force only the
+selected element. Dynamic, optional and out-of-range indexes are not
+admitted as valid selective reads;
 this does not authorize ordinary Source edits or arbitrary aggregate inputs.
 Applying Style or Layer directly to an aggregate result remains outside the
 certified presentation target lane until its concrete target proof is added.

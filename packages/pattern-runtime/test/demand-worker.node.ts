@@ -1215,6 +1215,45 @@ export const view=canvas({draw:()=>Hand({})})`))
   assert.equal(validDemand(r.plan,forged,'test',r.canvasGeometry,JSON.parse(r.json)),false)
 })
 
+test('bounded literal array access forces only selected lazy cells and retains aggregate member identity',async()=>{
+  const r=await compare('Hand.ts',hand(`
+import {transform} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const candidates=[point(98,0),point(5,4),point(99,0)]
+ const selected=candidates[1]
+ const a=point(1,2),b=point(1,2),from=point(0,0),to=point(3,4)
+ const moved=transform([a,b,a],{from,to})
+ return {drawing:{selected,chosen:moved[1],alias:moved[2]}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  assert.equal(r.eagerCalls.filter(c=>c.op==='point').length-r.calls.filter(c=>c.op==='point').length,2)
+  const row=r.demand.work.find(w=>w.aggregate)!
+  const chosen=r.demand.outputs.find(o=>o.path.join('.')==='chosen')!,alias=r.demand.outputs.find(o=>o.path.join('.')==='alias')!
+  assert.equal(chosen.member,1);assert.equal(alias.member,0)
+  assert.deepEqual(JSON.parse(r.json),{selected:{x:5,y:4},chosen:{x:4,y:6},alias:{x:4,y:6}})
+  const wrong=structuredClone(r.demand)
+  wrong.outputs=wrong.outputs.map(o=>o.path.join('.')==='chosen'?{...o,member:alias.member!}:o)
+  assert.equal(validDemand(r.plan,wrong,'test',r.canvasGeometry,JSON.parse(r.json)),false)
+  assert.equal(row.aggregate!.members.length,2)
+  for(const expr of ['items[i]','items?.[0]','items[256]']){
+    const files=hand(`
+const Hand=definePart({draw:()=>{const items=[point(1,2),point(3,4)],i=1;return {drawing:{chosen:${expr}}}}})
+export const view=canvas({draw:()=>Hand({})})`)
+    await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective Canvas/,expr)
+  }
+  for(const expr of ['items[8]','moved[8]']){
+    const files=hand(`
+import {transform} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const items=[point(1,2),point(3,4)],moved=transform(items,{from:point(0,0)})
+ return {drawing:{chosen:${expr}}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+    const result=await run(await fixture('Hand.ts',true,files))
+    assert.equal(result.status,'error',expr)
+  }
+})
+
 test('selective mirror aggregate validates ordered array members and native alias dedup',async()=>{
   const r=await compare('Hand.ts',hand(`
 import {mirrorMove} from '@nuinuicad/sdk'
