@@ -109,6 +109,24 @@ export class PatternSession {
     return verifySelectiveCartesianProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edit,selected,role,original,value,expected.canvasGeometry,next.canvasGeometry)
   }
 
+  // Transfer an already admitted *normal private selective* source result
+  // from a completed isolated proof session to the new current session.
+  // The host must first establish the exact native transaction and revision.
+  // A transient motion result has neither source navigation nor this plan.
+  // The candidate is consumed, not replayed or reconstructed from a receipt.
+  adoptSelectivePreview(candidate:PatternSession,expected:ExecutionResult):boolean{
+    candidate.authorityChanged()
+    const next=candidate.latest
+    if(candidate===this||candidate.active||candidate.retained||!next||next.result!==expected||
+      !next.selectiveReadNavigation||!next.selectivePlan||next.selectivePlan.motion||
+      expected.status!=='success'||!expected.demand||!this.canRun(next.identity))return false
+    this.stop()
+    if(!this.canRun(next.identity))return false
+    candidate.stop()
+    this.latest=next
+    return true
+  }
+
   // This adapter returns only a navigation destination/selection. It cannot
   // expose ordinary Source sites, author edits or Pick proposal authority.
   // The index is built once, lazily, for the current admitted private result.

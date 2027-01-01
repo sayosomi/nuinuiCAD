@@ -98,6 +98,35 @@ const host = {
     try{return {result:await independent.run(pattern,decodeFixtureArtifact(wasm),{}),blocked,frozen}}
     finally{independent.stop()}
   },
+  selectiveFinalAdoption:async(pattern:PreparedPattern,motion:PreparedPattern,wasm:FixtureArtifact,next:ExecutionAuthority)=>{
+    reset(next,5000)
+    let candidateAuthority=next
+    const make=()=>new PatternSession(()=>candidateAuthority,()=>new BrowserWorkerTransport(document),5000)
+    const candidate=make(),transient=new PatternSession(()=>({...motion.selective!.identity,trusted:true}),()=>new BrowserWorkerTransport(document),5000)
+    try{
+      const artifact=decodeFixtureArtifact(wasm)
+      const result=await candidate.run(pattern,artifact,{})
+      const wrong=await transient.run(motion,artifact,{value:7})
+      const rejectsTransient=!session.adoptSelectivePreview(transient,wrong)
+      const rejectsClone=!session.adoptSelectivePreview(candidate,structuredClone(result))
+      const rejectsSelf=!candidate.adoptSelectivePreview(candidate,result)
+      authority={...next,trusted:false}
+      const rejectsUntrusted=!session.adoptSelectivePreview(candidate,result)
+      authority={...next,revision:'different'}
+      const rejectsWrongRevision=!session.adoptSelectivePreview(candidate,result)
+      authority=next
+      const accepted=session.adoptSelectivePreview(candidate,result)
+      const evidence=session.selectiveReadContext(result)
+      const consumed=candidate.result===undefined&&!session.adoptSelectivePreview(candidate,result)
+      authority={...next,trusted:false}
+      const revoked=session.result===undefined&&!session.selectiveReadContext(result)
+      const replacement=await candidate.run(pattern,artifact,{})
+      candidateAuthority={...next,trusted:false}
+      authority=next
+      const rejectsRevokedCandidate=!session.adoptSelectivePreview(candidate,replacement)
+      return {status:result.status,rejectsTransient,rejectsClone,rejectsSelf,rejectsUntrusted,rejectsWrongRevision,accepted,hasRead:!!evidence,consumed,revoked,rejectsRevokedCandidate}
+    }finally{candidate.stop();transient.stop();session.stop()}
+  },
   selectiveMotionSamples:async(pattern:PreparedPattern,baseline:PreparedPattern,wasm:FixtureArtifact,values:readonly number[],next:ExecutionAuthority)=>{
     reset(next,5000)
     // Decode CDP's test-only artifact once, as the real gesture controller

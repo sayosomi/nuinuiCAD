@@ -102,7 +102,7 @@ export type PreviewHostMessage =
   | {type:'finishNumericDrag';generation:number;epoch:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;operation:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;selectiveEdit?:ArgumentEdit}
   | {type:'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retireArtifact?:true;retainNumericDrag?:number;retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
+  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retireArtifact?:true;retainNumericDrag?:number;reuseSelectiveDrag?:{request:number;sourceFingerprint:string};retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;artifact:PreviewArtifactPayload}
 export type PreviewViewMessage =
   | {type:'pointConversionFrame';generation:number;request:number;sourceFingerprint?:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt;selected?:readonly SourceOutput[]}
@@ -132,7 +132,7 @@ export type PreviewViewMessage =
   | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[];selectiveNativeCalls?:number;selectiveTiming?:Readonly<{inputAt:number;startedAt:number;completedAt:number;worker?:SelectiveMotionTiming}>;canvasPaintedAt?:number;paintPhases?:Readonly<Record<string,number>>;visibility?:DocumentVisibilityState;focused?:boolean;observedAt?:number} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string;artifactReceipt?:PreviewArtifactKey} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
   | {type:'layerNavigation';generation:number;sourceFingerprint:string;kind:'definition'|'assignment';targets:readonly CanvasSourceTarget[]}
-  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready';documentId:string} | {type:'previewArtifactObserved';generation:number;phase:'seed'|'reference'|'workerStart'|'worker'|'confirmed'|'lost';bytes?:number;requests?:number;responses?:number} | {type:'previewArtifactMissing'|'previewArtifactRejected';generation:number;sourceFingerprint:string;key:PreviewArtifactKey} | {type:'candidate';generation:number;sourceFingerprint:string;pick?:number;creation?:number;artifactKey?:PreviewArtifactKey} | {type:'rendered';generation:number;selectiveNativeCalls?:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
+  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready';documentId:string} | {type:'previewArtifactObserved';generation:number;phase:'seed'|'reference'|'workerStart'|'worker'|'confirmed'|'lost';bytes?:number;requests?:number;responses?:number} | {type:'previewArtifactMissing'|'previewArtifactRejected';generation:number;sourceFingerprint:string;key:PreviewArtifactKey} | {type:'candidate';generation:number;sourceFingerprint:string;privateDrag?:number;pick?:number;creation?:number;artifactKey?:PreviewArtifactKey} | {type:'rendered';generation:number;selectiveNativeCalls?:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
   {type:'ribbonGridCommand';generation:number;commandId:PreviewGridCommand} |
   {type:'ribbonPositionCommit';generation:number;ribbonId:string;x:number;y:number} |
   {type:'selection';generation:number;paths?:CanvasNavigationSelection['paths'];path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport;grid:CanvasGridSettings;size:ViewportSize;display?:CanvasDisplayDefaults}
@@ -329,7 +329,7 @@ let activeCopy:{request:number;selection:string;claimed:boolean}|undefined
 let numericEpoch=0,numericEnabled=false
 type ActiveDrag={epoch:number;request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
   selected:SourceOutput;privateResult?:ExecutionResult;selectiveRole?:keyof NumericDragValues;start?:CanvasPosition;polarOperation:boolean;tangentOperation:boolean;tangent?:CertifiedTangentDragTarget;curveSide?:CertifiedCurveSideStepTarget;stationGesture?:RelativePathStationGesture;station?:CertifiedStationDragTarget;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptSelectiveCartesianDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag|TypeScriptTangentDrag|TypeScriptCurveSideStep;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
-  expressionStep?:true;final?:{values:DragMotionValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession}
+  expressionStep?:true;final?:{values:DragMotionValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession;verifiedPrivate?:{authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>;owner:PatternSession}}
 let activeDrag:ActiveDrag|undefined,dragSequence=0
 let conversionProof:{request:number;session:PatternSession}|undefined
 const stopConversionProof=()=>{conversionProof?.session.stop();conversionProof=undefined}
@@ -1242,8 +1242,9 @@ window.addEventListener('message',async event=>{
       Object.is(drag.final.values[drag.selectiveRole],edit.value==='-0'?-0:edit.value)&&
       session.verifySelectiveCartesianEdit(drag.privateResult,proof,result,edit.edit,drag.selected,edit.role,edit.original==='-0'?-0:edit.original,edit.value==='-0'?-0:edit.value))
     const privateData=privateVerified?proof.selectiveReadContext(result):undefined
-    proof.stop()
-    delete drag.proof
+    if(privateData&&result.status==='success'&&result.canvasGeometry&&sameCanvasGeometry(result.canvasGeometry,drag.final.geometry)){
+      drag.verifiedPrivate={authority:proposalAuthority,display:displayCandidate(proof,result,message.pattern,Uint8Array.from(message.wasm)),owner:proof}
+    }else{proof.stop();delete drag.proof}
     const matching=result.status==='success'&&(drag.expressionStep||drag.polar||drag.bezier||drag.stationGesture||drag.tangent||drag.curveSide)?result.sourceOutputs?.find(output=>JSON.stringify(output.path)===JSON.stringify(drag.selected.path)):undefined
     const uses=result.status==='success'&&matching&&drag.expressionStep?result.sourceUses?.filter(u=>u.target.site===matching.site):undefined
     const inspections=result.status==='success'&&matching?dragInspectionRows(result.sourceInspections,new Set([matching.site,...(uses?.flatMap(u=>u.input?[u.input.site]:[])??[])])):undefined
@@ -1399,6 +1400,14 @@ window.addEventListener('message',async event=>{
     const verified=reuse&&message.generation===generation+1&&activePick?.claimed&&activePick.request===reuse.request
       ?activePick.verified:undefined
     const request=message.retainNumericDrag
+    const privateReuse=message.reuseSelectiveDrag
+    const privateVerified=privateReuse&&message.generation===generation+1&&activeDrag?.request===privateReuse.request&&
+      activeDrag.verifiedPrivate?.display.readOnly?.sites.identity.revision===String(message.generation)&&
+      activeDrag.verifiedPrivate.display.readOnly.sites.identity.sourceFingerprint===privateReuse.sourceFingerprint?activeDrag.verifiedPrivate:undefined
+    // clear() retires the old generation and any other unclaimed proof.
+    // Detach only the precisely named private final candidate, then consume it
+    // once into the new session if its real authority still matches.
+    if(privateVerified&&activeDrag?.proof===privateVerified.owner)delete activeDrag.proof
     const keepCreation=pointCreation&&message.retainPointCreation===pointCreation.run
     const creation=message.reusePointCreation
     const creationVerified=keepCreation&&creation&&creation.run===pointCreation?.run&&message.generation===generation+1
@@ -1408,7 +1417,22 @@ window.addEventListener('message',async event=>{
     if(pointCreation&&!keepCreation)endPointCreation()
     generation=message.generation!;startedGeneration=undefined;clear(keepCreation?pointCreationText():retained?'Applying drag…':undefined,retained,request)
     if(retained&&message.retainNumericDrag!==undefined)send({type:'numericDragCommitDisplay',generation,request:message.retainNumericDrag,geometry:retained})
-    if(message.diagnostic){report(message.diagnostic);return}
+    if(message.diagnostic){privateVerified?.owner.stop();report(message.diagnostic);return}
+    if(privateReuse){
+      if(privateVerified){
+        authority=privateVerified.authority
+        if(session.adoptSelectivePreview(privateVerified.owner,privateVerified.display.result)){
+          pending=privateVerified.display;startedGeneration=generation
+          send({type:'candidate',generation,sourceFingerprint:privateReuse.sourceFingerprint,privateDrag:privateReuse.request})
+          return
+        }
+        privateVerified.owner.stop();authority=undefined
+      }
+      // No proof custody: cannot publish the transient motion result.
+      // The host performs a fresh preview of the current exact source.
+      send({type:'candidate',generation,sourceFingerprint:privateReuse.sourceFingerprint})
+      return
+    }
     if(creation){
       // As for exact Pick transactions, this is only a candidate.
       // The host still requires the native edit result and fresh source proof.
