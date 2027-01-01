@@ -34,7 +34,7 @@ import {acceptTypeScriptLayerView,changeTypeScriptLayerView,type TypeScriptLayer
 import {ImmutableGeometryRevealOverlay} from './ImmutableGeometryRevealOverlay'
 import type {TemporaryRevealPresentation} from './canvasTemporaryRevealGeometry'
 import {canvasFillInteriorHitTest,projectResolvedCanvasFills,type CanvasFillPresentation} from '../components/canvasFillPresentation'
-import { POINT_HIT_RADIUS_PX, hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
+import { POINT_HIT_RADIUS_PX, hitTestCanvasGeometry, hitTestCanvasGeometryAll, hitTestCanvasGeometryFrame, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
 import { DEFAULT_CANVAS_VIEWPORT, MAX_CANVAS_ZOOM, VIEWPORT_ZOOM_STEP, normalizeCanvasZoom, screenToWorld, worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport, type ViewportSize } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
 import { logicalRangeChoiceLabels } from './typeScriptCanvasBelonging'
@@ -1537,7 +1537,7 @@ function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition,projection=
   const first=(exclude?:ReadonlySet<string>)=>exclude?hitTestCanvasGeometry({screen:position,
     lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),polylines:polylines.filter(v=>!exclude.has(v.polyline.elementId)),
     joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),offsetLines:offsetLines.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank}):hitTestCanvasGeometry(input)
-  return {first,all:()=>hitTestCanvasGeometryAll(input)}
+  return {first,all:()=>hitTestCanvasGeometryAll(input),frame:()=>hitTestCanvasGeometryFrame(input)}
 }
 const hoverRoot=createRoot(document.createDocumentFragment())
 const ordinaryHover=()=>geometry.length>0&&!pointCreation&&!overlap.preview&&!activePick&&!activeDrag&&!activeCopy&&!drag&&
@@ -1732,12 +1732,18 @@ canvas.addEventListener('pointerdown',event=>{
     }else if(visibleHandleHits.length&&!confirmedGeometry)return
   }
   let rectangle:RectangleGesture|undefined
-  if(mode==='ordinary'&&!candidate&&!event.altKey&&!activePick&&!activeCopy&&!commitDisplay&&!provisionalDisplay&&geometry.length&&!hitTestAt(data(),p).first()){
-    const frame=committedInputs(),bounds=size()
-    const fillOrigin=hitTestAt(data(),p,undefined,true).all().map(hit=>hit.elementId)
-    rectangle={update:rectangleUpdateMode(event),current:()=>isCommitted(frame,bounds)&&
-      !activePick&&!activeCopy&&!activeDrag&&!commitDisplay&&!provisionalDisplay,
-      ...(fillOrigin.length?{fillOrigin}:{})}
+  if(mode==='ordinary'&&!candidate&&!event.altKey&&!activePick&&!activeCopy&&!commitDisplay&&!provisionalDisplay&&geometry.length){
+    // The shared collector already distinguishes an ordinary non-fill hit
+    // from a painted interior. Use one projection/scan, not two walks of
+    // the same paths on every blank pointerdown.
+    const hits=hitTestAt(data(),p,undefined,true).frame()
+    if(!hits.hasNonFillHit){
+      const frame=committedInputs(),bounds=size()
+      const fillOrigin=hits.hits.map(hit=>hit.elementId)
+      rectangle={update:rectangleUpdateMode(event),current:()=>isCommitted(frame,bounds)&&
+        !activePick&&!activeCopy&&!activeDrag&&!commitDisplay&&!provisionalDisplay,
+        ...(fillOrigin.length?{fillOrigin}:{})}
+    }
   }
   const stationCandidate=candidate&&navigationData?.sites.calls.some(call=>call.id===candidate!.output.site&&(call.operation==='between'||call.operation==='onLine'))
   drag={rectangle,dismissedOverlap,clickMode,id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,shiftKey:event.shiftKey,mode,...(candidate?{candidate}:{}),...(stationCandidate?{stationSamples:[]}:{})}
