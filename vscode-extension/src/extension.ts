@@ -828,6 +828,7 @@ export const activate = (
   if (context.extensionMode !== undefined && context.extensionMode === vscode.ExtensionMode.Test) {
     context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testTsCanvasObservation", typeScriptCanvas.observation),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasInput", typeScriptCanvas.testInput),
+      vscode.commands.registerCommand("nuinuiCAD.testTsSelectiveRead", typeScriptCanvas.testSelectiveRead),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasDiscovery", typeScriptCanvas.discovery),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasCommandContext", typeScriptCanvas.commandContext),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHistory", typeScriptCanvas.history),
