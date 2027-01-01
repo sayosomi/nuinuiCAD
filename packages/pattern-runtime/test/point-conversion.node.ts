@@ -1551,3 +1551,26 @@ test('indexed relative requires valid TS and does not trust a non-null assertion
   const outOfBounds=indexedRelativeSnapshot('point(Points[2]!.x + 3, Points[2]!.y + 0)')
   await assert.rejects(qualified(outOfBounds))
 })
+
+test('qualified multi absolute ordinary targets use exact common second caller and preserve downstream',async()=>{
+  const snapshot=qualifiedSnapshot('point(13,20)',true)
+  const original=snapshot.files[0]!.text=sameBase(snapshot.files[0]!.text)
+    .replace('return {second,first,T}','const U=point(14,21), D=offset(T,2,3), E=offset(U,1,1)\n  return {second,first,T,U,D,E}')
+  const {old,search}=await absolutePart(snapshot)
+  const choices=search('offset',['T','U'])!.candidates
+  const candidate=choices.find(c=>c.expression==='second.edge.start')
+  assert.ok(candidate)
+  assert.deepEqual(candidate.path,['second','edge','start'])
+  assert.ok(choices.some(c=>c.expression==='first.edge.start'))
+  const plan=planBaseConversion(candidate)
+  assert.ok(plan)
+  assert.equal(plan.snapshot.files[0]!.text,original.replace('point(13,20)','offset(second.edge.start, 3,0)').replace('point(14,21)','offset(second.edge.start, 4,1)'))
+  const fresh=await publication(plan.snapshot)
+  assert.deepEqual(fresh.evidence.geometry,old.evidence.geometry)
+  assert.deepEqual(verifyBaseConversion(plan,fresh.sites,fresh.evidence)?.map(o=>o.path),[['T'],['U']])
+  const other=fresh.evidence.outputs.find(o=>o.path.join('.')==='first.edge.start')!
+  const u=fresh.evidence.outputs.find(o=>o.path[0]==='U')!
+  const {path,bindings,...wrong}=other
+  assert.deepEqual(path,['first','edge','start']); assert.ok(bindings)
+  assert.equal(verifyBaseConversion(plan,fresh.sites,{...fresh.evidence,uses:fresh.evidence.uses.map(use=>use.target.site===u.site&&use.role==='from'?{...use,input:wrong}:use)}),undefined)
+})
