@@ -178,18 +178,36 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
   const symbol=ts.isShorthandPropertyAssignment(base.parent)?checker.getShorthandAssignmentValueSymbol(base.parent):checker.getSymbolAtLocation(base)
   const imported=!!symbol&&(symbol.flags&ts.SymbolFlags.Alias)!==0
   if(imported&&projection!=='result')return
-  const declaration=imported?importedPoint(program,symbol):symbol?.valueDeclaration
+  const authored=imported?importedPoint(program,symbol):symbol?.valueDeclaration
+  let declaration=authored
+  // A direct local immutable identifier alias preserves the same Point
+  // identity. Keep its authored spelling; resolve the terminal SDK producer
+  // only through earlier declarations in this exact lexical block.
+  let aliased=false
+  if(!imported&&projection==='result'&&authored&&ts.isVariableDeclaration(authored)&&authored.initializer&&ts.isIdentifier(authored.initializer)){
+    const block=authored.parent.parent.parent,target=call.parent
+    if(!ts.isBlock(block)||authored.getSourceFile()!==source||authored.end>call.getStart()||!ts.isVariableDeclaration(target)||target.initializer!==call||target.parent.parent.parent!==block)return
+    const seen=new Set<ts.Declaration>()
+    while(declaration&&ts.isVariableDeclaration(declaration)&&declaration.initializer&&ts.isIdentifier(declaration.initializer)){
+      if(seen.has(declaration)||declaration.parent.parent.parent!==block||!ts.isIdentifier(declaration.name)
+        ||!ts.isVariableDeclarationList(declaration.parent)||!(declaration.parent.flags&ts.NodeFlags.Const))return
+      seen.add(declaration);const next=checker.getSymbolAtLocation(declaration.initializer)?.valueDeclaration
+      if(!next||!ts.isVariableDeclaration(next)||next.parent.parent.parent!==block||next.end>declaration.initializer.getStart())return
+      declaration=next;aliased=true
+    }
+  }
   if(!declaration||!ts.isVariableDeclaration(declaration)||!declaration.initializer||!ts.isCallExpression(declaration.initializer)
     ||!ts.isVariableDeclarationList(declaration.parent)||!(declaration.parent.flags&ts.NodeFlags.Const)
     ||!imported&&(declaration.getSourceFile()!==source||declaration.end>call.getStart()))return
   const baseFile=declaration.getSourceFile().fileName.slice(AUTHOR.length)
   const start=declaration.initializer.getStart()
   const baseSite=table.calls.find(c=>c.file===baseFile&&c.call.start===start&&c.call.end===declaration.initializer!.end)
-  if(!baseSite||imported&&baseSite.operation!=='point'||from==='point'&&axes.some(a=>!a||a.base.projection!==projection||checker.getSymbolAtLocation(a.base.root)!==symbol))return
+  if(!baseSite||(imported||aliased)&&baseSite.operation!=='point'||aliased&&!sdkValue(checker,declaration.initializer.expression,'point')
+    ||from==='point'&&axes.some(a=>!a||a.base.projection!==projection||checker.getSymbolAtLocation(a.base.root)!==symbol))return
   // A bare axis introduces a zero displacement, not an arbitrary dynamic
   // coordinate formula. Match the legacy finite literal point boundary.
   if(from==='point'&&axes.some(a=>a?.bare)){
-    if(imported||projection!=='result'||baseSite.operation!=='point'||baseSite.arguments.length!==2
+    if(imported||aliased||projection!=='result'||baseSite.operation!=='point'||baseSite.arguments.length!==2
       ||!sdkValue(checker,declaration.initializer.expression,'point'))return
     for(const role of ['x','y']){
       const arg=baseSite.arguments.find(a=>a.role===role&&!a.shorthand)
@@ -220,7 +238,7 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
   const name=base.getText()+(projection==='result'?'':'.'+projection)
   const edits=rewritePointCall(source,site,to,callee,first,second,x,y,name,polar,axes)
   if(!edits)return
-  return {edits,next:applyConversionEdits(source.text,edits),baseSite,projection,polar}
+  return {edits,next:applyConversionEdits(source.text,edits),baseSite,projection,polar,aliased}
 }
 
 export function applyConversionEdits(text:string,edits:readonly ArgumentEdit[]){

@@ -924,3 +924,49 @@ export const view=canvas({draw:()=>Root({})})`
   const old=await publication(snapshot),start=text.indexOf(call)
   assert.equal(planPointConversion(old.sites,snapshot,entry,old.authority,old.evidence,entry.file,{start,end:start+call.length},'offset',wasm),undefined)
 })
+
+async function aliasPoint(call:string,alias='const Base=A, Relay=Base'){
+  const text=`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(10,20), twin=point(10,20)
+  ${alias}
+  const tip=${call}, dependent=offset(tip,1,2)
+  return {Base,tip,twin,dependent}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call)
+  const plan=(to:PointOperation)=>planPointConversion(old.sites,snapshot,entry,old.authority,old.evidence,entry.file,{start,end:start+call.length},to,wasm)
+  return {text,old,plan}
+}
+for(const [call,to,expected] of [
+  ['point(Relay.x + 3, Relay.y + 0)','offset','offset(Relay, 3, 0)'],
+  ['point(Relay.x + 3, Relay.y + 0)','polar','polar(Relay, 0, 3)'],
+  ['offset(Relay, 3, 0)','point','point(Relay.x + 3, Relay.y + 0)'],
+  ['offset(Relay, 3, 0)','polar','polar(Relay, 0, 3)'],
+  ['polar(Relay, 0, 3)','point','point(Relay.x + 3, Relay.y + 0)'],
+  ['polar(Relay, 0, 3)','offset','offset(Relay, 3, 0)'],
+] as const)test('local immutable alias '+call+' to '+to,async()=>{
+  const {text,old,plan}=await aliasPoint(call)
+  const proposal=plan(to);assert.ok(proposal)
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.deepEqual(evidence.geometry,old.evidence.geometry)
+  assert.deepEqual(verifyPointConversion(proposal,sites,evidence)?.path,['tip'])
+  const wrong=await publication({...proposal.snapshot,files:proposal.snapshot.files.map(f=>({...f,text:f.text.replace('Relay=Base','Relay=twin')}))})
+  assert.deepEqual(wrong.evidence.geometry,evidence.geometry)
+  assert.equal(verifyPointConversion(proposal,wrong.sites,wrong.evidence),undefined)
+})
+
+test('local immutable alias refuses mutable, computed, mismatched and bare-axis routes',async()=>{
+  assert.equal((await aliasPoint('offset(Relay, 3, 0)','const Base=A; let Relay=Base')).plan('point'),undefined)
+  assert.equal((await aliasPoint('offset(Relay, 3, 0)','const Base=A, Relay=true?Base:twin')).plan('point'),undefined)
+  assert.equal((await aliasPoint('point(Relay.x + 3, Base.y + 0)')).plan('offset'),undefined)
+  assert.equal((await aliasPoint('point(Relay.x, Relay.y + 4)')).plan('offset'),undefined)
+})
+
+test('shared alias binding roster remains outside ordinary local alias proof',async()=>{
+  const {old,plan}=await shared('offset(Relay, dx, 4)',s=>s.replace('const B=','const Base=A, Relay=Base\n  const B='))
+  const second=old.evidence.outputs.find(o=>o.path.join('.')==='second.B')!
+  assert.equal(plan('point',old.evidence,second),undefined)
+})

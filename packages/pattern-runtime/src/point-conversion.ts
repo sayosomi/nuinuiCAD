@@ -191,6 +191,8 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   if(!change)return
   const {baseSite:base,projection,edits,next,polar}=change
   const multi=hasSharedOwner(source,before,site)
+  // Shared alias binding multiplicities need their own complete receipt.
+  if(multi&&change.aliased)return
   const shared=multi&&projection==='result'?sharedOwners(source,program.getTypeChecker(),before,site,base):undefined
   if(multi&&!shared)return
   const selected=shared?sharedRoster(shared,before,accepted,site,base,polar,observed):
