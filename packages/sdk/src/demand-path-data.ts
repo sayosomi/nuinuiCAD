@@ -45,15 +45,18 @@ export function demandPathSha256(bytes:Uint8Array):string{
   return Array.from(h,x=>x.toString(16).padStart(8,'0')).join('')
 }
 
-export function needsDemandPathData(geometry:readonly CanvasGeometry[]):boolean{
-  return geometry.some(row=>row.kind==='joinedPath'||row.kind==='offsetLine')
+function complexPathData(row:CanvasGeometry,output:DemandReceipt['outputs'][number]|undefined):boolean{
+  return row.kind==='joinedPath'||row.kind==='offsetLine'||row.kind!=='point'&&output?.pathKind!==undefined
+}
+export function needsDemandPathData(receipt:DemandReceipt,geometry:readonly CanvasGeometry[]):boolean{
+  return geometry.some((row,index)=>complexPathData(row,receipt.outputs[index]))
 }
 export function demandPathDataDigest(receipt:DemandReceipt,geometry:readonly CanvasGeometry[]):string{
   const {id,identity,outputs,inputs,work}=receipt
   if(!id||!identity||outputs.length!==geometry.length)throw Error('Missing complex path data')
   const key=(site:string,instance:string)=>JSON.stringify([site,instance])
   const rows=geometry.flatMap((row,index)=>{
-    if(row.kind!=='joinedPath'&&row.kind!=='offsetLine')return []
+    if(!complexPathData(row,outputs[index]))return []
     return [[outputs[index]!,row] as const]
   })
   // Bind the displayed native result to its original ordered invocation

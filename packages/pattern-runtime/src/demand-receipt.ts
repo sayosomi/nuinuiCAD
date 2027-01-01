@@ -409,25 +409,26 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           if(!child||!call.definition)return false
           for(const path of pathsByDefinition.get(definitionKey(call.definition))??[]){
             if(!path.fieldSlots.every(slot=>readSlots.get(slot)?.instances.has(child.instance)))continue
+            const producer=work.get(JSON.stringify([child.instance,path.site]))
+            if(!producer)return false
+            if(path.projection==='center'&&calls.get(path.site)?.operation==='reverse'&&producer.origin.pathKind!=='arc')continue
             if(expectedKeys.size>=10000)return false
             expectedKeys.add(rowKey(binding.id,instance,path.members))
           }
         }else if(!sourceProducesScalar(call.operation)){
-          if(!work.has(JSON.stringify([instance,call.id]))||expectedKeys.size>=9997)return false
+          const producer=work.get(JSON.stringify([instance,call.id]))
+          if(!producer||expectedKeys.size>=9997)return false
           expectedKeys.add(rowKey(binding.id,instance,[]))
-          for(const endpoint of privateDemandPathMembers(call.operation))expectedKeys.add(rowKey(binding.id,instance,[endpoint]))
+          for(const endpoint of privateDemandPathMembers(call.operation,producer.origin.pathKind))expectedKeys.add(rowKey(binding.id,instance,[endpoint]))
         }
       }
     }
-    // Direct arcs retain the supplied Point as their center. Record the
-    // exact consumed origin of each actual arc, not its coincident
-    // coordinates, so local and explicitly public bindings can name it.
-    const arcCenters=new Map<string,SourceOccurrence>()
-    for(const use of receipt.inputs)if(use.role==='center'&&calls.get(use.target.site)?.operation==='arc'){
-      if(!use.input)return false
-      const key=JSON.stringify([use.target.instance,use.target.site])
-      if(arcCenters.has(key))return false
-      arcCenters.set(key,use.input)
+    // The independently validated native Work center map already handles
+    // direct supplied centers, generated through centers and shared versus
+    // generated dynamic reverse centers. Reuse concrete occurrence identity.
+    const centerFor=(instance:string,site:string)=>{
+      const producer=work.get(JSON.stringify([instance,site]))
+      return producer&&producer.origin.projection!=='scalar'?centers.get(pathKey(producer.origin)):undefined
     }
     const seen=new Set<string>()
     for(const row of packet.bindings){
@@ -451,14 +452,14 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         // an unrelated or private producer from that same instance.
         const proof=definition.definition&&publicPaths.get(publicKey(definition.definition,binding.members))
         if(!proof||!proof.fieldSlots.length)return false
-        if(proof.projection==='center'&&calls.get(proof.site)?.operation==='arc'){
+        if(proof.projection==='center') {
           const child=children.get(JSON.stringify([binding.instance,definition.id]))
-          const supplied=child&&arcCenters.get(JSON.stringify([child.instance,proof.site]))
+          const supplied=child&&centerFor(child.instance,proof.site)
           if(!child||!supplied||proof.fieldSlots.some(slot=>!readSlots.get(slot)?.instances.has(child.instance))||!sameReferenceOccurrence(supplied,origin))return false
         }else if(proof.fieldSlots.some(slot=>!readSlots.get(slot)?.instances.has(origin.instance))||origin.site!==proof.site||origin.projection!==proof.projection||origin.frames.length!==binding.frames.length+1||origin.frames[binding.frames.length]?.site!==definition.id
           ||!binding.frames.every((frame:SourceOccurrence['frames'][number],i:number)=>sameSourceFrame(frame,origin.frames[i]!)))return false
-      }else if(definition.operation==='arc'&&binding.members.length===1&&binding.members[0]==='center'){
-        const supplied=arcCenters.get(JSON.stringify([binding.instance,definition.id]))
+      }else if(binding.members.length===1&&binding.members[0]==='center'){
+        const supplied=centerFor(binding.instance,definition.id)
         if(!supplied||!sameReferenceOccurrence(supplied,origin))return false
       }else if(origin.site!==definition.id||origin.instance!==binding.instance||origin.projection!==(binding.members.join('.')||'result'))return false
       const key=rowKey(binding.binding,binding.instance,binding.members)
@@ -511,7 +512,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const vertices=operation==='polyline'||operation==='bezier'?demandOperands(operation)?.(row.inputCount):undefined
       const handles=operation==='bezier'&&vertices?['startAngle','startLength','endAngle','endLength',...Array.from({length:vertices.length-2},(_,i)=>['angle','incoming','outgoing'].map(role=>'intermediates['+i+'].'+role)).flat()]:[]
       const constructed=row.constructionNumbers&&operation&&demandOperands(operation)?.(row.inputCount)
-      const expected=operation==='extract'?['source','left','right','result']:constructed?[...constructed.map(([role])=>role),...row.constructionNumbers!.map(n=>n.role),...(row.constructionChoices??[]).map(choice=>choice.role),'result']:
+      const expected=operation==='extract'?['source','left','right','result']:operation==='reverse'?['path','result']:constructed?[...constructed.map(([role])=>role),...row.constructionNumbers!.map(n=>n.role),...(row.constructionChoices??[]).map(choice=>choice.role),'result']:
         operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:operation==='arc'?['center','radius','startAngle','endAngle','direction','result']:operation==='through'?['point1','point2','point3','startAngle','endAngle','result']:
         vertices?[...vertices.map(([role])=>role),...(operation==='polyline'?['closed']:handles),'result']:[]
       if(!roles||roles.size!==expected.length||!expected.every(role=>roles.has(role)))return false
@@ -531,6 +532,9 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         // domain have already been checked. Native use rows below match
         // consumed geometry by its actual occurrence and summary.
         if(result?.kind!=='point')return false
+      }else if(operation==='reverse'){
+        const input=roles.get('path')
+        if(input?.kind!=='path'||result?.kind!=='path'||input.pathKind!==result.pathKind||!samePoint(input.start,result.end)||!samePoint(input.end,result.start)||!Object.is(input.length,result.length))return false
       }else if(operation==='join'||operation==='extract'){
         if(result?.kind!=='path'||result.pathKind!=='joinedPath'||operation==='join'&&roles.get('closed')?.kind!=='boolean')return false
       }else if(operation==='commonTangent'){
@@ -606,7 +610,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(item.kind==='segment'){
         const inspectedPath=inspected.get(originKey(output))?.get('result')
         if(inspectedPath?.kind!=='path'||inspectedPath.pathKind!=='segment'||!samePoint(inspectedPath.start,item.start)||!samePoint(inspectedPath.end,item.end))return false
-        if(calls.get(output.site)?.operation==='commonTangent'){
+        if(calls.get(output.site)?.operation==='commonTangent'||calls.get(output.site)?.operation==='reverse'){
           const native=canvasValueAtPath(value,output.path)
           if(!native||typeof native!=='object')return false
           const selected=native as Record<string,unknown>
@@ -614,18 +618,21 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
       }else if(item.kind==='joinedPath'){
         const path=inspected.get(originKey(output))?.get('result'),row=work.get(JSON.stringify([output.instance,output.site])),operation=calls.get(output.site)?.operation
-        if((operation!=='join'&&operation!=='extract')||path?.kind!=='path'||path.pathKind!=='joinedPath'||!samePoint(path.start,item.start)||!samePoint(path.end,item.end)||
+        if((operation!=='join'&&operation!=='extract'&&operation!=='reverse')||path?.kind!=='path'||path.pathKind!=='joinedPath'||!samePoint(path.start,item.start)||!samePoint(path.end,item.end)||
           !Object.is(path.length,item.length)||!Object.is(path.startAngleDeg??null,item.startTangentAngleDeg)||!Object.is(path.endAngleDeg??null,item.endTangentAngleDeg))return false
-        if(operation==='join'?row?.constructionChoices?.find(choice=>choice.role==='closed')?.value!==item.closed:item.closed)return false
+        if(operation==='join'?row?.constructionChoices?.find(choice=>choice.role==='closed')?.value!==item.closed:operation==='extract'&&item.closed)return false
         if(operation==='extract'){
           const selected=canvasValueAtPath(value,output.path)
           if(!selected||typeof selected!=='object'||!row?.extractionStations||!sameSummary(row.extractionStations,(selected as Record<string,unknown>).extractionStations,true))return false
         }
       }else if(item.kind==='polyline'){
         const id=originKey(output),witness=polylines.get(id),path=inspected.get(id)?.get('result')
-        if(!witness||path?.kind!=='path'||path.pathKind!=='polyline'||item.closed!==witness.closed||item.reverseSum||
+        const reversed=calls.get(output.site)?.operation==='reverse'
+        if(path?.kind!=='path'||path.pathKind!=='polyline'||!reversed&&(!witness||item.closed!==witness.closed||item.reverseSum)||
           !samePoint(item.start,path.start)||!samePoint(item.end,path.end)||!Object.is(item.length,path.length)||
           !Object.is(item.startTangentAngleDeg,path.startAngleDeg??null)||!Object.is(item.endTangentAngleDeg,path.endAngleDeg??null))return false
+        if(reversed)continue
+        if(!witness)return false
         const {points,closed}=witness,base=points.length-1
         if(item.segments.length!==base&&(!closed||item.segments.length!==base+1))return false
         for(let i=0;i<base;i++){
@@ -641,10 +648,14 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
       }else if(item.kind==='bezier'){
         const id=originKey(output),points=beziers.get(id),path=inspected.get(id)?.get('result')
-        if(!points||path?.kind!=='path'||path.pathKind!=='bezier'||item.segments.length!==points.length-1)return false
-        for(let i=0;i<item.segments.length;i++){
-          const edge=item.segments[i]!
-          if(!samePoint(edge.start,points[i]!)||!samePoint(edge.end,points[i+1]!))return false
+        const reversed=calls.get(output.site)?.operation==='reverse'
+        if(path?.kind!=='path'||path.pathKind!=='bezier'||!item.segments.length||!samePoint(path.start,item.segments[0]!.start)||!samePoint(path.end,item.segments.at(-1)!.end))return false
+        if(!reversed){
+          if(!points||item.segments.length!==points.length-1)return false
+          for(let i=0;i<item.segments.length;i++){
+            const edge=item.segments[i]!
+            if(!samePoint(edge.start,points[i]!)||!samePoint(edge.end,points[i+1]!))return false
+          }
         }
         // Length and endpoint tangents are actual SDK path measurements in
         // the selected serialized result. This compares the same native

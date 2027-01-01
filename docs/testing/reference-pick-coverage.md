@@ -530,3 +530,15 @@ this Mac) with observation-disabled and hidden-result digest counts both 0,
 identical native dispatch order and 10/206 dispatches, same ordinary geometry.
 These are bounded phase observations rather than whole-product latency claims;
 no native geometry is repeated or optional station path materialized.
+
+Dynamic `reverse` uses the actual native result kind (segment, polyline,
+Bezier, arc or joined/derived path), not a static guess from the function name.
+The same visible projection witness covers reversed primitive data; endpoints
+swap and native length is retained. Arc center bindings retain the actual
+supplied or generated Point occurrence, including distinct coincident centers
+from different Part instances. A non-arc reverse has no center binding.
+Actual Worker tests cover every kind, modified Bezier controls, exact public
+Part field bindings and an actual same-coordinate reference Pick. The real
+Host `NUI_TS_SELECTIVE_COMPLEX=reverse` covers Copy, F12/Reveal, complete
+Pick, UndoRedo and stale held-proof refusal. Switching to a different Path
+also skips the now-unused original line (eight to seven native calls).
