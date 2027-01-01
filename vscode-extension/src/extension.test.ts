@@ -4527,15 +4527,38 @@ describe("VS Code production document lifecycle", () => {
         return;
       }
       if(namespaceCanvasProbe){
-        const current=await vi.waitFor(()=>{
-          const response=toView.findLast(m=>m.type==="rustEvaluationResponse"&&
-            (m.payload as EvaluationPayload).computedGeometry.filter(g=>g.kind==="point"&&g.name==="Tip").length===4);
-          if(response?.type!=="rustEvaluationResponse")throw new Error("Missing current namespace frame");
+        const currentNamespaceFrame=()=>{
+          const publication=toView.findLast(m=>m.type==="multiDocumentGraphPublication");
+          if(publication?.type!=="multiDocumentGraphPublication"||publication.status!=="current"||!publication.graph?.valid
+            ||publication.documentVersion!==document.version)throw Error("Missing current namespace graph");
+          const request=toHost.findLast(m=>m.type==="rustEvaluationRequest"&&
+            m.canvasGraphIdentity?.documentVersion===document.version&&m.canvasGraphIdentity.graphRevision===publication.graph.revision&&
+            m.canvasGraphIdentity.sourceRevision===publication.graph.rootSource.sourceRevision);
+          if(request?.type!=="rustEvaluationRequest")throw Error("Missing current namespace native request");
+          const response=toView.findLast(m=>m.type==="rustEvaluationResponse"&&m.id===request.id);
+          if(response?.type!=="rustEvaluationResponse")throw Error("Missing current namespace native result");
           const tips=(response.payload as EvaluationPayload).computedGeometry.filter(g=>g.kind==="point"&&g.name==="Tip");
+          expect(tips).toHaveLength(4);
           expect(tips.every(g=>useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(g.elementId))).toBe(true);
+          const frame=toHost.findLast(m=>m.type==="canvasFrameDrawn");
+          if(frame?.type!=="canvasFrameDrawn")throw Error("Missing actual namespace draw");
+          expect(frame.documentVersion).toBe(document.version);
+          expect(frame.graphIdentity).toMatchObject({graphRevision:publication.graph.revision,sourceRevision:publication.graph.rootSource.sourceRevision});
+          expect(toHost).toContainEqual(expect.objectContaining({
+            type:"runtimeDiagnosticsPublication",documentVersion:document.version,rustRequestId:request.id,graphIdentity:frame.graphIdentity
+          }));
+          // The first current draw can initiate a layer restore, which
+          // legitimately retires the old hover authority. Wait for the
+          // exact restore rather than any historical drawn frame.
+          expect(toView).toContainEqual(expect.objectContaining({
+            type:"canvasLayerViewRestore",frame:expect.objectContaining({
+              documentVersion:frame.documentVersion,updateGeneration:frame.updateGeneration,
+              graphIdentity:frame.graphIdentity,evaluationRequestRevision:frame.evaluationRequestRevision
+            })
+          }));
           return tips;
-        });
-        await vi.waitFor(()=>expect(toHost.some(m=>m.type==="canvasFrameDrawn")).toBe(true));
+        };
+        await vi.waitFor(currentNamespaceFrame);
         await settleDeliveredTransport();
         await act(async()=>{
           const ui=useCadUiStore.getState();
@@ -4543,12 +4566,26 @@ describe("VS Code production document lifecycle", () => {
           ui.setShowCanvasPointNames(false);
           ui.setShowCanvasGeometryNames(false);
         });
+        await settleDeliveredTransport();
+        const current=await vi.waitFor(currentNamespaceFrame);
         const p=worldToScreen({x:0,y:10},{width:500,height:400},useCadUiStore.getState().canvasViewport);
-        await act(async()=>{fireEvent.pointerMove(viewport,{buttons:0,clientX:p.x,clientY:p.y,pointerId:2970});});
-        await vi.waitFor(()=>{
+        // Run the one actually requested hover animation frame inside act.
+        // No repeated pointer input or extended timeout can hide a missing
+        // candidate; cancelled callbacks are never replayed.
+        const callbacks=new Map<number,FrameRequestCallback>();let nextFrame=0;
+        const nativeCancel=window.cancelAnimationFrame.bind(window);
+        const raf=vi.spyOn(window,"requestAnimationFrame").mockImplementation(callback=>{callbacks.set(--nextFrame,callback);return nextFrame;});
+        const cancel=vi.spyOn(window,"cancelAnimationFrame").mockImplementation(id=>{if(id<0)callbacks.delete(id);else nativeCancel(id);});
+        try{
+          await act(async()=>{fireEvent.pointerMove(viewport,{buttons:0,clientX:p.x,clientY:p.y,pointerId:2970});});
+          expect(callbacks.size).toBeGreaterThan(0);
+          const frame=[...callbacks.keys()];
+          await act(async()=>{for(const id of frame){const callback=callbacks.get(id);callbacks.delete(id);callback?.(performance.now());}});
+          expect(callbacks.size).toBe(0);
           const hover=mounted!.container.querySelector(".canvas-hover-identity-candidate-menu");
-          expect(hover?.textContent).toContain("Pattern › Guide › Seam › Ends › Detail › First");
-        });
+          expect(hover).not.toBeNull();
+          expect(hover!.textContent).toContain("Pattern › Guide › Seam › Ends › Detail › First");
+        }finally{raf.mockRestore();cancel.mockRestore();}
         await act(async()=>{
           fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:p.x,clientY:p.y,pointerId:2970});
           await Promise.all([...pending]);
