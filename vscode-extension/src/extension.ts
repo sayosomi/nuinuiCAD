@@ -1,3 +1,4 @@
+import { registerTypeScriptPointConversionRefactor } from "./typeScriptPointConversionRefactor";
 import { createTypeScriptCanvasFeature, isTypeScriptCanvasSource } from './typeScriptCanvasFeature';
 import { sewingPickDrawing } from "@nuinuicad/nui-language";
 import {nativeShowQuickPick} from "./nativeQuickInput";
@@ -7020,6 +7021,7 @@ export const activate = (
     },
     displayLanguageFor: extensionDisplayLanguage
   });
+  const typeScriptPointConversionRefactor = registerTypeScriptPointConversionRefactor(typeScriptCanvas.pointConversionOffer,typeScriptCanvas.convertPoint);
   const refactorCodeActionProvider = vscode.languages.registerCodeActionsProvider(
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
@@ -7980,6 +7982,7 @@ export const activate = (
     geometryConstConversionFeature,
     moveElementToGroupFeature,
     refactorCodeActionProvider,
+    typeScriptPointConversionRefactor,
     sourceValueStepFeature,
     showEvaluationResultFeature,
     generateRandomNumberFeature,

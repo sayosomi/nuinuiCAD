@@ -103,7 +103,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     canClearSelection:()=>boolean
     canSelectInstance:()=>boolean
     canSelectBelongingRange:()=>boolean
-    canCreatePoint:()=>boolean;creatingPoint:()=>boolean;createPoint:()=>void;convertPoint:(editor:vscode.TextEditor,to:PointOperation)=>void
+    canCreatePoint:()=>boolean;creatingPoint:()=>boolean;createPoint:()=>void;pointConversionOffer:(editor:vscode.TextEditor)=>PointOperation|undefined;convertPoint:(editor:vscode.TextEditor,to:PointOperation)=>void
     grid:(settings:CanvasGridSettings)=>void
     ribbon:()=>void
     dispose:()=>void;active:()=>boolean;canReveal:(doc:vscode.TextDocument)=>boolean;reveal:(editor:vscode.TextEditor)=>void;inspect:(editor:vscode.TextEditor)=>void;definition:()=>void;pick:(editor:vscode.TextEditor)=>void;copy:()=>void;step:(editor:vscode.TextEditor,direction:1|-1)=>void}
@@ -145,6 +145,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     const active=activeCanvas()
     if(!active)return false
     active.createPoint();return true
+  }
+  const pointConversionOffer=(editor:vscode.TextEditor)=>{
+    if(!isTypeScriptCanvasSource(editor.document)||editor.selections.length!==1||!vscode.workspace.isTrusted)return undefined
+    const candidates=matching(editor.document)
+    return candidates.length===1?candidates[0]!.pointConversionOffer(editor):undefined
   }
   const convertPoint=(to:PointOperation)=>{
     const editor=vscode.window.activeTextEditor
@@ -651,6 +656,15 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           !pointCreation&&!pendingPick&&!pendingCopy&&!pendingDrag&&!pendingStep&&!expectedDragCommit&&
           vscode.window.activeTextEditor===editor&&!doc.isClosed&&doc.version===request.version&&editor.selections.length===1&&
           doc.offsetAt(editor.selection.anchor)===request.anchor&&doc.offsetAt(editor.selection.active)===request.active&&current()
+      }
+      const pointConversionOffer=(editor:vscode.TextEditor):PointOperation|undefined=>{
+        if(!published?.sites||published!==lastAccepted||!panel.visible||!current()||editor.document.isClosed)return
+        const doc=editor.document,file=relative(root,canonicalPath(doc.uri)).split(sep).join('/')
+        if(published.snapshot.files.find(f=>f.path===file)?.text!==doc.getText())return
+        const selection={start:doc.offsetAt(editor.selection.start),end:doc.offsetAt(editor.selection.end)}
+        const site=compiler.pointConversionSourceSite(published.sites,file,selection)
+        const op=site?.operation
+        return op==='point'||op==='offset'||op==='polar'?op:undefined
       }
       const requestPointConversion=(editor:vscode.TextEditor,to:PointOperation)=>{
         finishPointConversion()
@@ -1443,7 +1457,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         canClearSelection:()=>selectionAvailable&&!!published&&published.generation===generation,
         canSelectInstance:()=>instanceSelectionAvailable&&!!published&&published.generation===generation,
         canSelectBelongingRange:()=>rangeSelectionAvailable&&!!published&&published.generation===generation,
-        canCreatePoint,creatingPoint:()=>!!pointCreation,createPoint:beginPointCreation,convertPoint:requestPointConversion,
+        canCreatePoint,creatingPoint:()=>!!pointCreation,createPoint:beginPointCreation,pointConversionOffer,convertPoint:requestPointConversion,
         grid,ribbon,dispose:sessionDispose,active:()=>!disposed&&panel.active,canReveal:doc=>!disposed&&panel.visible&&doc.uri.scheme==='file'&&reader.tracked.has(canonicalPath(doc.uri)),reveal:requestReveal,inspect:requestInspection,definition:requestDefinition,pick:requestPick,copy:requestCopy,step:requestStep})
       editorListener??=vscode.window.onDidChangeActiveTextEditor(refreshContext)
       refreshContext()
@@ -1702,7 +1716,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,clearSelection:clearSelectionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
+  return {activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,clearSelection:clearSelectionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldPointConversionProof:async(hold:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test){holdPointConversionProof=hold;if(!hold)for(const deliver of heldPointConversions.splice(0))await deliver()}},
     setPointConversionDecision:(decision:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test&&typeof decision==='boolean')testPointConversionDecision=decision},
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
