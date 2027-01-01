@@ -2992,7 +2992,7 @@ try{
     assert.deepEqual(await labelStyle(label('loner')),oldNameStyle)
     assert.equal(await label('edgeLine').count(),0)
     assert.equal(await arrows.count(),0)
-    const displayCanvas=preview.locator('canvas')
+    const displayCanvas=preview.locator('canvas:not([data-immutable-geometry-reveal])')
     const screenPoint=await displayCanvas.evaluate(el=>{
       const rect=el.getBoundingClientRect(),scale=Math.min((rect.width-64)/40,(rect.height-64)/25)
       return {x:rect.width/2+(15-20)*scale,y:rect.height/2-(25-12.5)*scale}
