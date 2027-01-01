@@ -276,6 +276,29 @@ approximate instances, cross-module/path base projections and eligible shared
 multi-target batches remain excluded. A mixed selection may still skip an
 unsupported shared formula and convert the ordinary singleton as before.
 
+Existing relative Source conversion also admits a bare axis only for a prior
+same-file direct SDK Point with finite literal coordinates. The zero offset
+must preserve the actual signed native coordinate. A local same-block const
+identifier alias chain to a prior direct Point retains the authored alias
+spelling and exact terminal receipt; shared, changing, imported alias and bare
+alias cases remain excluded. Direct arc centers resolve the actual authored
+SDK Point input (including named shorthand) via its exact `center` use; a
+`through` arc center uses its derived source receipt. Neither uses coordinate
+coincidence as identity.
+
+For a private straight-line root with directly published concrete calls of
+one prior local or cycle-free direct named imported Part, an existing relative
+`second.Anchor` or `second.edge.start/end` expression retains the exact caller
+and public member binding in both fresh native publications. Public Point
+names `start`, `end` and `center` are distinguished from endpoint projections
+using the resolved direct Part invocation; a Path named `start` can itself
+have `.end`. All counted sibling output/inspection/use receipts and unchanged
+geometry are verified, including direct downstream root offset/line uses.
+Approximation additionally requires private exclusive target with no external
+reader. Indirect or hidden members, arbitrary nested or split structures,
+shared targets and broader unproved module/producer rosters remain excluded.
+This does not add qualified/imported new absolute candidates to the chooser.
+
 ## Projected fixed-operand motion proof (#3634)
 
 Run the native-only explicit Node Worker fixture with the same locked geometry WASM used by the extension preview:
