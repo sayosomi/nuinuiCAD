@@ -693,6 +693,17 @@ export type ArgumentEdit = Readonly<{ file:string; range:Span; oldText:string; n
 // The caller applies it through the editor's normal edit boundary.
 export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity, sources: ReadonlyMap<string,string>, sdk: ReadonlyMap<string,string>,
   site: string, role: string, replacement: string): ArgumentEdit | undefined {
+  const candidate=argumentEditCandidate(table,current,sources,site,role,replacement)
+  if(!candidate)return undefined
+  const program=createProgram(candidate.sources,sdk,current.entry.file)
+  const verified=analyzeProgramSites({...current,sourceFingerprint:candidate.fingerprint},program)
+  return candidate.validate(verified)
+}
+
+// A candidate is never a write. Canvas preparation can supply the checked
+// table for this exact edit instead of constructing another TS Program.
+export function argumentEditCandidate(table:SourceSites,current:ExecutionIdentity,sources:ReadonlyMap<string,string>,
+  site:string,role:string,replacement:string){
   if (!authorized({...current,trusted:true},table.identity)||current.sourceFingerprint!==sourceFingerprint(sources)) return undefined
   const call=table.calls.find(c=>c.id===site), arg=call?.arguments.find(a=>a.role===role)
   const source=call&&sources.get(call.file)
@@ -707,12 +718,14 @@ export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity,
   candidate.set(call.file,source.slice(0,arg.value.start)+newText+source.slice(arg.value.end))
   // The actual compiler must still resolve the same geometry operation and
   // role after the minimal edit; invalid types/bindings do not get a patch.
-  const program=createProgram(candidate,sdk,current.entry.file)
-  if(isTransform(call.operation)&&arg.referenceKind&&!cleanAuthorProgram(program))return undefined
-  const verified=analyzeProgramSites({...current,sourceFingerprint:sourceFingerprint(candidate)},program)
-  const next=verified.calls.find(c=>c.id===site&&c.operation===call.operation)?.arguments.find(a=>a.role===role)
-  if(!next||next.kind==='expression'||isTransform(call.operation)&&arg.referenceKind!==next.referenceKind)return undefined
-  return {file:call.file,range:arg.value,oldText,newText}
+  const fingerprint=sourceFingerprint(candidate)
+  return {sources:candidate,fingerprint,validate(verified:SourceSites){
+    if(verified.identity.sourceFingerprint!==fingerprint||
+      isTransform(call.operation)&&arg.referenceKind&&verified.hasAuthorDiagnostics)return undefined
+    const next=verified.calls.find(c=>c.id===site&&c.operation===call.operation)?.arguments.find(a=>a.role===role)
+    if(!next||next.kind==='expression'||isTransform(call.operation)&&arg.referenceKind!==next.referenceKind)return undefined
+    return {file:call.file,range:arg.value,oldText,newText}
+  }}
 }
 
 // These edits are for the transient compiler input only. Argument evaluation

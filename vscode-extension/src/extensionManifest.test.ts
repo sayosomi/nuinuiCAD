@@ -940,7 +940,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.toggleCanvasPointNames", when: viewportPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasGeometryNames", when: viewportPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasDirectionArrows", when: viewportPaletteWhen },
-      { command: "nuinuiCAD.toggleCanvasFills", when: canvasPaletteWhen },
+      { command: "nuinuiCAD.toggleCanvasFills", when: viewportPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasDraggableTargets", when: viewportPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasElementNames", when: "false" },
       { command: "nuinuiCAD.toggleCanvasPoints", when: viewportPaletteWhen },
@@ -1020,8 +1020,8 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.webview.hideCanvasGeometryNames", when: `${sharedCanvasBlankWhen} && nuinuiCAD.showCanvasGeometryNames`, group: "1_display@3" },
       { command: "nuinuiCAD.webview.showCanvasDirectionArrows", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
       { command: "nuinuiCAD.webview.hideCanvasDirectionArrows", when: `${sharedCanvasBlankWhen} && nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
-      { command: "nuinuiCAD.webview.showCanvasFills", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasFills`, group: "1_display@5" },
-      { command: "nuinuiCAD.webview.hideCanvasFills", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasFills`, group: "1_display@5" },
+      { command: "nuinuiCAD.webview.showCanvasFills", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.showCanvasFills`, group: "1_display@5" },
+      { command: "nuinuiCAD.webview.hideCanvasFills", when: `${sharedCanvasBlankWhen} && nuinuiCAD.showCanvasFills`, group: "1_display@5" },
       { command: "nuinuiCAD.webview.showCanvasDraggableTargets", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.showCanvasDraggableTargets`, group: "1_display@6" },
       { command: "nuinuiCAD.webview.hideCanvasDraggableTargets", when: `${sharedCanvasBlankWhen} && nuinuiCAD.showCanvasDraggableTargets`, group: "1_display@6" }
     ]);

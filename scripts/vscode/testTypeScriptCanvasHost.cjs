@@ -218,12 +218,12 @@ const testBlankMenu=async()=>{
   const menuBarrier=async(lane,count=17)=>{for(let i=1;i<=count;i++)await barrier(lane+'-menu-'+i)}
   const legacy=await open('display.nui'),legacyText=legacy.getText(),legacyVersion=legacy.version
   await cmd('nuinuiCAD.openCanvas')
-  write({step:'legacy blank menu'});await menuBarrier('legacy',19);await barrier('legacy-element-shown');await barrier('legacy-element-hidden');await barrier('legacy-blank-menu-done')
+  write({step:'legacy blank menu'});await menuBarrier('legacy',21);await barrier('legacy-element-shown');await barrier('legacy-element-hidden');await barrier('legacy-blank-menu-done')
   assert.equal(legacy.getText(),legacyText);assert.equal(legacy.version,legacyVersion)
   await cmd('workbench.action.closeAllEditors')
   const doc=await open('display.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');const initial=await renderedAfter(0);await until(canvasActive,'TS blank menu active')
-  write({step:'TS blank menu'});await menuBarrier('ts',18);await barrier('ts-blank-menu-state')
+  write({step:'TS blank menu'});await menuBarrier('ts',20);await barrier('ts-blank-menu-state')
   const end=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'final grid/display action observation')
   assert.equal(end.type,'interaction')
   assert.deepEqual(end.grid,initial.grid)
@@ -232,7 +232,7 @@ const testBlankMenu=async()=>{
     showCanvasPoints:config.get('showPoints'),showCanvasPointNames:config.get('showPointNames'),
     showCanvasGeometryNames:config.get('showGeometryNames'),showCanvasDirectionArrows:config.get('showDirectionArrows'),showCanvasFills:config.get('showFills')
   })
-  write({step:'TS blank menu state recorded'});await barrier('ts-menu-19')
+  write({step:'TS blank menu state recorded'});await barrier('ts-menu-21')
   const beforeElement=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(row=>row.type==='draggableRosterRequest').length
   write({step:'TS element menu ready'});await barrier('ts-element-shown')
   const elementHistory=await cmd('nuinuiCAD.testTsCanvasHistory')
@@ -341,7 +341,12 @@ const testPickMarkers=async()=>{
   await until(()=>doc.getText()===partial,'only the selected marker changed')
   assert.equal(doc.version,version+1)
   const next=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='other')?o:undefined},'partial drawing')
+  const verifiedPublications=async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents
+    .filter(event=>event==='pick:verified-publication').length
+  assert.equal(await verifiedPublications(),1,'first exact edit publishes its verified Worker result')
   assert.ok(!next.geometry.some(g=>['edge','marker'].includes(g.path.join('.'))))
+  write({step:'partial marker published'})
+  await until(()=>fs.existsSync(path.join(root,'marker-publication-checked')),'one verification without another preview')
   await select('pick.point()',true)
   await cmd('nuinuiCAD.pickReferenceFromCanvas')
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'second marker ready')
@@ -367,6 +372,7 @@ const testPickMarkers=async()=>{
   const at=partial.indexOf('pick.point()')
   editor.selection=new vscode.Selection(reopened.positionAt(at),reopened.positionAt(at+12))
   await cmd('nuinuiCAD.openCanvas')
+  await until(canvasActive,'reopened Canvas activated before switching back to Source')
   await vscode.window.showTextDocument(reopened,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   // Explicit native Source activation after reopening the Canvas. Opening the
   // panel and showing the editor are asynchronous native focus operations.
@@ -377,6 +383,7 @@ const testPickMarkers=async()=>{
   await until(()=>reopened.getText()===partial.replace('pick.point()','c'),'point completed after reopen')
   const done=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='marker')?o:undefined},'dependent marker came back')
   assert.deepEqual(done.geometry.find(g=>g.path.join('.')==='marker').point,{x:20,y:-8})
+  assert.equal(await verifiedPublications(),2,'reopened marker releases the dependent geometry once')
   assert.ok(!done.geometry.some(g=>g.path[0]==='edge'))
   // The first shortcut may beat the first Worker for freshly inserted
   // markers. Force that ordering without depending on machine speed.
@@ -393,28 +400,40 @@ const testPickMarkers=async()=>{
   }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
   write({step:'inserted marker queued'})
   const one=before.replace('  return {','  const pickedLength = pathDistance(other, a, pick.point())\n  return {')
-  await until(()=>reopened.getText()===one&&vscode.window.activeTextEditor===live,'inserted path confirmed')
-  await cmd('jumpToNextSnippetPlaceholder')
+  await until(async()=>reopened.getText()===one&&vscode.window.activeTextEditor===live&&
+    !(await observation())?.panelActive,'inserted path confirmed and focus returned to Source')
+  write({step:'inserted path ready for native Tab'})
   await until(()=>reopened.getText(live.selection)==='pick.point()'&&reopened.offsetAt(live.selection.start)===one.lastIndexOf('pick.point()'),'next native marker')
-  write({step:'tab to point marker shortcut'})
   const final=one.replace('pickedLength = pathDistance(other, a, pick.point())','pickedLength = pathDistance(other, a, c)')
-  await until(()=>reopened.getText()===final,'inserted point confirmed')
-  // Source stays live while a separate segment is still waiting. A
-  // pending shortcut cannot steal focus after the caret moves away.
   const moved=final.replace('point(0, 20)','point(0, 30)')
-  await until(()=>vscode.window.activeTextEditor===live,'back in Source')
+  await until(async()=>await verifiedPublications()===3,'native snippet path published')
+  // Supersede a verified, written Pick before release. Neither the
+  // old frame nor its receipts may become the new drawing.
   await cmd('nuinuiCAD.testTsCanvasHold',true)
   try{
+    const roster=action=>cmd('nuinuiCAD.testTsCanvasKeyboardRoster',action)
+    await roster('hold')
+    try{
+      write({step:'tab to point marker shortcut'})
+      await until(async()=>await roster('count')>=1,'point candidates held during focus transition')
+      write({step:'point marker candidates held'})
+      await until(()=>fs.existsSync(path.join(root,'marker-focus-shift')),'focus left the canvas before candidates arrived')
+    }finally{await roster('release-all')}
+    await until(()=>reopened.getText()===final,'inserted point confirmed')
+    const held=await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.pick?o:undefined},'verified marker publication held')
+    await until(()=>vscode.window.activeTextEditor===live,'back in Source')
     await replace(reopened,moved)
+    // A pending shortcut cannot steal focus after the caret moves away.
     const left=reopened.positionAt(moved.indexOf('pick.point()')+1)
     live.selection=new vscode.Selection(left,left)
     await until(()=>live.selection.active.isEqual(left),'remaining marker')
     await cmd('nuinuiCAD.pickReferenceFromCanvas')
-    await until(async()=>(await observation())?.type==='candidate','changed drawing held')
+    await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.generation>held.generation&&!o.pick},'new drawing supersedes held Pick')
     live.selection=new vscode.Selection(0,0,0,0)
     await until(()=>live.selection.active.line===0,'left pending marker')
   }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
   const update=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path[0]==='c'&&g.point.y===30)?o:undefined},'changed independent point')
+  assert.equal(await verifiedPublications(),3,'stale verified edit was never admitted')
   assert.equal(update.geometry.find(g=>g.path[0]==='marker').point.x,30)
   assert.ok(!update.geometry.some(g=>g.path[0]==='edge'))
   assert.equal(reopened.getText(),moved)
@@ -771,6 +790,33 @@ const testGlobalHiddenPointReveal=async()=>{
   await confirmPick(ready)
   await until(()=>hidePickDoc.getText()===hidePickOriginal.replace('segment(base,tip)','segment(loner,tip)'),'hidden point Pick source exact')
   write({step:'active Pick retains actual hidden point eligibility'})
+}
+
+const testFillDisplay=async()=>{
+  const priorTabs=vscode.window.tabGroups.all.flatMap(group=>group.tabs).filter(tab=>tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))
+  if(priorTabs.length)assert.equal(await vscode.window.tabGroups.close(priorTabs),true)
+  await until(()=>panels('nuinuiCAD.tsCanvas')===0,'old synthetic Canvas surfaces closed')
+  const prefs=vscode.workspace.getConfiguration('nuinuiCAD.canvas.display')
+  await prefs.update('showFills',false,vscode.ConfigurationTarget.Workspace)
+  const doc=await open('fill-display.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas')
+  const view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry.some(g=>g.path.join('.')==='outline')?o:undefined},'styled fill fresh Canvas')
+  await until(canvasActive,'fill Canvas active')
+  const waitPixel=async(step,frame)=>{
+    write({step,view:{viewport:frame.viewport,size:frame.size}})
+    await until(()=>fs.existsSync(path.join(root,'visibility-'+step.replaceAll(' ','-'))),'real fill pixel '+step)
+  }
+  const renderedCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+  await waitPixel('fill saved default off',view)
+  write({step:'fill palette ready'})
+  const on=await until(async()=>{const o=await observation();return o?.type==='interaction'&&o.display.showCanvasFills?o:undefined},'registered fill ON')
+  await waitPixel('fill registered command on',on)
+  const off=await until(async()=>{const o=await observation();return o?.type==='interaction'&&!o.display.showCanvasFills?o:undefined},'real ribbon fill OFF')
+  await waitPixel('fill real ribbon off',off)
+  assert.equal(off.generation,view.generation)
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,renderedCount,'no new source evaluation on fill visibility')
+  assert.equal(prefs.inspect('showFills').workspaceValue,false)
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
 }
 
 const testNumericEpoch=async()=>{
@@ -4076,12 +4122,16 @@ const testPathPick=async()=>{
     if(final){view=await renderedAfter(view.generation);assert.ok(!view.diagnostic,view.diagnostic)}
     return r
   }
+  const canvasFrames=async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay')
   const draft=async()=>{
     const d=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.predecessor===view.generation?o:undefined},'exact provisional Path draft display')
     assert.deepEqual(d.geometry,view.geometry)
     assert.match(d.status,/Draft.*previous Canvas.*Option\+Enter/)
-    const h=await cmd('nuinuiCAD.testTsCanvasHistory')
-    assert.ok(!h.some(o=>o.type==='rendered'&&o.generation===d.generation),'no placeholder execution')
+    const frames=await canvasFrames()
+    assert.deepEqual(frames.slice(0,closedFrames.length),closedFrames,'closed Canvas history remains intact')
+    const live=frames.slice(closedFrames.length)
+    assert.ok(live.some(o=>o.type==='referenceDraftDisplay'&&o.generation===d.generation&&o.predecessor===view.generation),'draft belongs to the reopened Canvas')
+    assert.ok(!live.some(o=>o.type==='rendered'&&o.generation===d.generation),'no placeholder execution')
     return d
   }
   // Occupied Path slot, wrong Point and cancellation, then real native Undo/Redo.
@@ -4105,6 +4155,9 @@ const testPathPick=async()=>{
   await cmd('nuinuiCAD.openCanvas');view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='named')?.point?.x===2.5?o:undefined},'actual Path Undo reevaluation')
   assert.deepEqual(shape('named').point,{x:2.5,y:0})
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText().includes('path:other,ratio:.25'))
+  // Native Undo/Redo closes the previous panels. Generations restart in
+  // each panel, while the extension test history spans all of them.
+  const closedFrames=await canvasFrames()
   await cmd('nuinuiCAD.openCanvas');view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='named')?.point?.y===namedPoint.y?o:undefined},'actual Path Redo reevaluation')
   assert.deepEqual(shape('named').point,namedPoint)
   // Actual accessible array member and a same-named line inside another
@@ -4510,7 +4563,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='computedReveal'){await testComputedReveal();write({pass:true});return}
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();await testFillDisplay();write({pass:true});return}
   if(['nestedRecord','styleNested','layerNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='layerNested')await testLayerPanel();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
