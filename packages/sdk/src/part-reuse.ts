@@ -100,7 +100,7 @@ type Frame = { returnedCall?:ReturnedCall; dragFrame?:Readonly<{site:string;ordi
 const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
 let saved = new Map<string, CacheEntry>()
-type DragTransaction = {target:DragTarget;values:Partial<Record<Exclude<Role,'curveSide'>,number>> & {curveSide?:NonNullable<CurveSideStepValues['curveSide']>};hits:Set<Role>;result?:object;consumed?:number;polar?:PolarEvidence;bezier?:BezierEvidence}
+type DragTransaction = {target:DragTarget;values:Partial<Record<Exclude<Role,'curveSide'>,number>> & {curveSide?:NonNullable<CurveSideStepValues['curveSide']>};hits:Set<Role>;result?:object;consumed?:number;stepOperands?:readonly number[];polar?:PolarEvidence;bezier?:BezierEvidence}
 let transaction: { drag?:DragTransaction; next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording } | undefined
 let definitionCounter = 0
 let receiptCounter = 0
@@ -338,7 +338,17 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
     const actual=inputs?.filter(input=>input.role===role)
     const consumed=actual?.[0]?.value
     if(actual?.length!==1||typeof consumed!=='number'||!Number.isFinite(consumed))throw Error('Missing Step argument')
+    const roles=drag.target.operation==='point'?['x','y']:['from','dx','dy']
+    if(inputs?.length!==roles.length||roles.some(r=>inputs.filter(i=>i.role===r).length!==1))throw Error('Incomplete Step arguments')
+    const get=(role:string)=>inputs.find(input=>input.role===role)?.value
+    const values=roles.flatMap(r=>{
+      const v=get(r)
+      if(r==='from'&&v&&typeof v==='object'&&'x' in v&&'y' in v)return [v.x,v.y]
+      return [v]
+    })
+    if(!values.every((v):v is number=>typeof v==='number'&&Number.isFinite(v)))throw Error('Invalid Step arguments')
     drag.consumed=consumed
+    drag.stepOperands=values
   }
   if(drag.target.operation==='tangentOffset'){
     const target=drag.target
@@ -413,7 +423,7 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
     const result=draw()
     freezeData(result)
     if(drag.hits.size!==drag.target.writable.length||!drag.result)throw Error('Numeric drag target was not uniquely consumed')
-    return {value:result,trace:finishPartEvaluation(true),fallback:false as const,targetObject:drag.result,consumed:drag.consumed,polar:drag.polar,bezier:drag.bezier}
+    return {value:result,trace:finishPartEvaluation(true),fallback:false as const,targetObject:drag.result,consumed:drag.consumed,stepOperands:drag.stepOperands,polar:drag.polar,bezier:drag.bezier}
   }catch(error){
     // Unlike ordinary reuse, a transient drag must NEVER fall back to
     // a second/full evaluation. The caller retires the session.

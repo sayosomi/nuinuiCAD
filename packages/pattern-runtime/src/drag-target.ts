@@ -415,7 +415,7 @@ export function planNumericDragEdits(target:Target,text:string,values:Values):re
 // equality alone (coincident points) cannot establish this identity.
 export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,target:Target,
   selected:SourceOutput,edits:readonly ArgumentEdit[],newText:string,values:Values,outputs:readonly SourceOutput[],inspections?:readonly SourceInspection[],
-  frames?:Readonly<{geometry:readonly CanvasGeometry[];motion:readonly CanvasGeometry[];consumed?:number}>):boolean{
+  frames?:Readonly<{geometry:readonly CanvasGeometry[];motion:readonly CanvasGeometry[];consumed?:number;stepOperands?:readonly number[]|undefined}>):boolean{
   if(selected.site!==target.site||selected.path.length!==target.outputPath.length||selected.path.some((part,i)=>part!==target.outputPath[i]))return false
   const mapped=siteAfterEdits(before,after,edits,target.site),call=after.calls.find(c=>c.id===mapped)
   if(!call||call.operation!==target.operation||call.file!==target.file)return false
@@ -468,7 +468,19 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
       }else if(value?.kind!=='number'||!Number.isFinite(value.value)
         ||role===target.expressionStep.literal.sourceRole&&!Object.is(value.value,frames.consumed))return false
     }
-    return true
+    const read=(role:string)=>rows.find(row=>row.role===role)?.value
+    const first=read(target.operation==='point'?'x':'dx'),second=read(target.operation==='point'?'y':'dy')
+    const result=read('result'),from=read('from')
+    if(first?.kind!=='number'||second?.kind!=='number'||result?.kind!=='point')return false
+    const operands=target.operation==='point'?[first.value,second.value]:
+      from?.kind==='point'?[from.point.x,from.point.y,first.value,second.value]:undefined
+    if(!operands||!isDeepStrictEqual(operands,frames.stepOperands))return false
+    const expected=target.operation==='point'?{x:first.value,y:second.value}:
+      from?.kind==='point'?{x:from.point.x+first.value,y:from.point.y+second.value}:undefined
+    // Native geometry canonicalizes coordinates at its WASM boundary, so
+    // compare the mathematical result numerically; the argument receipt
+    // above retains and checks signed zero exactly.
+    return !!expected&&expected.x===result.point.x&&expected.y===result.point.y
   }
   if(!('occurrence' in target))return true
   if(!sameReferenceOccurrence(selected,target.occurrence)||call.fileHash!==createHash('sha256').update(newText).digest('hex'))return false

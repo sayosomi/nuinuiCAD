@@ -4,7 +4,7 @@ import type { PatternSession } from '../../packages/pattern-runtime/src/session'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
 
 type DragValues=NumericDragValues|PolarDragValues|BezierDragValues|CurveSideStepValues|StationDragValues
-type DragFrame<V extends DragValues> = Readonly<{consumed?:number;values:V;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]}>
+type DragFrame<V extends DragValues> = Readonly<{consumed?:number;stepOperands?:readonly number[];values:V;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]}>
 type DragSession = Pick<PatternSession,'run'|'stop'>
 type Callbacks<V extends DragValues> = {
   frame:(frame:DragFrame<V>)=>void
@@ -73,7 +73,7 @@ class DragController<V extends DragValues> {
         this.fail(result.status==='error'?result.diagnostic:'Numeric drag evaluation was not certified');return
       }
       if(baseline&&!sameCanvasGeometry(result.canvasGeometry,this.originalGeometry)){this.fail('Numeric drag baseline differs from the current Canvas');return}
-      this.last={...(result.consumed===undefined?{}:{consumed:result.consumed}),values,geometry:result.canvasGeometry,trace:result.trace}
+      this.last={...(result.consumed===undefined?{}:{consumed:result.consumed,...(result.stepOperands?{stepOperands:result.stepOperands}:{})}),values,geometry:result.canvasGeometry,trace:result.trace}
       if(!baseline)this.callbacks.frame(this.last)
     }catch(error){this.fail(String(error));return}
     finally{this.busy=false}

@@ -938,6 +938,35 @@ const testExpressionStep=async()=>{
   await check('10 - 2','2','3',1,'c',{x:7,y:20})
   await check('2 * -1','-1','0',1,'d',{x:4,y:30})
   await check('1-0','0','(-1)',-1,'e',{x:2,y:40})
+  const signBefore=doc.getText(),signVersion=doc.version,signGeneration=view.generation
+  const heldText=signBefore.replace('5-0','5-(-1)'),tailText=signBefore.replace('5-0','5-(-2)')
+  // The test-only barrier is explicitly scoped to the active Canvas;
+  // capture that owner before switching to native Source.
+  await cmd('workbench.action.focusSecondEditorGroup')
+  await until(async()=>(await observation())?.panelActive,'active Canvas owns test native receipt barrier')
+  await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+  const signEditor=await select('5-0','0')
+  try{
+    await stepKey(-1)
+    const receipt=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).heldResult,'real expression native result held')
+    assert.equal(receipt.operation,'step');assert.equal(receipt.result,true)
+    assert.equal(doc.getText(),heldText);assert.equal(doc.version,signVersion+1)
+    view=await renderedAfter(signGeneration);assert.deepEqual(point('h'),{x:6,y:70})
+    // The actual document and accepted Canvas have advanced; the edit
+    // promise is still held. Exercise the native resulting selection.
+    await stepKey(-1)
+    assert.equal(doc.getText(),heldText);assert.equal(doc.version,signVersion+1)
+  }finally{await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)}
+  await until(()=>doc.getText()===tailText,'late expression key after native edit and accepted Canvas')
+  assert.equal(doc.version,signVersion+2)
+  view=await renderedAfter(view.generation);assert.deepEqual(point('h'),{x:7,y:70})
+  await until(()=>signEditor.document.getText(signEditor.selection)==='-2','native selection excludes generated parentheses')
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===heldText)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===signBefore)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===heldText)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===tailText)
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0)
+  write({step:'TS expression sign parenthesis late key retained after accepted Canvas before native receipt and two native Undo/Redo'})
   await select('10 / 1','1')
   const before=doc.getText(),version=doc.version,start=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
   await stepKey(-1)
@@ -955,7 +984,7 @@ const testExpressionStep=async()=>{
   write({step:'TS expression Step exact leaf, precedence, one burst/undo/redo, invalid and net zero refusal'})
   await doc.save();await cmd('workbench.action.closeAllEditors')
 }
- 
+
 const testNumericStep=async()=>{
   const doc=await open('drag-named.ts');await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0);assert.ok(!view.diagnostic)

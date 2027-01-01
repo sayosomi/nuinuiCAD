@@ -305,8 +305,11 @@ for(const [formula,leaf,replacement,dx,expected,offset=false] of [
   const {sourceOutputs:outputs,sourceInspections:rows,canvasGeometry:geometry}=after
   assert.ok(outputs&&rows&&geometry&&moved.canvasGeometry&&fresh.sourceSites)
   assert.deepEqual(geometry,moved.canvasGeometry)
-  const verify=(consumed:number,inputs=rows,results=outputs,frame=geometry)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,changed,motion,results,inputs,{consumed,geometry:frame,motion:moved.canvasGeometry!})
+  const verify=(consumed:number,inputs=rows,results=outputs,frame=geometry)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,changed,motion,results,inputs,{consumed,stepOperands:moved.stepOperands!,geometry:frame,motion:moved.canvasGeometry!})
   assert.ok(verify(expected))
+  const fixedRole=offset?'dy':'y'
+  assert.ok(!verify(expected,rows.map(row=>row.role===fixedRole?{...row,value:{kind:'number',value:99}}:row)))
+  if(offset)assert.ok(!verify(expected,rows.map(row=>row.role==='from'?{...row,value:{kind:'point',point:{x:100,y:0}}}:row)))
   assert.ok(!verify(expected+1))
   assert.ok(!verify(expected,rows.map(row=>({...row,target:{...row.target,instance:'other'}}))))
   assert.ok(!verify(expected,rows.map(row=>row.role===step.literal.sourceRole?{...row,value:{kind:'number',value:expected+1}}:row)))

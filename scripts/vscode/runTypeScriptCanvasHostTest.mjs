@@ -78,7 +78,8 @@ const Root=definePart(()=>{
   const e=point(1-0,40)
   const f=point(10 / 1,50)
   const g=point(variable + 2,60)
-  return {a,b,c,d,e,f,g}
+  const h=point(5-0,70)
+  return {a,b,c,d,e,f,g,h}
 })
 export const drawing=canvas({draw:()=>Root({})})
 `)
