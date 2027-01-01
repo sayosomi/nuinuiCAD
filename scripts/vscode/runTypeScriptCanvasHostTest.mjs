@@ -1105,6 +1105,17 @@ try{
     }
     throw Error('Native command matrix stage did not arrive: '+name)
   }
+  // Focus emulation is on the workbench. The nested document can report
+  // hasFocus() false until the first key even with the canvas active.
+  const waitForCanvasInput=async canvas=>{
+    const deadline=Date.now()+5000
+    const webview=window.locator('iframe.webview')
+    while(!await webview.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el)||
+      !await canvas.evaluate(el=>el.ownerDocument.activeElement===el)){
+      if(Date.now()>deadline)throw Error('Expected the workbench and webview to target Canvas before input')
+      await new Promise(resolve=>setTimeout(resolve,30))
+    }
+  }
   const verifyGlobalHiddenPointReveal=async preview=>{
     const label=name=>preview.locator('[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
     const arrows=preview.locator('[data-canvas-direction-arrow]')
@@ -1744,6 +1755,17 @@ try{
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas'),rings=frame.locator('[data-draggable-point]')
     await waitCommandStep('TS tangent rings')
+    // Keep a bounded native input trace for guide failures. Losing capture
+    // or a modifier mid-gesture is distinct from failing to paint the guide.
+    await canvas.evaluate(el=>{
+      const doc=el.ownerDocument,events=el.__dragEvents=[]
+      for(const type of ['pointerdown','pointermove','pointerup','lostpointercapture','blur','keyup']){
+        doc.defaultView.addEventListener(type,event=>{
+          events.push([type,event.target?.tagName,event.clientX,event.clientY,event.buttons,event.shiftKey,doc.hasFocus()])
+          if(events.length>16)events.shift()
+        },true)
+      }
+    })
     const expected=['left','right','free','ray','circle','defaultAngle'].map(name=>JSON.stringify([name])).sort()
     const deadline=Date.now()+15000
     let paths=[]
@@ -1755,13 +1777,24 @@ try{
     for(const [name,pointName,dx,dy,shift,guide] of [['free','free',24,-18,true,'axis'],['ray','ray',20,-10,true,'ray'],['circle','circle',18,-12,false,'circle'],['defaultAngle','defaultAngle',18,-24,false,'ray'],['cancel','ray',20,-10,false,'ray'],['blur','ray',20,-10,false,'ray']]){
       await waitCommandStep('TS tangent '+name)
       await window.bringToFront();await canvas.focus()
+      await waitForCanvasInput(canvas)
       const point=await center(pointName),box=await canvas.boundingBox();assert.ok(box)
-      await window.mouse.move(box.x+point.x,box.y+point.y)
       if(shift)await window.keyboard.down('Shift')
       try{
-        await window.mouse.down();await window.mouse.move(box.x+point.x+dx,box.y+point.y+dy,{steps:6})
+        await window.mouse.move(box.x+point.x,box.y+point.y)
+        await window.mouse.down()
+        assert.ok(await canvas.evaluate(el=>el.ownerDocument.activeElement===el&&el.hasPointerCapture(1)),
+          'Canvas captured the mouse before dragging '+name)
+        await window.mouse.move(box.x+point.x+dx,box.y+point.y+dy,{steps:6})
+        assert.equal(await canvas.evaluate(el=>getComputedStyle(el).cursor),'grabbing','drag threshold crossed for '+name)
         const locus=guide==='axis'?frame.locator('[data-point-drag-axis-guide="x"]'):frame.locator('[data-mixed-polar-drag-guide="'+guide+'"] '+(guide==='circle'?'circle':'line'))
-        await locus.waitFor({state:'attached',timeout:5000})
+        try{await locus.waitFor({state:'attached',timeout:5000})}catch(error){
+          console.log('Tangent guide diagnostic',name,JSON.stringify(await canvas.evaluate(el=>({
+            events:el.__dragEvents,captured:el.hasPointerCapture(1),cursor:getComputedStyle(el).cursor,
+            status:el.ownerDocument.querySelector('header')?.textContent
+          }))))
+          throw error
+        }
         const ink=await locus.evaluate(el=>({stroke:getComputedStyle(el).stroke,opacity:Number(getComputedStyle(el).opacity),width:Number.parseFloat(getComputedStyle(el).strokeWidth)}))
         assert.notEqual(ink.stroke,'none');assert.ok(ink.opacity>0&&ink.width>0)
         if(guide!=='axis')assert.equal(await frame.locator('[data-point-drag-axis-guide]').count(),0)
@@ -2494,6 +2527,16 @@ try{
       const points=()=>frame.locator('text[data-element-identity]').evaluateAll(labels=>Object.fromEntries(
         labels.filter(el=>['base','tip','loner'].includes(el.textContent)).map(el=>[el.textContent,
           {x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}])))
+      const tip=(await points()).tip
+      await clickNamed(viewport,'tip')
+      await ordinaryPopup.waitFor()
+      await window.keyboard.press('Enter')
+      await ordinaryPopup.waitFor({state:'detached'})
+      await primary.waitFor()
+      assert.equal(await cursorAt(viewport,tip),'grab','stationary pointer after overlap confirmation')
+      await window.keyboard.press('Escape')
+      await primary.waitFor({state:'detached'})
+      assert.equal(await cursorAt(viewport,tip),'grab','stationary pointer after clearing selection')
       await clickNamed(viewport,'loner')
       await loner.waitFor()
       const before=await points()
@@ -2521,6 +2564,7 @@ try{
       await ordinaryPopup.waitFor({state:'detached'})
       await focused(viewport)
       await loner.waitFor()
+      assert.equal(await cursorAt(viewport,tip),'grab','stationary pointer after overlap cancellation')
       assert.deepEqual(await primary.allTextContents(),['loner'])
       assert.deepEqual(await points(),before)
       const fill=await loner.evaluate(el=>getComputedStyle(el).fill)
@@ -2956,6 +3000,7 @@ try{
     }
     await waitCommandStep('TS keyboard Pick')
     await frame.locator('canvas').waitFor()
+    await waitForCanvasInput(frame.locator('canvas'))
     await window.keyboard.press('ArrowDown')
     await waitLabel('base · base')
     await window.keyboard.press('ArrowUp')

@@ -110,6 +110,21 @@ it('previews ranked actual owners, wraps keyboard and wheel over rows without zo
   fireEvent.click(screen.getAllByRole('option')[2]!)
   expect(selections().map(m=>m.path)).toEqual([first,line])
 })
+it('keeps the stationary point cursor across ordinary selection repaints only',()=>{
+  canvas.focus()
+  click();key('Enter')
+  expect(canvas.dataset.pointCursor).toBe('grab')
+  click();key('ArrowUp');spaceDown();spaceUp();key('Escape')
+  expect(canvas.dataset.pointCursor).toBe('grab')
+  click(280);key('Escape')
+  expect(canvas.dataset.pointCursor).toBe('grab')
+  pointer('pointerleave');command('resetCanvasView')
+  expect(canvas.dataset.pointCursor).toBeUndefined()
+  click(280);command('zoomInCanvas')
+  expect(canvas.dataset.pointCursor).toBeUndefined()
+  command('resetCanvasView');click(280);host({type:'invalidate'})
+  expect(canvas.dataset.pointCursor).toBeUndefined()
+})
 it('keeps null, single and instance selections intact across preview and refuses provisional commands',()=>{
   click();key('Escape')
   expect(highlight()).toEqual(new Set())
@@ -207,7 +222,10 @@ const spaceUp=()=>fireEvent.keyUp(canvas,{key:' ',code:'Space'})
 it('uses the pointer only on available Pick hits and restores the previous cursor',()=>{
   canvas.style.cursor='crosshair'
   try{
+    click(280)
+    expect(canvas.dataset.pointCursor).toBe('grab')
     startPointPick()
+    expect(canvas.dataset.pointCursor).toBeUndefined()
     pointer('pointermove',400,280)
     expect(canvas.style.cursor).toBe('pointer')
     pointer('pointermove',200,180)

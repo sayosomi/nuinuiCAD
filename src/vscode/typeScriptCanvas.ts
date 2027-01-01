@@ -765,6 +765,10 @@ function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme
 function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme,themeKey:string,shown:typeof selection,draggable:ReadonlySet<string>|undefined){
   const selected=shown.primary,selectionIds=activePick?undefined:shown.ids
   const frame=committedInputs()
+  const visible=visibleGeometry()
+  const samePointLayout=(bounds:ViewportSize)=>generation===frame.generation&&viewport===frame.viewport&&
+    display.showCanvasPoints===frame.display.showCanvasPoints&&visible===visibleGeometry()&&
+    bounds.width===s.width&&bounds.height===s.height
   const toScreen=(p:CanvasPosition)=>worldToScreen(p,s,frame.viewport)
   // Ordinary hits share the displayed samples, including disconnected runs.
   // With names and arrows off, defer the full projection until the first hit.
@@ -812,7 +816,7 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
   }
   displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,props))
   return {current:()=>isCommitted(frame,s),selected,previewing:overlap.preview,picking:!!activePick,draggable,bezierRoster,highlighted,showHandles:showDraggableTargets,creationActive:!!pointCreation,referencePick,themeKey,labels,paths:d.paths,draggablePointIds,obscuredPointNames,
-    hits:(pointer:CanvasPosition)=>hitTestAt(d,pointer,ordinary()).all()}
+    samePointLayout,hits:(pointer:CanvasPosition)=>hitTestAt(d,pointer,ordinary()).all()}
 }
 const displayCommandSetting:Record<PreviewDisplayCommand,keyof CanvasDisplayDefaults>={
   toggleCanvasPoints:'showCanvasPoints',toggleCanvasPointNames:'showCanvasPointNames',
@@ -831,6 +835,7 @@ let blankContextEligible=false
 let clearContextLane:'selection-blank'|'selection-element'|undefined
 let lastSelectionAvailability:{selected:typeof selection;generation:number;available:boolean;instanceAvailable:boolean;rangeAvailable:boolean}|undefined
 function paint(){
+  const stationaryHits=pointCursorHits
   hover.clear(true)
   overlap.invalidate()
   publishCurrentContext()
@@ -857,7 +862,11 @@ function paint(){
     visibleElementIds:new Set(d.ids),selectedElementIdSet:shown.ids,selectedElementId:shown.primary,
     ...(presentation?{effectiveDrawingModifierStrokes:presentation.strokes,effectiveDrawingModifierResolutions:presentation.resolutions,canvasFills:fillProjection!.fills}:{}),
     canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,showCanvasFills:display.showCanvasFills,isPointPickActive:!!activePick?.baseCandidates,isNumericReferencePickActive:false,isLinePickActive:false})
+  // A keyboard choice or Escape can repaint without moving the mouse.
+  // Reuse only the point hits from this layout, with the new drag roster.
+  const retainCursor=stationaryHits&&(ordinaryHover()||overlap.preview)&&displayFrame?.samePointLayout(s)
   paintDisplay(d,s,theme,shown)
+  if(retainCursor)updatePointCursor(stationaryHits)
   temporaryRevealRoot.render(temporaryReveal?createElement(ImmutableGeometryRevealOverlay,{shape:temporaryReveal,size:s,viewport,theme,showPointNames:true,showGeometryNames:true}):null)
   paintRibbon(s)
   paintLayerPanel()
@@ -1576,8 +1585,10 @@ function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition,projection=
 const hoverRoot=createRoot(document.createDocumentFragment())
 const ordinaryHover=()=>geometry.length>0&&!pointCreation&&!overlap.preview&&!activePick&&!activeDrag&&!activeCopy&&!drag&&
   !commitDisplay&&!provisionalDisplay&&!spaceInput.held&&document.visibilityState!=='hidden'
+let pointCursorHits:readonly CanvasGeometryHitCandidate[]|undefined
 function updatePointCursor(hits:readonly CanvasGeometryHitCandidate[]){
   const next=pointCursor(hits,displayFrame?.draggablePointIds)
+  pointCursorHits=next?hits:undefined
   if(canvas.dataset.pointCursor===next)return
   if(next)canvas.dataset.pointCursor=next
   else delete canvas.dataset.pointCursor
@@ -1893,6 +1904,7 @@ canvas.addEventListener('pointerup',event=>{
     const frame={generation,geometry,viewport,display,navigationData},bounds=size()
     pendingReveal=undefined
     const hits=hit.all()
+    updatePointCursor(hits)
     if(navigationData&&overlap.open({hits,outputs:navigationData.outputs,anchor,size:bounds,mode:clickMode,
       presentation:webviewCanvasChromePresentationFor(ribbonPresentation),
       current:()=>generation===frame.generation&&geometry===frame.geometry&&viewport===frame.viewport&&
@@ -1902,11 +1914,7 @@ canvas.addEventListener('pointerup',event=>{
     // An incomplete/ambiguous accepted output ledger cannot authorize a
     // specific overlapping body. Keep the committed selection unchanged.
     if(hits.length>1||(!hits.length&&(dismissedOverlap||clickMode!=='replace'))){publishCurrentContext();return}
-    const target=hits[0]
-    commitSelection(target?d.paths.get(target.elementId)??null:null,clickMode)
-    // Selection repaints the overlay while the pointer stays on the same point.
-    updatePointCursor(hits)
-    return
+    id=hits[0]?.elementId??null
   }else if(activePick&&!activePick.baseCandidates){
     if(!activePick.claimed)showReferenceHits(activePick,anchor,[...new Set(hit.all().map(h=>h.elementId))])
     return
@@ -1998,7 +2006,9 @@ canvas.addEventListener('keydown',event=>{
   const pick=activePick,menu=pick?.menu
   if(isCanvasSpaceKey(event)&&document.activeElement===canvas){
     event.preventDefault();event.stopPropagation()
-    hover.clear()
+    // Overlap already suspended hover labels. A Space tap does not move
+    // the pointer; an actual pan clears the cursor at pointerdown.
+    if(!overlap.preview)hover.clear()
     spaceInput.press(event.repeat,!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey,pick&&!pick.claimed?{pick,menu}:null)
     return
   }

@@ -2088,7 +2088,8 @@ textarea {
   fill: var(--canvas-accent);
 }
 
-.drawing-overlay .overlay-selected-line {
+.drawing-overlay .overlay-selected-line,
+.drawing-overlay path.overlay-selected-line {
   stroke: color-mix(in srgb, var(--canvas-selection) 30%, transparent);
 }
 

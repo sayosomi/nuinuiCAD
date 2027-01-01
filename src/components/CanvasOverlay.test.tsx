@@ -9,6 +9,7 @@ import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { CanvasIdentityCandidate, CanvasOverlayText, CanvasOverlayLine, CanvasOverlayPolyline } from "./DrawingCanvasTypes";
 import { CanvasOverlay } from "./CanvasOverlay";
+import { CanvasSelectionStroke } from "./CanvasDisplayMarkers";
 import { LEGACY_CANVAS_THEME } from "./canvasTheme";
 import type { ComputedBezierCurve, ComputedLine, DrawingModifierStroke } from "../types/geometry";
 
@@ -734,6 +735,18 @@ describe("#2326 selected stroke in production CSS", () => {
       ))).toEqual(["line", "div", "div"]);
       const bright = await measure(renderCase(true, false, false, false, "#cc9966"));
       expect.soft(bright[2]?.[0]?.[3]).toBe("color(srgb 0.8 0.6 0.4 / 0.3)");
+      // A disconnected path also matches the transparent offset hit-target rule.
+      const split = render(<svg className="drawing-overlay" style={{"--canvas-selection":"#6699cc"} as React.CSSProperties}>
+        <CanvasSelectionStroke shape={{d:"M 10,50 L 60,50 M 100,50 L 150,50"}} width={6}/>
+      </svg>);
+      await measure(split.container.innerHTML);
+      split.unmount();
+      expect(await page.locator("path.overlay-selected-line").evaluate(node => {
+        const path = node as SVGPathElement;
+        const style = getComputedStyle(path);
+        return [style.stroke, style.strokeWidth, style.pointerEvents,
+          [35,80,125].map(x => path.isPointInStroke(new DOMPoint(x, 55)))];
+      })).toEqual(["color(srgb 0.4 0.6 0.8 / 0.3)", "15px", "none", [true,false,true]]);
       // Assert literal computed CSS for both visible states, without
       // changing the existing interaction widths in the underlying modes.
       const pickGlow = "drop-shadow(color(srgb 0.2 0.4 0.6 / 0.62) 0px 0px 3px)";
