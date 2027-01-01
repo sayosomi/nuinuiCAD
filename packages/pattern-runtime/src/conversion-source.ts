@@ -43,8 +43,12 @@ export function literal(node:ts.Expression):number|undefined{
 }
 
 function baseReference(node:ts.Expression,checker:ts.TypeChecker,table:SourceSites){
-  if(ts.isElementAccessExpression(node)&&!node.questionDotToken&&ts.isIdentifier(node.expression))
-    return {root:node.expression,access:node,projection:'result' as const,member:undefined}
+  // TypeScript with noUncheckedIndexedAccess requires an explicit
+  // non-null assertion for an arithmetic tuple index. It does not grant
+  // authority: the exact immutable tuple and bounded index are proved below.
+  const access=ts.isNonNullExpression(node)?node.expression:node
+  if(ts.isElementAccessExpression(access)&&!access.questionDotToken&&ts.isIdentifier(access.expression))
+    return {root:access.expression,access,authoredAccess:node,projection:'result' as const,member:undefined}
   if(ts.isIdentifier(node))return {root:node,projection:'result' as const,member:undefined}
   if(!ts.isPropertyAccessExpression(node)||node.questionDotToken||!ts.isIdentifier(node.name))return
   const projection=node.name.text,receiver=node.expression
@@ -211,7 +215,7 @@ export function conversionOperands(source:ts.SourceFile,program:ts.Program,table
   const accesses=references.flatMap(r=>'access' in r&&r.access?[r.access]:[])
   const tuple=accesses.length?indexedOrigin(source,checker,table,call,accesses):undefined
   if(accesses.length&&(!tuple||accesses.length!==references.length))return
-  const operands={call,first,second,x,y,axes,base,projection,indexed:tuple?.indexed,access:accesses[0]}
+  const operands={call,first,second,x,y,axes,base,projection,indexed:tuple?.indexed,access:'authoredAccess' in reference?reference.authoredAccess:undefined}
   if(reference.member){
     if(imported||!symbol||from==='point'&&axes.some(a=>a?.bare))return
     const receiver=symbol.valueDeclaration

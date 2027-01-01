@@ -1421,7 +1421,7 @@ export const view=canvas({draw:()=>Root({})})`}]}
 
 for(const [from,to,replacement] of [
   ['point(Points[i].x + 3, Points[(i)].y + 4)','offset','offset(Points[i], 3, 4)'],
-  ['point(Points[0 + i].x + 3, Points[0 + i].y + 0)','polar','polar(Points[0 + i], 0, 3)'],
+  ['point(Points[0 + i]!.x + 3, Points[0 + i]!.y + 0)','polar','polar(Points[0 + i]!, 0, 3)'],
   ['offset(Points[i], 3, 4)','point','point(Points[i].x + 3, Points[i].y + 4)'],
   ['polar(Points[i], 0, 3)','offset','offset(Points[i], 3, 0)']
 ] as const)test('indexed relative exact prior immutable point '+from+' to '+to,async()=>{
@@ -1468,14 +1468,14 @@ test('indexed relative excludes mutable or effectful index',async()=>{
 })
 
 test('indexed relative inline return preserves index spelling, comments and negative zero',async()=>{
-  const call='offset(Points[i + 1], -0, 4)'
+  const call='offset(Points[i + 1]!, -0, 4)'
   const snapshot=indexedRelativeSnapshot(call,'point(-0,40)','const i=0')
   const text=snapshot.files[0]!.text=snapshot.files[0]!.text.replace(/ {2}const T=[\s\S]*?return \{Points,T,D\}/,
     '  return {Points,T: /*keep*/ '+call+'}')
   const old=await publication(snapshot),start=text.indexOf(call)
   const proposal=planPointConversion(old.sites,snapshot,entry,old.authority,old.evidence,entry.file,{start,end:start},'point',wasm)
   assert.ok(proposal)
-  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,'point(Points[i + 1].x + -0, Points[i + 1].y + 4)'))
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,'point(Points[i + 1]!.x + -0, Points[i + 1]!.y + 4)'))
   const fresh=await publication(proposal.snapshot)
   assert.ok(verifyPointConversion(proposal,fresh.sites,fresh.evidence))
   const target=fresh.evidence.geometry.find(g=>g.path[0]==='T')
@@ -1519,11 +1519,11 @@ test('indexed relative excludes escapes, unsafe intermediates, casts and differe
     ['const i=', 'Reflect.set(Points,0,Q); const i='],
     [' as const',''],
     ['Points[i].x','Points[i as 1].x'],
-    ['Points[i].x','Points[0 + i].x'],
+    ['Points[i].x','Points[0 + i]!.x'],
     ['const Root','export const Root'],
     ['const i=', 'const unrelated:number="invalid"; const i='],
     ['[P,Q]','[P,P]'],
-    ['Points[i]', 'Points[9007199254740991 + 2 - 9007199254740991]'],
+    ['Points[i]', 'Points[9007199254740991 + 2 - 9007199254740991]!'],
   ] as const){
     const snapshot=indexedRelativeSnapshot('point(Points[i].x + 3, Points[i].y + 4)')
     snapshot.files[0]!.text=snapshot.files[0]!.text.replaceAll(before,after)
@@ -1533,13 +1533,21 @@ test('indexed relative excludes escapes, unsafe intermediates, casts and differe
 })
 
 test('indexed relative keeps typed readonly tuple, renamed publication and index comments',async()=>{
-  const snapshot=indexedRelativeSnapshot('point(Points[i - 1].x + 3, Points[(i /*index*/ - 1)].y + 4)')
+  const snapshot=indexedRelativeSnapshot('point(Points[i - 1]!.x + 3, Points[(i /*index*/ - 1)]!.y + 4)')
   snapshot.files[0]!.text=snapshot.files[0]!.text.replace('Points=[P,Q] as const','Points:readonly [typeof P,typeof Q]=[P,Q]')
     .replace('return {Points,T,D}','return {list:Points,T,D}')
   const {plan}=await qualified(snapshot)
   const proposal=plan('offset')
   assert.ok(proposal)
-  assert.ok(proposal.snapshot.files[0]!.text.includes('offset(Points[i - 1], 3, /*index*/ 4)'))
+  assert.ok(proposal.snapshot.files[0]!.text.includes('offset(Points[i - 1]!, 3, /*index*/ 4)'))
   const fresh=await publication(proposal.snapshot)
   assert.ok(verifyPointConversion(proposal,fresh.sites,fresh.evidence))
+})
+
+test('indexed relative requires valid TS and does not trust a non-null assertion alone',async()=>{
+  const invalid=indexedRelativeSnapshot('point(Points[0 + i].x + 3, Points[0 + i].y + 0)')
+  const {plan}=await qualified(invalid)
+  assert.equal(plan('offset'),undefined)
+  const outOfBounds=indexedRelativeSnapshot('point(Points[2]!.x + 3, Points[2]!.y + 0)')
+  await assert.rejects(qualified(outOfBounds))
 })

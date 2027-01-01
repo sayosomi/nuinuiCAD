@@ -242,23 +242,15 @@ export function selectedCall(before:SourceSites,file:string,selection:Span){
   return site
 }
 
-// analyzeProgramSites omits calls with diagnostics except the proven
-// in-bounds reads. Keep the rest of the file diagnostic-free as before.
-function cleanOutsideCall(errors:readonly ts.Diagnostic[],site:CallSite,indexed:Change['indexed']){
-  return !errors.length||!!indexed&&errors.every(d=>d.start!==undefined&&d.start>=site.call.start
-    &&d.start+(d.length??0)<=site.call.end)
-}
-
 export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,sdk:ReadonlyMap<string,string>,
   accepted:PointConversionEvidence,file:string,selection:Span,to:PointOperation,module?:WebAssembly.Module,observed?:SourceOutput):PointConversionPlan|undefined{
   const site=selectedCall(before,file,selection)
   if(!site)return
   const program=createProgram(sources,sdk,before.identity.entry.file),source=program.getSourceFile(AUTHOR+file)
-  if(!source||program.getSyntacticDiagnostics(source).length)return
+  if(!source||program.getSyntacticDiagnostics(source).length||program.getSemanticDiagnostics(source).length)return
   if(!equal(before,analyzeProgramSites(before.identity,program,true)))return
   const change=conversionSource(source,program,before,site,to,module)
   if(!change)return
-  if(!cleanOutsideCall(program.getSemanticDiagnostics(source),site,change.indexed))return
   const {baseSite:base,projection,edits,next,polar,qualified,indexed}=change
   if(qualified&&polar?.requiresConfirmation&&!qualified.exclusiveTarget)return
   const multi=hasSharedOwner(source,before,site)
@@ -273,13 +265,12 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   if((indexed||qualified||projection!=='result'||polar?.requiresConfirmation)&&!exclusiveConversionOwners(program,before,selected))return
   sources.set(file,next)
   const patched=createProgram(sources,sdk,before.identity.entry.file),updated=patched.getSourceFile(AUTHOR+file)
-  if(!updated||patched.getSyntacticDiagnostics(updated).length)return
+  if(!updated||patched.getSyntacticDiagnostics(updated).length||patched.getSemanticDiagnostics(updated).length)return
   const expected=analyzeProgramSites({...before.identity,sourceFingerprint:sourceFingerprint(sources)},patched,true)
   const target=expected.calls.find(c=>c.file===file&&c.call.start===site.call.start)
   if(target?.operation!==to||target.arguments.length!==(to==='point'?2:3))return
   const operands=(qualified||indexed)&&conversionOperands(updated,patched,expected,target)
   if(indexed&&(!equal(indexed,operands?.indexed)||operands?.baseSite.id!==base.id))return
-  if(!cleanOutsideCall(patched.getSemanticDiagnostics(updated),target,indexed))return
   const patchedOwners=operands?.qualified
   if(qualified&&(!patchedOwners||patchedOwners.caller.site!==qualified.caller.site
     ||patchedOwners.base.id!==base.id||operands?.projection!==projection))return

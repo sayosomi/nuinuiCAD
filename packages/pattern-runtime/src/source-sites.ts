@@ -1,5 +1,4 @@
 import ts from 'typescript'
-import { boundedTupleReads } from './indexed-tuple.ts'
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
@@ -360,9 +359,8 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
           && sdkValue(checker,decl.initializer.expression,'definePart')
         const operation = sdkOperation(sig?.getDeclaration()) ?? (part ? 'part' : undefined)
         const call = range(node)
-        const errors=operation&&diagnostics.length?diagnostics.filter(d=>d.start!==undefined&&d.start<call.end&&d.start+(d.length??0)>=call.start):diagnostics
-        if (operation && sig && (part || sdkValue(checker,node.expression,operation))
-          && (!errors.length||bindingsEnabled&&boundedTupleReads(checker,node,operation,errors,p=>!!sdkValue(checker,p.expression,'point')))) {
+        if (operation && sig && (part || sdkValue(checker,node.expression,operation)) && !diagnostics.some(d => d.start !== undefined && d.start < call.end
+          && d.start + (d.length ?? 0) >= call.start)) {
           const args = part ? [] : argumentsFor(checker, sig, node)
           // Opaque object arguments retain their source/navigation evidence,
           // but no individual writable field is inferred.

@@ -105,37 +105,3 @@ export function indexedTuple(checker:ts.TypeChecker,call:ts.CallExpression,acces
   if(new Set(producers).size!==producers.length)return
   return {block,declaration:tuple,property,target:targetName,targetDeclaration:target,index:index.value,key:index.key,producers}
 }
-
-// noUncheckedIndexedAccess widens even a bounded tuple sum to Point |
-// undefined. Retain instrumentation only for the exact diagnostic spans of
-// proven tuple reads. No other argument or diagnostic is exempted.
-export function boundedTupleReads(checker:ts.TypeChecker,call:ts.CallExpression,operation:string,errors:readonly ts.Diagnostic[],
-  isPoint:(call:ts.CallExpression)=>boolean){
-  if(!errors.length||!['point','offset','polar'].includes(operation))return false
-  const accesses:ts.ElementAccessExpression[]=[]
-  if(operation==='point'){
-    for(const [i,arg] of call.arguments.entries()){
-      if(ts.isBinaryExpression(arg)&&arg.operatorToken.kind!==ts.SyntaxKind.PlusToken&&arg.operatorToken.kind!==ts.SyntaxKind.MinusToken)return false
-      const axis=ts.isBinaryExpression(arg)?arg.left:arg
-      if(!ts.isPropertyAccessExpression(axis)||axis.questionDotToken||axis.name.text!==['x','y'][i]
-        ||!ts.isElementAccessExpression(axis.expression))return false
-      accesses.push(axis.expression)
-    }
-    if(accesses.length!==2)return false
-  }else{
-    const from=call.arguments[0]
-    if(!from||!ts.isElementAccessExpression(from))return false
-    accesses.push(from)
-  }
-  if(accesses.some(a=>a.questionDotToken||!ts.isIdentifier(a.expression))
-    ||!errors.every(d=>d.code===(operation==='point'?2532:2345)
-      &&accesses.some(a=>a.getStart()===d.start&&a.end===d.start+d.length!)))return false
-  const tuple=indexedTuple(checker,call,accesses,isPoint)
-  if(!tuple)return false
-  const type=checker.getTypeAtLocation(tuple.producers[tuple.index]!.initializer!)
-  return accesses.every(a=>{
-    const actual=checker.getTypeAtLocation(a)
-    return actual.isUnion()&&actual.types.length===2&&actual.types.includes(type)
-      &&actual.types.some(t=>t.flags&ts.TypeFlags.Undefined)
-  })
-}
