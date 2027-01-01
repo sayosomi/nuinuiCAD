@@ -721,3 +721,29 @@ it('previews cumulative expression Step values and releases only the last consum
   expect(run.mock.calls.slice(count).map(call=>call[2])).toEqual([{dx:2,dy:0},{dx:3,dy:0},{dx:4,dy:0},{dx:66,dy:0}])
   expect(messages.filter(m=>m.type==='numericDragCommit')).toMatchObject([{epoch,values:{dx:66},consumed:198,stepOperands:[198,0],geometry:result(198).canvasGeometry}])
 })
+
+it('sends complete selected pair producer censuses for mouse alternatives and keyboard without unrelated rows',async()=>{
+  generation++
+  host({type:'invalidate'})
+  const a=['pieces','near'],b=['other','first'],c=['independent']
+  const bodies=[a,b,c].map((path,i)=>({kind:'segment',path,start:{x:-20,y:i===2?30:0},end:{x:20,y:i===2?30:0}}))
+  const candidates=[a,b,c].map((path,i)=>({path,site:['split','edge','independent'][i],projection:['near','first','result'][i],frames:[],ordinal:0,instance:'root'}))
+  const actualSites={identity:{sourceFingerprint:'test'},calls:[{id:'target',operation:'reverse'},{id:'split',operation:'split'},{id:'edge',operation:'edge'},{id:'independent',operation:'segment'},{id:'unused',operation:'corner'}]}
+  // Synthetic accepted data only exercises transport selection. The actual
+  // Worker/Host tests prove construction roles, shape and binding identity.
+  const row=(site:string,role:string,ordinal=0)=>({target:{site,ordinal,projection:'result',instance:'root',frames:[]},role})
+  const target=row('target','path'),split=[row('split','source'),row('split','at'),row('split','source',1),row('split','at',1)],edge=[row('edge','line1'),row('edge','line2')]
+  const evidence=[row('unused','line1'),...split,target,row('independent','start'),...edge,row('target','unrelated'),row('unused','line2')]
+  run.mockResolvedValueOnce({status:'success',canvasGeometry:bodies,sourceOutputs:candidates,sourceUses:evidence})
+  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:actualSites},authority:{},wasm:[]}}))})
+  host({type:'accept'});command('resetCanvasView')
+  const wanted=[...split,target,...edge]
+  host({type:'startReferencePick',request:90,kind:'path',site:'target',role:'path'})
+  click()
+  expect(messages.filter(m=>m.type==='referencePickChoice').at(-1)).toMatchObject({request:90,uses:wanted})
+  host({type:'finishReferencePick',request:90})
+  host({type:'startReferencePick',request:91,kind:'path',site:'target',role:'path'})
+  canvas.focus();key('ArrowDown')
+  expect(messages.filter(m=>m.type==='keyboardPickRequest').at(-1)).toMatchObject({request:91,uses:wanted})
+  host({type:'finishReferencePick',request:91})
+})

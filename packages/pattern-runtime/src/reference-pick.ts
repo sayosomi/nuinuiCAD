@@ -22,6 +22,22 @@ export function endpointReferenceReady(table:SourceSites,target:CallSite,role:st
   return roster.some(u=>u.role===role)&&roster.every(u=>!!u.input)&&completeConstructionUseRosters(table,uses)
 }
 
+// Transport only the accepted target slots and the full producer census of
+// selectable pair/endpoint results. The selected producer may be a different
+// call site from the edited argument; all its execution lanes must travel
+// together so directConstructionBindingValidator can prove the binding.
+export function referencePickUseRoster(table:Pick<SourceSites,'calls'>,uses:readonly SourceUse[],
+  target:string,role:string,candidates:readonly Pick<SourceOutput,'site'>[]):readonly SourceUse[]{
+  const candidateSites=new Set(candidates.map(candidate=>candidate.site))
+  const completeSites=new Set<string>()
+  for(const call of table.calls){
+    if(candidateSites.has(call.id)&&(call.operation==='split'||isEndpointOperation(call.operation)))completeSites.add(call.id)
+    if(call.id===target&&(call.operation==='offsetLine'||call.operation==='between'||isEndpointOperation(call.operation)||isTransform(call.operation)))completeSites.add(target)
+  }
+  return uses.filter(use=>completeSites.has(use.target.site)||use.target.site===target&&
+    (use.target.projection==='scalar'||use.target.projection==='near'||use.role===role))
+}
+
 // A real source binding may appear in a different lexical invocation from
 // the edited construction. The compiler proves lexical names separately;
 // this half proves that the recorded binding exists in the actual target's

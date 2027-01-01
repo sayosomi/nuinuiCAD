@@ -2,7 +2,7 @@ import { createDemand } from './demand.ts'
 import { namedTargetMembers, normalizeNamedTarget } from './named-target.ts'
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -893,10 +893,38 @@ function certifiedOrdinarySplit(path:Path,at:readonly number[]):SplitResult{
   }catch(error){discardOrdinaryPeer(peer('near'));discardOrdinaryPeer(peer('far'));throw error}
 }
 const isRetainedPath=(path:Path)=>path.kind==='offsetLine'||isOffsetJoin(path)
-function endpointOperand(path:Path):object{
+// Raw reversal canonicalizes radial angles and does not issue a reference.
+// Keep its actual parent alive until a reference-only consumer needs proof.
+// Matching custody does not change the path's ordinary dispatch semantics.
+const rawOffsetParents=new WeakMap<Path,Path>()
+function requiredPathReference(path:Path):object|undefined{
+  const chain:Path[]=[]
+  let root=path
+  while(rawOffsetParents.has(root)){
+    chain.push(root)
+    root=rawOffsetParents.get(root)!
+  }
+  let source=nativePathReference(root)
+  if(!source)return undefined
+  for(const owner of chain.reverse()){
+    const raw=construct('reverse',{path:source,exact:true})
+    try{
+      const receipt=objectRecord(raw,['path','warnings','reference'])
+      const operation={kind:'reverse',path:source}
+      objectRecord(construct('nativePathVerifyExact',{operation,outputs:[exactRetainedReceipt(raw)]}),[])
+      if(!sameNativeValue(receipt.path,canonicalPath(owner))||!sameNativeValue(receipt.warnings,(owner as OffsetPath).warnings))
+        throw Error('Native exact reversal differs from published offset geometry')
+      bindNativePath(owner,receipt.reference)
+      rawOffsetParents.delete(owner)
+      source=nativePathReference(owner)!
+    }catch(error){discardResultReference(raw);throw error}
+  }
+  return source
+}
+function endpointOperand(path:Path,issueReversal=false):object{
   if(path.kind==='polyline')throw new TypeError('Polyline endpoint processing is unavailable')
   if(isRetainedPath(path)){
-    const reference=nativePathReference(path)
+    const reference=issueReversal?requiredPathReference(path):nativePathReference(path)
     if(!reference)throw Error('Native offset endpoint reference unavailable')
     return reference
   }
@@ -960,7 +988,7 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
   const o=rest.length===1?{source:input,...objectRecord(rest[0],['endpoint','target'])}:namedOrPositional(input,rest,['source','endpoint','target']),inputs=captureInputs()
   const source=consumePath(o.source,inputs,'source'),endpoint=checkedEndpoint(o.endpoint),target=tuple(o.target,inputs,'target')
   if(inputs&&sourceInspectionActive())inputs.push({role:'endpoint',value:endpoint})
-  const operand=endpointOperand(source)
+  const operand=endpointOperand(source,true)
   let raw:unknown
   try{
     if(isRetainedPath(source)){
@@ -1173,7 +1201,7 @@ export function extract(input:unknown,...rest:unknown[]):ExtractedPath{
   const inputs=captureInputs()
   const path=consumePath(o.source,inputs,'source')
   const retained=path.kind==='offsetLine'||isOffsetJoin(path)
-  const source=retained?nativePathReference(path):nativePathCarrier(path)
+  const source=retained?requiredPathReference(path):nativePathCarrier(path)
   if(!source)throw Error('Native offset extraction reference unavailable')
   const left=nativeExtractBoundary(o.left,inputs,'left'),right=nativeExtractBoundary(o.right,inputs,'right')
   if(!retained&&ordinaryPathCertificate(path)){
@@ -1743,7 +1771,10 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
       result=segmentedPathResult(raw,'joinedPath',undefined,isOffsetJoin(joined)?{operation:'reverse',closed:joined.closed,reverseOf:joined}:'ordinary')
       break
     }
-    case 'offsetLine':result=segmentedPathResult(raw,'offsetLine',undefined,joinedEvidence.get(path as OffsetPath)?.measurement?'derived':'ordinary');break
+    case 'offsetLine':
+      result=segmentedPathResult(raw,'offsetLine',undefined,joinedEvidence.get(path as OffsetPath)?.measurement?'derived':'ordinary')
+      if(!nativePathReference(result)&&(nativePathReference(path)||rawOffsetParents.has(path)))rawOffsetParents.set(result,path)
+      break
   }
   if(!isRetainedPath(path))recordDirectOrdinaryOrigin(result,{kind:'reverse',source:path})
   return retainInputs(result,inputs)
@@ -2110,6 +2141,39 @@ export const demand=createDemand({
     }
   },
   geometry:value=>points.has(value)||paths.has(value),
+  pair(value,fn){
+    function centers(...members:Path[]){
+      const result:Point[]=[]
+      for(const member of members){
+        if(member.kind!=='arc')continue
+        const {center}=member as Arc
+        const origin=directOrdinaryOrigins.get(member)
+        if(origin?.kind==='split'||origin?.kind==='reverse'){
+          // A raw split or reversal preserves the existing Point and its actual producer.
+          const source=origin.kind==='split'?origin.pair.source:origin.source
+          if(center!==(source as Arc).center)throw Error('Changed shared center')
+          continue
+        }
+        recordSelectiveCenter(member,center)
+        result.push(center)
+      }
+      return result
+    }
+    if(fn===extendTrim||fn===reverse)centers(value as Path)
+    const path=(p:Path)=>[p,p.start,p.end]
+    if(splitPairs.has(value)){
+      const {near,far}=value as SplitResult
+      return [...path(near),...path(far),...centers(near,far)]
+    }
+    if(edgePairs.has(value)){
+      const {first,second,intersection}=value as EdgeResult
+      return [...path(first),...path(second),intersection,...centers(first,second)]
+    }
+    if(cornerResults.has(value)){
+      const {first,second,arc}=value as CornerResult
+      return [...path(first),...path(second),...path(arc),arc.center]
+    }
+  },
   drawing:privateDrawingRecord,
   trace:traceSourceCall,
 })

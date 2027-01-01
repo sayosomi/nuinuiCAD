@@ -3646,10 +3646,10 @@ test('ordinary Worker source recording preserves explicit public result instead 
 }))
 
 test('selective Canvas binds actual cold work to the private Worker reply and denies source authority',()=>withSourceWorker(async page=>{
-  const {fixture}=await import('./demand-fixture.ts')
+  const {fixture,stationModules,allowanceModules}=await import('./demand-fixture.ts')
   let initial=true
-  for(const file of ['Hand.ts','Assembly.ts','Hand.ts'] as const){
-    const pattern=await fixture(file),ordinary=await fixture(file,false)
+  for(const [file,files] of [['Hand.ts'],['Assembly.ts'],['Hand.ts'],['Hand.ts',stationModules],['Hand.ts',allowanceModules]] as const){
+    const pattern=await fixture(file,true,files),ordinary=await fixture(file,false,files)
     const authority={...pattern.selective!.identity,trusted:true}
     if(initial)await page.evaluate(auth=>window.patternTest.reset(auth,5000),authority)
     else await page.evaluate(auth=>window.patternTest.notifyAuthority(auth),authority)
@@ -3660,7 +3660,16 @@ test('selective Canvas binds actual cold work to the private Worker reply and de
     assert.equal(selected.sourceUses,undefined)
     assert.ok(selected.demand)
     const work=selected.demand.work
-    if(file==='Hand.ts'){
+    if(files===allowanceModules){
+      assert.equal(selected.demand.counts.disposals,1)
+      assert.deepEqual(work.map(row=>row.native),[
+        ['point'],['point'],['segment'],['nativePathInit','offsetLine'],
+        ['extract','nativePathVerifyOffsetJoined'],['reverse','nativePathVerifyOffsetJoined'],['pathDistance'],['onLine'],['spreadAngle'],['offset'],
+      ])
+    }else if(files){
+      assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['line'])),undefined)
+      assert.deepEqual(work.map(row=>row.native),['point','offset','offset','between','bezier','pathDistance','onLine','offset','segment'].map(op=>[op]))
+    }else if(file==='Hand.ts'){
       assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['line'])),undefined)
       assert.deepEqual(work.map(row=>[row.site.split(':')[0],row.native]),[
         ['BodyFront.ts',['point']],['Face.ts',['offset']],['BodyFront.ts',['offset']],['Hand.ts',['offset']],['Hand.ts',['segment']],
@@ -3785,4 +3794,127 @@ export const view=canvas({draw:()=>Drawing({})})`
  const actual=await page.evaluate(()=>window.patternTest.occurrence(['front','cutting','outline','top']))
  assert.equal(actual?.site.file,'piece.ts')
  assert.equal(actual?.site.operation,'segment')
+}))
+
+test('selective ordinary arc centers use their actual producer through the private Chromium transport',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {arc,through,reverse} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(0,0)
+ const first=arc(a,3),second=arc(b,5)
+ const back=reverse(first)
+ const third=through(point(1,0),point(0,1),point(-1,0))
+ return {drawing:{first,second,back,third}}
+}})
+export const view=canvas({draw:()=>Hand({})})`}
+  const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(result.demand)
+  assert.equal(result.sourceOutputs,undefined)
+  const outputs=result.demand.outputs
+  const first=outputs.find(o=>o.path.join('.')==='first.center')!,second=outputs.find(o=>o.path.join('.')==='second.center')!,back=outputs.find(o=>o.path.join('.')==='back.center')!
+  assert.notEqual(first.site,second.site)
+  assert.equal(first.site,back.site)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['first','center'])),undefined)
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm})
+  if(eager.status!=='success')assert.fail(JSON.stringify(eager))
+  assert.deepEqual(result.value,eager.value)
+  assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
+}))
+
+test('selective multi-result arc center receipts travel on the private Chromium Worker channel without author edit authority',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {corner,split,onLine} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+  const base=segment(point(0,0),point(20,0))
+  const side=segment(point(20,-4),point(20,20))
+  const round=corner(base,'end',side,'start',3)
+  const halves=split(round.arc,onLine(round.arc,1))
+  const radius=segment(halves.near.center,halves.far.end)
+  const unused=split(base,point(5,0))
+  return {drawing:{half:halves.near,other:halves.far,again:halves.near.center,original:round.arc.center,radius}}
+}})
+export const view=canvas({draw:()=>Hand({})})`}
+  const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  const authority={...selective.selective!.identity,trusted:true}
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(result.demand)
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(result.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['half','center'])),undefined)
+  const {counts,outputs,work,inputs}=result.demand
+  assert.equal(counts.constructions,10)
+  assert.equal(counts.disposals,1)
+  const arcs=work.find(row=>row.members?.length===8)!
+  const near=arcs.members![6]!,far=arcs.members![7]!
+  assert.notEqual(near.splitId,far.splitId)
+  assert.equal(outputs.find(o=>o.path.join('.')==='half.center')?.splitId,near.splitId)
+  assert.equal(outputs.find(o=>o.path.join('.')==='other.center')?.splitId,far.splitId)
+  assert.equal(outputs.find(o=>o.path.join('.')==='again')?.splitId,near.splitId)
+  assert.equal(inputs.find(use=>use.input?.projection==='center')?.input?.splitId,near.splitId)
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm})
+  if(eager.status!=='success')assert.fail(JSON.stringify(eager))
+  assert.deepEqual(result.value,eager.value)
+  // The two generated centers have no ordinary pair receipt. Keep all
+  // ordinary projection IDs byte-identical and remove only the new receipt.
+  const added=new Set([near.splitId,far.splitId])
+  const comparable=result.canvasGeometry!.map(item=>{
+    if(!('pairOccurrence'in item))return item
+    const {pairOccurrence,...rest}=item
+    const [id]=JSON.parse(pairOccurrence as string)
+    return added.has(id)?rest:item
+  })
+  assert.deepEqual(comparable,eager.canvasGeometry)
+}))
+
+test('reference Pick transport retains the exact selected construction census for mouse and keyboard',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,split,reverse} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const source=segment(point(0,0),point(12,0))
+ const cut=point(5,0)
+ const pieces=split(source,cut)
+ const other=split(source,cut)
+ const flipped=reverse(pieces.far)
+ return {pieces,other,flipped,cut}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snap:PatternSnapshot={projectId:'pick-census',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const run=async(snapshot:PatternSnapshot)=>{
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    assert.ok(pattern.sourceSites&&result.sourceOutputs&&result.sourceUses)
+    return {sites:pattern.sourceSites,outputs:result.sourceOutputs,uses:result.sourceUses}
+  }
+  const {referencePickUseRoster}=await import('../src/reference-pick.ts')
+  const {sites,outputs,uses}=await run(snap)
+  const target=sites.calls.find(c=>c.operation==='reverse')!
+  const near=outputs.find(o=>o.path.join('.')==='pieces.near')!,far=outputs.find(o=>o.path.join('.')==='pieces.far')!,other=outputs.find(o=>o.path.join('.')==='other.near')!
+  const expression=(output:SourceOutput,ledger:typeof uses)=>referencePickExpressions(sites,snap,entry,auth(snap),target.id,'path',output,ledger).map(c=>c.expression)
+  const former=uses.filter(u=>u.target.site===target.id)
+  assert.deepEqual(expression(near,former),[])
+  const mouse=referencePickUseRoster(sites,uses,target.id,'path',[near])
+  assert.deepEqual(mouse,uses.filter(u=>u.target.site===target.id||u.target.site===near.site))
+  assert.deepEqual(expression(near,mouse),['pieces.near'])
+  assert.deepEqual(expression(far,mouse),['pieces.far'])
+  assert.deepEqual(expression(other,mouse),[])
+  for(const proof of mouse.filter(u=>u.target.site===near.site))assert.deepEqual(expression(near,mouse.filter(u=>u!==proof)),[])
+  const forged={...near,bindings:near.bindings!.map(b=>({...b,members:['far']}))}
+  assert.deepEqual(expression(forged,mouse),[])
+  const keyboard=referencePickUseRoster(sites,uses,target.id,'path',[near,far,other])
+  assert.deepEqual(keyboard,uses.filter(u=>[target.id,near.site,other.site].includes(u.target.site)))
+  const roster=referencePickExpressionRoster(sites,snap,entry,auth(snap),target.id,'path',[near,far,other],keyboard)
+  assert.deepEqual(roster.map(row=>row.choices.map(c=>c.expression)),[['pieces.near'],['pieces.far'],['other.near']])
+  const edit=planSourceEdit(sites,snap,entry,auth(snap),target.id,'path','pieces.near')!
+  const revised={...snap,revision:'2',files:[{path:'entry.ts',text:text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end)}]}
+  const next=await run(revised)
+  assert.equal(verifyReferenceProposal(sites,next.sites,edit,target,'path',near,mouse,next.outputs,next.uses),true)
+  assert.equal(verifyReferenceProposal(sites,next.sites,edit,target,'path',other,keyboard,next.outputs,next.uses),false)
 }))

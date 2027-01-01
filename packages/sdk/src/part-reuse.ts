@@ -944,8 +944,34 @@ export function captureSourceProducer(){
     try{return read()}finally{owner.stack=previous}
   }
 }
-export function selectiveOrigin(value:object){
-  return transaction?.source?.receipts.get(value)
+// Only demand.call invokes this, after the ordinary path triples and extras.
+// A pair center records its owning path ID as well as its own object ID.
+// This combination is deliberately not an ordinary Source projection.
+export function recordSelectiveCenter(path:object,center:object){
+  const source=transaction!.source!
+  const owner=source.receipts.get(path)
+  if(owner?.pathKind!=='arc'||source.receipts.has(center))throw Error('Invalid selective arc center')
+  const pair=owner.splitId!==undefined
+  source.receipts.set(center,{...owner,projection:'center',...(pair?{member:owner.splitId!,splitId:source.splitObjects++}:{})})
+}
+export function selectiveUseCount(){
+  return transaction!.source!.uses.length
+}
+// Pin the consumed range before serialization, including same-kind aliases
+// and the side of a single Point extraction boundary.
+export function selectiveOperands(first:number){
+  return transaction!.source!.uses.slice(first).map(({role,input,cornerArguments})=>
+    JSON.stringify([role,input?.instance,input?.site,input?.projection,input?.splitId,cornerArguments]))
+}
+export function selectiveOrigin(value:unknown,first:number){
+  const source=transaction!.source!
+  // A scalar has no object identity. Its first captured operand belongs
+  // to this invocation only, after all deferred arguments were forced.
+  if(typeof value==='number'){
+    const target=source.uses[first]?.target
+    return target?.projection==='scalar'?target:undefined
+  }
+  return value&&typeof value==='object'?source.receipts.get(value):undefined
 }
 export function selectiveInstance(){
   return currentFrame()?.instance??'entry'
@@ -957,6 +983,6 @@ export function selectiveFrame(value:object){
 }
 export function selectiveCensus(){
   const source=transaction?.source
-  if(!source||source.disabled||source.usesOverflow)throw Error('Incomplete selective source census')
-  return {constructions:source.recorded,parts:source.partCount}
+  if(!source||source.disabled||source.usesOverflow||source.spreadAngles.overflow)throw Error('Incomplete selective source census')
+  return {constructions:source.recorded,parts:source.partCount,angles:source.spreadAngles.values.slice()}
 }
