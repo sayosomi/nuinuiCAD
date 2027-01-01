@@ -125,6 +125,16 @@ it('keeps the stationary point cursor across ordinary selection repaints only',(
   command('resetCanvasView');click(280);host({type:'invalidate'})
   expect(canvas.dataset.pointCursor).toBeUndefined()
 })
+it.each([280,300])('keeps the selected point cursor at y=%i after a Space tap without panning',y=>{
+  canvas.focus()
+  click(y)
+  if(y===300)key('Enter')
+  const selected=highlight()
+  expect(canvas.dataset.pointCursor).toBe('grab')
+  spaceDown();spaceUp()
+  expect(canvas.dataset.pointCursor).toBe('grab')
+  expect(highlight()).toEqual(selected)
+})
 it('keeps null, single and instance selections intact across preview and refuses provisional commands',()=>{
   click();key('Escape')
   expect(highlight()).toEqual(new Set())
@@ -612,6 +622,35 @@ function hoverFrames(){
   const raf=vi.spyOn(window,'requestAnimationFrame').mockImplementation(cb=>callbacks.push(cb))
   return {callbacks,flush:(index=callbacks.length-1)=>act(()=>callbacks[index]!(0)),restore:()=>raf.mockRestore()}
 }
+it('suspends names on Space but tracks point cursors up to a real pan or leave',()=>{
+  const frames=hoverFrames()
+  canvas.focus()
+  try{
+    pointer('pointermove');frames.flush()
+    expect(hoverRows()).toHaveLength(1)
+    pointer('pointermove',400,280);spaceDown();frames.flush()
+    expect(hoverRows()).toEqual([])
+    expect(hoveredLabels()).toEqual([])
+    expect(canvas.dataset.pointCursor).toBe('grab')
+    pointer('pointermove',120,160);frames.flush()
+    expect(canvas.dataset.pointCursor).toBeUndefined()
+    pointer('pointermove');spaceUp();frames.flush()
+    expect(canvas.dataset.pointCursor).toBe('grab')
+    expect(hoverRows()).toEqual([])
+    pointer('pointermove');frames.flush()
+    expect(hoverRows()).toHaveLength(1)
+    spaceDown();pointer('pointerleave');spaceUp()
+    expect(canvas.dataset.pointCursor).toBeUndefined()
+    click();pointer('pointermove');frames.flush()
+    expect(hoverRows()).toEqual([])
+    key('Enter')
+    expect(canvas.dataset.pointCursor).toBe('grab')
+    spaceDown();pointer('pointerdown')
+    expect(canvas.dataset.pointCursor).toBeUndefined()
+    pointer('pointermove',425,320,{buttons:1});pointer('pointerup',425,320);spaceUp()
+    expect(canvas.dataset.pointCursor).toBeUndefined()
+  }finally{spaceUp();frames.restore()}
+})
 it('uses the last queued pointer when Escape repaints before the hover frame',()=>{
   const frames=hoverFrames()
   canvas.focus()

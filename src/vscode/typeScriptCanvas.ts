@@ -865,7 +865,7 @@ function paint(){
   // A keyboard choice or Escape can repaint without moving the mouse.
   // A move queued before this repaint supersedes the last displayed hits.
   // Reuse only the same point layout, with the new drag roster.
-  const cursorHits=(pendingPointer||stationaryHits)&&(ordinaryHover()||overlap.preview)&&displayFrame?.samePointLayout(s)
+  const cursorHits=(pendingPointer||stationaryHits)&&ordinaryPointer()&&displayFrame?.samePointLayout(s)
     ? pendingPointer?displayFrame.hits(pendingPointer):stationaryHits
     : undefined
   paintDisplay(d,s,theme,shown)
@@ -1586,8 +1586,10 @@ function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition,projection=
   return {first,all:()=>hitTestCanvasGeometryAll(input)}
 }
 const hoverRoot=createRoot(document.createDocumentFragment())
-const ordinaryHover=()=>geometry.length>0&&!pointCreation&&!overlap.preview&&!activePick&&!activeDrag&&!activeCopy&&!drag&&
-  !commitDisplay&&!provisionalDisplay&&!spaceInput.held&&document.visibilityState!=='hidden'
+// Space and the overlap menu suspend hover names, not the point under the
+// pointer. A real pan takes ownership at pointerdown and clears both.
+const ordinaryPointer=()=>geometry.length>0&&!pointCreation&&!activePick&&!activeDrag&&!activeCopy&&!drag&&
+  !commitDisplay&&!provisionalDisplay&&document.visibilityState!=='hidden'
 let pointCursorHits:readonly CanvasGeometryHitCandidate[]|undefined
 function updatePointCursor(hits:readonly CanvasGeometryHitCandidate[]){
   const next=pointCursor(hits,displayFrame?.draggablePointIds)
@@ -1599,7 +1601,7 @@ function updatePointCursor(hits:readonly CanvasGeometryHitCandidate[]){
 const hover=createCanvasHover(()=>{
   const frame=displayFrame
   return {
-    current:()=>ordinaryHover()&&frame===displayFrame&&!!frame?.current(),
+    current:()=>ordinaryPointer()&&frame===displayFrame&&!!frame?.current(),
     paths:frame?.paths??new Map(),display,primary:selection.primary,obscuredPointNames:frame?.obscuredPointNames,
     hits:pointer=>frame?.hits(pointer)??[]
   }
@@ -1805,7 +1807,7 @@ canvas.addEventListener('pointermove',event=>{
       const hits=hitTestCanvasGeometryAll({screen:screen(event),...pick.frame.projection})
       updateReferenceHover(hits.find(h=>pick.candidates?.has(h.elementId))?.elementId)
     }
-    if(!event.buttons&&ordinaryHover())hover.move(screen(event))
+    if(!event.buttons&&ordinaryPointer())hover.move(screen(event),spaceInput.held||!!overlap.preview)
     else hover.clear()
     return
   }
@@ -2009,9 +2011,7 @@ canvas.addEventListener('keydown',event=>{
   const pick=activePick,menu=pick?.menu
   if(isCanvasSpaceKey(event)&&document.activeElement===canvas){
     event.preventDefault();event.stopPropagation()
-    // Overlap already suspended hover labels. A Space tap does not move
-    // the pointer; an actual pan clears the cursor at pointerdown.
-    if(!overlap.preview)hover.clear()
+    hover.hideNames()
     spaceInput.press(event.repeat,!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey,pick&&!pick.claimed?{pick,menu}:null)
     return
   }

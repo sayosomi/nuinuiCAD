@@ -46,7 +46,7 @@ export function pointCursor(hits:readonly CanvasGeometryHitCandidate[],draggable
 
 export function createCanvasHover(capture:()=>Frame, labels:(ids:ReadonlySet<string>,repainting:boolean)=>void,
   menu:(popup:CanvasHoverIdentityState)=>void,cursor:(hits:readonly CanvasGeometryHitCandidate[])=>void){
-  let pending:{id:number;pointer:ScreenPoint}|undefined
+  let pending:{id:number;pointer:ScreenPoint;cursorOnly:boolean}|undefined
   let frame:Frame|undefined
   let ids=new Set<string>()
   let popup:CanvasHoverIdentityState=null
@@ -70,18 +70,23 @@ export function createCanvasHover(capture:()=>Frame, labels:(ids:ReadonlySet<str
     present(null,repainting)
     return pointer
   }
-  function move(pointer:ScreenPoint){
-    if(pending){pending.pointer=pointer;return}
+  function hideNames(){
+    if(pending)pending.cursorOnly=true
+    present(null)
+  }
+  function move(pointer:ScreenPoint,cursorOnly=false){
+    if(pending){pending.pointer=pointer;pending.cursorOnly=cursorOnly;return}
     frame??=capture()
-    const request={id:0,pointer}
+    const request={id:0,pointer,cursorOnly}
     pending=request
     request.id=window.requestAnimationFrame(()=>{
       if(request!==pending)return
       pending=undefined
       if(!frame?.current()){clear();return}
-      const seen=new Set<string>(),candidates:CanvasIdentityCandidate[]=[]
       const hits=frame.hits(request.pointer)
       cursor(hits)
+      if(request.cursorOnly)return
+      const seen=new Set<string>(),candidates:CanvasIdentityCandidate[]=[]
       for(const hit of hits){
         const path=frame.paths.get(hit.elementId)
         if(!path||!hit.name.trim()||seen.has(hit.elementId))continue
@@ -91,5 +96,5 @@ export function createCanvasHover(capture:()=>Frame, labels:(ids:ReadonlySet<str
       present(candidates.length?{pointer:request.pointer,candidates}:null)
     })
   }
-  return {move,clear}
+  return {move,clear,hideNames}
 }
