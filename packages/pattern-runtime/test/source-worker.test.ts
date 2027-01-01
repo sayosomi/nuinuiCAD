@@ -1,4 +1,4 @@
-import {validDemand} from '../src/demand-receipt.ts'
+import {validDemand,sameDemandPathInspection} from '../src/demand-receipt.ts'
 import {observedSourceOutputs} from '../src/demand-source-observation.ts'
 import { checkReturnedParts } from './returned-parts.ts'
 import assert from 'node:assert/strict'
@@ -5531,15 +5531,28 @@ export const view=canvas({draw:()=>Drawing({})})`
   const generatedCenter=observation.bindings.find(b=>b.origin.site===generated.site&&b.binding.members.join('.')==='generated.center')!
   assert.ok(generatedCenter)
   assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:{...observation,bindings:observation.bindings.map(row=>row===publicCenter?{...row,origin:generatedCenter.origin}:row)}},receipt.id,result.canvasGeometry!,result.value),false)
-  const binding=observation.bindingInspections.find(row=>row.geometry&&row.value.kind==='path'&&row.value.pathKind==='arc')!
-  assert.ok(binding?.value.kind==='path'&&binding.value.center&&binding.value.radius)
-  // Keep the exact path identity, length, endpoints and tangents while
-  // corrupting arc-only metadata in the public calculation-value binding.
+  // The direct-call-only private lane deliberately does not grant alias
+  // binding authority. Compare the actual invocation against the ordinary
+  // Worker's real alias inspection, then vary only arc-specific metadata.
+  const observed=observation.inspections.find(row=>row.role==='result'&&row.target.site===generated.site&&row.target.instance===generated.instance)!.value
+  assert.ok(observed.kind==='path'&&observed.center&&observed.radius)
+  const aliasSnapshot={...snapshot,revision:'ordinary alias',files:[{path:'entry.ts',text},{path:'piece.ts',text:piece.replace('  const unused=','  const alias=generated\n  const unused=').replace('drawing:{ring,generated}','drawing:{ring,generated:alias}')} ]}
+  const aliasPattern=await preparePattern(aliasSnapshot,entry,auth(aliasSnapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(aliasSnapshot))
+  const aliasResult=await run(aliasPattern)
+  if(aliasResult.status!=='success')assert.fail(JSON.stringify(aliasResult))
+  const alias=aliasResult.bindingInspections?.find(row=>row.geometry&&row.value.kind==='path'&&row.value.pathKind==='arc')
+  assert.ok(alias?.value.kind==='path'&&alias.value.center&&alias.value.radius)
+  assert.equal(sameDemandPathInspection(observed,alias.value),true)
   for(const value of [
-    {...binding.value,radius:binding.value.radius+1},
-    {...binding.value,center:{x:binding.value.center.x+1,y:binding.value.center.y}},
-    {...binding.value,startRadiusAngleDeg:(binding.value.startRadiusAngleDeg??0)+1}
-  ])assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:{...observation,bindingInspections:observation.bindingInspections.map(row=>row===binding?{...row,value}:row)}},receipt.id,result.canvasGeometry!,result.value),false)
+    {...alias.value,radius:alias.value.radius+1},
+    {...alias.value,center:{x:alias.value.center.x+1,y:alias.value.center.y}},
+    {...alias.value,sweepAngleDeg:(alias.value.sweepAngleDeg??0)+1},
+    {...alias.value,startRadiusAngleDeg:(alias.value.startRadiusAngleDeg??0)+1},
+    {...alias.value,endRadiusAngleDeg:(alias.value.endRadiusAngleDeg??0)+1},
+    {...alias.value,direction:alias.value.direction==='clockwise'?'counterclockwise' as const:'clockwise' as const}
+  ])assert.equal(sameDemandPathInspection(observed,value),false)
+  assert.equal(validDemand(pattern.selective!,{...receipt,sourceObservation:{...observation,bindingInspections:[...observation.bindingInspections,alias]}},receipt.id,result.canvasGeometry!,result.value),false,'ordinary alias authority is not transferable')
   const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
   const full=await run(ordinary)
