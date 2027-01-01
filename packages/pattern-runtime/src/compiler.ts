@@ -1,3 +1,4 @@
+import { proveDemand } from './demand-proof.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { stationGeometryKey } from '@nuinuicad/sdk/development'
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
@@ -33,20 +34,21 @@ export type { Entry, ExecutionAuthority, PreparedPattern } from './contracts.ts'
 
 export type PatternSnapshot = Readonly<{ projectId: string; revision: string; files: readonly SourceFile[]; dependencies: readonly DependencySnapshot[] }>
 
-const SDK_FILES = ['binding.ts', 'geometry.ts', 'index.ts', 'development.ts', 'part-reuse.ts', 'named-target.ts']
+const SDK_FILES = ['binding.ts', 'geometry.ts', 'index.ts', 'development.ts', 'part-reuse.ts', 'demand.ts', 'named-target.ts']
 declare const __NUI_PACKAGED_SDK__: Readonly<Record<string,string>> | undefined
 const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK__!=='undefined'
   ? __NUI_PACKAGED_SDK__![file]! : readFileSync(new URL('../../sdk/src/' + file, import.meta.url), 'utf8')]))
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasGroupCapture, canvasPairOccurrence, sourceBindingLeaves } from '@nuinuicad/sdk/development';
+import { demand, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasGroupCapture, canvasPairOccurrence, sourceBindingLeaves } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
   const post = port.postMessage.bind(port);
   const close = port.close.bind(port);
   const stringify = JSON.stringify.bind(JSON);
+  const selective = __NUI_SELECTIVE__;
   const persistent = __NUI_REUSABLE__;
   const recording = __NUI_SOURCE_RECORDING__;
   const canvasPreview = __NUI_CANVAS_PREVIEW__;
@@ -63,7 +65,7 @@ self.addEventListener('message', async (event) => {
         : {value:canvasPreview ? runCanvas(entry) : recording ? traceSourceCall('selected-entry',entry,[input]) : entry(input)};
       // Preserve ordinary JS entry completion in both paths, including
       // promise/thenable assimilation after non-data proof fallback.
-      const value = await evaluation.value;
+      const value = selective ? demand.project(evaluation.value) : await evaluation.value;
       const geometry = [];
       const capture = recording && canvasPreview && !dragTarget && event.data.publication ? canvasGroupCapture() : undefined;
       let geometryChars = 0;
@@ -81,7 +83,7 @@ self.addEventListener('message', async (event) => {
         geometry.push(item);
         return item.kind;
       } : undefined;
-      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,("expressionRole" in dragTarget||"geometryKey" in dragTarget||dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined,canvasPreview) : {json:stringify(value)};
+      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,("expressionRole" in dragTarget||"geometryKey" in dragTarget||dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview&&!selective?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined,canvasPreview) : {json:stringify(value)};
       if (serialized.returned && capture) {
         try {
           const groups = capture.finish(geometry,serialized.returned,stringify);
@@ -91,18 +93,19 @@ self.addEventListener('message', async (event) => {
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       if (!persistent || evaluation.fallback) disposeNativePathReferences();
-      post({status:'success',requestId,json,bezierEvidence:evaluation.bezier,consumed:evaluation.consumed,stepOperands:evaluation.stepOperands,polarEvidence:evaluation.polar,returnedParts:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      post({status:'success',requestId,json,demand:selective?demand.receipt(event.data.publication,__NUI_DEMAND_ID__,serialized.outputs,serialized.uses):undefined,bezierEvidence:evaluation.bezier,consumed:evaluation.consumed,stepOperands:evaluation.stepOperands,polarEvidence:evaluation.polar,returnedParts:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview&&!selective?serialized.uses:undefined,sourceInspections:canvasPreview&&!selective?serialized.inspections:undefined,bindingInspections:canvasPreview&&!selective?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview&&!selective?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview&&!selective?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview&&!selective?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview&&!selective?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview&&!selective?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent || evaluation.fallback) close();
     } catch(error) {
       try { disposeNativePathReferences(); } catch {}
       post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
       close();
-    } finally { if(recording||canvasPreview)endSourceEvaluation(); running=false; }
+    } finally { if(selective)demand.end();if(recording||canvasPreview)endSourceEvaluation(); running=false; }
   };
   try {
     if (self.origin !== 'null') throw new Error('Isolated Worker requires an opaque origin');
     initializeGeometryWasm(await WebAssembly.compile(wasm));
     if(recording||canvasPreview)beginSourceEvaluation(canvasPreview);
+    if(selective)demand.begin();
     const author = await import('nui:entry');
     entry = author[exportName];
     if (!canvasPreview && !dragTarget && typeof entry !== 'function') throw new Error('Selected export is not a callable entry');
@@ -110,7 +113,7 @@ self.addEventListener('message', async (event) => {
     await evaluate(event.data);
   } catch(error) {
     try { disposeNativePathReferences(); } catch {}
-    if(recording||canvasPreview)endSourceEvaluation();
+    if(selective)demand.end();if(recording||canvasPreview)endSourceEvaluation();
     post({status:'error',requestId:event.data.requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
     close();
   }
@@ -218,7 +221,7 @@ export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string):read
 }
 
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
+  options: Readonly<{ selective?:boolean; forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -237,6 +240,9 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   }
   if (inputBytes > MAX_INPUT) throw new Error('Pattern or dependency snapshot exceeds development limit')
   const sdk = readSdk()
+  if(options.selective&&(!options.canvasPreview||options.sourceIdentity||options.numericDrag||deps.size))
+    throw Error('Selective evaluation requires a separate local Canvas preview')
+  const demandPlan=options.selective?proveDemand(identity,sources,sdk):undefined
   if(options.numericDrag&&(options.forceFresh||options.sourceIdentity||options.canvasPreview||deps.size!==0||!authorized({...identity,trusted:true},options.numericDrag.sites.identity)))throw Error('Numeric drag requires a separate certified local Canvas')
   const dragProof=options.numericDrag?proveReusableCanvasParts(sources,entry):undefined
   // Derive both variants from the same compiler-owned source site analysis.
@@ -255,7 +261,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   const certified=dragTarget&&dragProof?applyReuseEdits(sources,instrumentDragTarget(sources,dragProof,dragTarget))
     :!options.forceFresh&&!options.sourceIdentity&&!options.canvasPreview&&deps.size===0?proveReusableParts(sources,entry):undefined
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
-  const sites = deps.size!==0?undefined:options.canvasPreview?analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
+  const sites = (demandPlan||deps.size!==0)?undefined:options.canvasPreview?analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
   const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
   const step=dragTarget&&stepOf(dragTarget)
   const proof=dragTarget&&'stepProof' in dragTarget?dragTarget.stepProof:undefined
@@ -284,6 +290,12 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
       :dragTarget.operation==='polar'
       ?',from:{x:'+numberLiteral(dragTarget.from.x)+',y:'+numberLiteral(dragTarget.from.y)+'},original:{angle:'+numberLiteral(dragTarget.original.angle)+',distance:'+numberLiteral(dragTarget.original.distance)
       :',original:{dx:'+numberLiteral(dragTarget.original.dx)+',dy:'+numberLiteral(dragTarget.original.dy))+'}})':'undefined'
+  const bootstrap=WORKER_BOOTSTRAP
+    .replace('__NUI_SELECTIVE__',String(!!demandPlan))
+    .replace('__NUI_REUSABLE__',String(certified!==undefined))
+    .replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined))
+    .replace('__NUI_CANVAS_PREVIEW__',String(options.canvasPreview===true))
+    .replace(/__NUI_DRAG_TARGET__|__NUI_DEMAND_ID__/g,key=>key==='__NUI_DRAG_TARGET__'?embeddedDrag:JSON.stringify(demandPlan?JSON.stringify(identity):''))
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',
     setup(b) {
@@ -299,7 +311,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
             if (!sdk.has(path)) throw new Error('Missing SDK module')
             return { path, namespace: 'sdk' }
           }
-          if ((sites||dragTarget) && args.namespace === 'pattern' && args.path === 'nui:source-trace') return { path: 'development.ts', namespace: 'sdk' }
+          if ((sites||dragTarget||demandPlan) && args.namespace === 'pattern' && args.path === 'nui:source-trace') return { path: 'development.ts', namespace: 'sdk' }
           if (args.namespace === 'pattern' && args.path === '@nuinuicad/sdk') return { path: 'index.ts', namespace: 'sdk' }
           if (args.namespace === 'pattern' || args.namespace.startsWith('dep:')) {
             if (args.path.startsWith('./') || args.path.startsWith('../')) {
@@ -318,12 +330,17 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
         }
       })
       b.onLoad({filter: /.*/}, args => {
-        if (args.namespace === 'bootstrap') return { contents: WORKER_BOOTSTRAP.replace('__NUI_REUSABLE__',String(certified!==undefined)).replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined)).replace('__NUI_CANVAS_PREVIEW__',String(options.canvasPreview===true)).replace('__NUI_DRAG_TARGET__',embeddedDrag), loader: 'js' }
+        if (args.namespace === 'bootstrap') return { contents: bootstrap, loader: 'js' }
         const files = args.namespace === 'pattern' ? sources : args.namespace === 'sdk' ? sdk : deps.get(args.namespace.slice(4))?.files
         const text = files?.get(args.path)
         if (text === undefined) return { errors: [{ text: 'Missing sealed module' }] }
         try {
           if (args.namespace !== 'sdk') checkSource(args.path, text)
+          if(args.namespace==='pattern'&&demandPlan){
+            const contents=demandPlan.files.get(args.path)
+            if(contents===undefined)throw Error('Unproven selective module')
+            return {contents,loader:'ts'}
+          }
           return { contents: args.namespace==='pattern' ? sites ? instrumentSourceSites(sites,args.path,text) : certified?.get(args.path)??text : text, loader: loader(args.path) }
         } catch (error) {
           return { errors: [{ text: String(error instanceof Error ? error.message : error) }] }
@@ -338,17 +355,26 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   if (result.warnings.length) throw new Error('Unsupported Worker module: ' + result.warnings.map(w => w.text).join('; '))
   // Independently reconcile the proof against the actual bundled module
   // graph. Any executable input not covered by the certified snapshot or
-  // trusted bootstrap/SDK namespace forces an ordinary fresh bundle.
-  if (certified) {
+  // trusted bootstrap/SDK namespace invalidates the certificate. Only
+  // ordinary reuse can retry as a fresh bundle.
+  const admitted=demandPlan?.files??certified
+  if (admitted) {
     const inputs=Object.keys(result.metafile?.inputs??{})
     const covered=inputs.length>0&&inputs.every(id=>id==='bootstrap:nui:bootstrap'
       ||id.startsWith('sdk:')&&sdk.has(id.slice(4))
-      ||id.startsWith('pattern:')&&certified.has(id.slice(8)))
-    if(!covered){if(dragTarget)throw Error('Numeric drag bundle is not certified');return preparePattern(snapshot,entry,authority,{forceFresh:true})}
+      ||id.startsWith('pattern:')&&admitted.has(id.slice(8)))
+    if(!covered){
+      if(demandPlan)throw Error('Unproven selective bundle')
+      if(dragTarget)throw Error('Numeric drag bundle is not certified')
+      return preparePattern(snapshot,entry,authority,{forceFresh:true})
+    }
   }
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
-  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
+  // Deliberately omit argument spans, binding tables and edit helpers.
+  const selective=demandPlan&&{identity,slots:demandPlan.slots,calls:demandPlan.sites.calls.map(
+    ({id,operation,definition})=>({id,operation,...(definition?{definition}:{})}))}
+  return Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
 }
 
 // Host-facing source queries share the same compiler SDK and snapshot

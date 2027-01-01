@@ -52,7 +52,7 @@ const runtimeDirectory = resolve(outputDirectory,"pattern-runtime");
 // binary, standard library file, or WASM from an earlier source revision.
 rmSync(runtimeDirectory,{recursive:true,force:true});
 mkdirSync(runtimeDirectory,{recursive:true});
-const sdkNames=["binding.ts","geometry.ts","index.ts","development.ts","part-reuse.ts","named-target.ts"];
+const sdkNames=["binding.ts","geometry.ts","index.ts","development.ts","part-reuse.ts","demand.ts","named-target.ts"];
 const sdk=Object.fromEntries(sdkNames.map(file=>[file,readFileSync(resolve(repositoryRoot,"packages/sdk/src",file),"utf8")]));
 await build({
   entryPoints:[resolve(repositoryRoot,"packages/pattern-runtime/src/compiler.ts")],

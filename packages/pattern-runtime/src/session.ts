@@ -2,7 +2,8 @@ import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '
 import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
-import { preparePartPublication, readReturnedPartReceipt } from './browser.ts'
+import { validDemand } from './demand-receipt.ts'
+import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt } from './browser.ts'
 import { completeTransformRosters } from './transform-invocation.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
@@ -95,6 +96,7 @@ export class PatternSession {
       return {status:'error',diagnostic:String(error instanceof Error?error.message:error)}
     }
     const sites=pattern.sourceSites?structuredClone(pattern.sourceSites):undefined
+    const selective=pattern.selective?structuredClone(pattern.selective):undefined
     const bundle=pattern.bundle
     const targets=[pattern.curveSideStepTarget,pattern.tangentDragTarget,pattern.stationDragTarget,pattern.dragTarget,pattern.polarDragTarget,pattern.bezierDragTarget].filter(t=>t!==undefined)
     const preview=pattern.canvasPreview===true,transientCanvas=targets.length>0
@@ -108,6 +110,9 @@ export class PatternSession {
       dependencies: Object.freeze(pattern.dependencies.map(d => Object.freeze({ ...d }))),
     })
     const retained=this.retained
+    if(selective&&(!preview||sites||pattern.reusable||transientCanvas||!authorized({...identity,trusted:true},selective.identity))){
+      this.stop();return {status:'error',diagnostic:'Invalid selective Canvas authority'}
+    }
     const reuse=!!(reusable&&!this.active&&retained&&this.canRun(identity)
       &&authorized({...retained.identity,trusted:true},identity)&&retained.bundle===bundle&&retained.transientCanvas===transientCanvas
       &&sameWasm(retained.wasm,artifact))
@@ -129,8 +134,9 @@ export class PatternSession {
           transport?.dispose()
         }, this.timeoutMs)
       })
-      const prepared=preview&&sites?preparePartPublication(bundle,artifact,identity.entry.exportName,input):undefined
+      const prepared=preview&&(sites||selective)?preparePartPublication(bundle,artifact,identity.entry.exportName,input):undefined
       const publication=prepared?.publication
+      if(selective&&!publication)return {status:'error',diagnostic:'Selective publication unavailable'}
       const id=publication?.id
       let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, prepared?prepared.input:input,reusable,transientCanvas,publication)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
@@ -168,6 +174,13 @@ export class PatternSession {
       if(result.status==='success'&&(preview||transientCanvas?!validCanvasGeometry(result.value,result.canvasGeometry):result.canvasGeometry!==undefined)){
         const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const
         this.latest={identity,result:failure};return failure
+      }
+      if(result.status==='success'&&(selective||result.demand)){
+        if(!selective||!publication||!result.demand||!result.canvasGeometry||!consumeDemandReceipt(result,publication)
+          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry))
+          return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
+        this.latest={identity,result}
+        return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){
         const target=pattern.bezierDragTarget,evidence=result.bezierEvidence

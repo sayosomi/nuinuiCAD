@@ -40,7 +40,7 @@ function containsComment(text: string): boolean {
   return false
 }
 const range = (node: ts.Node): Span => ({ start: node.getStart(), end: node.getEnd() })
-const authorPath = (file: string) => file.startsWith(AUTHOR) ? file.slice(AUTHOR.length) : undefined
+export const authorPath = (file: string) => file.startsWith(AUTHOR) ? file.slice(AUTHOR.length) : undefined
 
 // The compiler's sealed module snapshots are the only author inputs. The
 // standard TypeScript library is loaded from this installed compiler, not
@@ -122,7 +122,7 @@ export function discoverCanvasEntries(sources:ReadonlyMap<string,string>, sdk:Re
   if(!sources.has(file))return []
   return canvasEntriesFromProgram(createProgram(sources,sdk,file),file)
 }
-function canvasEntriesFromProgram(program:ts.Program,file:string):readonly string[] {
+export function canvasEntriesFromProgram(program:ts.Program,file:string):readonly string[] {
   const checker=program.getTypeChecker()
   const source=program.getSourceFile(AUTHOR+file)
   const module=source&&checker.getSymbolAtLocation(source)
