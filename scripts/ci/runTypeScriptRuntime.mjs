@@ -16,7 +16,8 @@ const largeCase = 'real Worker binds serialized selection to exact source site a
 // expensive source-worker file by actual registered names, not line ranges.
 export const lanes = {
   native: ['rust-evaluator/tests/direct-geometry-wasm.mjs', sdk + 'hand.test.ts', sdk + 'native-tangent-motion.ts'],
-  worker: ['worker.test.ts', 'part-reuse.test.ts', 'source-sites.test.ts', 'external-project.node.ts'].map(name => runtime + name),
+  worker: ['worker.test.ts', 'source-sites.test.ts', 'external-project.node.ts'].map(name => runtime + name),
+  reuse: [runtime + 'part-reuse.test.ts'],
   edits: ['point-conversion.node.ts', 'projected-drag.node.ts'].map(name => runtime + name),
   demand: [runtime + 'demand-worker.node.ts'],
   'source-worker-large': [sourceWorker],
