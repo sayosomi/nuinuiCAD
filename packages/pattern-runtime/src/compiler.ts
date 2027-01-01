@@ -248,7 +248,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
     throw Error('Expression Step snapshot changed')
   const dragTarget=dragSites&&dragProof&&request
     ?bezier
-      ?certifiedBezierTargets(dragSites,sources,dragProof,request.selected,request.inspections??[],bezier,bezier.handle).find(t=>t.handle===bezier.handle)
+      ?certifiedBezierTargets(dragSites,sources,dragProof,request.selected,request.inspections??[],bezier,bezier.handle,undefined,request.expressionStep,request.stepFrame).find(t=>t.handle===bezier.handle)
       :selectedDragTarget(certifiedDragTargets(dragSites,sources,dragProof,request.inspections,request.curveSideStep,request.expressionStep,request.stepFrame),request.selected)
     :undefined
   if(options.numericDrag&&(!dragTarget||request?.expressionStep&&!stepOf(dragTarget)||request?.curveSideStep&&!('curveSide' in dragTarget)))throw Error('Numeric drag target is not certified')
@@ -262,7 +262,8 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',operation:'+JSON.stringify(dragTarget.operation)
     +',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',writable:'+JSON.stringify(dragTarget.writable)
     +(step?',expressionRole:'+JSON.stringify(step.literal.sourceRole):'')
-    +(proof?',baseline:'+numberLiteral(proof.baseline)+',resultX:'+numberLiteral(proof.result.x)+',resultY:'+numberLiteral(proof.result.y)
+    +(proof?',baseline:'+numberLiteral(proof.baseline)
+      +('result' in proof?',resultX:'+numberLiteral(proof.result.x)+',resultY:'+numberLiteral(proof.result.y):'')
       +(dragTarget.operation==='polar'&&dragTarget.stepProof?',origin:'+JSON.stringify(producerKey(dragTarget.stepProof.origins[0]!)):''):'')
     +('station' in dragTarget
       ?',mode:'+JSON.stringify(dragTarget.mode)+',from:'+JSON.stringify(dragTarget.from)+',length:'+numberLiteral(dragTarget.length)
@@ -276,7 +277,8 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
             +(dragTarget.original.curveSide?',curveSide:'+JSON.stringify(dragTarget.original.curveSide):'')
           :',tangentAngleDeg:'+numberLiteral(dragTarget.tangentAngleDeg)+',original:{angle:'+numberLiteral(dragTarget.original.angle)+',distance:'+numberLiteral(dragTarget.original.distance))
       :dragTarget.operation==='bezier'
-      ?',handle:'+JSON.stringify(dragTarget.handle)+',angleRole:'+JSON.stringify(dragTarget.angleRole)+',anchorRole:'+JSON.stringify(dragTarget.anchorRole)
+      ?(dragTarget.stepProof?',producerSites:'+JSON.stringify(dragTarget.stepProof.origins.map(producerKey))+',segments:'+JSON.stringify(dragTarget.segments):'')
+        +',handle:'+JSON.stringify(dragTarget.handle)+',angleRole:'+JSON.stringify(dragTarget.angleRole)+',anchorRole:'+JSON.stringify(dragTarget.anchorRole)
         +',operands:{'+Object.entries(dragTarget.operands).map(([role,v])=>JSON.stringify(role)+':'+(typeof v==='number'?numberLiteral(v):'{x:'+numberLiteral(v.x)+',y:'+numberLiteral(v.y)+'}')).join(',')+'}'
         +',original:{angle:'+numberLiteral(dragTarget.original.angle)+',length:'+numberLiteral(dragTarget.original.length)
       :dragTarget.operation==='polar'

@@ -1396,7 +1396,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         try{
           if(request.step?.expressionStep){
             if(raw.consumed!=='-0'&&!Number.isFinite(raw.consumed)
-              ||!Array.isArray(raw.stepOperands)||raw.stepOperands.length!==(target.operation==='point'?2:'station' in target?8:4)
+              ||!Array.isArray(raw.stepOperands)||raw.stepOperands.length!==(target.operation==='point'?2:'station' in target||target.operation==='bezier'?8:target.operation==='tangentOffset'?5:4)
               ||!raw.stepOperands.every(n=>n==='-0'||typeof n==='number'&&Number.isFinite(n))){finishDrag(request);return}
             const role=request.step.expressionStep.literal.role
             if((role==='dx'||role==='dy')&&'dx' in values&&'dx' in target.original&&request.step.delta===0&&values[role]===0&&Object.is(target.original[role],-0))values={...values,[role]:-0}

@@ -1,6 +1,6 @@
 import { sameCanvasGeometry } from './canvas-geometry.ts'
 import { fixedOperand, consumedCurveSide, consumedTangent, consumedStation } from './station-drag.ts'
-import { stationStepOperands, stationGeometryKey, type CurveSideStepValues, type CurveSideStepTarget, type TangentDragTarget, type StationDragTarget, type StationDragValues } from '@nuinuicad/sdk/development'
+import { endpointStepOperands, tangentStepOperands, stationStepOperands, stationGeometryKey, type CurveSideStepValues, type CurveSideStepTarget, type TangentDragTarget, type StationDragTarget, type StationDragValues } from '@nuinuicad/sdk/development'
 import { consumedBezier, sameBezierFrame, type BezierSelection, type BezierTopology } from './bezier-drag.ts'
 import type { BezierDragValues, CanvasGeometry } from '@nuinuicad/sdk/development'
 import { validSourceInspections, validTarget } from './source-inspection.ts'
@@ -24,9 +24,10 @@ type StepProof=Readonly<{expressionStep:ExpressionStep;baseline:number;result:{x
 export type StepFrame=Readonly<{uses:readonly SourceUse[];outputs:readonly SourceOutput[];geometry:readonly CanvasGeometry[]}>
 type StaticPolarTarget = Readonly<Omit<PolarDragTarget,'outputPath'> & {file:string;fileHash:string;occurrence:SourceOccurrence;call:Span;angle?:PolarLiteral;distance?:PolarLiteral;stepProof?:StepProof & {origins:readonly SourceOccurrence[];producers:StaticStationTarget['producers']}}>
 export type CertifiedPolarDragTarget = StaticPolarTarget & Pick<PolarDragTarget,'outputPath'>
-type BezierLiteral = Readonly<Omit<Literal<keyof BezierDragValues>,'sourceRole'> & {sourceRole:string}>
+export type BezierLiteral = Readonly<Omit<Literal<keyof BezierDragValues>,'sourceRole'> & {sourceRole:string}>
 export type CertifiedBezierDragTarget = Readonly<BezierTopology & {
   file:string;fileHash:string;occurrence:SourceOccurrence;call:Span;angle?:BezierLiteral;length?:BezierLiteral
+  stepProof?:Omit<StepProof,'result'> & {origins:readonly SourceOccurrence[];producers:StaticStationTarget['producers']}
 }>
 export type StationLiteral=Readonly<{role:'station';sourceRole:'distance'|'ratio';range:Span;text:string;value:number}>
 type StaticStationTarget=Readonly<Omit<StationDragTarget,'outputPath'> & {
@@ -34,7 +35,7 @@ type StaticStationTarget=Readonly<Omit<StationDragTarget,'outputPath'> & {
   producers:readonly {file:string;call:Span;id:string}[]
 }>
 export type CertifiedStationDragTarget=StaticStationTarget & Pick<StationDragTarget,'outputPath'>
-type StaticTangentTarget=Omit<StaticPolarTarget,'operation'|'from'|'stepProof'> & Omit<TangentDragTarget,'outputPath'> & Pick<StaticStationTarget,'producers'>
+type StaticTangentTarget=Omit<StaticPolarTarget,'operation'|'from'|'stepProof'> & Omit<TangentDragTarget,'outputPath'> & Pick<StaticStationTarget,'producers'> & {stepProof?:StepProof}
 export type CertifiedTangentDragTarget=StaticTangentTarget & Pick<TangentDragTarget,'outputPath'>
 type SideLiteral=Readonly<{role:'curveSide';sourceRole:'curveSide';range:Span;text:string;value:'convex'|'concave'}>
 type StaticCurveSideTarget=Omit<CurveSideStepTarget,'outputPath'> & Pick<StaticTangentTarget,'file'|'fileHash'|'occurrence'|'call'|'producers'> & ({choice:SideLiteral}|{distance:Literal<'distance'>})
@@ -105,7 +106,7 @@ export function selectedNumericDragLiteral(table:SourceSites,file:string,text:st
 }
 export function selectedExpressionStep(table:SourceSites,file:string,text:string,selection:Span){
   if(table.hasAuthorDiagnostics||!Number.isSafeInteger(selection.end))return
-  const selected=selectedNumericDragArgument(table,file,text,{start:selection.start,end:selection.start},true,false,true)
+  const selected=selectedNumericDragArgument(table,file,text,{start:selection.start,end:selection.start},true,true,true,true)
   if(!selected||selection.end<selection.start||selection.end>selected.argument.value.end)return
   return expressionStep(table.identity,selected.call,selected.argument,text,selection)
 }
@@ -166,9 +167,8 @@ function stepReferences(uses:readonly SourceUse[],output:SourceOutput):readonly 
   const refs=uses.filter(u=>u?.target?.site===output.site)
   return refs.every(ref=>validTarget(ref.target)&&validTarget(ref.input)&&sameReferenceOccurrence(ref.target,output))?refs:[]
 }
-function stationUses(uses:readonly SourceUse[],output:SourceOutput,origins:readonly SourceOccurrence[]){
+function matchesStepUses(uses:readonly SourceUse[],output:SourceOutput,origins:readonly SourceOccurrence[],roles=origins.length===1?['path']:['start','end']){
   const refs=stepReferences(uses,output)
-  const roles=origins.length===1?['path']:['start','end']
   return refs.length===roles.length&&roles.every((role,i)=>{
     const ref=refs.find(u=>u.role===role)
     return ref?.input&&sameReferenceOccurrence(ref.input,origins[i]!)
@@ -192,6 +192,26 @@ function consumedPolar(rows:readonly SourceInspection[],site:string,output?:Sour
     return {from:from.point,angle:angle.value,distance:distance.value,occurrence}
 }
 
+function proveProducers(calls:ReadonlyMap<string,SourceSites['calls'][number]>,proof:ReusableCanvasProof,origins:readonly SourceOccurrence[]){
+  const producers=new Map<string,StaticStationTarget['producers'][number]>()
+  for(const origin of origins){
+    const producer=calls.get(origin.site),chain=proof.uniqueGeometryPaths.get(origin.site)
+    if(!producer||!chain||!sourceReferenceKind(producer.operation,origin)||origin.frames.length!==chain.length
+      ||origin.frames.some((f,i)=>f.site!==chain[i]||f.ordinal!==0))return undefined
+    producers.set(origin.site,{file:producer.file,id:producer.id,call:producer.call})
+  }
+  return [...producers.values()]
+}
+function endpointOrigins(uses:readonly SourceUse[],output:SourceOutput,rows:readonly SourceInspection[]){
+  const refs=stepReferences(uses,output)
+  const [start,end]=['start','end'].map(role=>{
+    const origin=refs.find(r=>r.role===role)?.input
+    const value=rows.find(row=>row.target.site===output.site&&row.role===role)?.value
+    if(origin&&uniqueStepOccurrence(origin)&&fixedOperand(origin,value,()=>rows))return origin
+  })
+  if(refs.length===2&&start&&end&&start.site!==end.site)return [start,end]
+}
+
 // Intersect the real compiler identity/roles with the stricter certified
 // static invocation graph. Neither authority is invented by Canvas labels.
 export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof,inspections?:readonly SourceInspection[],curveSideStep:boolean|'choice'=false,step?:ExpressionStep,frame?:StepFrame):readonly (StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget|StaticCurveSideTarget)[]{
@@ -204,16 +224,6 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
   const calls=new Map(table.calls.map(c=>[c.id,c]))
   const hashes=new Map<string,string>()
   const checkedPaths=new WeakSet<object>()
-  function proveProducers(origins:readonly SourceOccurrence[]){
-    const producers=new Map<string,StaticStationTarget['producers'][number]>()
-    for(const origin of origins){
-      const producer=calls.get(origin.site),chain=proof.uniqueGeometryPaths.get(origin.site)
-      if(!producer||!chain||!sourceReferenceKind(producer.operation,origin)||origin.frames.length!==chain.length
-        ||origin.frames.some((f,i)=>f.site!==chain[i]||f.ordinal!==0))return undefined
-      producers.set(origin.site,{file:producer.file,id:producer.id,call:producer.call})
-    }
-    return [...producers.values()]
-  }
   return table.calls.flatMap<StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget|StaticCurveSideTarget>(call=>{
     const path=proof.uniqueGeometryPaths.get(call.id),text=sources.get(call.file)
     const operation=call.operation
@@ -234,10 +244,22 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
         ||!matchesPoint(frame.geometry,output[0],result.point))return []
       const common={site:call.id,path,operation,file:call.file,fileHash:call.fileHash,call:call.call}
       const receipt={expressionStep:fresh,result:result.point}
+      if(operation==='tangentOffset'&&(role==='angle'||role==='distance')){
+        const actual=consumedTangent(rows,site=>bySite.get(site)??[],checkedPaths)
+        if(!actual||!sameReferenceOccurrence(actual.occurrence,output[0])||role==='angle'&&actual.original.distance===0
+          ||!matchesStepUses(frame.uses,output[0],actual.origins,['line','base'])
+          ||actual.origins.some(o=>o.splitId!==undefined||o.pathKind!==undefined||o.resultKind!==undefined||!['result','start','end'].includes(o.projection))
+          ||actual.geometry.kind==='bezier'&&actual.geometry.segments.length!==1
+          ||actual.geometry.kind==='offsetLine'||actual.geometry.kind==='joinedPath')return []
+        const producers=proveProducers(calls,proof,actual.origins)
+        if(!producers)return []
+        return [{...common,...actual,operation,producers,writable:[role],[role]:fresh.literal,
+          original:{...actual.original,[role]:value},stepProof:{...receipt,baseline:actual.original[role]}}]
+      }
       if(operation==='polar'&&(role==='angle'||role==='distance')){
         const actual=consumedPolar(rows,call.id,output[0]),origin=polarOrigin(frame.uses,output[0],inspections)
         if(!actual||!origin||role==='angle'&&actual.distance===0)return []
-        const producers=proveProducers([origin])
+        const producers=proveProducers(calls,proof,[origin])
         if(!producers)return []
         return [{...common,operation,occurrence:actual.occurrence,from:actual.from,writable:[role],
           original:{angle:actual.angle,distance:actual.distance,[role]:value},[role]:fresh.literal,
@@ -245,9 +267,9 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
       }
       if((operation==='between'||operation==='onLine')&&fresh.literal.role==='station'){
         const actual=consumedStation(rows,operation,fresh.literal.sourceRole,site=>bySite.get(site)??[],checkedPaths)
-        if(!actual||!sameReferenceOccurrence(actual.occurrence,output[0])||!stationUses(frame.uses,output[0],actual.origins)
+        if(!actual||!sameReferenceOccurrence(actual.occurrence,output[0])||!matchesStepUses(frame.uses,output[0],actual.origins)
           ||actual.geometry.kind==='offsetLine'||actual.geometry.kind==='joinedPath'&&actual.geometry.offsetDerived)return []
-        const producers=proveProducers(actual.origins)
+        const producers=proveProducers(calls,proof,actual.origins)
         if(!producers)return []
         return [{...common,...actual,operation,producers,writable:['station'],station:fresh.literal,
           original:{station:value},stepProof:{...receipt,baseline:actual.original.station}}]
@@ -260,7 +282,7 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
       if(!source)return []
       const actual=consumedCurveSide(bySite.get(call.id)??[],site=>bySite.get(site)??[],checkedPaths)
       if(!actual||actual.curveSide!==source.choice.value)return []
-      const producers=proveProducers(actual.origins)
+      const producers=proveProducers(calls,proof,actual.origins)
       if(!producers)return []
       const common={...actual,site:call.id,path,operation:'tangentOffset' as const,producers,file:call.file,fileHash:call.fileHash,call:call.call}
       if(curveSideStep==='choice')return [{...common,writable:['curveSide'],choice:source.choice,original:{...actual.original,curveSide:actual.curveSide}}]
@@ -273,7 +295,7 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
       if(!station||station.role!=='station')return []
       const actual=consumedStation(bySite.get(call.id)??[],operation,station.sourceRole,site=>bySite.get(site)??[],checkedPaths)
       if(!actual||!Object.is(station.value,actual.original.station))return []
-      const producers=proveProducers(actual.origins)
+      const producers=proveProducers(calls,proof,actual.origins)
       if(!producers)return []
       return [{...actual,site:call.id,path,operation,writable:['station'],station,producers,file:call.file,fileHash:call.fileHash,call:call.call}]
     }
@@ -283,7 +305,7 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
       const a=args.get('angle'),d=args.get('distance')
       if(!actual||args.size!==call.arguments.length||args.size!==(a?4:3)||!args.has('line')||!args.has('base')
         ||!d||d.type!=='number'||(a?a.type!=='number'||a.value.start<d.value.end&&d.value.start<a.value.end:!Object.is(actual.original.angle,0)))return []
-      const producers=proveProducers(actual.origins)
+      const producers=proveProducers(calls,proof,actual.origins)
       const angle=a&&numericLiteral(text,a) as PolarLiteral|undefined,distance=numericLiteral(text,d) as PolarLiteral|undefined
       if(!producers||!angle&&!distance||angle&&!Object.is(angle.value,actual.original.angle)
         ||distance&&!Object.is(distance.value,actual.original.distance)||[angle,distance].some(l=>l&&/\/\/|\/\*/u.test(l.text)))return []
@@ -328,7 +350,7 @@ export function selectedDragTarget(targets:readonly (StaticDragTarget|StaticPola
 }
 
 export function certifiedBezierTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof,
-  selected:SourceOutput,rows:readonly SourceInspection[],selection:Omit<BezierSelection,'handle'>,handle?:BezierSelection['handle'],fileHashes?:Map<string,string>):CertifiedBezierDragTarget[]{
+  selected:SourceOutput,rows:readonly SourceInspection[],selection:Omit<BezierSelection,'handle'>,handle?:BezierSelection['handle'],fileHashes?:Map<string,string>,step?:ExpressionStep,frame?:StepFrame):CertifiedBezierDragTarget[]{
   const calls=table.calls.filter(c=>c.id===selected.site),path=proof.uniqueGeometryPaths.get(selected.site)
   const call=calls[0]
   if(calls.length!==1||call?.operation!=='bezier'||!path?.length||!selected.path.length||selected.path.length>1024
@@ -345,6 +367,21 @@ export function certifiedBezierTargets(table:SourceSites,sources:ReadonlyMap<str
     if(handle!==undefined&&handle!==data.handle)continue
     const a=args.get(data.angleRole),l=args.get(data.handle)
     if(!a||!l||a.type!=='number'||l.type!=='number'||a.value.start<l.value.end&&l.value.start<a.value.end)continue
+    if(step){
+      const fresh=selectedExpressionStep(table,call.file,text,step.literal.range)
+      if(!frame||!validSourceInspections(rows)||!uniqueStepOccurrence(selected)||!isDeepStrictEqual(step,fresh)
+        ||step.handle!==data.handle||data.segments.length!==1||!isDeepStrictEqual(frame.geometry,selection.geometry)
+        ||!isDeepStrictEqual(frame.outputs,selection.outputs))continue
+      const origins=endpointOrigins(frame.uses,selected,rows)
+      const producers=origins&&proveProducers(new Map(table.calls.map(c=>[c.id,c])),proof,origins)
+      const {role,value}=step.literal
+      if(!origins||!producers||role!=='angle'&&role!=='length'||role==='angle'&&data.original.length===0)continue
+      targets.push(structuredClone({...data,site:call.id,path,operation:'bezier',outputPath:[...selected.path],
+        writable:[role],file:call.file,fileHash:call.fileHash,occurrence:selected,call:call.call,
+        original:{...data.original,[role]:value},[role]:step.literal,
+        stepProof:{expressionStep:step,baseline:data.original[role],origins,producers}}))
+      continue
+    }
     const angle=numericLiteral(text,a,'angle') as BezierLiteral|undefined,length=numericLiteral(text,l,'length') as BezierLiteral|undefined
     if(!angle&&!length||angle&&!Object.is(angle.value,data.original.angle)||length&&!Object.is(length.value,data.original.length))continue
     const writable=(['angle','length'] as const).filter(role=>role==='angle'?angle:length)
@@ -380,7 +417,7 @@ export function instrumentDragTarget(sources:ReadonlyMap<string,string>,proof:Re
   // division can otherwise hide an infinite intermediate denominator.
   const step=stepOf(target)
   if(step&&'stepProof' in target){
-    const operands=step.fixed?[step.argument,step.fixed]:[step.argument]
+    const operands=step.operands??(step.fixed?[step.argument,step.fixed]:[step.argument])
     let check='__nuiFiniteStep'
     while(names.has(check))check+='_'
     function guard(node:ts.Node){
@@ -396,7 +433,7 @@ export function instrumentDragTarget(sources:ReadonlyMap<string,string>,proof:Re
   additions.push({at:text.length,text:'\n;import {readNumericDragLiteral as '+helper+',captureNumericDragPoint as '+capture+'} from "nui:source-trace";\n'})
   const edits=new Map(proof.edits)
   edits.set(target.file,[...(edits.get(target.file)??[]),...additions])
-  const fixed='producers' in target?target:target.operation==='polar'?target.stepProof:undefined
+  const fixed='producers' in target?target:target.operation==='polar'||target.operation==='bezier'?target.stepProof:undefined
   if(fixed){
     for(const producer of fixed.producers){
       const source=sources.get(producer.file)!
@@ -573,16 +610,16 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
   const proof='stepProof' in target?target.stepProof:undefined
   if(proof){
     if(!frames||!Array.isArray(frames.geometry)||!Array.isArray(frames.motion)||!Number.isFinite(frames.consumed)||!validSourceInspections(inspections)
-      ||!uniqueStepOccurrence(selected)||!uniqueStepOccurrence(output)||outputs.some(o=>o!==output&&o.site===output.site)
+      ||!uniqueStepOccurrence(selected)||!uniqueStepOccurrence(output)||outputs.some(o=>o!==output&&o.site===output.site&&(target.operation!=='bezier'||o.projection==='result'))
       ||!sameCanvasGeometry(frames.geometry,frames.motion))return false
     const result=inspections.find(row=>row.target.site===call.id&&row.role==='result')?.value
-    if(result?.kind!=='point'||!matchesPoint(frames.geometry,output,result.point))return false
+    if(target.operation!=='bezier'&&(result?.kind!=='point'||!matchesPoint(frames.geometry,output,result.point)))return false
   }
   if('station' in target){
     const actual=consumedStation((inspections??[]).filter(r=>r.target.site===call.id),target.operation,target.mode,()=>inspections??[])
     if(!actual||!('station' in values)||!sameReferenceOccurrence(actual.occurrence,output)||outputs.some(o=>o!==output&&o.site===output.site)
       ||!Object.is(actual.original.station,proof?frames?.consumed:values.station)
-      ||proof&&!stationUses(frames?.uses??[],output,actual.origins)
+      ||proof&&!matchesStepUses(frames?.uses??[],output,actual.origins)
       ||proof&&!isDeepStrictEqual(frames?.stepOperands,stationStepOperands(actual.original.station,actual,actual.geometry))
       ||actual.from!==target.from||actual.length!==target.length
       ||stationGeometryKey(actual.geometry)!==stationGeometryKey(target.geometry)
@@ -591,17 +628,26 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
     const rows=(inspections??[]).filter(row=>row.target.site===call.id)
     const actual=('curveSide' in target?consumedCurveSide:consumedTangent)(rows,()=>inspections??[])
     if(!actual||!('distance' in values)||!sameReferenceOccurrence(actual.occurrence,output)||outputs.some(o=>o!==output&&o.site===output.site)
-      ||!Object.is(actual.original.distance,values.distance)
+      ||proof&&(!('tangentAngleDeg' in actual)||!matchesStepUses(frames?.uses??[],output,actual.origins,['line','base'])
+        ||!isDeepStrictEqual(frames?.stepOperands,tangentStepOperands(actual.base,actual.tangentAngleDeg,actual.original.angle,actual.original.distance)))
+      ||!Object.is(actual.original.distance,proof?.expressionStep.literal.role==='distance'?frames?.consumed:values.distance)
       ||('curveSide' in target
         ?!('curveSide' in actual)||actual.curveSide!==('curveSide' in values?values.curveSide:target.curveSide)||!('choice' in target)&&curveSideLiteral(call,newText)?.choice.value!==actual.curveSide
-        :!('tangentAngleDeg' in actual)||!('angle' in values)||!Object.is(actual.original.angle,values.angle)||!Object.is(actual.tangentAngleDeg,target.tangentAngleDeg))
+        :!('tangentAngleDeg' in actual)||!('angle' in values)||!Object.is(actual.original.angle,proof?.expressionStep.literal.role==='angle'?frames?.consumed:values.angle)||!Object.is(actual.tangentAngleDeg,target.tangentAngleDeg))
       ||!Object.is(actual.base.x,target.base.x)||!Object.is(actual.base.y,target.base.y)
       ||stationGeometryKey(actual.geometry)!==stationGeometryKey(target.geometry)
       ||actual.origins.some((origin,i)=>!sameProducer(target.origins[i]!,origin)))return false
   }else if(target.operation==='bezier'){
-    if(!frames?.motion||!frames.geometry||!('length' in values)||!sameBezierFrame(target,values,frames.geometry,frames.motion))return false
+    if(!frames?.motion||!frames.geometry||!('length' in values))return false
     const actual=consumedBezier(inspections??[],output,{outputs,geometry:frames.geometry})?.find(data=>data.handle===target.handle)
-    if(!actual||actual.angleRole!==target.angleRole||!Object.is(actual.original.angle,values.angle)||!Object.is(actual.original.length,values.length))return false
+    if(!actual||actual.angleRole!==target.angleRole||!sameBezierFrame(target,actual.original,frames.geometry,frames.motion)
+      ||!Object.is(actual.original.angle,proof?.expressionStep.literal.role==='angle'?frames.consumed:values.angle)
+      ||!Object.is(actual.original.length,proof?.expressionStep.literal.role==='length'?frames.consumed:values.length))return false
+    if(target.stepProof){
+      const origins=endpointOrigins(frames.uses??[],output,inspections??[])
+      if(!origins||origins.some((origin,i)=>!sameProducer(target.stepProof!.origins[i]!,origin))
+        ||!isDeepStrictEqual(frames.stepOperands,endpointStepOperands(actual.operands)))return false
+    }
     for(const [role,value] of Object.entries(target.operands)){
       if(role===target.angleRole||role===target.handle)continue
       const next=actual.operands[role]

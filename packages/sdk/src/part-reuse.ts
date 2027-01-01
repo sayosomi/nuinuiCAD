@@ -1,4 +1,4 @@
-import type { CanvasGeometry, Group, Path, Point } from './geometry.ts'
+import type { CanvasCubic, CanvasGeometry, Group, Path, Point } from './geometry.ts'
 
 export const groups = new WeakMap<object, Readonly<{
   members: readonly (Point | Path | Group)[]
@@ -73,6 +73,15 @@ export function stationStepOperands(amount:number,target:Pick<StationDragTarget,
   const end=geometry.kind==='bezier'?geometry.segments.at(-1)!.end:geometry.end
   return [amount,target.length,Number(target.from==='end'),Number(target.mode==='ratio'),start.x,start.y,end.x,end.y]
 }
+export function tangentStepOperands(base:InspectionPoint,direction:number,angle:number,distance:number){
+  return [base.x,base.y,direction,angle,distance]
+}
+export function endpointStepOperands(operands:BezierDragTarget['operands']){
+  const {start,end,startAngle,startLength,endAngle,endLength}=operands
+  if(!start||typeof start==='number'||!end||typeof end==='number'||typeof startAngle!=='number'||typeof startLength!=='number'
+    ||typeof endAngle!=='number'||typeof endLength!=='number')throw Error('Missing endpoint operands')
+  return [start.x,start.y,end.x,end.y,startAngle,startLength,endAngle,endLength]
+}
 export function stationDragActive(){return transaction?.drag?.target.operation==='between'||transaction?.drag?.target.operation==='onLine'}
 // A fixed producer may be retained in an independent, reused Part.
 const stationProducers=new WeakMap<object,string>()
@@ -91,7 +100,7 @@ export function rememberStationGeometry(geometry:StationGeometry):void{
 }
 const ownedStationGeometryKey=(geometry:StationGeometry)=>ownedStationKeys.get(geometry)??stationGeometryKey(geometry)
 type PathTransaction<T>=Omit<T,'geometry'|'origins'> & {geometryKey:string;producerSites:readonly string[]}
-type DragTarget = (PathTransaction<CurveSideStepTarget> | PathTransaction<StationDragTarget> | PathTransaction<TangentDragTarget> | NumericDragTarget | PolarDragTarget | BezierDragTarget) & {expressionRole?:string;baseline?:number;resultX?:number;resultY?:number;origin?:string}
+type DragTarget = (PathTransaction<CurveSideStepTarget> | PathTransaction<StationDragTarget> | PathTransaction<TangentDragTarget> | NumericDragTarget | PolarDragTarget | (BezierDragTarget & {producerSites?:readonly string[];segments?:readonly CanvasCubic[]})) & {expressionRole?:string;baseline?:number;resultX?:number;resultY?:number;origin?:string}
 type Role = 'curveSide' | keyof StationDragValues | keyof NumericDragValues | keyof PolarDragValues | keyof BezierDragValues
 export function expressionStepActive(){
   const target=transaction?.drag?.target
@@ -336,7 +345,7 @@ export function readNumericDragLiteral(site:string,role:Role,original:number|str
   drag.hits.add(role)
   return drag.values[role]!
 }
-export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvidence,inputs?:readonly {role:string;value:unknown}[],geometry?:StationGeometry,tangentAngleDeg?:number):void{
+export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvidence,inputs?:readonly {role:string;value:unknown}[],geometry?:StationGeometry,tangentAngleDeg?:number,segments?:readonly CanvasCubic[]):void{
   const drag=transaction?.drag
   if(!drag||drag.result||site!==drag.target.site||drag.hits.size!==drag.target.writable.length)throw Error('Numeric drag result could not be proved')
   if('expressionRole' in drag.target){
@@ -346,13 +355,26 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
     if(actual?.length!==1||typeof consumed!=='number'||!Number.isFinite(consumed))throw Error('Missing Step argument')
     drag.consumed=consumed
     const target=drag.target
-    if(target.operation==='polar'||'mode' in target){
+    if(target.operation==='bezier'){
+      if(!inputs||segments?.length!==1||target.segments?.length!==1)throw Error('Bezier Step topology changed')
+      if(!saved.size&&(!Object.is(consumed,target.baseline)
+        ||(['start','control1','control2','end'] as const).some(key=>{
+          const actual=segments[0]![key],expected=target.segments![0]![key]
+          return actual.x!==expected.x||actual.y!==expected.y
+        })))throw Error('Bezier Step baseline changed')
+      for(const [index,key] of ['start','end'].entries()){
+        const anchor=inputs.find(i=>i.role===key)?.value
+        if(!anchor||typeof anchor!=='object'||!target.producerSites?.[index]||stationProducers.get(anchor)!==target.producerSites[index])
+          throw Error('Bezier anchor changed')
+      }
+      drag.stepOperands=endpointStepOperands(Object.fromEntries(inputs.map(i=>[i.role,i.value as number|Point])))
+    }else if(target.operation==='polar'||target.operation==='tangentOffset'||'mode' in target){
       if(!saved.size&&(!Object.is(consumed,target.baseline)||(point as Point).x!==target.resultX||(point as Point).y!==target.resultY))
         throw Error('Step baseline changed')
       if('mode' in target){
         if(!geometry||role!==target.mode)throw Error('Station Step role changed')
         drag.stepOperands=stationStepOperands(consumed,target,geometry)
-      }else{
+      }else if(target.operation==='polar'){
         const from=inputs?.find(i=>i.role==='from')?.value
         if(!polar||!from||typeof from!=='object'||!target.origin||stationProducers.get(from)!==target.origin
           ||role!=='angle'&&role!=='distance')throw Error('Polar Step origin changed')
@@ -378,11 +400,16 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
     if(!geometry||inputs?.length!==4||!line||typeof line!=='object'||!base
       ||stationProducers.get(line)!==target.producerSites[0]||stationProducers.get(base)!==target.producerSites[1]
       ||!Object.is(base.x,target.base.x)||!Object.is(base.y,target.base.y)
-      ||!Object.is(get('distance'),drag.values.distance)||ownedStationGeometryKey(geometry)!==target.geometryKey
+      ||!Object.is(get('distance'),target.expressionRole==='distance'?drag.consumed:drag.values.distance)||ownedStationGeometryKey(geometry)!==target.geometryKey
       ||('curveSide' in target
         ?get('curveSide')!==(drag.values.curveSide??target.curveSide)||tangentAngleDeg!==undefined
-        :!Object.is(get('angle'),drag.values.angle)||!Object.is(tangentAngleDeg,target.tangentAngleDeg)))
+        :!Object.is(get('angle'),target.expressionRole==='angle'?drag.consumed:drag.values.angle)||!Object.is(tangentAngleDeg,target.tangentAngleDeg)))
       throw Error('Tangent construction changed')
+    if(target.expressionRole){
+      const angle=get('angle'),distance=get('distance')
+      if(typeof angle!=='number'||typeof distance!=='number'||tangentAngleDeg===undefined)throw Error('Missing tangent Step arguments')
+      drag.stepOperands=tangentStepOperands(base,tangentAngleDeg,angle,distance)
+    }
   }
   if('mode' in drag.target){
     const target=drag.target
@@ -404,12 +431,13 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
     const target=drag.target
     if(!inputs||inputs.length!==Object.keys(target.operands).length)throw Error('Bezier topology changed')
     for(const {role,value} of inputs){
-      const expected=role===target.angleRole?drag.values.angle:role===target.handle?drag.values.length:target.operands[role]
+      const expected=role===target.expressionRole?drag.consumed:role===target.angleRole?drag.values.angle:role===target.handle?drag.values.length:target.operands[role]
       if(typeof expected==='number'? !Object.is(value,expected)
         : !expected||!Object.is((value as Point).x,expected.x)||!Object.is((value as Point).y,expected.y))throw Error('Bezier construction changed')
     }
     const anchor=inputs.find(i=>i.role===target.anchorRole)!.value as Point
-    drag.bezier={anchor:{x:anchor.x,y:anchor.y},angle:drag.values.angle!,length:drag.values.length!}
+    drag.bezier={anchor:{x:anchor.x,y:anchor.y},angle:inputs.find(i=>i.role===target.angleRole)!.value as number,
+      length:inputs.find(i=>i.role===target.handle)!.value as number}
   }
   drag.result=point
 }

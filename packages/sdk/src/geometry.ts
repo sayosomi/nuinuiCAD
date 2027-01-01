@@ -2183,7 +2183,7 @@ function stationPath(path:Path):StationGeometry{
 export function captureNumericDragPoint<T extends Point|Bezier>(site:string,result:T):T{
   if(bezierDragActive()){
     if(!bezierEvidence.has(result as Bezier))throw Error('Expected an SDK Bezier')
-    recordNumericDragPoint(site,result,undefined,consumedInputs.get(result))
+    recordNumericDragPoint(site,result,undefined,consumedInputs.get(result),undefined,undefined,bezierEvidence.get(result as Bezier)!.segments)
     consumedInputs.delete(result)
     return result
   }

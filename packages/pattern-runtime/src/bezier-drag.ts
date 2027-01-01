@@ -74,8 +74,8 @@ export function sameBezierFrame(target:BezierTopology,values:BezierDragValues,ge
   const actual=curveAt(geometry,target.outputPath)
   const final=expected&&curveAt(expected,target.outputPath)
   if(!actual||actual.length!==target.segments.length||expected&&final?.length!==actual.length)return false
-  const rotate=!Object.is(values.angle,target.original.angle)
-  const resize=!Object.is(values.length,target.original.length)
+  const rotate=!Object.is(values.angle,target.operands[target.angleRole])
+  const resize=!Object.is(values.length,target.operands[target.handle])
   const shared=target.handle.startsWith('intermediates[')
   const knot=target.segmentIndex+(target.controlKey==='control2'?1:0)
   return actual.every((s,i)=>{
