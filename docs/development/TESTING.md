@@ -148,6 +148,45 @@ saved dependencies, not a substitute for synthetic registered regression
 coverage. Keep private pattern data and absolute paths outside the product
 repository.
 
+## Dedicated TypeScript runtime verification
+
+The direct geometry WASM suite and SDK/runtime `node:test` suites are distinct
+from the ordinary Vitest shards. Do not rename them into Vitest discovery or
+replace the real native/Worker path with mocks. On related SDK, runtime, Rust,
+workspace configuration or dedicated CI changes (and unknown diffs), CI builds
+one real WASM artifact and records its digest and tested checkout/tree. The
+required CI aggregate checks both the build and all dedicated matrix lanes.
+
+The dedicated runner discovers `node:test` suites and checks the explicit
+lane roster against that census. The expensive source-worker and retained-reuse suites are partitioned by
+unique literal test names; the other files run unfiltered. Each lane must
+execute all assigned suites with nonzero passing tests, no skips, failures,
+cancellations or TODOs, and a complete matching result record. Chromium lanes
+launch the real sandbox-enabled browser. The native SDK comparison additionally
+uses the independent native evaluator executable with the same generated Cargo
+lock as the WASM build. Keep existing Vitest shards and lifecycle/parity checks.
+
+For a local dedicated lane, install Node dependencies and the WASM Rust target.
+Generate the ignored Cargo lock before the first locked build, then build the
+actual evaluator as described in the SDK README:
+
+```sh
+# The repository ignores Cargo.lock; generate it before the locked first build.
+cargo generate-lockfile --manifest-path rust-evaluator/Cargo.toml
+export CARGO_TARGET_DIR=/absolute/task/target
+cargo rustc --locked --manifest-path rust-evaluator/Cargo.toml --lib --release --target wasm32-unknown-unknown --crate-type cdylib
+export NUI_GEOMETRY_WASM="$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/nuinuicad_rust_evaluator.wasm"
+node scripts/ci/runTypeScriptRuntime.mjs native /absolute/task/native-results.json
+# Available lanes: native, worker, reuse-large, reuse-a, reuse-b, edits,
+# demand, source-worker-large, source-worker-a, source-worker-b.
+```
+
+Use a new task-owned output path each time. For a browser lane, use a local
+sandbox-compatible Chromium installation (optional `CHROME_BIN`); never relax
+the browser sandbox to make a test pass. The JSON result names actual test cases,
+counts, durations and the WASM digest. A local lane result is not a substitute
+for the actual required CI results for the proposed integration commit.
+
 ## Performance verification
 
 Performance measurement is optional by default for ordinary features, fixes,

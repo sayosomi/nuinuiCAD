@@ -87,11 +87,19 @@ test("real job and step selectors preserve original coverage over all 128 flag s
 
 const aggregate = step("ci","Check required CI results");
 const bindingRows = [...aggregate.matchAll(/^          ([A-Z_]+): \$\{\{ (\S+) \}\}$/gm)];
-const expectedNames = ["CLASSIFICATION_RESULT", ...plainFlagNames.map(k=>"CLASSIFICATION_"+k.toUpperCase()), ...lanes.map(k=>k.toUpperCase()+"_RESULT")];
+const runtimeLanes = ["ts_runtime_build", "ts_runtime"];
+const aggregateLanes = [...lanes, ...runtimeLanes];
+const aggregateFlagNames = [...plainFlagNames, "ts_runtime"];
+const aggregateSelection = flags => ({
+  ...selection(flags),
+  ...Object.fromEntries(runtimeLanes.map(lane => [lane, flags.ts_runtime === "true"]))
+});
+const envLaneOrder = [...runtimeLanes, ...lanes];
+const expectedNames = ["CLASSIFICATION_RESULT", ...aggregateFlagNames.map(k=>"CLASSIFICATION_"+k.toUpperCase()), ...envLaneOrder.map(k=>k.toUpperCase()+"_RESULT")];
 function runActualAggregate(flags, results, classification = "success") {
   const expressions = {
     ...context(flags,classification),
-    ...Object.fromEntries(lanes.map(lane=>["needs."+lane+".result",results[lane]]))
+    ...Object.fromEntries(aggregateLanes.map(lane=>["needs."+lane+".result",results[lane]]))
   };
   const env = Object.fromEntries(bindingRows.map(([,name,expr])=>[name,expressions[expr]??""]));
   const proc = spawnSync("bash",["-c",runBlock(aggregate)],{env,encoding:"utf8"});
@@ -100,40 +108,40 @@ function runActualAggregate(flags, results, classification = "success") {
   return proc.status === 0;
 }
 
-test("the single always-on CI aggregate directly needs and binds all ten actual lane results", () => {
+test("the single always-on CI aggregate directly needs and binds all twelve actual lane results", () => {
   const job = getJob("ci");
   assert.equal((ci.match(/^    name: CI$/gm)??[]).length,1);
   assert.equal(condition(job),"always()");
   assert.deepEqual(job.match(/^    needs:\n((?:      - [a-z_]+\n)+)/m)[1].trim().split("\n").map(x=>x.trim().slice(2)),
-    ["classification",...lanes]);
+    ["classification",...aggregateLanes]);
   assert.deepEqual(bindingRows.map(x=>x[1]),expectedNames);
   assert.deepEqual(bindingRows.map(x=>x[2]),["needs.classification.result",
-    ...plainFlagNames.map(k=>"needs.classification.outputs."+k), ...lanes.map(k=>"needs."+k+".result")]);
+    ...aggregateFlagNames.map(k=>"needs.classification.outputs."+k), ...envLaneOrder.map(k=>"needs."+k+".result")]);
   assert.doesNotMatch(aggregate,/^        (?:if|continue-on-error):/m);
 });
 
 test("actual CI aggregation accepts the base-policy pass matrix and rejects dropping any required lane", () => {
-  for (let n=0; n<128; n++) {
-    const flags = flagsFrom(n);
-    const required = selection(flags);
-    const results = Object.fromEntries(lanes.map(lane=>[lane,required[lane]?"success":"skipped"]));
-    assert.equal(runActualAggregate(flags,results),true,"matrix "+n);
-    for (const lane of lanes)
-      assert.equal(runActualAggregate(flags,{...results,[lane]:required[lane]?"skipped":"success"}),!required[lane],lane+" "+n);
+  for (let n=0; n<128; n++) for (const ts_runtime of ["false","true"]) {
+    const flags = {...flagsFrom(n),ts_runtime};
+    const required = aggregateSelection(flags);
+    const results = Object.fromEntries(aggregateLanes.map(lane=>[lane,required[lane]?"success":"skipped"]));
+    assert.equal(runActualAggregate(flags,results),true,"matrix "+n+" "+ts_runtime);
+    for (const lane of aggregateLanes)
+      assert.equal(runActualAggregate(flags,{...results,[lane]:required[lane]?"skipped":"success"}),!required[lane],lane+" "+n+" "+ts_runtime);
   }
 });
 
 test("actual CI aggregation fails closed on required/optional results and malformed/failed classification", () => {
-  const good = Object.fromEntries(lanes.map(lane=>[lane,"success"]));
-  for (const mask of [0,127]) for (const lane of lanes) {
+  const good = Object.fromEntries(aggregateLanes.map(lane=>[lane,"success"]));
+  for (const mask of [0,127]) for (const ts_runtime of ["false","true"]) for (const lane of aggregateLanes) {
     for (const bad of ["failure","cancelled","unknown","", undefined])
-      assert.equal(runActualAggregate(flagsFrom(mask),{...good,[lane]:bad}),false,lane+" "+bad);
+      assert.equal(runActualAggregate({...flagsFrom(mask),ts_runtime},{...good,[lane]:bad}),false,lane+" "+bad);
   }
-  for (const key of plainFlagNames)
+  for (const key of aggregateFlagNames)
     for (const bad of ["",undefined,"TRUE","0","unexpected"])
-      assert.equal(runActualAggregate({...flagsFrom(127),[key]:bad},good),false,key);
+      assert.equal(runActualAggregate({...flagsFrom(127),ts_runtime:"true",[key]:bad},good),false,key);
   for (const bad of ["failure","cancelled","skipped","unknown",""])
-    assert.equal(runActualAggregate(flagsFrom(127),good,bad),false);
+    assert.equal(runActualAggregate({...flagsFrom(127),ts_runtime:"true"},good,bad),false);
 });
 
 test("required commands, provisioning, and diagnostic paths are preserved on their owner lanes", () => {

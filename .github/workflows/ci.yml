@@ -24,6 +24,7 @@ jobs:
       parity: ${{ steps.classify.outputs.parity }}
       workflow: ${{ steps.classify.outputs.workflow }}
       unknown: ${{ steps.classify.outputs.unknown }}
+      ts_runtime: ${{ steps.classify.outputs.ts_runtime }}
 
     steps:
       - name: Checkout
@@ -44,6 +45,7 @@ jobs:
           --test-reporter-destination=stdout
           --test-reporter-destination=${{ runner.temp }}/classification-change-classifier.xml
           scripts/ci/classifyChanges.node-test.mjs
+          scripts/ci/classifyTypeScriptRuntime.node-test.mjs
 
       - name: Test Discord review-ready and out-of-date notifications
         run: >-
@@ -112,8 +114,11 @@ jobs:
             git diff --check "$BASE_SHA" "$GITHUB_SHA"
             git diff --no-renames --name-only -z "$BASE_SHA" "$GITHUB_SHA" |
               node scripts/ci/classifyChanges.mjs "$@" >> "$GITHUB_OUTPUT"
+            git diff --no-renames --name-only -z "$BASE_SHA" "$GITHUB_SHA" |
+              node scripts/ci/classifyTypeScriptRuntime.mjs >> "$GITHUB_OUTPUT"
           else
             node scripts/ci/classifyChanges.mjs --full "$@" </dev/null >> "$GITHUB_OUTPUT"
+            node scripts/ci/classifyTypeScriptRuntime.mjs --full </dev/null >> "$GITHUB_OUTPUT"
           fi
 
       - name: Upload structured test results
@@ -729,6 +734,102 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
+  ts_runtime_build:
+    name: TypeScript runtime WASM
+    needs: classification
+    if: ${{ needs.classification.result == 'success' && needs.classification.outputs.ts_runtime == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build exact evaluator WASM
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/runtime-cargo-target
+        run: |
+          set -euo pipefail
+          cargo generate-lockfile --manifest-path rust-evaluator/Cargo.toml
+          cargo rustc --locked --manifest-path rust-evaluator/Cargo.toml --lib --release --target wasm32-unknown-unknown --crate-type cdylib
+          mkdir -p "$RUNNER_TEMP/runtime-binary"
+          cp "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/nuinuicad_rust_evaluator.wasm" "$RUNNER_TEMP/runtime-binary/geometry.wasm"
+          cp rust-evaluator/Cargo.lock "$RUNNER_TEMP/runtime-binary/Cargo.lock"
+          git rev-parse HEAD HEAD^{tree} > "$RUNNER_TEMP/runtime-binary/checkout.txt"
+          cd "$RUNNER_TEMP/runtime-binary"
+          sha256sum geometry.wasm Cargo.lock checkout.txt > SHA256SUMS
+          cat SHA256SUMS
+      - name: Upload exact evaluator artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuinuicad-runtime-binary-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-binary/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  ts_runtime:
+    name: TypeScript runtime (${{ matrix.lane }})
+    needs: [classification, ts_runtime_build]
+    if: ${{ needs.classification.result == 'success' && needs.classification.outputs.ts_runtime == 'true' && needs.ts_runtime_build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [native, worker, reuse-large, reuse-a, reuse-b, edits, demand, source-worker-large, source-worker-a, source-worker-b]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Download exact evaluator artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: nuinuicad-runtime-binary-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-binary
+      - name: Verify native artifact identity
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD^{tree} > "$RUNNER_TEMP/runtime-checkout.txt"
+          cd "$RUNNER_TEMP/runtime-binary"
+          sha256sum --check SHA256SUMS
+          cmp checkout.txt "$RUNNER_TEMP/runtime-checkout.txt"
+      - name: Setup Rust for independent native oracle
+        if: ${{ matrix.lane == 'native' }}
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: Prebuild independent native oracle
+        if: ${{ matrix.lane == 'native' }}
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/runtime-binary/Cargo.lock" rust-evaluator/Cargo.lock
+          cargo build --locked --manifest-path rust-evaluator/Cargo.toml --bin evaluation_stdio
+      - name: Check dedicated suite census and runner fail-closed contract
+        if: ${{ matrix.lane == 'native' }}
+        run: node --test scripts/ci/runTypeScriptRuntime.node-test.mjs
+      - name: Confirm installed Chromium for real browser lanes
+        if: ${{ matrix.lane == 'worker' || startsWith(matrix.lane, 'reuse-') || startsWith(matrix.lane, 'source-worker-') }}
+        run: |
+          test -x /usr/bin/google-chrome
+          /usr/bin/google-chrome --version
+      - name: Run dedicated real runtime suite
+        env:
+          NUI_GEOMETRY_WASM: ${{ runner.temp }}/runtime-binary/geometry.wasm
+          RUNTIME_LANE: ${{ matrix.lane }}
+        run: node scripts/ci/runTypeScriptRuntime.mjs "$RUNTIME_LANE" "$RUNNER_TEMP/runtime-$RUNTIME_LANE.json"
+      - name: Upload verified runtime result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuinuicad-ci-test-results-runtime-${{ matrix.lane }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-${{ matrix.lane }}.json
+          if-no-files-found: error
+          retention-days: 1
+
   ci:
     name: CI
     if: ${{ always() }}
@@ -744,6 +845,8 @@ jobs:
       - full_six
       - lifecycle
       - parity
+      - ts_runtime_build
+      - ts_runtime
     runs-on: ubuntu-24.04
 
     steps:
@@ -757,6 +860,9 @@ jobs:
           CLASSIFICATION_PARITY: ${{ needs.classification.outputs.parity }}
           CLASSIFICATION_WORKFLOW: ${{ needs.classification.outputs.workflow }}
           CLASSIFICATION_UNKNOWN: ${{ needs.classification.outputs.unknown }}
+          CLASSIFICATION_TS_RUNTIME: ${{ needs.classification.outputs.ts_runtime }}
+          TS_RUNTIME_BUILD_RESULT: ${{ needs.ts_runtime_build.result }}
+          TS_RUNTIME_RESULT: ${{ needs.ts_runtime.result }}
           NODE_RESULT: ${{ needs.node.result }}
           RUST_RESULT: ${{ needs.rust.result }}
           FULL_ONE_RESULT: ${{ needs.full_one.result }}
@@ -782,7 +888,8 @@ jobs:
             "$CLASSIFICATION_RUST" \
             "$CLASSIFICATION_PARITY" \
             "$CLASSIFICATION_WORKFLOW" \
-            "$CLASSIFICATION_UNKNOWN"; do
+            "$CLASSIFICATION_UNKNOWN" \
+            "$CLASSIFICATION_TS_RUNTIME"; do
             if [[ "$classifier_output" != "true" && "$classifier_output" != "false" ]]; then
               echo "Malformed classifier output: '$classifier_output'"
               exit 1
@@ -810,3 +917,5 @@ jobs:
           check_lane "Full Node (6/6)" "$CLASSIFICATION_FULL_NODE" "$FULL_SIX_RESULT"
           check_lane Lifecycle "$CLASSIFICATION_FULL_NODE" "$LIFECYCLE_RESULT"
           check_lane Parity "$CLASSIFICATION_PARITY" "$PARITY_RESULT"
+          check_lane "TypeScript runtime WASM" "$CLASSIFICATION_TS_RUNTIME" "$TS_RUNTIME_BUILD_RESULT"
+          check_lane "TypeScript runtime" "$CLASSIFICATION_TS_RUNTIME" "$TS_RUNTIME_RESULT"

@@ -102,7 +102,7 @@ test('C53 exact source caret at blank statement boundary advances after the inse
   }
 })
 
-test('C53 caret in an expression or comment cannot split an existing statement; fallback is before return',async()=>{
+test.each(['associated','\n\n  const b','a.x + 1','import'])('C53 caret at %s cannot split an existing statement; fallback is before return',async(marker)=>{
   const text=`import {canvas,definePart,point} from '@nuinuicad/sdk'
 const Root=definePart(()=>{
   const a = point(1, 2)
@@ -113,11 +113,10 @@ const Root=definePart(()=>{
 })
 export const view=canvas({draw:()=>Root({})})`
   const make=await fixture(text)
-  for(const offset of [text.indexOf('associated'),text.indexOf('\n\n  const b')+1,text.indexOf('a.x + 1')+3,text.indexOf('import')]){
-    const result=make(3,4,undefined,{file:entry.file,offset})
-    assert.ok(result)
-    const changed=result.snapshot.files[0]!.text
-    assert.ok(changed.includes('// associated with b\n\n  const b = point(a.x + 1, a.y)\n  const P1 = point(3, 4)\n  return'))
-    assert.equal(changed.slice(result.nextAnchor!.offset,result.nextAnchor!.offset+6),'return')
-  }
+  const offset=text.indexOf(marker)+(marker==='\n\n  const b'?1:marker==='a.x + 1'?3:0)
+  const result=make(3,4,undefined,{file:entry.file,offset})
+  assert.ok(result)
+  const changed=result.snapshot.files[0]!.text
+  assert.ok(changed.includes('// associated with b\n\n  const b = point(a.x + 1, a.y)\n  const P1 = point(3, 4)\n  return'))
+  assert.equal(changed.slice(result.nextAnchor!.offset,result.nextAnchor!.offset+6),'return')
 })
