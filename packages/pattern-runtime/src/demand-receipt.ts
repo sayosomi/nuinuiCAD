@@ -7,6 +7,7 @@ import { nativeSequence } from './demand-native.ts'
 import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
 import { validScalarUse,matchingScalarLedgers,matchingSpreadAngles,completeScalarRosters } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
+import { matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, scalarMeasurementOperands, scalarInspectionChoices, sourceReferenceKind, validResultKind, privateDemandSourceOperation, privateDemandPathMembers } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame, exactOccurrenceKey } from './source-occurrence.ts'
 import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, exactSelectiveLayerPublications, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
@@ -145,6 +146,23 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(!row)return false
     const {site,instance,origin,native,consumer}=row
     const operation=calls.get(site)?.operation
+    const observedConstruction=!!plan.sourceObservationSites&&(operation==='polar'||operation==='between'||operation==='polarLine'||operation==='onLine'||operation==='tangentOffset')
+    if(observedConstruction){
+      const numbers=row.constructionNumbers
+      const curved=operation==='tangentOffset'&&Object.hasOwn(row,'constructionChoices')
+      if(!Array.isArray(numbers)||numbers.length!==(operation==='between'||operation==='onLine'||curved?1:2)||Object.keys(numbers).length!==numbers.length)return false
+      const roles=operation==='between'||operation==='onLine'?[numbers[0]?.role]:operation==='tangentOffset'?curved?['distance']:['distance','angle']:['angle',operation==='polar'?'distance':'length']
+      if((operation==='between'||operation==='onLine')&&roles[0]!=='distance'&&roles[0]!=='ratio')return false
+      for(let i=0;i<numbers.length;i++){
+        const number=numbers[i]
+        if(!number||!Object.hasOwn(numbers,i)||Object.keys(number).length!==2||!Object.hasOwn(number,'role')||!Object.hasOwn(number,'value')||number.role!==roles[i]||!Number.isFinite(number.value))return false
+      }
+    }else if(Object.hasOwn(row,'constructionNumbers'))return false
+    if(observedConstruction&&(operation==='onLine'||operation==='tangentOffset'&&Object.hasOwn(row,'constructionChoices'))){
+      const choices=row.constructionChoices,choice=choices?.[0]
+      if(!Array.isArray(choices)||choices.length!==1||Object.keys(choices).length!==1||!choice||Object.keys(choice).length!==2||!Object.hasOwn(choice,'role')||!Object.hasOwn(choice,'value'))return false
+      if(operation==='onLine'?choice.role!=='from'||(choice.value!=='start'&&choice.value!=='end'):choice.role!=='curveSide'||(choice.value!=='convex'&&choice.value!=='concave'))return false
+    }else if(Object.hasOwn(row,'constructionChoices'))return false
     const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
     if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
     if(observesScalar&&operation==='lineAngle'){
@@ -461,6 +479,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const inspected=new Map<string,Map<string,import('@nuinuicad/sdk/development').InspectionValue>>()
     for(const row of packet.inspections){
       const target=row.target
+      if(row.onLinePath!==undefined||row.onLineSource!==undefined||row.tangentMotion!==undefined||row.curveSideInputs!==undefined)return false
       if(target.projection==='scalar'){
         const producer=work.get(JSON.stringify([target.instance,target.site]))
         if(!producer||!sourceProducesScalar(calls.get(target.site)!.operation)||!sameReferenceOccurrence(target,producer.origin))return false
@@ -491,9 +510,10 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
         continue
       }
+      if(row.constructionNumbers?.some(number=>{const observed=roles?.get(number.role);return observed?.kind!=='number'||!Object.is(observed.value,number.value)})||row.constructionChoices?.some(choice=>{const observed=roles?.get(choice.role);return observed?.kind!=='choice'||observed.value!==choice.value}))return false
       const vertices=operation==='polyline'||operation==='bezier'?demandOperands(operation)?.(row.inputCount):undefined
       const handles=operation==='bezier'&&vertices?['startAngle','startLength','endAngle','endLength',...Array.from({length:vertices.length-2},(_,i)=>['angle','incoming','outgoing'].map(role=>'intermediates['+i+'].'+role)).flat()]:[]
-      const expected=operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:operation==='arc'?['center','radius','startAngle','endAngle','direction','result']:operation==='through'?['point1','point2','point3','startAngle','endAngle','result']:
+      const expected=operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='polar'?['from','angle','distance','result']:operation==='between'?['start','end',roles?.has('ratio')?'ratio':'distance','result']:operation==='onLine'?['path','from',roles?.has('ratio')?'ratio':'distance','result']:operation==='tangentOffset'?['line','base','distance',roles?.has('curveSide')?'curveSide':'angle','result']:operation==='polarLine'?['start','angle','length','result']:operation==='segment'?['start','end','result']:operation==='arc'?['center','radius','startAngle','endAngle','direction','result']:operation==='through'?['point1','point2','point3','startAngle','endAngle','result']:
         vertices?[...vertices.map(([role])=>role),...(operation==='polyline'?['closed']:handles),'result']:[]
       if(!roles||roles.size!==expected.length||!expected.every(role=>roles.has(role)))return false
       // The coordinate/offset/segment kernels preserve signed-zero operands
@@ -507,6 +527,17 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         const from=roles.get('from'),dx=roles.get('dx'),dy=roles.get('dy')
         if(from?.kind!=='point'||dx?.kind!=='number'||dy?.kind!=='number'||result?.kind!=='point'
           ||!Object.is(result.point.x,from.point.x+dx.value)||!Object.is(result.point.y,from.point.y+dy.value))return false
+      }else if(operation==='polar'){
+        if(roles.get('from')?.kind!=='point'||roles.get('angle')?.kind!=='number'||roles.get('distance')?.kind!=='number'||result?.kind!=='point')return false
+      }else if(operation==='between'){
+        if(roles.get('start')?.kind!=='point'||roles.get('end')?.kind!=='point'||(roles.get('ratio')??roles.get('distance'))?.kind!=='number'||result?.kind!=='point')return false
+      }else if(operation==='onLine'){
+        if(roles.get('path')?.kind!=='path'||roles.get('from')?.kind!=='choice'||(roles.get('ratio')??roles.get('distance'))?.kind!=='number'||result?.kind!=='point')return false
+      }else if(operation==='tangentOffset'){
+        if(roles.get('line')?.kind!=='path'||roles.get('base')?.kind!=='point'||roles.get('distance')?.kind!=='number'||(roles.has('curveSide')?roles.get('curveSide')?.kind!=='choice':roles.get('angle')?.kind!=='number')||result?.kind!=='point')return false
+      }else if(operation==='polarLine'){
+        const start=roles.get('start')
+        if(start?.kind!=='point'||roles.get('angle')?.kind!=='number'||roles.get('length')?.kind!=='number'||result?.kind!=='path'||result.pathKind!=='segment'||!samePoint(result.start,start.point))return false
       }else if(operation==='segment'){
         const start=roles.get('start'),end=roles.get('end')
         if(start?.kind!=='point'||end?.kind!=='point'||result?.kind!=='path'||result.pathKind!=='segment'
@@ -559,8 +590,13 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     for(const use of receipt.inputs){
       if(use.target.projection==='scalar')continue
       if(!use.input)return false
-      const input=actualPoint(use.input),observed=inspected.get(originKey(use.target))?.get(use.role)
-      if(!input||observed?.kind!=='point'||!samePoint(input,observed.point))return false
+      const observed=inspected.get(originKey(use.target))?.get(use.role)
+      if(observed?.kind==='path'){
+        if(kind(use.input)!=='path'||!sameDemandPathInspection(inspected.get(originKey(use.input))?.get('result'),observed))return false
+      }else{
+        const input=actualPoint(use.input)
+        if(!input||observed?.kind!=='point'||!samePoint(input,observed.point))return false
+      }
     }
     for(const [index,output] of receipt.outputs.entries()){
       const item=geometry[index]!
@@ -615,6 +651,13 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         if(arc.direction!==path.direction||arc.startAngleDeg!==path.startAngleDeg||arc.endAngleDeg!==path.endAngleDeg||
           arc.startRadiusAngleDeg!==path.startRadiusAngleDeg||arc.endRadiusAngleDeg!==path.endRadiusAngleDeg)return false
       }else return false
+    }
+    // Reuse the ordinary exact fixed-construction source/result contract.
+    // Work is independently keyed to the native returned occurrence; the
+    // inspection ledger must also carry the corresponding consumed origins.
+    for(const operation of ['between','polarLine'] as const){
+      const invocations=receipt.work.filter(row=>calls.get(row.site)?.operation===operation).map(row=>row.origin)
+      if(invocations.length&&!matchingFixedConstructionLedgers(sites,value,receipt.outputs,receipt.inputs,packet.inspections,packet.bindingInspections,invocations.filter((origin):origin is SourceOccurrence=>origin.projection!=='scalar'),operation))return false
     }
     const expectedInspections=new Set<string>()
     for(const site of declared.values())if(site.inspection){

@@ -11,10 +11,10 @@ import type { WorkerReply } from '../src/contracts.ts'
 import { allowanceModules, fixture, fixtureHeader, modules, stationModules, scaleDemandModules, scaleIndependentDemandModules } from './demand-fixture.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
-async function run(pattern:Awaited<ReturnType<typeof fixture>>){
+async function run(pattern:Awaited<ReturnType<typeof fixture>>,stationProbe=false){
   // Probe both boundaries independently of the selective receipt, including
   // eager and throwing calls. Only these fixed fixtures run in Node.
-  const bundle=pattern.bundle.replace('function traceSourceCall(site, fn, args) {',
+  let bundle=pattern.bundle.replace('function traceSourceCall(site, fn, args) {',
     `$& if(partFunctions.has(fn)) return probedCall(site,fn,args);
       const previous=activeCall;
       activeCall={site,instance:currentFrame()?.instance??"entry",op:fn.name,native:[]};
@@ -24,17 +24,21 @@ async function run(pattern:Awaited<ReturnType<typeof fixture>>){
     function probedCall(site, fn, args) {`)
     .replace('const output = wasm.nui_geometry_run()', '(activeCall?.native??outside).push(op); $&')
   assert.ok(bundle.includes('calls.push(')&&bundle.includes('(activeCall?.native??outside).push(op)'))
+  if(stationProbe){
+    bundle=bundle.replace('function stationPath(path) {','$& stationCalls++;').replace('const geometry = geometryEvidence(path, [], true);','$& if(geometry) stationElements += "segments" in geometry ? geometry.segments.length : 1;')
+    assert.ok(bundle.includes('stationCalls++')&&bundle.includes('stationElements +='),'probe the actual station materialization boundary')
+  }
   const worker=new Worker(`
-    const {parentPort}=require('node:worker_threads'),calls=[],outside=[];let activeCall;
+    const {parentPort}=require('node:worker_threads'),calls=[],outside=[];let activeCall,stationCalls=0,stationElements=0;
     globalThis.self={origin:'null',addEventListener(_,start){
       parentPort.once('message',data=>start({data,ports:[{
-        close(){},postMessage(reply){parentPort.postMessage({...reply,calls,outside})}
+        close(){},postMessage(reply){parentPort.postMessage({...reply,calls,outside,stationCalls,stationElements})}
       }]}))
     }};
     ${bundle}`,{eval:true,execArgv:[]})
   const timer=setTimeout(()=>void worker.terminate(),10000)
   try{
-    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;wireBytes?:number;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
+    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;wireBytes?:number;stationCalls:number;stationElements:number;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
       worker.once('error',reject).once('message',message=>{
         const {demandWire,...reply}=message
         try{resolve(demandWire===undefined?reply:{...reply,demand:decodeDemandReceipt(demandWire),wireBytes:Buffer.byteLength(demandWire)})}catch(error){reject(error)}
@@ -2080,4 +2084,33 @@ export const view=canvas({draw:()=>Hand({})})`)
   const sites=plan.selective.presentationSites
   const forged={...plan.selective,presentationSites:{...sites,calls:sites.calls.map(call=>call.operation==='style'&&call.presentation?{...call,presentation:{...call.presentation,transformRecord:true as const}}:call)}}
   assert.equal(validDemand(forged,result.demand,'test',result.canvasGeometry,value),false)
+})
+
+test('private station read does not materialize optional motion path or add native work on short and long paths',async()=>{
+  for(const count of [4,200]){
+    const files={'Hand.ts':`import {polyline,onLine,tangentOffset} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const rail=polyline([${Array.from({length:count},(_,i)=>`point(${i},0)`).join(',')}])
+  const station=onLine(rail,{ratio:.5})
+  const offsetPoint=tangentOffset(rail,point(2.5,0),2,90)
+  return {drawing:{rail,station,offsetPoint}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`}
+    const ordinary=await run(await fixture('Hand.ts',false,files),true)
+    const unobserved=await run(await fixture('Hand.ts',true,files),true)
+    const pattern=await fixture('Hand.ts',true,files,true)
+    const observed=await run(pattern,true)
+    for(const result of [ordinary,unobserved,observed])assert.equal(result.status,'success',result.diagnostic)
+    assert.ok(observed.demand&&pattern.selective&&validDemand(pattern.selective,observed.demand,'test',observed.canvasGeometry,JSON.parse(observed.json)))
+    assert.equal(ordinary.stationCalls,2)
+    assert.equal(ordinary.stationElements,count-1,'the ordinary cached path is materialized once')
+    for(const result of [unobserved,observed]){
+      assert.equal(result.stationCalls,0);assert.equal(result.stationElements,0)
+      assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry);assert.deepEqual(JSON.parse(result.json),JSON.parse(ordinary.json))
+    }
+    assert.deepEqual(observed.calls,unobserved.calls)
+    assert.deepEqual(observed.outside,unobserved.outside)
+    assert.ok(observed.demand.sourceObservation?.inspections.every(row=>!row.onLinePath&&!row.tangentMotion&&!row.curveSideInputs))
+    console.log(JSON.stringify({count,ordinaryStationCalls:ordinary.stationCalls,ordinaryStationElements:ordinary.stationElements,privateStationCalls:observed.stationCalls,privateStationElements:observed.stationElements,native:observed.demand.counts.dispatches,unobservedWireBytes:unobserved.wireBytes,observedWireBytes:observed.wireBytes}))
+  }
 })
