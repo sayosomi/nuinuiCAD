@@ -20,11 +20,11 @@ import { DEFAULT_CANVAS_GRID_SETTINGS, type CanvasGridSettings } from '../../src
 import type { VscodeCanvasRibbonPositions } from '../../src/vscode/vscodeCanvasRibbonConfig'
 import type { VscodeWebviewPresentation } from '../../src/vscode/webviewPresentation'
 import { canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../../src/state/canvasDisplayDefaults'
-import {decodePolarInspections,restoreMotionZeros,targetZeros,restoreBezierMotionZeros,bezierTargetZeros,stationTargetReceipt,restoreStationMotion,tangentTargetReceipt,curveSideStepReceipt,restoreCurveSideStepMotion} from '../../src/vscode/typeScriptDragTransport'
+import {steppedCurveSide,decodePolarInspections,restoreMotionZeros,targetZeros,restoreBezierMotionZeros,bezierTargetZeros,stationTargetReceipt,restoreStationMotion,tangentTargetReceipt,curveSideStepReceipt,restoreCurveSideStepMotion} from '../../src/vscode/typeScriptDragTransport'
 import type { PreviewCanvasCommand, PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
 
 type DragValues=NumericDragValues|PolarDragValues|BezierDragValues|CurveSideStepValues|StationDragValues
-type DragRole=keyof NumericDragValues|keyof PolarDragValues|keyof BezierDragValues|keyof StationDragValues
+type DragRole='curveSide'|keyof NumericDragValues|keyof PolarDragValues|keyof BezierDragValues|keyof StationDragValues
 type Compiler = typeof import('../../packages/pattern-runtime/src/compiler')
 const message=(error:unknown)=>String(error instanceof Error?error.message:error).slice(0,4096)
 export function isTypeScriptCanvasSource(document:vscode.TextDocument):boolean {
@@ -1198,7 +1198,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(step)armStepWatchdog(step)
         try{
           const identity=compiler.inspectPatternIdentity(request.snapshot,entry),authority={...identity,trusted:true}
-          const pattern=await compiler.preparePattern(request.snapshot,entry,authority,{numericDrag:{sites:request.sites,selected:request.selected,inspections:decodePolarInspections(raw.polarInspections),...(raw.bezier?{bezier:raw.bezier}:{}),...(step?.curveSideStep?{curveSideStep:true}:{})}})
+          const pattern=await compiler.preparePattern(request.snapshot,entry,authority,{numericDrag:{sites:request.sites,selected:request.selected,inspections:decodePolarInspections(raw.polarInspections),...(raw.bezier?{bezier:raw.bezier}:{}),...(step?.curveSideStep?{curveSideStep:step.role==='curveSide'?'choice':true}:{})}})
           if(!dragCurrent(request)||(!pattern.dragTarget&&!pattern.polarDragTarget&&!pattern.bezierDragTarget&&!pattern.stationDragTarget&&!pattern.tangentDragTarget&&!pattern.curveSideStepTarget)){if(step)stepObservation(step.id,'stale after prepare');finishDrag(request);return}
           const target=pattern.dragTarget??pattern.polarDragTarget??pattern.bezierDragTarget??pattern.stationDragTarget??pattern.tangentDragTarget??pattern.curveSideStepTarget!
           if('curveSide' in target&&!request.step?.curveSideStep||request.step?.curveSideStep&&!('curveSide' in target)){finishDrag(request);return}
@@ -1244,7 +1244,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             const {role,delta,released}=request.step
             if(!released){finishDrag(request);return}
             if('curveSide' in target){
-              if(role!=='distance'||!('distance' in values)||'angle' in values||!Object.is(values.distance,delta===0?target.original.distance:target.original.distance+delta)){finishDrag(request);return}
+              const expected=steppedCurveSide(target.original,delta)
+              if(role!==target.writable[0]||!('distance' in values)||'angle' in values||values.curveSide!==expected.curveSide||!Object.is(values.distance,expected.distance)){finishDrag(request);return}
             }else if(target.operation==='bezier'){
               if((role!=='angle'&&role!=='length')||!('length' in values)){finishDrag(request);return}
               const expected={...target.original,[role]:delta===0?target.original[role]:target.original[role]+delta}
@@ -1290,6 +1291,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           &&compiler.verifyNumericDragProposal(request.sites,proposal.sites,target,request.selected,proposal.edits,proposal.text,proposal.values,raw.outputs,decodePolarInspections(raw.polarInspections),target.operation==='bezier'?{geometry:raw.geometry!,motion:proposal.geometry}:undefined)
         if(!verified){finishDrag(request,'Numeric drag proposal does not match the selected geometry.');return}
         if(!dragCurrent(request)||proposal.edits.some(edit=>doc.getText().slice(edit.range.start,edit.range.end)!==edit.oldText)){finishDrag(request);return}
+        // A verified toggle already represents every odd burst. Fold keys
+        // received during verification before claiming a native editor edit.
+        if(request.step?.role==='curveSide'){
+          if(request.step.tail%2!==0){finishDrag(request);return}
+          request.step.tail=0
+        }
         const change=new vscode.WorkspaceEdit()
         for(const edit of proposal.edits)change.replace(doc.uri,new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end)),edit.newText)
         // Preserve the already verified final geometry only for this exact
@@ -1314,6 +1321,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           for(const edit of proposal.edits)builder.replace(new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end)),edit.newText)
         },{undoStopBefore:true,undoStopAfter:true}):await vscode.workspace.applyEdit(change)
         if(!applied||(request.step&&doc.version===request.version&&doc.getText()!==proposal.text)){expectedDragCommit=undefined;retireStepContinuation();finishDrag(request,'Numeric drag could not be written.');return}
+        if(request.step?.role==='curveSide'&&stepContinuation?.step===request.step&&stepContinuation.changed
+          &&sameContinuationSelection(stepContinuation,request.step.editor)){
+          const edit=proposal.edits[0]!,start=doc.positionAt(edit.range.start),end=doc.positionAt(edit.range.start+edit.newText.length)
+          request.step.editor.selection=request.step.anchor>request.step.active?new vscode.Selection(end,start):new vscode.Selection(start,end)
+        }
         if(pendingDrag===request)finishDrag(request,undefined,true)
       }
       const requestPick=(editor:vscode.TextEditor)=>{

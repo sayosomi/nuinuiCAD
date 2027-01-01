@@ -217,7 +217,7 @@ export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string):read
 }
 
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;curveSideStep?:true;bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
+  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -264,6 +264,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
         +',base:{x:'+numberLiteral(dragTarget.base.x)+',y:'+numberLiteral(dragTarget.base.y)+'}'
         +('curveSide' in dragTarget
           ?',curveSide:'+JSON.stringify(dragTarget.curveSide)+',original:{distance:'+numberLiteral(dragTarget.original.distance)
+            +(dragTarget.original.curveSide?',curveSide:'+JSON.stringify(dragTarget.original.curveSide):'')
           :',tangentAngleDeg:'+numberLiteral(dragTarget.tangentAngleDeg)+',original:{angle:'+numberLiteral(dragTarget.original.angle)+',distance:'+numberLiteral(dragTarget.original.distance))
       :dragTarget.operation==='bezier'
       ?',handle:'+JSON.stringify(dragTarget.handle)+',angleRole:'+JSON.stringify(dragTarget.angleRole)+',anchorRole:'+JSON.stringify(dragTarget.anchorRole)

@@ -55,11 +55,17 @@ export function restoreCurveSideStepTarget(target:CertifiedCurveSideStepTarget,r
   const geometry=decodeStationGeometry(receipt.geometry)
   if(!geometry||JSON.stringify(geometry)!==JSON.stringify(target.geometry))return
   if(receipt.zeros.includes('distance')&&target.original.distance!==0||receipt.zeros.includes('baseX')&&target.base.x!==0||receipt.zeros.includes('baseY')&&target.base.y!==0)return
-  return {...target,geometry,original:{distance:receipt.zeros.includes('distance')?-0:target.original.distance},base:{x:receipt.zeros.includes('baseX')?-0:target.base.x,y:receipt.zeros.includes('baseY')?-0:target.base.y}}
+  return {...target,geometry,original:{...target.original,distance:receipt.zeros.includes('distance')?-0:target.original.distance},base:{x:receipt.zeros.includes('baseX')?-0:target.base.x,y:receipt.zeros.includes('baseY')?-0:target.base.y}}
 }
 export function restoreCurveSideStepMotion(values:CurveSideStepValues,negativeZero:boolean|undefined):CurveSideStepValues|undefined{
   if(typeof negativeZero!=='boolean'||negativeZero&&values.distance!==0||!Number.isFinite(values.distance))return
-  return {distance:negativeZero?-0:values.distance}
+  if(Object.keys(values).length!==('curveSide' in values?2:1)||!Object.hasOwn(values,'distance')
+    ||'curveSide' in values&&(!Object.hasOwn(values,'curveSide')||values.curveSide!=='convex'&&values.curveSide!=='concave'))return
+  return {...values,distance:negativeZero?-0:values.distance}
+}
+export function steppedCurveSide(original:CurveSideStepValues,delta:number):CurveSideStepValues{
+  if(!original.curveSide)return {distance:delta===0?original.distance:original.distance+delta}
+  return delta%2===0?original:{distance:original.distance,curveSide:original.curveSide==='convex'?'concave':'convex'}
 }
 export type StationTargetReceipt=Readonly<{geometry:string;negativeZero:boolean}>
 export const stationTargetReceipt=(target:CertifiedStationDragTarget):StationTargetReceipt=>({geometry:encodeStationGeometry(target.geometry),negativeZero:Object.is(target.original.station,-0)})

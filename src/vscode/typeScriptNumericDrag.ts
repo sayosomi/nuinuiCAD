@@ -120,6 +120,6 @@ export class TypeScriptTangentDrag extends DragController<PolarDragValues>{
 export class TypeScriptCurveSideStep extends DragController<CurveSideStepValues>{
   constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],callbacks:Callbacks<CurveSideStepValues>){
     if(!pattern.curveSideStepTarget||pattern.dragTarget||pattern.polarDragTarget||pattern.bezierDragTarget||pattern.stationDragTarget||pattern.tangentDragTarget)throw Error('Numeric Step requires a certified curve-side artifact')
-    super(session,pattern,wasm,geometry,callbacks,pattern.curveSideStepTarget.original,(a,b)=>Object.is(a.distance,b.distance),v=>Number.isFinite(v.distance))
+    super(session,pattern,wasm,geometry,callbacks,pattern.curveSideStepTarget.original,(a,b)=>a.curveSide===b.curveSide&&Object.is(a.distance,b.distance),v=>Number.isFinite(v.distance))
   }
 }

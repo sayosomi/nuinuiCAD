@@ -158,3 +158,50 @@ export const view=canvas({draw:()=>Root({})})`
     await assert.rejects(evaluate(changed.bundle,target.original),/Tangent construction changed/)
   }
 })
+
+for(const [call,side,next] of [
+  ["tangentOffset({line,base:line.start,distance:3*5,curveSide:/* keep */'convex'})",'convex','concave'],
+  ['tangentOffset(line,line.start,{curveSide:/* keep */"concave",distance:3*5})','concave','convex'],
+] as const)test('choice Step '+call,{timeout:30000},async()=>{
+  const text=`import {canvas,definePart,point,bezier,tangentOffset} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const line=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  const tip=${call}
+  return {tip}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot=(text:string,revision:string)=>({projectId:'3634',revision,dependencies:[],files:[{path:entry.file,text}]})
+  const current=snapshot(text,'1'),auth={...inspectPatternIdentity(current,entry),trusted:true}
+  const ordinary=await preparePattern(current,entry,auth,{canvasPreview:true})
+  const before=await admit(ordinary,await evaluate(ordinary.bundle))
+  const sites=ordinary.sourceSites,inspections=before.sourceInspections,selected=before.sourceOutputs?.[0]
+  assert.ok(sites&&inspections&&selected)
+  assert.deepEqual(inspectNumericDragRoster(sites,current,entry,auth,before.sourceOutputs!,inspections),[])
+  const request={sites,selected,inspections,curveSideStep:'choice' as const}
+  const prepared=await preparePattern(current,entry,auth,{numericDrag:request})
+  const target=prepared.curveSideStepTarget
+  assert.ok(target&&'choice' in target)
+  assert.deepEqual(target.original,{distance:15,curveSide:side})
+  const motion={distance:15,curveSide:next}
+  assert.deepEqual(planNumericDragEdits(target,text,target.original),[])
+  assert.equal(planNumericDragEdits(target,text+' ',motion),undefined)
+  assert.equal(planNumericDragEdits(target,text,{...motion,distance:16}),undefined)
+  await assert.rejects(evaluate(prepared.bundle,target.original,{...motion,distance:16}),/Invalid numeric drag input|fixed operand changed/)
+  await assert.rejects(evaluate(prepared.bundle,target.original,{...motion,curveSide:'other'}),/Invalid curve-side Step/)
+  const moved=await evaluate(prepared.bundle,target.original,motion)
+  const edits=planNumericDragEdits(target,text,motion),start=text.indexOf(side)-1,end=start+side.length+2
+  assert.ok(edits)
+  assert.deepEqual(edits,[{file:entry.file,range:{start,end},oldText:text.slice(start,end),newText:text.slice(start,end).replace(side,next)}])
+  const changed=text.replace(side,next),proposal=snapshot(changed,'2')
+  const fresh=await preparePattern(proposal,entry,{...inspectPatternIdentity(proposal,entry),trusted:true},{canvasPreview:true})
+  const after=await admit(fresh,await evaluate(fresh.bundle))
+  assert.ok(after.sourceInspections&&after.sourceOutputs&&fresh.sourceSites)
+  assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
+  const tip=moved.canvasGeometry?.[0]
+  assert.ok(tip?.kind==='point'&&Math.abs(tip.point.x-(next==='convex'?-15:15))<1e-9)
+  const verify=(rows:typeof inspections)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,changed,motion,after.sourceOutputs!,rows)
+  assert.ok(verify(after.sourceInspections))
+  assert.ok(!verify(inspections))
+  assert.ok(!verify(after.sourceInspections.map(r=>r.role==='curveSide'?{...r,value:{kind:'choice',value:side}}:r)))
+  assert.ok(!verify(after.sourceInspections.map(r=>r.curveSideInputs?{...r,curveSideInputs:{...r.curveSideInputs,base:r.curveSideInputs.line}}:r)))
+})

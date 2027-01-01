@@ -36,7 +36,7 @@ import {RelativePathStationGesture} from '../model/relativePathStationGesture'
 import {typeScriptStationTraversal} from './typeScriptStationTraversal'
 import {TypeScriptNumericDrag,TypeScriptPolarDrag,TypeScriptBezierDrag,TypeScriptStationDrag,TypeScriptTangentDrag,TypeScriptCurveSideStep} from './typeScriptNumericDrag'
 import type {CertifiedPolarDragTarget,CertifiedBezierDragTarget,CertifiedStationDragTarget,CertifiedTangentDragTarget,CertifiedCurveSideStepTarget} from '../../packages/pattern-runtime/src/drag-target'
-import {dragInspectionRows,encodePolarInspections,motionZeros,restoreTargetZeros,bezierMotionZeros,restoreBezierTargetZeros,restoreStationTarget,type StationTargetReceipt,restoreTangentTarget,restoreCurveSideStepTarget,type CurveSideStepReceipt,type TangentTargetReceipt,type PolarInspectionReceipt,type PolarMotionZero,type PolarTargetZero,type BezierMotionZero,type BezierTargetZero} from './typeScriptDragTransport'
+import {steppedCurveSide,dragInspectionRows,encodePolarInspections,motionZeros,restoreTargetZeros,bezierMotionZeros,restoreBezierTargetZeros,restoreStationTarget,type StationTargetReceipt,restoreTangentTarget,restoreCurveSideStepTarget,type CurveSideStepReceipt,type TangentTargetReceipt,type PolarInspectionReceipt,type PolarMotionZero,type PolarTargetZero,type BezierMotionZero,type BezierTargetZero} from './typeScriptDragTransport'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
 import {encodePointConversionGeometry} from './typeScriptPointConversionTransport'
 import { DEFAULT_CANVAS_DISPLAY, canvasDisplayDefaultsDataAttribute, decodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../state/canvasDisplayDefaults'
@@ -63,7 +63,7 @@ export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
 export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'|'clearCanvasSelection'|'selectInstance'|'selectParentGroup'
 type DragMotionValues=NumericDragValues|PolarDragValues|BezierDragValues|CurveSideStepValues|StationDragValues
-type DragRole=keyof NumericDragValues|keyof PolarDragValues|keyof BezierDragValues|keyof StationDragValues
+type DragRole='curveSide'|keyof NumericDragValues|keyof PolarDragValues|keyof BezierDragValues|keyof StationDragValues
 export type PreviewHostMessage =
   | {type:'rangeChoice';generation:number;request:number;index?:number}
   | {type:'canvasCommand';generation:number;commandId:PreviewCanvasCommand}
@@ -315,7 +315,7 @@ function updateNumericDrag(drag:ActiveDrag,delta:CanvasPosition,raw=delta){
     const value={...original,...projected}
     drag.runner.update({angle:value.angle===original.angle?original.angle:value.angle,length:value.length===original.length?original.length:value.length})
   }else if(drag.runner instanceof TypeScriptCurveSideStep&&drag.curveSide){
-    if(drag.step?.role==='distance'){const original=drag.curveSide.original.distance;drag.runner.update({distance:delta.x===0?original:original+delta.x})}
+    if(drag.step)drag.runner.update(steppedCurveSide(drag.curveSide.original,delta.x))
     return
   }else if(drag.runner instanceof TypeScriptTangentDrag&&drag.tangent){
     const target=drag.tangent,original=target.original
@@ -811,7 +811,7 @@ window.addEventListener('message',async event=>{
     const choices=navigationData?.outputs.filter(output=>output.site===message.site&&output.projection==='result'
       &&geometry.some(item=>item.kind===(message.handle?'bezier':'point')&&JSON.stringify(item.path)===JSON.stringify(output.path)))??[]
     if(pointCreation||overlap.preview||choices.length!==1||activeDrag||activePick||provisionalDisplay||commitDisplay
-      ||(message.role===undefined||!['dx','dy','angle','distance','length','station'].includes(message.role))||(typeof message.delta!=='number'||!Number.isSafeInteger(message.delta)||message.delta===0)){
+      ||(message.role===undefined||!['dx','dy','angle','distance','length','station','curveSide'].includes(message.role))||(typeof message.delta!=='number'||!Number.isSafeInteger(message.delta)||message.delta===0)){
       send({type:'numericStepUnavailable',generation,request});return
     }
     clearPendingPointer()
@@ -848,7 +848,7 @@ window.addEventListener('message',async event=>{
     }
     if(prepared.curveSideStepTarget){
       const target=restoreCurveSideStepTarget(prepared.curveSideStepTarget,message.curveSideReceipt)
-      if(!target||!drag.tangentOperation||drag.step?.role!=='distance'){resetNumericDrag(true,true,'Curve-side Step values unavailable');return}
+      if(!target||!drag.tangentOperation||drag.step?.role!==target.writable[0]){resetNumericDrag(true,true,'Curve-side Step values unavailable');return}
       prepared={...prepared,curveSideStepTarget:target};drag.curveSide=target
     }
     if(prepared.tangentDragTarget){

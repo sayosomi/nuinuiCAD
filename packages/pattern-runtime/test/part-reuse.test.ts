@@ -1209,7 +1209,7 @@ export const view=canvas({draw:()=>Drawing({})})`
     const prepare=(rows=inspections)=>preparePattern(current,entry,auth(current),{numericDrag:{...request,inspections:rows,curveSideStep:true}})
     const start=source.indexOf('/*keep*/')+8,end=start+raw.length
     const select=(a:number,b=a)=>selectedCurveSideStepLiteral(sites,'entry.ts',source,{start:a,end:b})
-    assert.equal(select(source.indexOf(side)),undefined)
+    assert.equal(select(source.indexOf(side))?.literal.value,side)
     assert.equal(select(end+1),undefined)
     if(!next){
       assert.equal(select(start),undefined)
@@ -1217,7 +1217,7 @@ export const view=canvas({draw:()=>Drawing({})})`
       continue
     }
     const prepared=await prepare(),target=prepared.curveSideStepTarget
-    assert.ok(target&&!prepared.tangentDragTarget)
+    assert.ok(target&&'distance' in target&&!prepared.tangentDragTarget)
     assert.deepEqual(target.original,{distance:Number(raw)})
     assert.deepEqual(target.writable,['distance'])
     assert.equal(target.curveSide,side)

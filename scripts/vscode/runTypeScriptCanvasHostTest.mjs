@@ -246,7 +246,7 @@ const Drawing=definePart(()=>{
   const convex=tangentOffset({line,base,distance:/* keep */ +15,curveSide:'convex'})
   const concave=tangentOffset({line,base,distance:-15,curveSide:'concave'})
   const zero=tangentOffset({line,base,distance:-0,curveSide:'convex'})
-  const fixed=tangentOffset({line,base,distance:3*5,curveSide:'concave'})
+  const fixed=tangentOffset(line,base,{distance:3*5,curveSide:/* keep side */"concave"})
   const normal=point(80,20)
   return {convex,concave,zero,fixed,normal}
 })
@@ -1040,7 +1040,7 @@ try{
     await window.mouse.move(box.x+p.x,box.y+p.y);await window.mouse.down()
     await window.mouse.move(box.x+p.x+20,box.y+p.y+15,{steps:4});await window.mouse.up()
     writeFileSync(join(workspace,'ts-curve-side-pointer'),'ok')
-    for(const [surface,direction] of [['palette','Forward'],['palette','Backward'],['context','Forward'],['context','Backward']]){
+    if(process.env.NUI_TS_CURVE_CHOICE_TEST!=='1')for(const [surface,direction] of [['palette','Forward'],['palette','Backward'],['context','Forward'],['context','Backward']]){
       await waitCommandStep('TS Step '+surface+' '+direction)
       const label='Step Source Value '+direction
       if(surface==='palette'){

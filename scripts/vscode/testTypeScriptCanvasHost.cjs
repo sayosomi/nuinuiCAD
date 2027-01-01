@@ -2211,26 +2211,102 @@ const testCurveSideStep=async()=>{
     const frames=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='numericDragFrame')
     assert.ok(frames.some(o=>Object.keys(o.values).join(',')==='distance'&&Object.is(o.values.distance,Number(next))))
   }
-  for(const [surface,direction,raw,next] of [['palette','Forward','+18','+19'],['palette','Backward','+19','+18'],['context','Forward','-14','-13'],['context','Backward','-13','-14']]){
+  if(process.env.NUI_TS_CURVE_CHOICE_TEST!=='1'){
+    for(const [surface,direction,raw,next] of [['palette','Forward','+18','+19'],['palette','Backward','+19','+18'],['context','Forward','-14','-13'],['context','Backward','-13','-14']]){
+      const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+      await cmd('workbench.action.focusActiveEditorGroup')
+      const start=text.indexOf(raw);assert.ok(start>=0)
+      editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+raw.length))
+      const before=doc.version,expected=text.slice(0,start)+next+text.slice(start+raw.length)
+      write({step:'TS Step '+surface+' '+direction})
+      if(surface==='context')await cmd('editor.action.showContextMenu')
+      await until(()=>doc.getText()===expected,'native Step '+surface+' '+direction)
+      assert.equal(doc.version,before+1);view=await renderedAfter(view.generation);text=doc.getText()
+    }
+    write({step:'Actual native Step forward/backward Palette and Source context menu, exact one native edit each PASS'})
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
-    await cmd('workbench.action.focusActiveEditorGroup')
-    const start=text.indexOf(raw);assert.ok(start>=0)
-    editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+raw.length))
-    const before=doc.version,expected=text.slice(0,start)+next+text.slice(start+raw.length)
-    write({step:'TS Step '+surface+' '+direction})
-    if(surface==='context')await cmd('editor.action.showContextMenu')
-    await until(()=>doc.getText()===expected,'native Step '+surface+' '+direction)
-    assert.equal(doc.version,before+1);view=await renderedAfter(view.generation);text=doc.getText()
+    const formula=text.indexOf('3*5');editor.selection=new vscode.Selection(doc.positionAt(formula),doc.positionAt(formula+3))
+    const version=doc.version
+    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:-14,curveSide:', 'distance:-13,curveSide:'))
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
+    write({step:'TS curve-side signed distance-only Step, pointer marker/no write, fixed formula, exact native edit and Undo/Redo PASS'})
+  }else{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const version=doc.version
+    const key=direction=>cmd('nuinuiCAD.stepSourceValue'+direction+'.keybinding')
+    const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+    const select=async(name,token)=>{
+      await cmd('workbench.action.focusActiveEditorGroup')
+      const at=text.indexOf(token,text.indexOf('const '+name+'='))
+      assert.ok(at>=0)
+      const next=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+token.length))
+      let received=editor.selection.isEqual(next)
+      const listener=vscode.window.onDidChangeTextEditorSelection(event=>{
+        if(event.textEditor===editor&&event.selections.length===1&&event.selections[0].isEqual(next))received=true
+      })
+      try{
+        editor.selection=next
+        await until(async()=>received&&vscode.window.activeTextEditor===editor&&editor.selection.isEqual(next)
+          &&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).settled===true,'current choice Source selection')
+      }finally{listener.dispose()}
+      return at
+    }
+    await select('fixed','3*5')
+    const formulaCount=(await history()).length
+    await key('Forward')
+    assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    assert.ok(!(await history()).slice(formulaCount).some(o=>o.type==='numericStepStatus'&&o.state==='requested'))
+    const noWrite=async count=>{
+      await until(async()=>(await history()).slice(count).some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'choice Step retired')
+      assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    }
+    await select('fixed','"concave"')
+    const count=(await history()).length
+    await key('Backward');await key('Backward')
+    await noWrite(count)
+    const even=(await history()).slice(count),evenRequest=even.find(o=>o.type==='numericStepStatus'&&o.state==='requested')?.request
+    assert.ok(evenRequest!==undefined)
+    assert.ok(even.some(o=>o.type==='numericStepStatus'&&o.state==='matched'&&o.request===evenRequest))
+    assert.ok(even.some(o=>o.type==='numericDragPrepared'&&o.request===evenRequest))
+    assert.ok(even.some(o=>o.type==='numericDragCommit'&&o.request===evenRequest&&o.values.curveSide==='concave'))
+    for(const cancel of [false,true]){
+      await select('fixed','"concave"')
+      const prior=(await history()).length
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+      await key('Forward')
+      await until(async()=>(await history()).slice(prior).some(o=>o.type==='numericDragVerified'&&o.outputs),'held choice proof')
+      if(cancel){
+        editor.selection=new vscode.Selection(doc.positionAt(0),doc.positionAt(0))
+        await noWrite(prior)
+      }else await key('Backward')
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+      if(cancel)view=await renderedAfter(view.generation)
+      else await noWrite(prior)
+    }
+    const states=[text.replace('distance:-1,curveSide:', 'distance:-0,curveSide:'),text]
+    for(const [name,token,next,direction,n,y] of [
+      ['convex',"'convex'","'concave'",'Forward',1,-10.5],
+      ['convex',"'concave'","'convex'",'Backward',1,25.5],
+      ['fixed','"concave"','"convex"','Forward',3,22.5],
+      ['fixed','"convex"','"concave"','Backward',3,-7.5],
+    ]){
+      const at=await select(name,token),before=doc.version
+      text=text.slice(0,at)+next+text.slice(at+token.length)
+      states.push(text)
+      for(let i=0;i<n;i++)await key(direction)
+      await until(()=>doc.getText()===text,'exact choice Step '+name)
+      view=await renderedAfter(view.generation)
+      assert.equal(doc.version,before+1)
+      assert.equal(doc.getText(editor.selection),next)
+      const point=view.geometry.find(g=>g.path.join('.')===name).point
+      assert.ok(Math.abs(point.x-5)<1e-8&&Math.abs(point.y-y)<1e-8)
+    }
+    for(const expected of states.slice(0,-1).reverse())await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+    for(const expected of states.slice(1))await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+    write({step:'TS curve-side distance and choice Step, pointer no-op, burst parity, stale selection and Undo/Redo PASS'})
   }
-  write({step:'Actual native Step forward/backward Palette and Source context menu, exact one native edit each PASS'})
-  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
-  const formula=text.indexOf('3*5');editor.selection=new vscode.Selection(doc.positionAt(formula),doc.positionAt(formula+3))
-  const version=doc.version
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
-  assert.equal(doc.getText(),text);assert.equal(doc.version,version)
-  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:-14,curveSide:', 'distance:-13,curveSide:'))
-  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
-  write({step:'TS curve-side signed distance-only Step, pointer marker/no write, fixed formula, exact native edit and Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
 
