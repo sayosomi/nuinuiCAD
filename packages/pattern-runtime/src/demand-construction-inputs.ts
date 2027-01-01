@@ -14,17 +14,27 @@ const evidence:Readonly<Record<string,readonly Shape[]>>={
   commonTangent:[shape([],[['kind',['external','internal']],['side',['left','right']]])],
   bezierExtremePoint:[shape(['direction','segmentIndex'])],bezierBulgePoint:[shape(['segmentIndex'])],
 }
+function dataSlot(value:object,key:PropertyKey):PropertyDescriptor|undefined{
+  const slot=Object.getOwnPropertyDescriptor(value,key)
+  return slot?.enumerable&&'value' in slot?slot:undefined
+}
+function denseOwnArray(value:unknown,maximum:number):value is readonly unknown[]{
+  if(!Array.isArray(value)||value.length>maximum||Object.getPrototypeOf(value)!==Array.prototype||Reflect.ownKeys(value).length!==value.length+1)return false
+  for(let i=0;i<value.length;i++)if(!dataSlot(value,i))return false
+  return true
+}
 function ownsRow(row:unknown):row is {role:string;value:unknown}{
-  return !!row&&typeof row==='object'&&Object.keys(row).length===2&&Object.hasOwn(row,'role')&&Object.hasOwn(row,'value')
+  return !!row&&typeof row==='object'&&(Object.getPrototypeOf(row)===Object.prototype||Object.getPrototypeOf(row)===null)
+    &&Reflect.ownKeys(row).length===2&&!!dataSlot(row,'role')&&!!dataSlot(row,'value')
 }
 export function validPrivateConstructionInputs(row:DemandReceipt['work'][number],operation:string|undefined,observeSource:boolean):boolean{
   const shapes=observeSource&&operation&&Object.hasOwn(evidence,operation)?evidence[operation]:undefined
   if(!shapes)return !Object.hasOwn(row,'constructionNumbers')&&!Object.hasOwn(row,'constructionChoices')
-  const numbers=row.constructionNumbers,choices=row.constructionChoices
-  if(!Array.isArray(numbers)||Object.keys(numbers).length!==numbers.length)return false
+  const numbers=dataSlot(row,'constructionNumbers')?.value,choiceSlot=dataSlot(row,'constructionChoices'),choices=choiceSlot?.value
+  if(!denseOwnArray(numbers,Math.max(...shapes.map(shape=>shape.numbers.length)))||Object.hasOwn(row,'constructionChoices')&&!choiceSlot)return false
   return shapes.some(shape=>{
     if(numbers.length!==shape.numbers.length||shape.choices.length===0&&Object.hasOwn(row,'constructionChoices'))return false
-    if(shape.choices.length&&(!Array.isArray(choices)||choices.length!==shape.choices.length||Object.keys(choices).length!==choices.length))return false
+    if(shape.choices.length&&(!denseOwnArray(choices,shape.choices.length)||choices.length!==shape.choices.length))return false
     for(const [index,role] of shape.numbers.entries()){
       const entry=numbers[index]
       if(!Object.hasOwn(numbers,index)||!ownsRow(entry)||entry.role!==role||typeof entry.value!=='number'||!Number.isFinite(entry.value))return false

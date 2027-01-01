@@ -5985,6 +5985,12 @@ export const view=canvas({draw:()=>Drawing({})})`
   reject({...receipt,sourceObservation:{...observation,inspections:observation.inspections.map(row=>row.target.site===tangentWork.site&&row.role==='result'&&row.value.kind==='path'?{...row,value:{...row.value,length:row.value.length+1}}:row)}})
   const malformed=new Array<{role:string;value:number}>(2);malformed[1]={role:'segmentIndex',value:0}
   reject({...receipt,work:receipt.work.map(row=>row===feature?{...row,constructionNumbers:malformed}:row)})
+  let accessorRead=false
+  const accessor={role:'direction',value:90}
+  Object.defineProperty(accessor,'value',{enumerable:true,get(){accessorRead=true;return 90}})
+  reject({...receipt,work:receipt.work.map(row=>row===feature?{...row,constructionNumbers:[accessor,{role:'segmentIndex',value:0}]}:row)})
+  assert.equal(accessorRead,false)
+
   const twin=outputs.find(row=>row.path.join('.')==='twin')!,vertical=outputs.find(row=>row.path.join('.')==='vertical')!
   const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),cross.id,'line2','twin','2',pattern.selective)
   assert.ok(proposal?.pattern.selective)
