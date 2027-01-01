@@ -357,3 +357,34 @@ repeat, exact source selection, native promise/result barrier, tail
 re-resolution in the newly admitted revision, stale proof refusal and
 Undo/Redo. It does not admit expression, polar, or complex geometry Step
 or change plain native-number routing.
+
+## Demand-driven Source navigation for constructed paths (#3763)
+
+The bounded private read/complete-reference lane now admits direct
+polyline, Bezier, arc and through constructions, in addition to the previous
+point/offset/segment subset. Admission is shared by the compiler and the
+receipt validator. A demanded indexed input roster must retain its actual
+order and occurrence, even for repeated or coincident Points. Polyline
+closure and ordered segments, Bezier actual knot/endpoint and handle-role
+census, and arc center/endpoints/measurement projections are checked against
+the same admitted native Worker result. Bezier generated control points are
+not independent Source references; their known-value and ordinary/native
+parity are tested without running a second geometry evaluation on each
+preview. Direct arc center bindings retain the specific consumed Point (also
+when supplied by a public Part's caller); through centers belong instead to
+their generating invocation. No coordinate-match fallback substitutes one
+of those occurrences for another.
+
+Actual Browser tests use repeated/coincident vertices, opposite Part
+occurrences, exact public nested members, malformed binding/inspection
+rosters, missing interior segment, signed input, near-closed polyline,
+zero/full arc and swapped authored Bezier handle lengths. The actual
+--selective-read ExtensionMode.Test scenarios with
+NUI_TS_SELECTIVE_POLYLINE=1, NUI_TS_SELECTIVE_BEZIER=1,
+NUI_TS_SELECTIVE_ARC=1, or NUI_TS_SELECTIVE_THROUGH=1 exercise real
+Canvas hit, Copy, F12, source-result inspection, Reveal, complete reference
+Pick, exact native write/Undo/Redo and held stale proof rejection. Unused
+work is counted. The transient Cartesian/Step proof remains on its
+previous narrower topology, including static roster/Step offer checks;
+broader private Source observation does not automatically enable those
+editing operations or any production selection route.
