@@ -35,6 +35,11 @@ Include a marker point whose position depends on this distance.
    Repeat after Undo and Redo, including Undo back to both original markers.
    Each restart uses the current source without requiring a previous
    successful draw, a delay or a surviving in-memory selection record.
+   During confirmation, verify immediate feedback in the Canvas controls.
+   A successful marker edit should use one verification and publish that
+   result with no second preview or geometry binary transfer. Hold a
+   candidate after the write and edit the source again before admission.
+   Release both and check that only the newer drawing is accepted.
 4. Pan and zoom while picking. Check the drawing, labels, candidate and
    selected highlights in the same frame and hit-test at the new location.
    Verify both light and dark themes. A pan cannot replace a selection.
