@@ -4347,13 +4347,17 @@ test('calculation-only Reveal captures actual hidden SDK values with no extra na
   const arc=raw.find(r=>r.geometry.kind==='arc')!,curve=raw.find(r=>r.geometry.kind==='bezier')!
   assert.ok(arc.geometry.kind==='arc'&&curve.geometry.kind==='bezier')
   const center={x:100,y:100}
+  const {validCanvasGeometry}=await import('../src/canvas-geometry.ts')
   const forgedArc={...arc,geometry:{...arc.geometry,center},producerGeometry:{...arc.geometry,center},valueJson:JSON.stringify({...JSON.parse(arc.valueJson),center})}
+  assert.ok(validCanvasGeometry(JSON.parse(forgedArc.valueJson),[forgedArc.geometry]))
   assert.equal(accept(raw.map(row=>row===arc?forgedArc:row)),undefined,'independent source inspection rejects altered Arc center')
   const forgedCurve={...curve,geometry:{...curve.geometry,segments:curve.geometry.segments.map((s,i)=>i?s:{...s,control1:{x:100,y:100}})}}
+  assert.ok(validCanvasGeometry(JSON.parse(curve.valueJson),[forgedCurve.geometry]))
   assert.equal(accept(raw.map(row=>row===curve?forgedCurve:row)),undefined,'independent actual producer geometry rejects altered Bezier control')
   const poly=raw.find(r=>r.geometry.kind==='polyline')!
   assert.ok(poly.geometry.kind==='polyline')
-  const forgedPolyline={...poly,geometry:{...poly.geometry,segments:poly.geometry.segments.map((s,i)=>i?s:{...s,end:{x:100,y:100}})}}
+  const forgedPolyline={...poly,geometry:{...poly.geometry,segments:poly.geometry.segments.map((s,i)=>i===0?{...s,end:center}:i===1?{...s,start:center}:s)}}
+  assert.ok(validCanvasGeometry(JSON.parse(poly.valueJson),[forgedPolyline.geometry]))
   assert.equal(accept(raw.map(row=>row===poly?forgedPolyline:row)),undefined,'independent actual producer geometry rejects changed interior polyline')
 
   assert.equal(accept(raw,actual.sourceInspections!.filter(row=>row.target.site!==raw[0]!.origin.site)),undefined)
