@@ -35,6 +35,7 @@ const tsPickWhen = "(editorLangId == typescript && resourceScheme == file && (re
 const tsConversionWhen = "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly";
 const canvasDefinitionWhen = `${canvasWhen} || ${tsCanvasWhen}`;
 const sourceRevealWhen = `(${sourceWhen}) || ${tsSourceWhen}`;
+const sourceStepPaletteWhen = sourceRevealWhen.replace("nuinuiCAD.tsCanvasRevealAvailable)", "(nuinuiCAD.tsCanvasRevealAvailable || nuinuiCAD.tsCanvasEntryAvailable || nuinuiCAD.tsSourceValueStepTarget))");
 const sourceRevealEnablement = `(${sourceWhen} && nuinuiCAD.revealInCanvasSourceTarget) || ${tsSourceWhen}`;
 const outputPreviewWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const activeCanvasTabWhen = "nuinuiCAD.activeCanvasTab";
@@ -91,8 +92,8 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.convertPointToCoordinate", `(${sourceWhen}) || (${tsConversionWhen})`],
   ["nuinuiCAD.convertGeometryToConst", sourceOrCanvasWhen],
   ["nuinuiCAD.convertConstToDrawableGeometry", sourceWhen],
-  ["nuinuiCAD.stepSourceValueForward", sourceRevealWhen],
-  ["nuinuiCAD.stepSourceValueBackward", sourceRevealWhen],
+  ["nuinuiCAD.stepSourceValueForward", sourceStepPaletteWhen],
+  ["nuinuiCAD.stepSourceValueBackward", sourceStepPaletteWhen],
   ["nuinuiCAD.findUnusedItems", sourceWhen],
   ["nuinuiCAD.showEvaluationResult", sourceRevealWhen],
   ["nuinuiCAD.copySourceGeometryReference", sourceWhen],
@@ -254,12 +255,18 @@ describe("VS Code contextual Command Palette enablement", () => {
     const enable=manifest.contributes?.commands?.find(c=>c.command===command)?.enablement;
     const menu=manifest.contributes?.menus?.["nuinuiCAD.sourceContext"]?.find(c=>c.command===command)?.when;
     const shortcut=manifest.contributes?.keybindings?.find(c=>c.command===command+".keybinding")?.when;
-    const evaluate=(when:string|undefined,target:boolean,legacy=false,readonly=false,reveal=true)=>Boolean(runInNewContext(
+    const evaluate=(when:string|undefined,target:boolean,legacy=false,readonly=false,reveal=true,native=false)=>Boolean(runInNewContext(
       (when??"false").replace(/== (\.(?:nui|mts|ts))/g,'== "$1"'),{
         editorLangId:legacy?"nui":"typescript",resourceExtname:legacy?".nui":".ts",resourceScheme:"file",
         editorReadonly:readonly,editorTextFocus:true,nui:"nui",typescript:"typescript",file:"file",
-        nuinuiCAD:{sourceValueStepTarget:legacy&&target,tsSourceValueStepTarget:!legacy&&target,tsCanvasRevealAvailable:reveal}
+        nuinuiCAD:{sourceValueStepTarget:legacy&&target,tsSourceValueStepTarget:!legacy&&target,tsCanvasRevealAvailable:reveal,tsSourceValueStepNative:native}
       }));
+    const stock=manifest.contributes?.keybindings?.find(c=>c.command==="editor.action.inPlaceReplace."+(direction==="Forward"?"down":"up"))?.when;
+    expect(evaluate(shortcut,true,false,false,true,true)).toBe(false);
+    expect(evaluate(stock,true,false,false,false,true)).toBe(true);
+    expect(evaluate(stock,true,false,true,true,true)).toBe(false);
+    expect(evaluate(stock,true,true,false,true,true)).toBe(false);
+    expect(evaluate(stock,true,false,false,true,false)).toBe(false);
     for(const condition of [enable,menu]){
       expect(evaluate(condition,true)).toBe(true);
       expect(evaluate(condition,false)).toBe(false);

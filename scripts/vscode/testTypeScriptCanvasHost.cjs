@@ -1103,7 +1103,7 @@ const testNumericDrag=async()=>{
 const testExpressionStep=async()=>{
   const doc=await open('expression-step.ts');await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0);assert.ok(!view.diagnostic)
-  const stepKey=dir=>cmd(dir>0?'nuinuiCAD.stepSourceValueForward.keybinding':'nuinuiCAD.stepSourceValueBackward.keybinding')
+  const stepKey=dir=>cmd('nuinuiCAD.testTsCanvasCertifiedStep',dir)
   const select=async(formula,leaf,caret=false)=>{
     const ed=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
     const text=doc.getText(),at=text.indexOf(formula)+formula.lastIndexOf(leaf)
@@ -1197,7 +1197,7 @@ const testNoncartExpressionStep=async()=>{
     assert.ok(source.includes(formula));ed.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+leaf.length))
     await until(()=>vscode.window.activeTextEditor===ed&&doc.offsetAt(ed.selection.start)===at,'exact non-Cartesian leaf selection')
     const expected=source.slice(0,at)+next+source.slice(at+leaf.length),before=view
-    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
     await until(()=>doc.getText()===expected,'one native non-Cartesian expression Step '+name)
     assert.equal(doc.version,version+1)
     view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
@@ -1228,7 +1228,7 @@ const testTangentBezierExpressionStep=async()=>{
     assert.ok(source.includes(formula));ed.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+leaf.length))
     await until(()=>vscode.window.activeTextEditor===ed&&doc.offsetAt(ed.selection.start)===at,'exact tangent/Bezier leaf selection')
     const expected=source.slice(0,at)+next+source.slice(at+leaf.length),before=view
-    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
     await until(()=>doc.getText()===expected,'one native tangent/Bezier expression Step '+formula)
     assert.equal(doc.version,version+1)
     view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
@@ -1253,7 +1253,7 @@ const testNumericStep=async()=>{
   const start=source.indexOf('dx: -18')+4
   editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+3))
   await until(()=>vscode.window.activeTextEditor===editor&&editor.document.getText(editor.selection)==='-18'&&doc.offsetAt(editor.selection.start)===start,'native exact literal selection')
-  await cmd('nuinuiCAD.stepSourceValueForward')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   await until(()=>doc.getText()===source.replace('dx: -18','dx: -17'),'keyboard Step exact single axis write')
   assert.equal(doc.version,version+1)
   view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
@@ -1262,13 +1262,13 @@ const testNumericStep=async()=>{
   const backAt=later.indexOf('dx: -17')+4
   const focused=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
   focused.selection=new vscode.Selection(doc.positionAt(backAt),doc.positionAt(backAt+3))
-  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',-1)
   await until(()=>doc.getText()===source,'keyboard backward shares native atomic route')
   view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
   assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:-18,y:2})
   const events=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragVerified'&&o.outputs)
   assert.equal(events.length,2)
-  const stepKey=direction=>cmd(direction>0?'nuinuiCAD.stepSourceValueForward.keybinding':'nuinuiCAD.stepSourceValueBackward.keybinding')
+  const stepKey=direction=>cmd('nuinuiCAD.testTsCanvasCertifiedStep',direction)
   const selectDx=async()=>{
     const ed=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
     const match=/dx: (-?\d+)/.exec(doc.getText()),at=match.index+4
@@ -1364,7 +1364,7 @@ const testNumericStep=async()=>{
   holdEditor.selection=new vscode.Selection(doc.positionAt(heldAt),doc.positionAt(heldAt+1))
   await until(()=>vscode.window.activeTextEditor===holdEditor&&doc.offsetAt(holdEditor.selection.start)===heldAt,'dy literal source selection')
   await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   const held=await until(async()=>{const o=await observation();return o?.type==='numericDragVerified'&&o.outputs?o:undefined},'actual keyboard proposal verified but held')
   const beforeCancel=doc.version
   holdEditor.selection=new vscode.Selection(doc.positionAt(0),doc.positionAt(0))
@@ -1381,7 +1381,7 @@ const testNumericStep=async()=>{
   await cmd('type',{text:'X'})
   assert.equal(doc.getText(),source,'stock native readonly blocks typing')
   const readonlyVersion=doc.version,historyStart=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
-  await cmd('nuinuiCAD.stepSourceValueForward')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   await until(async()=>doc.version!==readonlyVersion||(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(historyStart)
     .some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'actual native read-only Step refusal or mutation')
   assert.equal(doc.getText(),source,'direct command must respect native read-only editor')
@@ -2340,7 +2340,7 @@ const testBezierDrag=async()=>{
   const at=angle.index+angle[0].indexOf('angle:')+6
   editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+angle[1].length))
   const version=doc.version
-  for(let i=0;i<3;i++)await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  for(let i=0;i<3;i++)await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   const next=text.replace(angle[0],angle[0].replace('angle:'+angle[1],'angle:'+String(Number(angle[1])+3)))
   await until(()=>doc.getText()===next,'shared intermediate angle Step burst')
   assert.equal(doc.version,version+1)
@@ -2353,7 +2353,7 @@ const testBezierDrag=async()=>{
   fixedEditor.selection=new vscode.Selection(doc.positionAt(fixedAt),doc.positionAt(fixedAt+2))
   await until(()=>vscode.window.activeTextEditor===fixedEditor&&doc.offsetAt(fixedEditor.selection.start)===fixedAt,'signed angle-only literal selection')
   const fixedVersion=doc.version
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   const fixedStep=next.replace('startAngle:-0,startLength:5+5','startAngle:1,startLength:5+5')
   await until(()=>doc.getText()===fixedStep,'signed angle-only Step leaves fixed length expression')
   assert.equal(doc.version,fixedVersion+1)
@@ -2364,7 +2364,7 @@ const testBezierDrag=async()=>{
   endEditor.selection=new vscode.Selection(doc.positionAt(endAt),doc.positionAt(endAt+end[1].length))
   await until(()=>vscode.window.activeTextEditor===endEditor&&doc.offsetAt(endEditor.selection.start)===endAt,'exact Bezier length literal selection')
   const endVersion=doc.version
-  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',-1)
   const endStep=fixedStep.replace(end[0],end[0].replace('endLength:'+end[1],'endLength:'+String(Number(end[1])-1)))
   await until(()=>doc.getText()===endStep,'Bezier length Step backward leaves fixed angle expression')
   assert.equal(doc.version,endVersion+1)
@@ -3152,7 +3152,7 @@ const testCurveSideStep=async()=>{
     const start=text.indexOf(raw,text.indexOf('const '+name+'='))
     assert.ok(start>=0);editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+raw.length))
     const version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
-    for(let i=0;i<Math.abs(delta);i++)await cmd('nuinuiCAD.stepSourceValue'+(delta>0?'Forward':'Backward')+'.keybinding')
+    for(let i=0;i<Math.abs(delta);i++)await cmd('nuinuiCAD.testTsCanvasCertifiedStep',delta>0?1:-1)
     const expected=text.slice(0,start)+next+text.slice(start+raw.length)
     await until(()=>doc.getText()===expected,'curve-side exact source Step '+name)
     assert.equal(doc.version,version+1)
@@ -3163,10 +3163,16 @@ const testCurveSideStep=async()=>{
     assert.ok(frames.some(o=>Object.keys(o.values).join(',')==='distance'&&Object.is(o.values.distance,Number(next))))
   }
   if(process.env.NUI_TS_CURVE_CHOICE_TEST!=='1'){
-    for(const [surface,direction,raw,next] of [['palette','Forward','+18','+19'],['palette','Backward','+19','+18'],['context','Forward','-14','-13'],['context','Backward','-13','-14']]){
+    // Signed geometry-certified cases above remain an independent internal
+    // oracle. The public plain Source route intentionally follows native
+    // numeric editing instead, using the positive distances of the Human fixture.
+    text=text.replace('distance:/* keep */ +18','distance:/* keep */ 15')
+      .replace('distance:-14,curveSide:', 'distance:10,curveSide:')
+    await replace(doc,text);view=await renderedAfter(view.generation)
+    for(const [surface,direction,name,raw,next] of [['palette','Forward','convex','15','16'],['palette','Backward','convex','16','15'],['context','Forward','concave','10','11'],['context','Backward','concave','11','10']]){
       const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
       await cmd('workbench.action.focusActiveEditorGroup')
-      const start=text.indexOf(raw);assert.ok(start>=0)
+      const start=text.indexOf(raw,text.indexOf('const '+name+'='));assert.ok(start>=0)
       editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+raw.length))
       await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===true,'current numeric Step target')
       const before=doc.version,expected=text.slice(0,start)+next+text.slice(start+raw.length)
@@ -3174,18 +3180,20 @@ const testCurveSideStep=async()=>{
       if(surface==='context')await cmd('editor.action.showContextMenu')
       await until(()=>doc.getText()===expected,'native Step '+surface+' '+direction)
       assert.equal(doc.version,before+1);view=await renderedAfter(view.generation);text=doc.getText()
+      const moved=view.geometry.find(g=>g.path.join('.')===name).point
+      assert.ok(Math.abs(moved.x-5)<1e-8&&Math.abs(moved.y-(7.5+(name==='convex'?1:-1)*Number(next)))<1e-8)
     }
-    write({step:'Actual native Step forward/backward Palette and Source context menu, exact one native edit each PASS'})
+    write({step:'Actual native plain Source Step forward/backward Palette and Source context menu, exact edit and curve-side/base geometry PASS'})
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
     const formula=text.indexOf('3*5');editor.selection=new vscode.Selection(doc.positionAt(formula),doc.positionAt(formula+3))
     const version=doc.version
-    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===false,'formula has no writable Step offer')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===false,'whole formula has no individual writable Step offer')
     write({step:'TS Step formula native menu'})
     await cmd('editor.action.showContextMenu')
     await until(()=>fs.existsSync(path.join(root,'ts-curve-side-formula-menu')),'native formula menu absence checked')
-    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
     assert.equal(doc.getText(),text);assert.equal(doc.version,version)
-    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:-14,curveSide:', 'distance:-13,curveSide:'))
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:10,curveSide:', 'distance:11,curveSide:'))
     await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
     write({step:'TS curve-side signed distance-only Step, pointer marker/no write, fixed formula, exact native edit and Undo/Redo PASS'})
   }else{
@@ -3322,7 +3330,7 @@ const testTangentDrag=async()=>{
   const zero=text.indexOf('distance:0*2,angle:-0')+'distance:0*2,angle:'.length
   editor.selection=new vscode.Selection(doc.positionAt(zero),doc.positionAt(zero+2))
   const stepVersion=doc.version,stepText=text,stepped=stepText.replace('distance:0*2,angle:-0','distance:0*2,angle:1')
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   await until(()=>doc.getText()===stepped,'source-only tangent angle Step at zero fixed radius')
   assert.equal(doc.version,stepVersion+1)
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepText)
@@ -3392,7 +3400,7 @@ const testStationDrag=async()=>{
     const at=match.index+match[0].indexOf(slot)+slot.length
     editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+match[1].length))
     const version=doc.version,nextValue=Number(match[1])+direction*count
-    for(let i=0;i<count;i++)await cmd('nuinuiCAD.stepSourceValue'+(direction>0?'Forward':'Backward')+'.keybinding')
+    for(let i=0;i<count;i++)await cmd('nuinuiCAD.testTsCanvasCertifiedStep',direction>0?1:-1)
     const next=prior.slice(0,at)+String(nextValue)+prior.slice(at+match[1].length)
     await until(()=>doc.getText()===next,'station exact direct literal Step')
     assert.equal(doc.version,version+1)
@@ -3465,7 +3473,7 @@ const testPolarDrag=async()=>{
   const at=circle.index+circle[0].indexOf('origin,')+7
   editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+circle[1].length))
   const stepVersion=doc.version,stepText=text
-  for(let i=0;i<3;i++)await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  for(let i=0;i<3;i++)await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   const stepped=stepText.replace(circle[0],'circle=polar(origin,'+(Number(circle[1])+3)+',-18*2)')
   await until(()=>doc.getText()===stepped,'polar angle Step burst')
   assert.equal(doc.version,stepVersion+1)
@@ -3480,7 +3488,7 @@ const testPolarDrag=async()=>{
   sourceEditor.selection=new vscode.Selection(doc.positionAt(rayAt),doc.positionAt(rayAt+ray[1].length))
   await until(()=>vscode.window.activeTextEditor===sourceEditor&&doc.offsetAt(sourceEditor.selection.start)===rayAt,'exact polar distance literal selection')
   const distanceVersion=doc.version
-  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',-1)
   const backward=stepped.replace(ray[0],ray[0].replace('distance:'+ray[1],'distance:'+String(Number(ray[1])-1)))
   await until(()=>doc.getText()===backward,'polar distance Step backward with fixed formula')
   assert.equal(doc.version,distanceVersion+1)
@@ -3548,9 +3556,9 @@ const testCartesian=async()=>{
   const at=y.index+y[0].indexOf('y:')+2
   source.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+y[1].length))
   const stepVersion=doc.version,stepText=text
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   const expectedStep=stepText.replace(y[0],y[0].replace('y:'+y[1],'y:'+String(Number(y[1])+3)))
   await until(()=>doc.getText()===expectedStep,'partial Y step burst')
   assert.equal(doc.version,stepVersion+1)
@@ -3564,7 +3572,7 @@ const testCartesian=async()=>{
   await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const active= vscode.window.activeTextEditor;active.selection=new vscode.Selection(doc.positionAt(steppedAt),doc.positionAt(steppedAt+stepped[1].length))
   const backward=expectedStep.replace(stepped[0],stepped[0].replace('y:'+stepped[1],'y:'+String(Number(stepped[1])-1)))
-  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',-1)
   await until(()=>doc.getText()===backward,'partial Y backward Step')
   write({step:'TS Cartesian Shift initial/release, fixed-axis no-edit, independent literal axes, absolute grid snap, cancel/blur and Step burst Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
@@ -3853,7 +3861,7 @@ const testNestedRecord=async()=>{
   stepEditor.selection=new vscode.Selection(numeric.positionAt(yOffset),numeric.positionAt(yOffset+String(actual.y).length))
   const stepped=dragged.replace(`point(${actual.x}, ${actual.y})`,`point(${actual.x}, ${actual.y+1})`)
   const stepVersion=numeric.version
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   await until(()=>numeric.getText()===stepped,'nested direct Step')
   assert.equal(numeric.version,stepVersion+1)
   await sourceUndoOrRedo(numeric,'undo',()=>numeric.getText()===dragged)

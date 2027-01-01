@@ -194,3 +194,22 @@ Do not maintain a hand-written shortcut list in repository policy. Use the VS Co
 Keyboard Shortcuts editor as the authority for effective bindings: defaults come
 from VS Code and the extension manifest, and users can override them in their
 VS Code keybindings.
+
+### Plain TypeScript Source numeric Step
+
+An authored, unannotated numeric literal is an ordinary Source editing
+target, including Part arguments, non-displayed geometry and scalar
+expressions. Use the editor's native in-place next/previous value commands
+for such literals. The direct native keyboard route is disjoint from
+CAD-owned actions; explicit CAD Palette and Source menu invocation uses
+the same native command. Neither a current Canvas nor a unique rendered
+geometry occurrence is required. The current document revision determines
+the numeric token, not a guessed name, comment or displayed value.
+
+Do not route this edit through the Canvas numeric drag transaction. Its
+occurrence-bound certification remains required for geometry-driven writes
+and CAD-owned choice operations. Ordinary Source edits schedule the usual
+verified preview; coalescing consecutive numeric-only changes changes
+scheduling only, never source identity or publication authority. Explicit
+custom numeric Step metadata is a separate feature; unsupported metadata
+must not silently grant geometry edit authority.

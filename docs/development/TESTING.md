@@ -190,3 +190,23 @@ and repeat requirements.
 
 Optional reusable testing skills may help apply these rules, but no named
 skill, model, harness feature or local installation is required.
+
+### Native plain Source Step versus certified geometry motion
+
+For changes to TS Source numeric Step routing, execute the isolated Japanese
+VS Code host test at scripts/vscode/runNativeSourceStepHostTest.mjs
+with Node after building the extension and the exact WASM. The test injects
+physical key events on the actual Source editor (initial hold-shaped delay
+and repeated events), before opening Canvas and again with an accepted Canvas.
+Assert every expected native edit, final value and exact displayed geometry,
+and report first Source response and final render time. The test observer
+establishes focus and observes actual state; it does not execute the Step
+command for the measured key events. Native Palette and Source context menu
+tests remain required for those distinct entry paths.
+
+The certified geometry-motion scenarios in testTypeScriptCanvasHost.cjs
+retain their independent internal transaction checks through the explicit
+Test-only testTsCanvasCertifiedStep input. These are not evidence that
+a plain Source keyboard route went through that transaction. Ordinary
+Source numeric Step uses the native editor, and the reference/drag/choice
+product paths keep their own real Host evidence.
