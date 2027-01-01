@@ -10623,7 +10623,14 @@ it.each(["occurrence","collection","record","extract","endpoint","outside","dyna
 }));
 
 
-it.each(["nested-root","local-module","saved-module","local-with-saved"] as const)("#2056 S1 ordered generated declaration Reveal through registered Host: %s", async scenario => {
+it.each(["nested-root","local-module","saved-module","local-with-saved","local-with-saved-reads"] as const)("#2056 S1 ordered generated declaration Reveal through registered Host: %s", async testCase => {
+  // The combined external/local graph has the largest serial native workload.
+  // Give its declaration/receipt and read/lifecycle oracles independent 25s
+  // budgets, with a fresh real Host and the same exact fixture in each lane.
+  // Other S1 scenarios retain their original complete sequence.
+  const readsOnly=testCase==="local-with-saved-reads";
+  const declarationsOnly=testCase==="local-with-saved";
+  const scenario=readsOnly?"local-with-saved":testCase;
   const external=scenario==="saved-module"||scenario==="local-with-saved";
   const localModule=scenario==="local-module"||scenario==="local-with-saved";
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2614-host-")));
@@ -10856,58 +10863,60 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"canvas",canvasPrimaryId:expectedC[0]});
     await assertFittedHighlight([20,50,80],25);
     const nativeCount=toHost.filter(m=>m.type==="rustEvaluationRequest").length;
-    expect((await probe("line L=segment(start:(10",5,expectedRoot)).ids).toEqual(expectedRoot);
-    await assertFittedHighlight([10,11,20,21],10);
-    if(localModule){
-      const moduleRows=[100,101,110,111,200,201,210,211].map(generated);
-      expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
-      await assertFittedHighlight([100,101,110,111,200,201,210,211],10);
-      if(scenario==="local-with-saved"){
-        // Acknowledged Canvas-only view override for the first instance's
-        // public layer, with the real evaluator and visibility index intact.
-        if(publication?.type!=="multiDocumentGraphPublication"||publication.status!=="current"||!publication.canvasRuntime)
-          throw Error("Missing current Canvas graph");
-        const {canvasRuntimePresentationFor}=await import("../../src/vscode/multiDocumentRuntimeTransport");
-        const {projectCanvasLayerPresentation}=await import("../../src/model/canvasLayerPresentation");
-        const runtime=canvasRuntimePresentationFor(publication.canvasRuntime);
-        const layers=projectCanvasLayerPresentation({compiledDocument:runtime.sourceEditing?.compiled,
-          elements:runtime.elements,sourceDocuments:runtime.layerSourceDocuments,moduleMaterialization:runtime.revealMaterialization,
-          evaluation:ev,sourceVisibility:true});
-        const layerId=layers.layerIdByElementId.get(moduleRows[0]!)!;
-        expect(layers.layers.find(row=>row.id===layerId)).toMatchObject({name:"BodyLines",sourceVisible:true});
-        expect(moduleRows.slice(0,4).map(id=>layers.layerIdByElementId.get(id))).toEqual(Array(4).fill(layerId));
-        expect(layers.layerIdByElementId.get(moduleRows[4]!)).not.toBe(layerId);
-        await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[layerId,{rowId:layerId,sourceVisible:true,visible:false}]])}));
-        const partial=await probe("line L in BodyLines=segment(start:(N",5,moduleRows.slice(4));
-        expect(partial.result).toMatchObject({status:"resolved",degradations:[]});
-        expect(mounted!.container.querySelector('[data-immutable-geometry-reveal="cohort"]')?.getAttribute("data-layer-only-reveal-count")).toBe("4");
-        expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"canvas",canvasPrimaryId:moduleRows[4]});
-        await assertFittedHighlight([200,201,210,211],10,[100,101,110,111,200,201,210,211]);
-        await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map()}));
-        expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
-      }
-    }
-    const history=useCadDocumentStore.getState().selectionPast.length;
-    const priorDeclaration=localModule?"line L in BodyLines=segment(start:(N":"line L=segment(start:(10";
-    const lineEnd=source.indexOf("\n",source.indexOf(priorDeclaration))-source.indexOf(priorDeclaration);
-    const repeat=await probe(priorDeclaration,lineEnd,localModule?[100,101,110,111,200,201,210,211].map(generated):expectedRoot);
-    expect(repeat.result).toMatchObject({status:"resolved",degradations:[]});
-    expect(useCadDocumentStore.getState().selectionPast).toHaveLength(history);
-    const beforeHide=selectionIds();
-    const viewportBeforeHide=useCadUiStore.getState().canvasViewport;
-    const historyBeforeHide=useCadDocumentStore.getState().selectionPast.length;
-    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
-    const hidden=await probe("point P=coordinate",6,beforeHide);
-    expect(hidden.result).toMatchObject({status:"failed",reason:"no-revealable-runtime-target"});
-    expect(hidden.ids).toEqual(beforeHide);
-    expect(useCadUiStore.getState().canvasViewport).toEqual(viewportBeforeHide);
-    expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeHide);
     const pointRows=[10,11,20,21].map(x=>[...ev.computedGeometry.entries()].find(([id,g])=>g.kind==="point"&&g.x===x&&g.y===30&&(rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row=>row.generatedElementId===id))![0]);
-    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
-    const shown=await probe("point P=coordinate",6,pointRows);
-    expect(shown.result).toMatchObject({status:"resolved",degradations:[]});
-    expect(shown.ids).toEqual(pointRows);
-    expect(toHost.filter(m=>m.type==="rustEvaluationRequest")).toHaveLength(nativeCount);
+    if(!readsOnly){
+      expect((await probe("line L=segment(start:(10",5,expectedRoot)).ids).toEqual(expectedRoot);
+      await assertFittedHighlight([10,11,20,21],10);
+      if(localModule){
+        const moduleRows=[100,101,110,111,200,201,210,211].map(generated);
+        expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
+        await assertFittedHighlight([100,101,110,111,200,201,210,211],10);
+        if(scenario==="local-with-saved"){
+          // Acknowledged Canvas-only view override for the first instance's
+          // public layer, with the real evaluator and visibility index intact.
+          if(publication?.type!=="multiDocumentGraphPublication"||publication.status!=="current"||!publication.canvasRuntime)
+            throw Error("Missing current Canvas graph");
+          const {canvasRuntimePresentationFor}=await import("../../src/vscode/multiDocumentRuntimeTransport");
+          const {projectCanvasLayerPresentation}=await import("../../src/model/canvasLayerPresentation");
+          const runtime=canvasRuntimePresentationFor(publication.canvasRuntime);
+          const layers=projectCanvasLayerPresentation({compiledDocument:runtime.sourceEditing?.compiled,
+            elements:runtime.elements,sourceDocuments:runtime.layerSourceDocuments,moduleMaterialization:runtime.revealMaterialization,
+            evaluation:ev,sourceVisibility:true});
+          const layerId=layers.layerIdByElementId.get(moduleRows[0]!)!;
+          expect(layers.layers.find(row=>row.id===layerId)).toMatchObject({name:"BodyLines",sourceVisible:true});
+          expect(moduleRows.slice(0,4).map(id=>layers.layerIdByElementId.get(id))).toEqual(Array(4).fill(layerId));
+          expect(layers.layerIdByElementId.get(moduleRows[4]!)).not.toBe(layerId);
+          await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[layerId,{rowId:layerId,sourceVisible:true,visible:false}]])}));
+          const partial=await probe("line L in BodyLines=segment(start:(N",5,moduleRows.slice(4));
+          expect(partial.result).toMatchObject({status:"resolved",degradations:[]});
+          expect(mounted!.container.querySelector('[data-immutable-geometry-reveal="cohort"]')?.getAttribute("data-layer-only-reveal-count")).toBe("4");
+          expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"canvas",canvasPrimaryId:moduleRows[4]});
+          await assertFittedHighlight([200,201,210,211],10,[100,101,110,111,200,201,210,211]);
+          await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map()}));
+          expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
+        }
+      }
+      const history=useCadDocumentStore.getState().selectionPast.length;
+      const priorDeclaration=localModule?"line L in BodyLines=segment(start:(N":"line L=segment(start:(10";
+      const lineEnd=source.indexOf("\n",source.indexOf(priorDeclaration))-source.indexOf(priorDeclaration);
+      const repeat=await probe(priorDeclaration,lineEnd,localModule?[100,101,110,111,200,201,210,211].map(generated):expectedRoot);
+      expect(repeat.result).toMatchObject({status:"resolved",degradations:[]});
+      expect(useCadDocumentStore.getState().selectionPast).toHaveLength(history);
+      const beforeHide=selectionIds();
+      const viewportBeforeHide=useCadUiStore.getState().canvasViewport;
+      const historyBeforeHide=useCadDocumentStore.getState().selectionPast.length;
+      await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
+      const hidden=await probe("point P=coordinate",6,beforeHide);
+      expect(hidden.result).toMatchObject({status:"failed",reason:"no-revealable-runtime-target"});
+      expect(hidden.ids).toEqual(beforeHide);
+      expect(useCadUiStore.getState().canvasViewport).toEqual(viewportBeforeHide);
+      expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeHide);
+      await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
+      const shown=await probe("point P=coordinate",6,pointRows);
+      expect(shown.result).toMatchObject({status:"resolved",degradations:[]});
+      expect(shown.ids).toEqual(pointRows);
+      expect(toHost.filter(m=>m.type==="rustEvaluationRequest")).toHaveLength(nativeCount);
+    }
     const selectedQueries=()=>inspected.mock.calls.filter(([input])=>requestsGeneratedOccurrenceInspection(input)).length;
     expect(selectedQueries()).toBe(0);
     const rootSelected=await probe("source:L[3]",7,[expectedRoot[3]!]);
@@ -10920,25 +10929,32 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     expect(selectedWire).toBeDefined();
     const ordinaryWire=Object.fromEntries(Object.entries(selectedWire!).filter(([key])=>key!=="inspectionSelector"));
     expect(ordinaryWire).toEqual(input?.input);
-    if(localModule){
-      const bodySelected=await probe("source:L[I]",7,[101,211].map(generated));
-      expect(bodySelected.result).toMatchObject({status:"resolved",degradations:[]});
-      expect(selectedQueries()).toBe(2);
-      expect((await probe("Dynamic:L[I]",8,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("Fixed:L[1+1]",6,[110,210].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("Unused:L[0]",7,[100,200].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("Generated:Member[I]",12,[7000,7110,7220].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
-      expect(selectedQueries()).toBe(6);
+    if(!readsOnly){
+      if(localModule){
+        const bodySelected=await probe("source:L[I]",7,[101,211].map(generated));
+        expect(bodySelected.result).toMatchObject({status:"resolved",degradations:[]});
+        expect(selectedQueries()).toBe(2);
+        expect((await probe("Dynamic:L[I]",8,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("Fixed:L[1+1]",6,[110,210].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("Unused:L[0]",7,[100,200].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("Generated:Member[I]",12,[7000,7110,7220].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+        expect(selectedQueries()).toBe(6);
+      }
+      if(scenario!=="nested-root"){
+        expect((await probe("source:A.Dynamic",8,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("source:B.Dynamic",8,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("source:A.Fixed",8,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("A.Dynamic#length",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("B.Dynamic#length",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("A.Dynamic#start",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("B.Dynamic#end",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+        expect((await probe("A.Fixed#length",2,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
+      }
     }
-    if(scenario!=="nested-root"){
-      expect((await probe("source:A.Dynamic",8,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("source:B.Dynamic",8,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("source:A.Fixed",8,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("A.Dynamic#length",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("B.Dynamic#length",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("A.Dynamic#start",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("B.Dynamic#end",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
-      expect((await probe("A.Fixed#length",2,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
+    if(declarationsOnly){
+      expect(toHost.filter(m=>m.type==="rustEvaluationRequest"&&!requestsGeneratedOccurrenceInspection(m.input))).toHaveLength(nativeCount);
+      expect(editor.edit).not.toHaveBeenCalled();expect(errors).toEqual([]);
+      return;
     }
     const arrayTarget=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===10&&g.start.y===60&&g.end.x===20&&g.end.y===60)![0];
     expect((await probe("S[1]",1,[arrayTarget])).result).toMatchObject({status:"resolved",degradations:[]});
@@ -11974,6 +11990,17 @@ it("#3306 registered nested public member definition, reference copy and standal
   let mounted: ReturnType<typeof render> | undefined;
   let panel: TestPanel | undefined;
   const pending = new Set<Promise<void>>();
+  const delivering = new Set<Promise<void>>();
+  const drainBridge = async () => {
+    // A host response can synchronously enqueue another webview request.
+    // Drain both tracked sides, not merely the original inbound snapshot.
+    for(let pass=0;pass<10;pass++){
+      const work=[...pending,...delivering];
+      if(!work.length)return;
+      await Promise.all(work);
+    }
+    throw Error("Nested public member Host bridge did not drain");
+  };
   const errors: unknown[] = [];
   try {
     await writeFile(root, source);
@@ -11995,14 +12022,16 @@ it("#3306 registered nested public member definition, reference copy and standal
     panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
       const data = JSON.parse(JSON.stringify(message));
       toView.push(data);
-      queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message",{data}))));
+      const delivery=Promise.resolve().then(()=>{window.dispatchEvent(new MessageEvent("message",{data}));});
+      delivering.add(delivery);
+      void delivery.then(()=>delivering.delete(delivery),error=>{errors.push(error);delivering.delete(delivery);});
       return Promise.resolve(true);
     });
     const api: VscodeWebviewApi = { postMessage: message => {
       toHost.push(message);
-      const request = (async () => {
+      const request = Promise.resolve().then(async () => {
         for (const [listener] of panel!.webview.onDidReceiveMessage.mock.calls) await listener(JSON.parse(JSON.stringify(message)));
-      })().catch(error=>{errors.push(error);});
+      }).catch(error=>{errors.push(error);});
       pending.add(request);
       void request.then(()=>pending.delete(request));
     } };
@@ -12010,29 +12039,29 @@ it("#3306 registered nested public member definition, reference copy and standal
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
     const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>("../../src/vscode/VSCodeApp.tsx?issue3306-nested-public");
-    mounted = render(createElement(VSCodeApp,{api}));
+    await act(async()=>{mounted=render(createElement(VSCodeApp,{api}));await drainBridge();});
     await vi.waitFor(()=>expect(toHost.findLast(message=>message.type==="canvasFrameDrawn")).toMatchObject({documentVersion:doc.version}),{timeout:10000});
     const evaluationReply = toView.findLast(message=>message.type==="rustEvaluationResponse");
     if(evaluationReply?.type!=="rustEvaluationResponse")throw Error("Missing registered normal native evaluation");
     const evaluation=evaluationPayloadToResult(evaluationReply.payload as EvaluationPayload);
     expect(evaluation.errors).toEqual([]);
-    const viewport=mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
+    const viewport=mounted!.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
     const click=async(x:number,y:number)=>{
       const p=worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
       await act(async()=>{
         panel!.active=true;mocks.activeTabInput=canvasTabInputFor();emitPanelViewState(panel!);
         viewport.focus();fireEvent.pointerDown(viewport,{clientX:p.x,clientY:p.y,pointerId:3306,button:0,buttons:1});
-        fireEvent.pointerUp(viewport,{clientX:p.x,clientY:p.y,pointerId:3306,button:0,buttons:0});await Promise.all([...pending]);
+        fireEvent.pointerUp(viewport,{clientX:p.x,clientY:p.y,pointerId:3306,button:0,buttons:0});await drainBridge();
       });
     };
     const {nestedPublicCanvasMemberFor,queryDslCanvasSourceDefinitionQualified}=await import("@nuinuicad/nui-language");
     const observation=()=>toHost.findLast(m=>m.type==="canvasObservationPublication");
     const command=async(id:string,argument?:unknown)=>act(async()=>{
-      await commandHandlerFor(id)!(argument);await Promise.all([...pending]);
+      await commandHandlerFor(id)!(argument);await drainBridge();
     });
     const contextMenu=async(x:number,y:number)=>{
       const p=worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
-      await act(async()=>{fireEvent.contextMenu(viewport,{clientX:p.x,clientY:p.y,button:2});await Promise.all([...pending]);});
+      await act(async()=>{fireEvent.contextMenu(viewport,{clientX:p.x,clientY:p.y,button:2});await drainBridge();});
       return JSON.parse(viewport.dataset.vscodeContext??"{}");
     };
     const select=async(x:number,y:number,id:string)=>{
@@ -12060,13 +12089,25 @@ it("#3306 registered nested public member definition, reference copy and standal
       expect(observation()).toMatchObject({snapshot:{nativeSelection:{count:1,containsReadOnlyOrdinary:true,readOnlyPublicSnapshot:true}}});
       await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasPublicSnapshotReady")).toBe(true));
       expect(latestContextValueFor("nuinuiCAD.canvasSelectionReadOnly")).toBe(true);
+      const reference="seam::notch::"+name+".center";
+      // The host's boolean can already be true before the current proof reply
+      // is delivered. Demand the exact concrete member's receipt, then drain
+      // its delivery before simulating a user who can see the command ready.
+      const copyProof=await vi.waitFor(()=>{
+        const request=toHost.findLast(message=>message.type==="canvasReferenceCopyProof");
+        expect(request?.identity).toMatchObject({runtimeElementId:id});
+        const result=toView.findLast(message=>message.type==="canvasReferenceCopyProofResult"&&message.generation===request?.generation);
+        expect(result?.type==="canvasReferenceCopyProofResult"?result.leaves.map(leaf=>leaf.sourceText):undefined).toContain(reference);
+        expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true);
+        return request!;
+      });
+      await act(drainBridge);
       const menu=await contextMenu(x+6,2.5);
-      expect(menu).toMatchObject({"nuinuiCAD.canvasPublicSnapshotReady":true,webviewSection:"element"});
+      expect(menu).toMatchObject({"nuinuiCAD.canvasPublicSnapshotReady":true,webviewSection:"element",
+        "nuinuiCAD.canvasCanCopyReference":true,"nuinuiCAD.canvasReferenceCopyGeneration":copyProof.generation});
       // Snapshot-specific permission is not the ordinary Source edit menu receipt.
       expect(menu["nuinuiCAD.canvasSnapshotReady"]).toBeUndefined();
-      await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
       const clipBefore=mocks.writeReferenceClipboard.mock.calls.length;
-      const reference="seam::notch::"+name+".center";
       const copyPopup=async()=>{
         await command(copyCommand);
         const popup=await screen.findByRole("tree",{name:"Copy Reference"});
@@ -12076,10 +12117,14 @@ it("#3306 registered nested public member definition, reference copy and standal
         return {popup,leaf};
       };
       const canceled=await copyPopup();
-      await act(async()=>{fireEvent.keyDown(canceled.popup,{key:"Escape"});await Promise.all([...pending]);});
+      const cancelOpen=toView.findLast(message=>message.type==="canvasReferenceCopyOpen");
+      expect(cancelOpen).toMatchObject({generation:copyProof.generation});
+      await act(async()=>{fireEvent.keyDown(canceled.popup,{key:"Escape"});await drainBridge();});
+      expect(toView.findLast(message=>message.type==="canvasReferenceCopyFinish")).toMatchObject({requestId:cancelOpen?.requestId,generation:copyProof.generation});
+      expect(screen.queryByRole("tree",{name:"Copy Reference"})).toBeNull();
       expect(mocks.writeReferenceClipboard.mock.calls).toHaveLength(clipBefore);
       const confirmed=await copyPopup();
-      await act(async()=>{fireEvent.click(confirmed.leaf);await Promise.all([...pending]);});
+      await act(async()=>{fireEvent.click(confirmed.leaf);await drainBridge();});
       await vi.waitFor(()=>expect(mocks.writeReferenceClipboard.mock.calls.slice(clipBefore)).toEqual([[reference]]));
       mocks.showTextDocument.mockResolvedValue(editor);mocks.openTextDocument.mockResolvedValue(doc);editor.revealRange.mockClear();
       await command(definitionCommand);
@@ -12161,7 +12206,7 @@ it("#3306 registered nested public member definition, reference copy and standal
     await writeFile(join(folder,"lib.nui"),library);
     expect(doc.getText()).toBe(source);expect(await readFile(root,"utf8")).toBe(source);expect(await readFile(join(folder,"lib.nui"),"utf8")).toBe(library);expect(errors).toEqual([]);
   } finally {
-    await act(async()=>{mounted?.unmount();await Promise.all([...pending]);});
+    await act(async()=>{await drainBridge();mounted?.unmount();await drainBridge();});
     panel?.dispose();
     setVscodeWebviewApi(previousApi);
     getContext.mockRestore();width.mockRestore();height.mockRestore();bounds.mockRestore();
