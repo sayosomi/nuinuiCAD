@@ -277,7 +277,8 @@ test('selective motion vectors accept only exact own finite signed operands in c
   const pair=selectiveMotionValues({values:[0,'-0']},2)
   assert.ok(pair&&Object.is(pair[0],0)&&Object.is(pair[1],-0))
   assert.deepEqual(selectiveMotionValues({values:[7]},1),[7])
-  const inherited=Object.create([1,2]),hole=[,2],extra=Object.assign([1,2],{extra:1})
+  const inherited=Object.create([1,2]),hole=new Array<number>(2),extra=Object.assign([1,2],{extra:1})
+  hole[1]=2
   const accessor=Object.defineProperty([1,2],'0',{get(){throw Error('must not read accessor')},enumerable:true})
   const hidden=Object.defineProperty([1,2],'1',{value:2,enumerable:false})
   const outer=Object.defineProperty({},'values',{get(){throw Error('must not read accessor')},enumerable:true})
