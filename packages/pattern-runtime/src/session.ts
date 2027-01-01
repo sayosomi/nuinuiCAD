@@ -13,6 +13,7 @@ import { isTransform, validResultKind, isEndpointOperation, validSourceProjectio
 import { authorized, validOffsetWarnings } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
+import { literalRecordMemberKind } from './source-record-shape.ts'
 import type { SourceSites } from './source-sites.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
@@ -406,7 +407,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
   let pairIndex=0
   if(!Array.isArray(outputs)||outputs.length>10000)return false
   const calls=new Map(sites.calls.map(c=>[c.id,c]))
-  const bindings=new Set(sites.bindings?.filter(b=>b.inspection!=='number').map(b=>b.id)??[])
+  const bindings=new Map(sites.bindings?.filter(b=>b.inspection!=='number').map(b=>[b.id,b])??[])
   const seen=new Set<string>()
   const validConstructionBinding=directConstructionBindingValidator(sites,uses,preview)
   const reverseKinds=new Map(uses?.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!.result])??[])
@@ -425,7 +426,8 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
         ||b.instance!==(b.frames.at(-1)?.instance??'entry')
         ||b.frames.some((frame:SourceOutput['frames'][number],index:number)=>frame.site==='selected-entry'?index!==0||!sites.entryDefinition
           :calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition)
-        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')||!validConstructionBinding(output,b)))return false
+        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')||!validConstructionBinding(output,b)
+        ||bindings.get(b.binding)?.recordLiteral!==undefined&&literalRecordMemberKind(bindings.get(b.binding)!.recordLiteral!,b.members)!==sourceReferenceKind(call.operation,output)))return false
     }
     if(!validSourceProjection(call.operation,output.projection)||(isPairProjection(output.projection)?!Number.isSafeInteger(output.splitId)||output.splitId!<0:output.splitId!==undefined))return false
     if(output.splitId!==undefined&&pairPaths[pairIndex++]!==JSON.stringify([output.path,output.splitId,output.site,output.instance,output.ordinal,output.projection]))return false

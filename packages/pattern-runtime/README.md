@@ -144,6 +144,19 @@ arguments (including shorthand and indexed Bezier knots), original key and
 value ranges, reference definitions and computed/opaque expressions. The
 source table is not an inlay-hint interpretation.
 
+A local `const cutting = { outline: { top: segment(a,b) } }` may carry an
+exact nested reference such as `cutting.outline.top.end` in the ordinary
+Canvas source table. The compiler admits bounded geometry-only literal
+records in one lexical execution, not arbitrary TypeScript object types.
+It rejects mutable writes, record escapes/aliases, computed members, spreads,
+getters and delayed callback captures. A genuine SDK Group selection is a
+non-mutating consumer. The SDK keeps the exact own descriptor and geometry
+identity for the admitted shape and refuses changed records before member
+publication; no geometry is cloned or reevaluated. Explicit public Parts
+expose immutable nested refs by their own exact authored instance name, not
+private drawing names. Existing typed proposal verification remains required
+for Pick, and separate selective demand-source authority is not granted.
+
 The requested mode runs fresh, without the reuse proof's data-keying or
 fallback re-execution. Compiler-instrumented direct calls record SDK object
 identity, the enclosing actual part frames and per-site invocation ordinal

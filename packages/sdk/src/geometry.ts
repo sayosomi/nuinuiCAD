@@ -2329,13 +2329,59 @@ export function captureNumericDragPoint<T extends Point|Bezier>(site:string,resu
 // Capture only the actual values of compiler-marked const declarations.
 // Array literals are known ordinary arrays; other arrays and arbitrary
 // author objects (including proxies/accessors) are never traversed.
+// Only a checked literal shape from the compiler can register a named
+// author container. Retain the exact own data values, never a generic object
+// traversal or inferred geometry equality. A changed branch invalidates the
+// entire binding before any member receipt is emitted.
+export type SourceRecordShape=readonly Readonly<{key:string;kind:'point'|'path'|'record';members?:SourceRecordShape}>[]
+const bindingRecords=new WeakMap<object,readonly Readonly<{key:string;value:object;record:boolean}>[]>()
+function captureBindingRecord(root:object,shape:SourceRecordShape){
+  const pending=new Map<object,readonly Readonly<{key:string;value:object;record:boolean}>[]>()
+  let count=0
+  function capture(value:object,fields:SourceRecordShape,depth:number):boolean{
+    if(depth>16||++count>1024||pending.has(value)||bindingPrototype(value)!==Object.prototype)return false
+    const keys=bindingOwnKeys(value)
+    if(keys.length!==fields.length||!fields.length)return false
+    const rows:{key:string;value:object;record:boolean}[]=[]
+    pending.set(value,rows)
+    for(const field of fields){
+      if(++count>1024||!keys.includes(field.key)||['__proto__','constructor','prototype','toJSON'].includes(field.key))return false
+      const slot=bindingDescriptor(value,field.key)
+      if(!slot?.enumerable||!('value' in slot)||!slot.value||typeof slot.value!=='object')return false
+      const member=slot.value as object
+      if(field.kind==='record'){
+        if(!field.members||!capture(member,field.members,depth+1))return false
+      }else if(field.kind==='point'?!points.has(member):!paths.has(member))return false
+      rows.push({key:field.key,value:member,record:field.kind==='record'})
+    }
+    return true
+  }
+  if(!capture(root,shape,0))return false
+  for(const [value,rows] of pending)bindingRecords.set(value,rows)
+  return true
+}
+function validBindingRecord(root:object){
+  let count=0
+  function check(value:object,depth:number):boolean{
+    const rows=bindingRecords.get(value)
+    if(depth>16||!rows||++count>1024||bindingPrototype(value)!==Object.prototype||bindingOwnKeys(value).length!==rows.length)return false
+    return rows.every(row=>{
+      const slot=bindingDescriptor(value,row.key)
+      return ++count<=1024&&!!slot?.enumerable&&'value' in slot&&slot.value===row.value&&(!row.record||check(row.value,depth+1))
+    })
+  }
+  return check(root,0)
+}
 const bindingArrays=new WeakSet<object>()
 const bindingKeys=Object.keys
 const bindingDescriptor=Object.getOwnPropertyDescriptor
-export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:T,inspection?:'number'|'point'|'path'):T{
+const bindingPrototype=Object.getPrototypeOf
+const bindingOwnKeys=Reflect.ownKeys
+export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:T,inspection?:'number'|'point'|'path',recordShape?:SourceRecordShape):T{
   if(inspection!=='number'&&typeof value==='object'&&value!==null){
     if(literalArray)bindingArrays.add(value)
-    if(points.has(value)||paths.has(value)||partResults.has(value)||cornerResults.has(value)||edgePairs.has(value)||splitPairs.has(value)||bindingArrays.has(value)||sdkBindingContainers.has(value))recordSourceBinding(binding,value)
+    if(recordShape&&captureBindingRecord(value,recordShape))recordSourceBinding(binding,value)
+    else if(points.has(value)||paths.has(value)||partResults.has(value)||cornerResults.has(value)||edgePairs.has(value)||splitPairs.has(value)||bindingArrays.has(value)||sdkBindingContainers.has(value))recordSourceBinding(binding,value)
   }
   if(inspection&&bindingInspectionActive()){
     if(inspection==='number'&&typeof value==='number'&&Number.isFinite(value))recordBindingInspection(binding,inspectionValue(value))
@@ -2347,7 +2393,7 @@ export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:
 export function sourceBindingLeaves(value:object,visit:(object:object,members:readonly string[])=>void):void{
   let count=0
   const seen=new Set<object>()
-  function walk(object:object,members:readonly string[]){
+  function walk(object:object,members:readonly string[],verifiedLiteral=false){
     if(++count>1024||members.length>16||seen.has(object))return
     if(points.has(object)){visit(object,members);return}
     if(paths.has(object)){
@@ -2367,6 +2413,14 @@ export function sourceBindingLeaves(value:object,visit:(object:object,members:re
       for(const [half,path] of paths){
         visit(path,[...members,half]);visit(path.start,[...members,half,'start']);visit(path.end,[...members,half,'end'])
       }
+      return
+    }
+    const literal=bindingRecords.get(object)
+    if(literal){
+      if(!verifiedLiteral&&!validBindingRecord(object))return
+      seen.add(object)
+      for(const row of literal)walk(row.value,[...members,row.key],row.record)
+      seen.delete(object)
       return
     }
     const container=sdkBindingContainers.has(object)

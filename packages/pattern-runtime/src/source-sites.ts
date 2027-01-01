@@ -5,6 +5,7 @@ import { sourceFingerprint } from './dependencies.ts'
 import { isEndpointChoice, isTransform } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
+import type { SourceRecordShape } from '@nuinuicad/sdk/development'
 
 export type Span = Readonly<{ start: number; end: number }>
 export type Definition = Readonly<{ file: string; range: Span }>
@@ -16,10 +17,10 @@ export type ArgumentSite = Readonly<{
 }>
 export type CallSite = Readonly<{
   id: string; file: string; fileHash: string; call: Span; operation: string
-  calleeEnd: number; argsStart: number; definition?:Definition
+  calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true
   arguments: readonly ArgumentSite[]
 }>
-export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true}>
+export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true}>
 export type SourceSites = Readonly<{
   hasAuthorDiagnostics?:true
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
@@ -225,6 +226,102 @@ function referenceContainer(checker:ts.TypeChecker,type:ts.Type,depth=0):boolean
   }
   return false
 }
+// Bounded geometry-only inline records. This is a source admission shape,
+// not a structural TypeScript object-type test. No spread, computed name,
+// getter, alias-to-record, array leaf or arbitrary object earns traversal.
+// Admit a local literal only when its owning execution cannot expose the
+// mutable container before returning it. Leaf geometry values are SDK-owned
+// and immutable; the record itself is not. No record mutation/alias escape,
+// unknown callee, computed access, or callback capture receives authority.
+function stableLiteralRecordUses(checker:ts.TypeChecker,decl:ts.VariableDeclaration,cache:WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>):boolean{
+  if(!ts.isIdentifier(decl.name))return false
+  const symbol=checker.getSymbolAtLocation(decl.name)
+  if(!symbol)return false
+  let owner:ts.Node=decl.parent
+  while(!ts.isFunctionLike(owner)&&!ts.isSourceFile(owner))owner=owner.parent
+  if(ts.isSourceFile(owner))return false
+  function returnsRecord(node:ts.Node):boolean{
+    let cursor=node
+    while(true){
+      const parent=cursor.parent
+      if(ts.isReturnStatement(parent))return parent.expression===cursor
+      if(ts.isParenthesizedExpression(parent)&&parent.expression===cursor||ts.isShorthandPropertyAssignment(parent)&&parent.name===cursor
+        ||ts.isPropertyAssignment(parent)&&parent.initializer===cursor||ts.isObjectLiteralExpression(parent))cursor=parent
+      else return false
+    }
+  }
+  function written(node:ts.Node):boolean{
+    let child=node
+    for(let parent=node.parent;parent&&parent!==owner;child=parent,parent=parent.parent){
+      if((ts.isForOfStatement(parent)||ts.isForInStatement(parent))&&parent.initializer===child)return true
+      if(ts.isStatement(parent))break
+      if(ts.isBinaryExpression(parent)&&parent.left===child&&parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment)return true
+      if(ts.isDeleteExpression(parent)||ts.isPrefixUnaryExpression(parent)&&(parent.operator===ts.SyntaxKind.PlusPlusToken||parent.operator===ts.SyntaxKind.MinusMinusToken)||ts.isPostfixUnaryExpression(parent))return true
+    }
+    return false
+  }
+  function allowed(id:ts.Identifier):boolean{
+    if(id===decl.name)return true
+    let current:ts.Node=id
+    while(ts.isPropertyAccessExpression(current.parent)&&current.parent.expression===current&&!current.parent.questionDotToken)current=current.parent
+    if(written(current))return false
+    let context:ts.Node=current.parent
+    while(!ts.isFunctionLike(context)&&!ts.isSourceFile(context))context=context.parent
+    if(context!==owner)return false
+    if(returnsRecord(current))return true
+    let selection=current
+    while(true){
+      const parent=selection.parent
+      if(ts.isCallExpression(parent)&&parent.arguments.some(a=>a===selection)&&ts.isIdentifier(parent.expression)&&sdkValue(checker,parent.expression,'group'))return true
+      if(ts.isParenthesizedExpression(parent)&&parent.expression===selection
+        ||ts.isArrayLiteralExpression(parent)&&parent.elements.some(element=>element===selection)&&parent.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element))
+        ||ts.isShorthandPropertyAssignment(parent)&&parent.name===selection
+        ||ts.isPropertyAssignment(parent)&&parent.initializer===selection&&!ts.isComputedPropertyName(parent.name)
+        ||ts.isObjectLiteralExpression(parent)&&parent.properties.some(prop=>prop===selection)&&parent.properties.every(prop=>ts.isShorthandPropertyAssignment(prop)||ts.isPropertyAssignment(prop)&&!ts.isComputedPropertyName(prop.name)))selection=parent
+      else break
+    }
+    if(current===id)return false
+    const type=checker.getTypeAtLocation(current)
+    return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))
+  }
+  let uses=cache.get(owner)
+  if(!uses){
+    uses=new Map()
+    const grouped=uses
+    function visit(node:ts.Node){
+      if(ts.isIdentifier(node)){
+        const referenced=ts.isShorthandPropertyAssignment(node.parent)?checker.getShorthandAssignmentValueSymbol(node.parent):checker.getSymbolAtLocation(node)
+        if(referenced){const entries=grouped.get(referenced)??[];entries.push(node);grouped.set(referenced,entries)}
+      }
+      ts.forEachChild(node,visit)
+    }
+    ts.forEachChild(owner,visit)
+    cache.set(owner,uses)
+  }
+  return (uses.get(symbol)??[]).every(allowed)
+}
+
+function literalRecordShape(checker:ts.TypeChecker,init:ts.Expression):SourceRecordShape|undefined{
+  let count=0
+  function shape(node:ts.Expression,depth:number):SourceRecordShape|undefined{
+    if(depth>16||!ts.isObjectLiteralExpression(node)||!node.properties.length||++count>1024)return undefined
+    const keys=new Set<string>(),fields:SourceRecordShape[number][]=[]
+    for(const prop of node.properties){
+      if(++count>1024||!ts.isPropertyAssignment(prop)&&!ts.isShorthandPropertyAssignment(prop)||!ts.isIdentifier(prop.name))return undefined
+      const key=prop.name.text
+      if(keys.has(key)||['__proto__','constructor','prototype','toJSON'].includes(key))return undefined
+      keys.add(key)
+      const item=ts.isPropertyAssignment(prop)?prop.initializer:prop.name
+      const nested=shape(item,depth+1)
+      if(nested){fields.push({key,kind:'record',members:nested});continue}
+      const kind=referenceType(checker,checker.getTypeAtLocation(item))
+      if(!kind)return undefined
+      fields.push({key,kind})
+    }
+    return fields
+  }
+  return shape(init,0)
+}
 function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expression: ts.Expression,
   key?: ts.PropertyName, shorthand?: ts.ShorthandPropertyAssignment, endpoint=false): ArgumentSite {
   const def = reference(expression) ? definitionOf(checker, expression, shorthand) : undefined
@@ -326,6 +423,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
     if (!path) continue
     const fileHash = hash(file.text)
     const identifiers=new Set<string>()
+    const literalRecordUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
     const initialCount=calls.length,initialBindings=bindings.length
     const diagnostics = [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)]
     if(diagnostics.length)hasAuthorDiagnostics=true
@@ -345,13 +443,15 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         const inspection=clean?(numberOnly(type)?'number':directGeometry?undefined:referenceType(checker,type)):undefined
         const directReference=(inspection==='point'||inspection==='path')&&reference(init)&&!!definitionOf(checker,init)
         const aggregateTransform=clean&&directGeometry&&isTransform(directOperation!)
-        if(referenceContainer(checker,type)||inspection==='number'||aggregateTransform){
+        const candidateRecord=clean&&ts.isObjectLiteralExpression(init)?literalRecordShape(checker,init):undefined
+        const recordLiteral=candidateRecord&&stableLiteralRecordUses(checker,node,literalRecordUses)?candidateRecord:undefined
+        if(referenceContainer(checker,type)||inspection==='number'||aggregateTransform||recordLiteral){
           const arrayMap=ts.isCallExpression(init)&&ts.isPropertyAccessExpression(init.expression)&&!init.questionDotToken
             &&!init.expression.questionDotToken&&init.expression.name.text==='map'&&ts.isArrayLiteralExpression(init.expression.expression)
             &&init.arguments.length===1&&(ts.isArrowFunction(init.arguments[0]!)||ts.isFunctionExpression(init.arguments[0]!))
             ?{receiverEnd:init.expression.expression.end,argsStart:init.arguments.pos}:undefined
           bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
-            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{}),...(directReference?{directReference:true as const}:{})})
+            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(recordLiteral?{recordLiteral}:{}),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{}),...(directReference?{directReference:true as const}:{})})
         }
       }
       if (ts.isCallExpression(node) && !node.questionDotToken) {
@@ -369,7 +469,10 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
           // but no individual writable field is inferred.
           const definitionFile=part&&decl&&authorPath(decl.getSourceFile().fileName)
           const definition=definitionFile&&decl?{file:definitionFile,range:range((decl as ts.NamedDeclaration).name??decl)}:undefined
-          calls.push({ ...(definition?{definition}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
+          const partOptions=part&&decl&&ts.isVariableDeclaration(decl)&&decl.initializer&&ts.isCallExpression(decl.initializer)?decl.initializer.arguments[0]:undefined
+          const explicitPart=partOptions&&ts.isObjectLiteralExpression(partOptions)&&partOptions.properties.length===1
+            &&ts.isPropertyAssignment(partOptions.properties[0]!)&&ts.isIdentifier(partOptions.properties[0]!.name)&&partOptions.properties[0]!.name.text==='draw'
+          calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
         }
       }
       ts.forEachChild(node, visit)
@@ -547,7 +650,7 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
         {start:binding.arrayMap.receiverEnd,end:binding.arrayMap.argsStart,text:',()=>['},
         {start:binding.initializer.end-1,end:binding.initializer.end-1,text:']'})
     }else edits.push({start:binding.initializer.start,end:binding.initializer.start,text:names!.bindingName+'('+JSON.stringify(binding.id)+','+String(binding.arrayLiteral)+','},
-      {start:binding.initializer.end,end:binding.initializer.end,text:binding.inspection?','+JSON.stringify(binding.inspection)+')':')'})
+      {start:binding.initializer.end,end:binding.initializer.end,text:binding.recordLiteral?','+(binding.inspection?JSON.stringify(binding.inspection):'undefined')+','+JSON.stringify(binding.recordLiteral)+')':binding.inspection?','+JSON.stringify(binding.inspection)+')':')'})
   }
   // At a shared offset, insert closing inner wrapper before opening the
   // following wrapper. Nested calls never overlap callee replacement spans.
