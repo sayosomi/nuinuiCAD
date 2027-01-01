@@ -266,6 +266,21 @@ The same authored rewrite is exact for all occurrences; shared approximate
 polar, exported or unobserved owners, repeated loop sites and incomplete or
 ambiguous publications are excluded.
 
+The shared relative lane additionally accepts a direct typed Point parameter
+passed by named property from a prior, distinct, directly published root SDK
+Point producer into each statically counted private child invocation. Root
+coordinates and caller scalar values must be literal; point/offset operands
+may use a direct scalar parameter with different values by caller. The six
+exact relative directions cover point/offset/polar; polar displacements must
+be identical exact native values, not approximations. The proof checks
+parameter and property symbols, every concrete caller/producer/result,
+direct downstream offsets, full source/geometry roster and the selected
+occurrence before one authored edit. Aliased/inline/unpublished/indirect
+inputs, nested/imported/dynamic callers, path parameters and shared absolute
+base selection remain held. Actual registered `--shared-relative` Host
+checks the second instance navigation/refactor, six directions, complete
+unchanged geometry and native Undo/Redo.
+
 Introducing a new relative dependency in that same proved shared owner lane
 is limited to one selected directly authored absolute literal point and a
 prior directly returned point. All counted occurrences must have the same
