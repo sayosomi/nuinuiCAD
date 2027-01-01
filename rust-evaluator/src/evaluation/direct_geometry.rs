@@ -23,7 +23,9 @@ use super::geometry_value_runtime::{
 use super::joined_path_evaluator::join_identity_free_paths;
 use super::line_intersections::find_line_intersections;
 use super::line_path::{geometry_length, point_at_distance_from_endpoint};
-use super::line_tangent_offset_point_evaluator::tangent_offset_point_geometry_kernel;
+use super::line_tangent_offset_point_evaluator::{
+    angle_offset, tangent_offset_point_geometry_kernel,
+};
 use super::numeric_expression::{
     arc_public_angles, bezier_public_angles, computed_reference_value, line_angle_between_endpoints,
 };
@@ -617,8 +619,14 @@ enum NativeRetention {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum TangentOffsetMode {
-    Angle { angle: WireNumber },
-    CurveSide { side: CurveSide },
+    Angle {
+        angle: WireNumber,
+        #[serde(default, rename = "includeTangent")]
+        include_tangent: bool,
+    },
+    CurveSide {
+        side: CurveSide,
+    },
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1975,19 +1983,31 @@ fn tangent_offset_result(
 ) -> Result<Value, String> {
     let line = line.traversal()?;
     let base = measurement_point(base)?;
-    let (side, angle) = match mode {
-        TangentOffsetMode::Angle { angle } => (None, Some(angle.0)),
-        TangentOffsetMode::CurveSide { side } => (
-            Some(match side {
+    let (result, tangent) = match mode {
+        TangentOffsetMode::Angle {
+            angle,
+            include_tangent,
+        } => {
+            let (point, tangent) = angle_offset(&line, base, angle.0, distance)?;
+            (point, include_tangent.then_some(tangent))
+        }
+        TangentOffsetMode::CurveSide { side } => {
+            let side = match side {
                 CurveSide::Convex => "convex",
                 CurveSide::Concave => "concave",
-            }),
-            None,
-        ),
+            };
+            (
+                tangent_offset_point_geometry_kernel(&line, base, Some(side), None, distance)?,
+                None,
+            )
+        }
     };
-    let result = tangent_offset_point_geometry_kernel(&line, base, side, angle, distance)
-        .map_err(str::to_owned)?;
-    Ok(json!({"point":pair(point([result.x,result.y])?)?}))
+    let mut reply = json!({"point":pair(point([result.x,result.y])?)?});
+    if let Some(angle) = tangent {
+        finite(&[angle])?;
+        reply["tangentAngleDeg"] = json!(angle);
+    }
+    Ok(reply)
 }
 fn common_tangent_result(
     first: PathInput,
@@ -3685,11 +3705,55 @@ mod native_controls {
         ] {
             let reply=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"tangentOffset","line":line,"base":[5,7.5],"distance":1,"mode":mode}})).unwrap());
             assert_eq!(reply["ok"], true, "{reply}");
+            assert!(reply["geometry"].get("tangentAngleDeg").is_none());
             close(
                 &reply["geometry"]["point"],
                 &json!([get(id)["x"], get(id)["y"]]),
             );
         }
+
+        // Within endpoint tolerance the vertical handle wins over interior projection.
+        for (base, tangent, expected) in [
+            ([0., 0.0005], 90., [-2., 0.0005]),
+            ([5., 7.5], 0., [5., 9.5]),
+        ] {
+            let request = json!({"version":1,"geometry":{
+                "op":"tangentOffset","line":line,"base":base,"distance":2,
+                "mode":{"kind":"angle","angle":90,"includeTangent":true}
+            }});
+            let reply = execute(&serde_json::to_vec(&request).unwrap());
+            assert_eq!(reply["ok"], true, "{reply}");
+            close(&reply["geometry"]["point"], &json!(expected));
+            close(&reply["geometry"]["tangentAngleDeg"], &json!(tangent));
+        }
+    }
+
+    #[test]
+    fn tangent_offset_receipt_tracks_arc_traversal_independently_of_distance() {
+        let call = |geometry: Value| {
+            execute(&serde_json::to_vec(&json!({"version":1,"geometry":geometry})).unwrap())
+        };
+        let arc = call(json!({"op":"arc","center":[0,0],"radius":10,
+            "startAngle":0,"endAngle":90,"direction":"counterclockwise"}));
+        let path = &arc["geometry"]["path"];
+        let reverse = call(json!({"op":"reverse","path":path,"direction":"counterclockwise"}));
+        assert_eq!(reverse["ok"], true, "{reverse}");
+        let mut request = json!({"op":"tangentOffset","line":path,"base":[10,0],"distance":-3,
+            "mode":{"kind":"angle","angle":0,"includeTangent":true}});
+        for (line, distance, tangent, y) in [
+            (path, -3, 90, -3),
+            (&reverse["geometry"]["path"], -3, 270, 3),
+            (&reverse["geometry"]["path"], 0, 270, 0),
+        ] {
+            request["line"] = line.clone();
+            request["distance"] = json!(distance);
+            let reply = call(request.clone());
+            assert_eq!(reply["ok"], true, "{reply}");
+            close(&reply["geometry"]["point"], &json!([10, y]));
+            close(&reply["geometry"]["tangentAngleDeg"], &json!(tangent));
+        }
+        request["base"] = json!([11, 0]);
+        assert_eq!(call(request)["ok"], false);
     }
 
     #[test]

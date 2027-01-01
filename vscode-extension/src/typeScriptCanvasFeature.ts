@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
-import type { PatternSnapshot, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, CertifiedStationDragTarget } from '../../packages/pattern-runtime/src/compiler'
+import type { PatternSnapshot, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, CertifiedStationDragTarget, CertifiedTangentDragTarget } from '../../packages/pattern-runtime/src/compiler'
 import type { InspectionQuery, InspectionRow } from '../../packages/pattern-runtime/src/source-inspection'
 import type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, FreshReferenceDraft, ExistingDraftChange } from '../../packages/pattern-runtime/src/source-sites'
 import { canvasSourceLocation } from '../../packages/pattern-runtime/src/canvas-navigation'
@@ -16,11 +16,11 @@ import { DEFAULT_CANVAS_GRID_SETTINGS, type CanvasGridSettings } from '../../src
 import type { VscodeCanvasRibbonPositions } from '../../src/vscode/vscodeCanvasRibbonConfig'
 import type { VscodeWebviewPresentation } from '../../src/vscode/webviewPresentation'
 import { canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../../src/state/canvasDisplayDefaults'
-import {decodePolarInspections,restoreMotionZeros,targetZeros,restoreBezierMotionZeros,bezierTargetZeros,stationTargetReceipt,restoreStationMotion} from '../../src/vscode/typeScriptDragTransport'
+import {decodePolarInspections,restoreMotionZeros,targetZeros,restoreBezierMotionZeros,bezierTargetZeros,stationTargetReceipt,restoreStationMotion,tangentTargetReceipt} from '../../src/vscode/typeScriptDragTransport'
 import type { PreviewCanvasCommand, PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
 
 type DragValues=NumericDragValues|PolarDragValues|BezierDragValues|StationDragValues
-type DragRole=keyof NumericDragValues|keyof PolarDragValues|keyof BezierDragValues
+type DragRole=keyof NumericDragValues|keyof PolarDragValues|keyof BezierDragValues|keyof StationDragValues
 type Compiler = typeof import('../../packages/pattern-runtime/src/compiler')
 const message=(error:unknown)=>String(error instanceof Error?error.message:error).slice(0,4096)
 export function isTypeScriptCanvasSource(document:vscode.TextDocument):boolean {
@@ -414,7 +414,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       type StepRequest={id:number;generation:number;editor:vscode.TextEditor;version:number;anchor:number;active:number;site:string;file:string;role:DragRole;handle?:BezierHandle;delta:number;tail:number;lastInput:number;released:boolean;timer?:ReturnType<typeof setTimeout>;watchdog?:ReturnType<typeof setTimeout>}
       let pendingStep:StepRequest|undefined
       type DragRequest={id:number;generation:number;snapshot:PatternSnapshot;sites:SourceSites;selected:SourceOutput;
-        step?:StepRequest;target?:CertifiedDragTarget|CertifiedPolarDragTarget|CertifiedBezierDragTarget|CertifiedStationDragTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
+        step?:StepRequest;target?:CertifiedDragTarget|CertifiedPolarDragTarget|CertifiedBezierDragTarget|CertifiedStationDragTarget|CertifiedTangentDragTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
         proposal?:{sites:SourceSites;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
       let pendingDrag:DragRequest|undefined
       let pendingDraggableRoster:{raw:Extract<PreviewViewMessage,{type:'draggableRosterRequest'}>;paths?:readonly (readonly string[])[];sending?:boolean;retryOnVisible?:boolean}|undefined
@@ -806,8 +806,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const target=compiler.selectedNumericDragLiteral(published!.sites!,file,editor.document.getText(),selection)
           ??compiler.selectedPolarDragLiteral(published!.sites!,file,editor.document.getText(),selection)
           ??compiler.selectedBezierDragLiteral(published!.sites!,file,editor.document.getText(),selection)
+          ??compiler.selectedStationDragLiteral(published!.sites!,file,editor.document.getText(),selection)
+          ??compiler.selectedTangentDragLiteral(published!.sites!,file,editor.document.getText(),selection)
         if(!target){
-          const selected=compiler.selectedNumericDragArgument(published!.sites!,file,editor.document.getText(),selection,true,true)
+          const selected=compiler.selectedNumericDragArgument(published!.sites!,file,editor.document.getText(),selection,true,true,true,true)
           if(selected&&(selected.argument.kind==='reference'||selected.argument.kind==='expression')){
             const definition=selected.argument.definition??{file:selected.call.file,range:selected.argument.value}
             const prior=published!,sourceGeneration=generation,version=editor.document.version
@@ -868,22 +870,22 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         try{
           const identity=compiler.inspectPatternIdentity(request.snapshot,entry),authority={...identity,trusted:true}
           const pattern=await compiler.preparePattern(request.snapshot,entry,authority,{numericDrag:{sites:request.sites,selected:request.selected,inspections:decodePolarInspections(raw.polarInspections),...(raw.bezier?{bezier:raw.bezier}:{})}})
-          if(!dragCurrent(request)||(!pattern.dragTarget&&!pattern.polarDragTarget&&!pattern.bezierDragTarget&&!pattern.stationDragTarget)){if(step)stepObservation(step.id,'stale after prepare');finishDrag(request);return}
-          const target=pattern.dragTarget??pattern.polarDragTarget??pattern.bezierDragTarget??pattern.stationDragTarget!
-          if(request.step&&((target.operation==='onLine'||target.operation==='between')||target.file!==request.step.file||target.site!==request.step.site||!target.writable.some(role=>role===request.step!.role)||(target.operation==='bezier'?request.step.handle!==target.handle:request.step.handle!==undefined))){stepObservation(request.step.id,'target mismatch');finishDrag(request);return}
+          if(!dragCurrent(request)||(!pattern.dragTarget&&!pattern.polarDragTarget&&!pattern.bezierDragTarget&&!pattern.stationDragTarget&&!pattern.tangentDragTarget)){if(step)stepObservation(step.id,'stale after prepare');finishDrag(request);return}
+          const target=pattern.dragTarget??pattern.polarDragTarget??pattern.bezierDragTarget??pattern.stationDragTarget??pattern.tangentDragTarget!
+          if(request.step&&(target.file!==request.step.file||target.site!==request.step.site||!target.writable.some(role=>role===request.step!.role)||(target.operation==='bezier'?request.step.handle!==target.handle:request.step.handle!==undefined))){stepObservation(request.step.id,'target mismatch');finishDrag(request);return}
           const filename=regular(resolve(root,...target.file.split('/')),root)
           const document=await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
           if(!dragCurrent(request)||(step&&step.editor.document!==document)||document.getText()!==request.snapshot.files.find(file=>file.path===target.file)?.text){if(step)stepObservation(step.id,'stale after document');finishDrag(request);return}
           request.target=target;request.document=document;request.version=document.version;request.state='moving'
           if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericDragPrepared',generation,request:request.id})
           if(request.step){
-            clearStepWatchdog(request.step);postStep(request.step,{type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm,...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{}),...(pattern.bezierDragTarget?{bezierZeros:bezierTargetZeros(pattern.bezierDragTarget)}:{}),...(pattern.stationDragTarget?{stationReceipt:stationTargetReceipt(pattern.stationDragTarget)}:{})});settleStep(request)
-          }else post({type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm,...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{}),...(pattern.bezierDragTarget?{bezierZeros:bezierTargetZeros(pattern.bezierDragTarget)}:{}),...(pattern.stationDragTarget?{stationReceipt:stationTargetReceipt(pattern.stationDragTarget)}:{})})
+            clearStepWatchdog(request.step);postStep(request.step,{type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm,...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{}),...(pattern.bezierDragTarget?{bezierZeros:bezierTargetZeros(pattern.bezierDragTarget)}:{}),...(pattern.stationDragTarget?{stationReceipt:stationTargetReceipt(pattern.stationDragTarget)}:{}),...(pattern.tangentDragTarget?{tangentReceipt:tangentTargetReceipt(pattern.tangentDragTarget)}:{})});settleStep(request)
+          }else post({type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm,...(pattern.polarDragTarget?{polarZeros:targetZeros(pattern.polarDragTarget)}:{}),...(pattern.bezierDragTarget?{bezierZeros:bezierTargetZeros(pattern.bezierDragTarget)}:{}),...(pattern.stationDragTarget?{stationReceipt:stationTargetReceipt(pattern.stationDragTarget)}:{}),...(pattern.tangentDragTarget?{tangentReceipt:tangentTargetReceipt(pattern.tangentDragTarget)}:{})})
         }catch(error){
           if(step)stepObservation(step.id,'prepare failed: '+message(error))
           if(!dragCurrent(request)){finishDrag(request);return}
           const call=request.sites.calls.find(site=>site.id===request.selected.site)
-          const unsupported=call?.arguments.find(arg=>(['x','y','dx','dy','angle','distance'].includes(arg.role)||raw.bezier&&arg.role===raw.bezier.handle)&&arg.kind!=='literal')
+          const unsupported=call?.arguments.find(arg=>(['x','y','dx','dy','angle','distance','ratio'].includes(arg.role)||raw.bezier&&arg.role===raw.bezier.handle)&&arg.kind!=='literal')
           const definition=unsupported?.definition??(unsupported&&call?{file:call.file,range:unsupported.value}:undefined)
           finishDrag(request,'This point cannot be directly dragged: '+message(error))
           if(definition&&vscode.workspace.isTrusted){
@@ -903,7 +905,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const receiveDragCommit=async(raw:Extract<PreviewViewMessage,{type:'numericDragCommit'}>)=>{
         const request=pendingDrag,target=request?.target,doc=request?.document
         if(!request||!target||!doc||request.state!=='moving'||request.id!==raw.request||raw.generation!==generation||!dragCurrent(request))return
-        const values=target.operation==='bezier'?'length' in raw.values?restoreBezierMotionZeros(raw.values,raw.bezierZeros):undefined:target.operation==='polar'?'distance' in raw.values?restoreMotionZeros(raw.values,raw.polarZeros):undefined:target.operation==='onLine'||target.operation==='between'?'station' in raw.values?restoreStationMotion(raw.values,raw.stationNegativeZero):undefined:raw.values
+        const values=target.operation==='bezier'?'length' in raw.values?restoreBezierMotionZeros(raw.values,raw.bezierZeros):undefined:(target.operation==='polar'||target.operation==='tangentOffset')?'distance' in raw.values?restoreMotionZeros(raw.values,raw.polarZeros):undefined:target.operation==='onLine'||target.operation==='between'?'station' in raw.values?restoreStationMotion(raw.values,raw.stationNegativeZero):undefined:raw.values
         if(!values){finishDrag(request);return}
         request.state='verifying'
         if(request.step)armStepWatchdog(request.step)
@@ -915,10 +917,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               if((role!=='angle'&&role!=='length')||!('length' in values)){finishDrag(request);return}
               const expected={...target.original,[role]:delta===0?target.original[role]:target.original[role]+delta}
               if(!Object.is(expected.angle,values.angle)||!Object.is(expected.length,values.length)){finishDrag(request);return}
-            }else if(target.operation==='polar'){
+            }else if(target.operation==='polar'||target.operation==='tangentOffset'){
               if((role!=='angle'&&role!=='distance')||!('distance' in values)){finishDrag(request);return}
               const expected={...target.original,[role]:delta===0?target.original[role]:target.original[role]+delta}
               if(!Object.is(expected.angle,values.angle)||!Object.is(expected.distance,values.distance)){finishDrag(request);return}
+            }else if(target.operation==='onLine'||target.operation==='between'){
+              if(role!=='station'||!('station' in values)||!Object.is(values.station,delta===0?target.original.station:target.original.station+delta)){finishDrag(request);return}
             }else if(target.operation==='point'||target.operation==='offset'){
               if((role!=='dx'&&role!=='dy')||!('dx' in values)){finishDrag(request);return}
               const expected={...target.original,[role]:delta===0?target.original[role]:target.original[role]+delta}

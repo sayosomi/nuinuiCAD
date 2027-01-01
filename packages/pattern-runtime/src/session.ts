@@ -95,7 +95,7 @@ export class PatternSession {
     }
     const sites=pattern.sourceSites?structuredClone(pattern.sourceSites):undefined
     const bundle=pattern.bundle
-    const targets=[pattern.stationDragTarget,pattern.dragTarget,pattern.polarDragTarget,pattern.bezierDragTarget].filter(t=>t!==undefined)
+    const targets=[pattern.tangentDragTarget,pattern.stationDragTarget,pattern.dragTarget,pattern.polarDragTarget,pattern.bezierDragTarget].filter(t=>t!==undefined)
     const preview=pattern.canvasPreview===true,transientCanvas=targets.length>0
     const reusable=pattern.reusable===true&&!preview
     if(transientCanvas&&(!reusable||sites||targets.length!==1)){
@@ -228,10 +228,15 @@ export class PatternSession {
 const occurrenceKey=(o:Pick<SourceUse['target'],'site'|'instance'|'ordinal'|'frames'|'member'>&{projection:string})=>JSON.stringify([o.site,o.instance,o.ordinal,o.member,o.projection,o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
 function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUse[],inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
   const calls=new Map(sites.calls.map(c=>[c.id,c.operation]))
+  const tangentUses=new Map(uses.filter(u=>calls.get(u.target.site)==='tangentOffset').map(u=>[occurrenceKey(u.target)+u.role,u.input]))
   const paths=new Map(uses.filter(u=>u.role==='path'&&calls.get(u.target.site)==='onLine').map(u=>[occurrenceKey(u.target),u.input]))
   const kinds=new Map(uses.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!]))
   for(const item of inspections??[]){
     const operation=calls.get(item.target.site)
+    if(item.tangentMotion){
+      const key=occurrenceKey(item.target),line=tangentUses.get(key+'line'),base=tangentUses.get(key+'base')
+      if(!line||!base||!sameReferenceOccurrence(line,item.tangentMotion.line)||!sameReferenceOccurrence(base,item.tangentMotion.base))return false
+    }
     if(operation==='onLine'&&item.role==='result'){
       const key=occurrenceKey(item.target),input=paths.get(key)
       // Optional exact station geometry has its own bounded receipt lane.

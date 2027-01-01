@@ -23,7 +23,7 @@ export type ReusableCanvasProof = Readonly<{
   uniqueGeometryPaths: ReadonlyMap<string, readonly string[]>
 }>
 const GEOMETRY = new Set(['point', 'offset', 'polar', 'segment', 'bezier'])
-const STATION_GEOMETRY=new Set(['between','onLine','arc','polyline','join','offsetLine','reverse','polarLine','extract'])
+const STATION_GEOMETRY=new Set(['tangentOffset','between','onLine','arc','polyline','join','offsetLine','reverse','polarLine','extract'])
 const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'toJSON', 'valueOf', 'toString'])
 const binary = new Set([
   ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,

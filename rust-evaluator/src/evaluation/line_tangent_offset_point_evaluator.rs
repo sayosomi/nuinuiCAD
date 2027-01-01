@@ -167,6 +167,16 @@ pub(crate) fn tangent_offset_point_geometry_kernel(
     let Some(tangent_angle_deg) = tangent_angle_deg else {
         return Err("angle は有限の数値で指定してください。");
     };
+    angle_offset(base_line, base_point, tangent_angle_deg, distance).map(|(point, _)| point)
+}
+
+/// Return the point and the selected base tangent in degrees before rotation.
+pub(super) fn angle_offset(
+    base_line: &Value,
+    base_point: BezierPoint,
+    requested_angle_deg: f64,
+    distance: f64,
+) -> Result<(BezierPoint, f64), &'static str> {
     let Some((base_tangent_angle_deg, _distance_from_line)) = tangent_at_point_on_geometry(
         base_line,
         (base_point.x, base_point.y),
@@ -174,11 +184,14 @@ pub(crate) fn tangent_offset_point_geometry_kernel(
     ) else {
         return Err("基準点は基準線上にありません。基準線上の点を指定してください。");
     };
-    Ok(tangent_offset_point_from_tangent_geometry_kernel(
-        base_point,
+    Ok((
+        tangent_offset_point_from_tangent_geometry_kernel(
+            base_point,
+            base_tangent_angle_deg,
+            requested_angle_deg,
+            distance,
+        ),
         base_tangent_angle_deg,
-        tangent_angle_deg,
-        distance,
     ))
 }
 

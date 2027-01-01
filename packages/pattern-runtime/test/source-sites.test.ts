@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
+import { selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
 import type { Span } from '../src/source-sites.ts'
 
 const sdk = new Map(['binding.ts','geometry.ts','index.ts','development.ts','part-reuse.ts'].map(name =>
@@ -777,4 +777,17 @@ const fixed=transform({source:pivot,from:pivot})`
   assert.ok(completeTransformRosters(sites,uses,false))
   assert.equal(completeTransformRosters(sites,uses.slice(0,2),false),false)
   assert.equal(completeTransformRosters(sites,uses.map(use=>({...use,invocationCount:1})),false),false)
+})
+
+test('tangent Step selection requires an authored angle-mode numeric literal',()=>{
+  const text=`import {point,segment,tangentOffset} from '@nuinuicad/sdk'
+const a=point(0,0),line=segment(a,point(0,10))
+const x=tangentOffset(line,a,-0),y=tangentOffset({line,base:a,distance:3,curveSide:'convex'})
+const z=tangentOffset(line,a,{distance:4*2,angle:+45})`
+  const table=inspect(text)
+  const select=(token:string)=>selectedTangentDragLiteral(table,'entry.ts',text,{start:text.indexOf(token),end:text.indexOf(token)+token.length})
+  assert.equal(select('-0')?.literal.value,-0)
+  assert.equal(select('+45')?.literal.role,'angle')
+  assert.equal(select('4*2'),undefined)
+  assert.equal(select('3'),undefined)
 })
