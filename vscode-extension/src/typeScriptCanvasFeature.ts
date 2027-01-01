@@ -1,4 +1,5 @@
 import {nativeWrites} from './typeScriptNativeWrites'
+import {typeScriptCanvasWindowBlurActions} from './typeScriptCanvasWindowBlur'
 import type {WebviewEditableFocusContext} from './webviewEditableFocusContext'
 import * as vscode from 'vscode'
 import type {PointConversionOffer} from './typeScriptPointConversionRefactor'
@@ -1862,6 +1863,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }
       }))
       const relevant=(uri:vscode.Uri)=>uri.scheme==='file'&&reader.tracked.has(canonicalPath(uri))
+      subscriptions.push(vscode.window.onDidChangeWindowState(({focused})=>{
+        const step=pendingStep??pendingDrag?.step,pointer=pendingDrag&&!pendingDrag.step?pendingDrag:undefined
+        const actions=typeScriptCanvasWindowBlurActions(focused,{stepPending:!!step,stepContinuation:!!stepContinuation,pointer:pointer?.state})
+        if(actions.recoverStep&&step)recoverStep(step)
+        if(actions.retireContinuation)retireStepContinuation()
+        if(actions.finishPointer&&pointer)finishDrag(pointer)
+      }))
       subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor=>{
         if(editor&&relevant(editor.document.uri))sourceEditor=editor
         if(pendingPointConversion&&pendingPointConversion.state!=='claimed'&&(pendingPointConversion.canvasFocus?!!editor:editor!==pendingPointConversion.editor))finishPointConversion()
