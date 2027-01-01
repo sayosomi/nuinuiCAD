@@ -1140,6 +1140,17 @@ try{
     }
     throw Error('Native command matrix stage did not arrive: '+name)
   }
+  // Focus emulation is on the workbench. The nested document can report
+  // hasFocus() false until the first key even with the canvas active.
+  const waitForCanvasInput=async canvas=>{
+    const deadline=Date.now()+5000
+    const webview=window.locator('iframe.webview')
+    while(!await webview.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el)||
+      !await canvas.evaluate(el=>el.ownerDocument.activeElement===el)){
+      if(Date.now()>deadline)throw Error('Expected the workbench and webview to target Canvas before input')
+      await new Promise(resolve=>setTimeout(resolve,30))
+    }
+  }
   const verifyGlobalHiddenPointReveal=async preview=>{
     const label=name=>preview.locator('[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
     const arrows=preview.locator('[data-canvas-direction-arrow]')
@@ -1318,6 +1329,10 @@ try{
       ...['startLength','endLength','intermediates[0].incoming','intermediates[0].outgoing'].map(role=>handleId('overlap',role))
     ].sort()
     await waitCommandStep('TS Bezier rings')
+    // In a narrow editor the expanded Layers panel covers the coincident
+    // controls. Use its normal disclosure before exercising native clicks.
+    await frame.locator('.canvas-layer-panel-disclosure[aria-expanded="true"]').click()
+    await frame.locator('.canvas-layer-panel-disclosure[aria-expanded="false"]').waitFor()
     const deadline=Date.now()+15000
     let paths=[]
     do{paths=await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-handle')).sort());if(JSON.stringify(paths)===JSON.stringify(expected))break;await new Promise(r=>setTimeout(r,30))}while(Date.now()<deadline)
@@ -1381,6 +1396,11 @@ try{
       await window.bringToFront();await canvas.focus()
       assert.ok(await canvas.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el))
       let p=await point(curve,handle),box=await canvas.boundingBox();assert.ok(box)
+      const checkTarget=async()=>assert.ok(await canvas.evaluate((el,point)=>{
+        const rect=el.getBoundingClientRect()
+        return el.ownerDocument.elementFromPoint(rect.left+point.x,rect.top+point.y)===el
+      },p),'Bezier control must be reachable on the actual Canvas '+name)
+      await checkTarget()
       if(name==='overlap'||name==='pointOverlap'){
         await window.mouse.click(box.x+p.x,box.y+p.y)
         const menu=frame.locator('.canvas-overlap-candidate-menu--ordinary')
@@ -1398,11 +1418,8 @@ try{
         }
         await menu.waitFor({state:'detached'});await canvas.focus()
         p=await point(curve,handle);box=await canvas.boundingBox();assert.ok(box)
+        await checkTarget()
       }
-      assert.ok(await canvas.evaluate((el,point)=>{
-        const rect=el.getBoundingClientRect()
-        return el.ownerDocument.elementFromPoint(rect.left+point.x,rect.top+point.y)===el
-      },p),'shared Bezier SVG must not intercept actual Canvas pointer '+name)
       await window.mouse.move(box.x+p.x,box.y+p.y)
       if(shift)await window.keyboard.down('Shift')
       try{
@@ -1411,9 +1428,11 @@ try{
           console.log('Bezier gesture diagnostic',name,JSON.stringify(await canvas.evaluate(el=>({events:el.ownerDocument.defaultView.__bezierPointerEvents,menu:el.ownerDocument.querySelector('.canvas-overlap-candidate-menu--ordinary')?.textContent,rect:el.getBoundingClientRect().toJSON()}))))
           throw error
         }
+        if(name!=='blur')assert.equal(await canvas.evaluate(el=>getComputedStyle(el).cursor),'grabbing')
         if(name==='cancel')await window.keyboard.press('Escape')
         if(name==='blur')await waitCommandStep('TS Bezier blur source focused')
         await window.mouse.up()
+        assert.notEqual(await canvas.evaluate(el=>getComputedStyle(el).cursor),'grabbing')
       }finally{if(shift)await window.keyboard.up('Shift')}
       writeFileSync(join(workspace,'ts-bezier-'+name),'ok')
       await canvas.evaluate(el=>{el.ownerDocument.defaultView.__bezierPointerEvents=[]})
@@ -1771,6 +1790,17 @@ try{
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas'),rings=frame.locator('[data-draggable-point]')
     await waitCommandStep('TS tangent rings')
+    // Keep a bounded native input trace for guide failures. Losing capture
+    // or a modifier mid-gesture is distinct from failing to paint the guide.
+    await canvas.evaluate(el=>{
+      const doc=el.ownerDocument,events=el.__dragEvents=[]
+      for(const type of ['pointerdown','pointermove','pointerup','lostpointercapture','blur','keyup']){
+        doc.defaultView.addEventListener(type,event=>{
+          events.push([type,event.target?.tagName,event.clientX,event.clientY,event.buttons,event.shiftKey,doc.hasFocus()])
+          if(events.length>16)events.shift()
+        },true)
+      }
+    })
     const expected=['left','right','free','ray','circle','defaultAngle'].map(name=>JSON.stringify([name])).sort()
     const deadline=Date.now()+15000
     let paths=[]
@@ -1782,21 +1812,34 @@ try{
     for(const [name,pointName,dx,dy,shift,guide] of [['free','free',24,-18,true,'axis'],['ray','ray',20,-10,true,'ray'],['circle','circle',18,-12,false,'circle'],['defaultAngle','defaultAngle',18,-24,false,'ray'],['cancel','ray',20,-10,false,'ray'],['blur','ray',20,-10,false,'ray']]){
       await waitCommandStep('TS tangent '+name)
       await window.bringToFront();await canvas.focus()
+      await waitForCanvasInput(canvas)
       const point=await center(pointName),box=await canvas.boundingBox();assert.ok(box)
-      await window.mouse.move(box.x+point.x,box.y+point.y)
       if(shift)await window.keyboard.down('Shift')
       try{
-        await window.mouse.down();await window.mouse.move(box.x+point.x+dx,box.y+point.y+dy,{steps:6})
+        await window.mouse.move(box.x+point.x,box.y+point.y)
+        await window.mouse.down()
+        assert.ok(await canvas.evaluate(el=>el.ownerDocument.activeElement===el&&el.hasPointerCapture(1)),
+          'Canvas captured the mouse before dragging '+name)
+        await window.mouse.move(box.x+point.x+dx,box.y+point.y+dy,{steps:6})
+        assert.equal(await canvas.evaluate(el=>getComputedStyle(el).cursor),'grabbing','drag threshold crossed for '+name)
         const locus=guide==='axis'?frame.locator('[data-point-drag-axis-guide="x"]'):frame.locator('[data-mixed-polar-drag-guide="'+guide+'"] '+(guide==='circle'?'circle':'line'))
-        await locus.waitFor({state:'attached',timeout:5000})
+        try{await locus.waitFor({state:'attached',timeout:5000})}catch(error){
+          console.log('Tangent guide diagnostic',name,JSON.stringify(await canvas.evaluate(el=>({
+            events:el.__dragEvents,captured:el.hasPointerCapture(1),cursor:getComputedStyle(el).cursor,
+            status:el.ownerDocument.querySelector('header')?.textContent
+          }))))
+          throw error
+        }
         const ink=await locus.evaluate(el=>({stroke:getComputedStyle(el).stroke,opacity:Number(getComputedStyle(el).opacity),width:Number.parseFloat(getComputedStyle(el).strokeWidth)}))
         assert.notEqual(ink.stroke,'none');assert.ok(ink.opacity>0&&ink.width>0)
         if(guide!=='axis')assert.equal(await frame.locator('[data-point-drag-axis-guide]').count(),0)
         writeFileSync(join(workspace,'ts-tangent-'+name+'-guide'),'ok')
         await waitCommandStep('TS tangent '+name+' frame')
+        if(name!=='blur')assert.equal(await canvas.evaluate(el=>getComputedStyle(el).cursor),'grabbing')
         if(name==='cancel')await window.keyboard.press('Escape')
         if(name==='blur')await waitCommandStep('TS tangent blur source focused')
         await window.mouse.up()
+        assert.notEqual(await canvas.evaluate(el=>getComputedStyle(el).cursor),'grabbing')
       }finally{if(shift)await window.keyboard.up('Shift')}
       await frame.locator('[data-point-drag-axis-lock-feedback], [data-mixed-polar-drag-guide]').first().waitFor({state:'detached'})
       writeFileSync(join(workspace,'ts-tangent-'+name),'ok')
@@ -2512,7 +2555,11 @@ try{
     }
     await waitCommandStep('legacy clear selection ready')
     const legacy=frame.locator('[data-canvas-viewport]')
-    const oldSelected=frame.locator('.overlay-selected-point-glow')
+    const selectedGlow=frame.locator('.overlay-selected-point-glow')
+    const cursorAt=(viewport,p)=>viewport.evaluate((el,p)=>{
+      const r=el.getBoundingClientRect()
+      return getComputedStyle(el.ownerDocument.elementFromPoint(r.x+p.x,r.y+p.y)).cursor
+    },p)
     const ordinaryPopup=frame.locator('.canvas-viewport > .canvas-overlap-candidate-menu--ordinary')
     const popupAppearance=()=>ordinaryPopup.evaluate(el=>{const c=getComputedStyle(el);return {position:c.position,zIndex:c.zIndex,background:c.backgroundColor,foreground:c.color,border:c.borderTopColor,minWidth:c.minWidth,maxWidth:c.maxWidth}})
     // Same named, isolated display fixtures in both real webviews. Keep
@@ -2563,21 +2610,30 @@ try{
           await waitCommandStep('TS rectangle '+name)
         }
       }
-      const checkOld=async(points,line)=>{
-        if(!isLegacy)return
+      const checkSelection=async(points,line)=>{
         await frame.locator('.overlay-selected-line').first().waitFor({state:line?'attached':'detached'})
-        await oldSelected.first().waitFor({state:points.length?'attached':'detached'})
-        const xs=await oldSelected.evaluateAll(nodes=>nodes.map(n=>Number(n.getAttribute('cx'))).sort((a,b)=>a-b))
+        await selectedGlow.first().waitFor({state:points.length?'attached':'detached'})
+        const xs=await selectedGlow.evaluateAll(nodes=>nodes.map(n=>Number(n.getAttribute('cx'))).sort((a,b)=>a-b))
         assert.deepEqual(xs,points)
       }
       await gesture('full',base.x-16,tip.x+16)
-      await checkOld([base.x,tip.x],true)
+      await checkSelection([base.x,tip.x],true)
+      const names=await frame.locator('text[data-element-identity]:visible').allTextContents()
+      assert.deepEqual(names.sort(),['base','loner','tip'],'one visible name per selected point anchor')
+      styles.selection=await frame.locator('.overlay-selected-line,.overlay-selected-point-glow,.overlay-selected-point').evaluateAll(nodes=>
+        nodes.map(el=>{
+          const c=getComputedStyle(el)
+          return [el.getAttribute('r'),c.strokeWidth,c.stroke,c.fill]
+        }))
+      assert.deepEqual(styles.selection.map(row=>row.slice(0,2)),[
+        [null,'10px'],['9','2.5px'],['3.5','1.25px'],['7.5','2.5px'],['3.25','1.25px']
+      ])
       await gesture('empty',mid-12,mid+12)
-      await checkOld([],false)
+      await checkSelection([],false)
       await gesture('crossing',mid+12,mid-12)
-      await checkOld([],true)
+      await checkSelection([],true)
       await gesture('add',base.x-16,base.x+16,'Shift')
-      await checkOld([base.x],true)
+      await checkSelection([base.x],true)
       if(!isLegacy){
         await gesture('escape',mid-12,mid+12,undefined,'escape')
         await gesture('blur',mid-12,mid+12,undefined,'blur')
@@ -2587,24 +2643,27 @@ try{
       // unit tests exercise both Ctrl and Meta DOM modifier bits.
       const toggleModifier=process.platform==='darwin'?'Meta':'Control'
       await gesture('togglePoint',base.x-16,base.x+16,toggleModifier)
-      await checkOld([],true)
+      await checkSelection([],true)
       await gesture('toggleLine',mid+12,mid-12,toggleModifier)
-      await checkOld([],false)
+      await checkSelection([],false)
       await gesture('replace',tip.x-16,tip.x+16)
-      await checkOld([tip.x],false)
+      await checkSelection([tip.x],false)
       await viewport.focus()
       await window.keyboard.press('Escape')
       await frame.locator('.overlay-element-identity-primary-selected').first().waitFor({state:'detached'})
-      await checkOld([],false)
+      await checkSelection([],false)
       return styles
     }
     const modifierClicks=async(viewport,isLegacy)=>{
       const check=async(name,count,primary)=>{
         if(primary)await frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:new RegExp('^'+primary+'$')}).waitFor({state:'visible'})
-        if(isLegacy){
-          const deadline=Date.now()+3000
-          while(await oldSelected.count()!==count){if(Date.now()>deadline)throw Error('legacy modifier membership '+name);await new Promise(resolve=>setTimeout(resolve,25))}
-        }else{
+        const deadline=Date.now()+3000
+        while(await selectedGlow.count()!==count){if(Date.now()>deadline)throw Error('modifier membership '+name);await new Promise(resolve=>setTimeout(resolve,25))}
+        if(name==='initial'){
+          const center=await selectedGlow.evaluate(el=>({x:el.cx.baseVal.value,y:el.cy.baseVal.value}))
+          assert.equal(await cursorAt(viewport,center),'grab')
+        }
+        if(!isLegacy){
           writeFileSync(join(workspace,'ts-modifier-'+name),'ok')
           await waitCommandStep('TS modifier '+name)
         }
@@ -2631,16 +2690,38 @@ try{
       await viewport.focus();await window.keyboard.press('Escape');await check('clear',0)
     }
     const overlapSpace=async (viewport,ts=false)=>{
+      const waitPaint=()=>viewport.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
       const primary=frame.locator('text.overlay-element-identity-primary-selected')
       const loner=primary.filter({hasText:/^loner$/})
       const focused=async target=>assert.ok(await target.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el))
       const points=()=>frame.locator('text[data-element-identity]').evaluateAll(labels=>Object.fromEntries(
         labels.filter(el=>['base','tip','loner'].includes(el.textContent)).map(el=>[el.textContent,
           {x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}])))
+      const tip=(await points()).tip
+      await clickNamed(viewport,'tip')
+      await ordinaryPopup.waitFor()
+      await window.keyboard.press('Enter')
+      await ordinaryPopup.waitFor({state:'detached'})
+      await primary.waitFor()
+      assert.equal(await cursorAt(viewport,tip),'grab','stationary pointer after overlap confirmation')
+      await focused(viewport)
+      await window.keyboard.press('Space')
+      assert.equal(await cursorAt(viewport,tip),'grab','Space without panning after overlap confirmation')
+      await window.keyboard.press('Escape')
+      await primary.waitFor({state:'detached'})
+      assert.equal(await cursorAt(viewport,tip),'grab','stationary pointer after clearing selection')
       await clickNamed(viewport,'loner')
       await loner.waitFor()
       const before=await points()
       assert.deepEqual(Object.keys(before).sort(),['base','loner','tip'])
+      await focused(viewport)
+      await window.keyboard.down('Space')
+      await waitPaint()
+      await window.keyboard.up('Space')
+      await waitPaint()
+      assert.equal(await cursorAt(viewport,before.loner),'grab','Space without panning over a single point')
+      assert.deepEqual(await primary.allTextContents(),['loner'])
+      assert.deepEqual(await points(),before)
       await clickNamed(viewport,'tip')
       await ordinaryPopup.waitFor()
       const active=ordinaryPopup.locator('button[role=option][aria-selected=true]')
@@ -2664,6 +2745,7 @@ try{
       await ordinaryPopup.waitFor({state:'detached'})
       await focused(viewport)
       await loner.waitFor()
+      assert.equal(await cursorAt(viewport,tip),'grab','stationary pointer after overlap cancellation')
       assert.deepEqual(await primary.allTextContents(),['loner'])
       assert.deepEqual(await points(),before)
       const fill=await loner.evaluate(el=>getComputedStyle(el).fill)
@@ -2701,14 +2783,18 @@ try{
       const base=await position('base'),tip=await position('tip')
       const popup=frame.locator('.canvas-hover-identity-candidate-menu')
       const hovered=frame.locator('text.overlay-element-identity-hovered')
-      await viewport.hover({position:await position('loner')})
+      const loner=await position('loner'),line={x:(base.x+tip.x)/2,y:base.y}
+      await viewport.hover({position:loner})
       await hovered.filter({hasText:/^loner$/}).waitFor()
+      assert.equal(await cursorAt(viewport,loner),'grab')
       assert.equal(await popup.count(),0)
-      await viewport.hover({position:{x:(base.x+tip.x)/2,y:base.y}})
+      await viewport.hover({position:line})
       await hovered.filter({hasText:/^edgeLine$/}).waitFor()
+      assert.equal(await cursorAt(viewport,line),'crosshair')
       assert.equal(await popup.count(),0)
       await viewport.hover({position:tip})
       await hovered.filter({hasText:/^tip$/}).waitFor()
+      assert.equal(await cursorAt(viewport,tip),'grab')
       await popup.waitFor()
       assert.deepEqual(await popup.locator('[role=option] strong').allTextContents(),['edgeLine'])
       const appearance=await popup.evaluate(el=>{
@@ -2722,9 +2808,11 @@ try{
       // position inside its actual viewport instead; DOM cancellation is
       // separately covered by the hover lifecycle tests.
       const bounds=await viewport.boundingBox()
-      await viewport.hover({position:{x:bounds.width*.5,y:bounds.height*.9}})
+      const blank={x:bounds.width*.5,y:bounds.height*.9}
+      await viewport.hover({position:blank})
       await popup.waitFor({state:'detached'})
       await hovered.first().waitFor({state:'detached'})
+      assert.equal(await cursorAt(viewport,blank),'crosshair')
       return appearance
     }
     const legacyRectangleStyles=await rectangles(legacy,true)
@@ -2739,8 +2827,8 @@ try{
       await window.keyboard.press('ArrowDown');await ordinaryPopup.locator('[aria-selected=true]').getByText(oldRows[1],{exact:true}).waitFor()
       await window.keyboard.press('ArrowUp');await ordinaryPopup.locator('[aria-selected=true]').getByText(oldRows[0],{exact:true}).waitFor()
       await ordinaryPopup.locator('button > strong').filter({hasText:/^tip$/}).click()
-      await ordinaryPopup.waitFor({state:'detached'});await oldSelected.first().waitFor({state:'visible'})
-      await clear();await oldSelected.first().waitFor({state:'detached'})
+      await ordinaryPopup.waitFor({state:'detached'});await selectedGlow.first().waitFor({state:'visible'})
+      await clear();await selectedGlow.first().waitFor({state:'detached'})
     }
     const legacySelectionFill=await overlapSpace(legacy)
     writeFileSync(join(workspace,'legacy-clear-done'),'ok')
@@ -3093,6 +3181,7 @@ try{
     }
     await waitCommandStep('TS keyboard Pick')
     await frame.locator('canvas').waitFor()
+    await waitForCanvasInput(frame.locator('canvas'))
     await window.keyboard.press('ArrowDown')
     await waitLabel('base · base')
     await window.keyboard.press('ArrowUp')
