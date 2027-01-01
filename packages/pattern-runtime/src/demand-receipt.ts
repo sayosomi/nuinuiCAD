@@ -162,6 +162,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     }else if(Object.hasOwn(row,'scalarSelectors'))return false
     const trans=!!operation&&isTransform(operation)
     const roles=operation&&Number.isSafeInteger(row.inputCount)&&(trans?calls.get(site)?.transformRoles:demandOperands(operation)?.(row.inputCount,receipt.inputs[next+1]?.role))
+    if(plan.sourceObservationSites&&operation==='extract'){
+      if(!roles)return false
+      const literalRoles=['left','right'].filter(role=>!roles.some(([owned])=>owned===role))
+      const witnessed=row.constructionChoices??[]
+      if(literalRoles.length!==witnessed.length||literalRoles.some((role,index)=>witnessed[index]?.role!==role))return false
+    }
     const aggregatePlan=calls.get(site)?.aggregateSource,aggregate=row.aggregate
     if(aggregatePlan||aggregate){
       const occurrence=JSON.stringify([instance,site])

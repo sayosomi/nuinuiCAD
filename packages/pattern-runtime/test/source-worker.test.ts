@@ -6217,3 +6217,27 @@ export const view=canvas({draw:()=>Drawing({})})`
   if(full.status!=='success')assert.fail(JSON.stringify(full))
   assert.deepEqual(result.value,full.value);assert.deepEqual(result.canvasGeometry,full.canvasGeometry)
 }))
+
+
+test('hidden extract still requires exact complementary literal boundary witness without visible digest',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,extract,onLine} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),right=point(8,0)
+  const hidden=extract(segment(a,b),'start',right)
+  const p=onLine(hidden,3)
+  return {drawing:{p}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-hidden-extract',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,site=pattern.selective!.sourceObservationSites!.calls.find(site=>site.operation==='extract')!
+  const work=receipt.work.find(row=>row.site===site.id)!
+  assert.deepEqual(work.constructionChoices,[{role:'left',value:'start'}])
+  assert.ok(!receipt.sourceObservation?.pathDataDigest)
+  const missing={...work};delete missing.constructionChoices
+  assert.equal(validDemand(pattern.selective!,{...receipt,work:receipt.work.map(row=>row===work?missing:row)},receipt.id,result.canvasGeometry!,result.value),false)
+  assert.equal(validDemand(pattern.selective!,{...receipt,work:receipt.work.map(row=>row===work?{...row,constructionChoices:[{role:'right',value:'start'}]}:row)},receipt.id,result.canvasGeometry!,result.value),false)
+}))
