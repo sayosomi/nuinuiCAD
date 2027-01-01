@@ -501,7 +501,13 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:Returne
     if(raw.layer===undefined){
       const required=mandatoryLayerDeclarations(tree,sites)
       const publications=mandatoryLayerPublications(tree,sites)
-      if(!required||required.size||!publications||publications.size||sites.calls.some(c=>c.operation==='inLayer'&&c.presentation)&&mandatoryReturnedStyles(tree,sites,'inLayer')?.required.size)return
+      if(!required||required.size||!publications||publications.size)return
+      if(sites.calls.some(c=>c.operation==='inLayer'&&c.presentation)){
+        const mandatory=mandatoryReturnedStyles(tree,sites,'inLayer')
+        // Undefined is a rejected/unproved census, not an empty one.
+        // In particular a derived Part cannot omit a builtin-only assignment.
+        if(!mandatory||mandatory.required.size)return
+      }
     }
     return Object.freeze({...tree,...(styles?{styles}:{}),...(layers?{layers}:{})})
   }catch{return undefined}

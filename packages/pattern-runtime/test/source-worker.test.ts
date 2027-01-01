@@ -4712,3 +4712,27 @@ export const view=canvas({draw:()=>Piece({})})`
     assert.ok(state.tree.layers!.published.some(p=>p.path.join('.')==='layers.cut'&&p.id===currentCut.id))
   }
 }))
+
+test('omitted Layer receipt cannot admit an unproved derived Part with a builtin Layer application',async()=>{
+  const text=`import {canvas,definePart,point,transform,inLayer,defaultLayer} from '@nuinuicad/sdk'
+const Leaf=definePart(()=>({dot:inLayer(point(1,2),defaultLayer)}))
+const Root=definePart(()=>{const child=Leaf({});const moved=transform(child,{from:point(0,0),to:point(2,3)});return {moved}})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot:PatternSnapshot={projectId:'omitted-derived-layer',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}),sites=pattern.sourceSites!
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const partCalls=sites.calls.filter(c=>c.operation==='part')
+  const leaf=partCalls.find(c=>text.slice(c.call.start,c.call.end).startsWith('Leaf'))!
+  const root=partCalls.find(c=>text.slice(c.call.start,c.call.end).startsWith('Root'))!
+  const transform=sites.calls.find(c=>c.operation==='transform')!
+  assert.ok(sites.calls.some(c=>c.operation==='inLayer'&&c.presentation?.path.join('.')==='dot'))
+  const frame=(prefix:string,site:string,definition:number)=>{
+    const component=definition+':'+site
+    return {instance:prefix+'/'+component.length+':'+component+'#0',site,definition,ordinal:0}
+  }
+  const r=frame('entry',root.id,1),l=frame(r.instance,leaf.id,2)
+  const derived={frames:[r,l],derived:[[transform.id,0,0,r]]}
+  const rows=[[[],-1,0,[r]],[['moved'],0,1,derived],[['moved','dot'],1,2,'point']]
+  const raw={rows,census:JSON.stringify(['probe',rows.slice(0,2).map(([path,,obj,evidence])=>[path,obj,evidence]),[[['moved','dot'],2,'point']]])}
+  assert.equal(acceptReturnedParts(raw,'probe',sites,{moved:{dot:{x:3,y:5}}},[{path:['moved','dot'],kind:'point',point:{x:3,y:5}}]),undefined)
+})
