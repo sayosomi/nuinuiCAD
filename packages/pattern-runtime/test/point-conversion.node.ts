@@ -970,3 +970,31 @@ test('shared alias binding roster remains outside ordinary local alias proof',as
   const second=old.evidence.outputs.find(o=>o.path.join('.')==='second.B')!
   assert.equal(plan('point',old.evidence,second),undefined)
 })
+
+test('bare-axis rewrite refuses sign-changing zero in fresh native result',async()=>{
+  const call='point(A.x, A.y + 4)'
+  const text=`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(-0,20), B=${call}
+  return {A,B}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call)
+  const proposal=planPointConversion(old.sites,snapshot,entry,old.authority,old.evidence,entry.file,{start,end:start+call.length},'offset',wasm)
+  assert.ok(proposal)
+  const next=await publication(proposal.snapshot)
+  assert.equal(verifyPointConversion(proposal,next.sites,next.evidence),undefined)
+})
+
+test('immutable alias rejects fresh from receipt redirected to a coincident twin',async()=>{
+  const {plan}=await aliasPoint('point(Relay.x + 3, Relay.y + 0)')
+  const proposal=plan('offset');assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,sites,evidence))
+  const tip=evidence.outputs.find(o=>o.path.join('.')==='tip')!,twin=evidence.outputs.find(o=>o.path.join('.')==='twin')!
+  const u=evidence.uses.find(u=>u.target.site===tip.site&&u.role==='from')!
+  assert.ok(u.input&&twin)
+  const changed={...evidence,uses:evidence.uses.map(x=>x===u?{...x,input:{...u.input!,site:twin.site,frames:twin.frames,instance:twin.instance,ordinal:twin.ordinal}}:x)}
+  assert.equal(verifyPointConversion(proposal,sites,changed),undefined)
+})
