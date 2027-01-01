@@ -937,6 +937,24 @@ it('paints certified Style on the exact body alias and preserves it across prese
   expect(paint.mock.lastCall![0].effectiveDrawingModifierStrokes).toBeUndefined()
 })
 
+it('toggles the shared painter fill visibility and native blank context without evaluating or changing the selection',()=>{
+  const original=paint.mock.lastCall![0].showCanvasFills
+  const count=run.mock.calls.length
+  const initialSelection=highlight()
+  try{
+    command('toggleCanvasFills')
+    expect(paint.mock.lastCall![0].showCanvasFills).toBe(!original)
+    expect(highlight()).toEqual(initialSelection)
+    fireEvent.contextMenu(canvas,{clientX:10,clientY:10})
+    expect(JSON.parse(canvas.dataset.vscodeContext!)['nuinuiCAD.showCanvasFills']).toBe(!original)
+    command('toggleCanvasFills')
+    expect(paint.mock.lastCall![0].showCanvasFills).toBe(original)
+    expect(run.mock.calls.length).toBe(count)
+  }finally{
+    if(paint.mock.lastCall![0].showCanvasFills!==original)command('toggleCanvasFills')
+  }
+})
+
 it('connects the shared Layer panel to current visibility without evaluating or selecting hidden coincident bodies',async()=>{
   generation++;host({type:'invalidate'})
   const parts=[

@@ -73,7 +73,7 @@ export type PreviewKeyboardPickCandidate = PickCandidate
 type KeyboardPickAction = 'prime'|'next'|'previous'|'nextOption'|'previousOption'|'apply'
 export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel'|'confirmOverlap';x:number;y:number} | {action:'dragStart'|'dragMove'|'dragEnd';x:number;y:number}
 export type PreviewGridCommand = 'toggleCanvasGrid'|'toggleCanvasGridSnap'|'configureCanvasGrid'
-export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames'|'toggleCanvasGeometryNames'|'toggleCanvasDirectionArrows'
+export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames'|'toggleCanvasGeometryNames'|'toggleCanvasDirectionArrows'|'toggleCanvasFills'
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
 export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'|'clearCanvasSelection'|'selectInstance'|'selectParentGroup'
 type DragMotionValues=NumericDragValues|PolarDragValues|BezierDragValues|CurveSideStepValues|StationDragValues
@@ -163,7 +163,7 @@ function retireTemporaryReveal(){pendingReveal=undefined;if(temporaryReveal){tem
 const canvasFocusRef={current:viewportElement}
 const implementedRibbonCommands=new Set<VscodeCanvasRibbonCommandId>([
   'zoomInCanvas','zoomOutCanvas','resetCanvasView','fitDrawing','toggleCanvasGrid','toggleCanvasGridSnap','configureCanvasGrid',
-  'toggleCanvasPoints','toggleCanvasPointNames','toggleCanvasGeometryNames','toggleCanvasDirectionArrows','toggleCanvasDraggableTargets'
+  'toggleCanvasPoints','toggleCanvasPointNames','toggleCanvasGeometryNames','toggleCanvasDirectionArrows','toggleCanvasFills','toggleCanvasDraggableTargets'
 ])
 const context=canvas.getContext('2d')
 if(!context)throw Error('Canvas context unavailable')
@@ -224,7 +224,7 @@ function paintRibbon(s:ViewportSize){
       const command=item.commandId
       canvas.focus()
       if(command==='zoomInCanvas'||command==='zoomOutCanvas'||command==='fitDrawing'||command==='resetCanvasView')runViewportCommand(command)
-      else if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows')toggleDisplay(command)
+      else if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows'||command==='toggleCanvasFills')toggleDisplay(command)
       else if(command==='toggleCanvasDraggableTargets')toggleDraggableTargets()
       else if(command==='toggleCanvasGrid'||command==='toggleCanvasGridSnap'||command==='configureCanvasGrid')send({type:'ribbonGridCommand',generation,commandId:command})
     },
@@ -798,7 +798,7 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
 }
 const displayCommandSetting:Record<PreviewDisplayCommand,keyof CanvasDisplayDefaults>={
   toggleCanvasPoints:'showCanvasPoints',toggleCanvasPointNames:'showCanvasPointNames',
-  toggleCanvasGeometryNames:'showCanvasGeometryNames',toggleCanvasDirectionArrows:'showCanvasDirectionArrows'
+  toggleCanvasGeometryNames:'showCanvasGeometryNames',toggleCanvasDirectionArrows:'showCanvasDirectionArrows',toggleCanvasFills:'showCanvasFills'
 }
 function toggleDisplay(command:PreviewDisplayCommand){
   if(activeDrag)return
@@ -838,7 +838,7 @@ function paint(){
   renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
     visibleElementIds:new Set(d.ids),selectedElementIdSet:shown.ids,selectedElementId:shown.primary,
     ...(presentation?{effectiveDrawingModifierStrokes:presentation.strokes,effectiveDrawingModifierResolutions:presentation.resolutions,canvasFills:fillProjection!.fills}:{}),
-    canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,isPointPickActive:!!activePick?.baseCandidates,isNumericReferencePickActive:false,isLinePickActive:false})
+    canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,showCanvasFills:display.showCanvasFills,isPointPickActive:!!activePick?.baseCandidates,isNumericReferencePickActive:false,isLinePickActive:false})
   paintDisplay(d,s,theme)
   temporaryRevealRoot.render(temporaryReveal?createElement(ImmutableGeometryRevealOverlay,{shape:temporaryReveal,size:s,viewport,theme,showPointNames:true,showGeometryNames:true}):null)
   paintRibbon(s)
@@ -1013,7 +1013,7 @@ window.addEventListener('message',async event=>{
   if(message.type==='canvasCommand'){
     if(message.generation===generation&&message.commandId){
       const command=message.commandId
-      if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows')toggleDisplay(command)
+      if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows'||command==='toggleCanvasFills')toggleDisplay(command)
       else if(command==='toggleCanvasDraggableTargets')toggleDraggableTargets()
       else if(command==='clearCanvasSelection')clearSelection()
       else if(command==='selectParentGroup')selectBelongingRange()
@@ -1628,7 +1628,7 @@ function publishCurrentContext(){
   }else if(blankContextEligible){
     canvas.dataset.vscodeContext=vscodeCanvasContextDataFor('blank',false,undefined,false,false,{
       showCanvasPoints:display.showCanvasPoints,showCanvasPointNames:display.showCanvasPointNames,
-      showCanvasGeometryNames:display.showCanvasGeometryNames,showCanvasDirectionArrows:display.showCanvasDirectionArrows,showCanvasDraggableTargets:showDraggableTargets,
+      showCanvasGeometryNames:display.showCanvasGeometryNames,showCanvasDirectionArrows:display.showCanvasDirectionArrows,showCanvasFills:display.showCanvasFills,showCanvasDraggableTargets:showDraggableTargets,
       canvasGridEnabled:grid.enabled,canvasGridSnapEnabled:grid.snapEnabled
     })
   }else{
