@@ -29,22 +29,40 @@ function sourceFile(file) {
   return ts.createSourceFile(file, readFileSync(resolve(root, file), 'utf8'), ts.ScriptTarget.Latest, true);
 }
 
-export function registrationCensus(file) {
+export function registrationCensus(file, partitioned = false) {
   const source = sourceFile(file);
   const imports = source.statements.filter(statement => ts.isImportDeclaration(statement) && statement.moduleSpecifier.text === 'node:test');
   const aliases = new Set();
   for (const declaration of imports) {
     const clause = declaration.importClause;
+    if (partitioned) assert(clause && !clause.isTypeOnly && (!clause.namedBindings || ts.isNamedImports(clause.namedBindings)), 'unsupported node:test import in partitioned suite');
     if (clause?.name) aliases.add(clause.name.text);
     if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
       for (const element of clause.namedBindings.elements) {
+        if (partitioned) assert.equal((element.propertyName ?? element.name).text, 'test', 'unsupported node:test import in partitioned suite');
         if ((element.propertyName ?? element.name).text === 'test') aliases.add(element.name.text);
       }
     }
   }
   const names = [];
   let sites = 0;
+  let nodeTestReference = false;
   function visit(node) {
+    if (ts.isStringLiteralLike(node) && node.text === 'node:test') {
+      nodeTestReference = true;
+      if (partitioned) assert(imports.some(declaration => declaration.moduleSpecifier === node),
+        'partitioned suite requires direct node:test imports');
+    }
+    if (partitioned && ts.isIdentifier(node) && aliases.has(node.text)) {
+      const parent = node.parent;
+      // A test binding must only be imported or called directly. In
+      // particular test.skip/only/todo and aliases must not disappear from a
+      // name filter before Node can report their outcome.
+      const declaration = ts.isImportClause(parent) || ts.isImportSpecifier(parent);
+      const call = ts.isCallExpression(parent) && parent.expression === node && !parent.questionDotToken;
+      const unrelatedPropertyName = ts.isPropertyAccessExpression(parent) && parent.name === node;
+      assert(declaration || call || unrelatedPropertyName, 'unsupported test binding use in partitioned suite: ' + node.getText(source));
+    }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && aliases.has(node.expression.text)) {
       sites++;
       const name = node.arguments[0];
@@ -53,7 +71,11 @@ export function registrationCensus(file) {
     ts.forEachChild(node, visit);
   }
   visit(source);
-  return { imports: imports.length > 0, names, sites };
+  if (partitioned) {
+    assert(names.length === sites && sites > 0, 'partitioned suite requires literal top-level registrations');
+    assert.equal(new Set(names).size, sites, 'partitioned suite requires unique test names');
+  }
+  return { imports: nodeTestReference, names, sites };
 }
 
 export function inventory() {
@@ -70,9 +92,7 @@ export function inventory() {
   const unique = [...new Set(assigned)];
   assert.equal(assigned.length - unique.length, 2, 'duplicate suite assignment');
   assert.deepEqual(unique.sort(), discovered.sort(), 'unregistered or missing dedicated node:test suite');
-  const { names, sites } = registrationCensus(sourceWorker);
-  assert.equal(names.length, sites, 'source-worker sharding requires literal top-level registrations');
-  assert.equal(new Set(names).size, sites, 'source-worker requires unique test names');
+  const { names } = registrationCensus(sourceWorker, true);
   assert(names.includes(largeCase), 'large source-worker case missing');
   const rest = names.filter(name => name !== largeCase);
   const partitions = {
@@ -98,7 +118,7 @@ export function validateResult({ summary, passed, expectedNames, exactNames, min
 }
 
 export async function executeSuite(file, selected) {
-  const census = registrationCensus(file);
+  const census = registrationCensus(file, selected !== undefined);
   assert(census.sites > 0, 'empty suite: ' + file);
   const tsconfig = file.startsWith(sdk) ? 'packages/sdk/tsconfig.json' : 'packages/pattern-runtime/tsconfig.json';
   process.env.TSX_TSCONFIG_PATH = resolve(root, tsconfig);

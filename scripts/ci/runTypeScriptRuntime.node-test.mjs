@@ -56,6 +56,12 @@ await executeSuite(process.argv[2], process.argv[3] ? [process.argv[3]] : undefi
     check("test('negative', () => {throw Error('deliberate failure')});", undefined, false);
     check("test('skipped', {skip:true}, () => {});", undefined, false);
     check("test('positive', () => {});", 'not registered', false);
+    check("test('positive', () => {}); test.skip('omitted', () => {});", 'positive', false);
+    check("test('positive', () => {}); test.todo('omitted');", 'positive', false);
+    check("test('positive', () => {}); test.only('omitted', () => {});", 'positive', false);
+    check("test('positive', () => {}); const other = test; other('omitted', () => {});", 'positive', false);
+    check("test('positive', () => {}); (await import('node:test')).test('omitted', () => {});", 'positive', false);
+    check("test('positive', () => {}); test('omitted', {skip:true}, () => {});", 'omitted', false);
   } finally {
     rmSync(scratch, {recursive:true, force:true});
   }
