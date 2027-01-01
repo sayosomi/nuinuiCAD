@@ -580,6 +580,11 @@ const testViewportGrid=async()=>{
   assert.equal(displaySource.getText(),displayOriginal);assert.equal(displaySource.isDirty,false)
   write({step:'display ribbon/actual palette, hidden point and independent names PASS'})
   await cmd('workbench.action.closeAllEditors')
+  await testGlobalHiddenPointReveal()
+}
+
+const testGlobalHiddenPointReveal=async()=>{
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),'actual global hidden Reveal '+name)
   const prefs=vscode.workspace.getConfiguration('nuinuiCAD.canvas.display')
   for(const [key,value] of [['showPoints',false],['showPointNames',false],['showGeometryNames',true],['showDirectionArrows',true]])await prefs.update(key,value,vscode.ConfigurationTarget.Workspace)
   await open('display.ts');await cmd('nuinuiCAD.openCanvas')
@@ -616,9 +621,6 @@ const testViewportGrid=async()=>{
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+15*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-25*ready.viewport.zoom})
   await until(()=>hidePickDoc.getText()===hidePickOriginal.replace('segment(base,tip)','segment(loner,tip)'),'hidden point Pick source exact')
   write({step:'active Pick retains actual hidden point eligibility'})
-
-
-
 }
 
 const testNumericEpoch=async()=>{
@@ -4194,7 +4196,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();write({pass:true});return}
   if(['nestedRecord','styleNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}

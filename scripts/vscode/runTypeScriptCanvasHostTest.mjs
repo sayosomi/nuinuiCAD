@@ -1030,6 +1030,35 @@ try{
     }
     throw Error('Native command matrix stage did not arrive: '+name)
   }
+  const verifyGlobalHiddenPointReveal=async preview=>{
+    const label=name=>preview.locator('[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
+    const arrows=preview.locator('[data-canvas-direction-arrow]')
+    const displayCanvas=preview.locator('canvas:not([data-immutable-geometry-reveal])')
+    await waitCommandStep('display explicit defaults')
+    for(const [id,state] of [['toggleCanvasPoints','false'],['toggleCanvasPointNames','false'],['toggleCanvasGeometryNames','true'],['toggleCanvasDirectionArrows','true']])await preview.locator(`[data-command-id="${id}"][aria-pressed="${state}"]`).waitFor()
+    assert.equal(await label('loner').count(),0)
+    await label('edgeLine').waitFor()
+    await arrows.first().waitFor()
+    writeFileSync(join(workspace,'display-defaults-verified'),'ok')
+    await waitCommandStep('hidden point revealed')
+    await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+    const overlay=preview.locator('canvas[data-immutable-geometry-reveal]')
+    await overlay.waitFor({state:'visible'})
+    await preview.locator('text[data-immutable-geometry-reveal-name]').getByText('loner',{exact:true}).waitFor()
+    assert.equal(await overlay.evaluate(el=>getComputedStyle(el).pointerEvents),'none')
+    const alphaCount=await overlay.evaluate(el=>{
+      const dpr=el.width/el.clientWidth,radius=Math.ceil(7*dpr),ctx=el.getContext('2d')
+      return Array.from(ctx.getImageData(Math.round(el.width/2)-radius,Math.round(el.height/2)-radius,radius*2+1,radius*2+1).data)
+        .filter((value,index)=>index%4===3&&value>32).length
+    })
+    assert.ok(alphaCount>12,'real temporary point marker painted on read-only overlay')
+    await displayCanvas.focus()
+    assert.equal(await displayCanvas.evaluate(el=>document.activeElement===el),true)
+    await window.keyboard.press('Escape')
+    await overlay.waitFor({state:'detached'})
+    await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+    writeFileSync(join(workspace,'hidden-point-reveal-cleared'),'ok')
+  }
   const uncoveredBlank=async canvas=>{
     // Select a real uncovered blank Canvas location outside all displayed
     // fixture points, rather than a fixed corner occupied by a ribbon.
@@ -1821,6 +1850,7 @@ try{
     await waitCommandStep('style visibility restored paint')
     await overlay.waitFor({state:'detached'})
     await pixel('style visibility restored paint',true);barrier('visible')
+    await verifyGlobalHiddenPointReveal(frame)
   }
   if(testScenario==='copyIdentity'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
@@ -3035,30 +3065,7 @@ try{
     assert.ok(markerContrast(restoredPixels,hiddenPixels)>12,'actual point marker is restored')
     assert.ok(markerContrast(restoredPixels,shownPixels)<markerChannels/4,'restored points match original visible marker, except antialias noise')
     writeFileSync(join(workspace,'display-shown'),'ok')
-    await waitStep('display explicit defaults')
-    for(const [id,state] of [['toggleCanvasPoints','false'],['toggleCanvasPointNames','false'],['toggleCanvasGeometryNames','true'],['toggleCanvasDirectionArrows','true']])await preview.locator(`[data-command-id="${id}"][aria-pressed="${state}"]`).waitFor()
-    assert.equal(await label('loner').count(),0)
-    await label('edgeLine').waitFor()
-    await arrows.first().waitFor()
-    writeFileSync(join(workspace,'display-defaults-verified'),'ok')
-    await waitStep('hidden point revealed')
-    await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
-    const overlay=preview.locator('canvas[data-immutable-geometry-reveal]')
-    await overlay.waitFor({state:'visible'})
-    await preview.locator('text[data-immutable-geometry-reveal-name]').getByText('loner',{exact:true}).waitFor()
-    assert.equal(await overlay.evaluate(el=>getComputedStyle(el).pointerEvents),'none')
-    const alphaCount=await overlay.evaluate(el=>{
-      const dpr=el.width/el.clientWidth,radius=Math.ceil(7*dpr),ctx=el.getContext('2d')
-      return Array.from(ctx.getImageData(Math.round(el.width/2)-radius,Math.round(el.height/2)-radius,radius*2+1,radius*2+1).data)
-        .filter((value,index)=>index%4===3&&value>32).length
-    })
-    assert.ok(alphaCount>12,'real temporary point marker painted on read-only overlay')
-    await displayCanvas.focus()
-    assert.equal(await displayCanvas.evaluate(el=>document.activeElement===el),true)
-    await window.keyboard.press('Escape')
-    await overlay.waitFor({state:'detached'})
-    await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
-    writeFileSync(join(workspace,'hidden-point-reveal-cleared'),'ok')
+    await verifyGlobalHiddenPointReveal(preview)
 
 
 
