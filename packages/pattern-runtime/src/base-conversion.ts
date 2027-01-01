@@ -178,9 +178,15 @@ function conversionOptions(program:ts.Program,source:ts.SourceFile,before:Source
     const target=absoluteTarget(program,source,before,site,to)
     const observed='outputs' in selection?selection.outputs[i]:selection.observed
     if(target&&hasSharedOwner(source,before,site)){
-      if(requested.length!==1)return
       const shared=sharedOptions(source,program.getTypeChecker(),before,accepted,target,observed,to,module)
-      if(!shared?.length)return
+      if(!shared?.length){
+        if('outputs' in selection){skipped.push(selection.outputs[i]!);continue}
+        return
+      }
+      // Keep the older mixed-selection skip behavior for unsupported
+      // targets. An eligible shared rewrite is still a single authored
+      // target transaction; do not combine it with any other selection.
+      if(requested.length!==1)return
       return {options:shared,authored:[target],selected:[shared[0]!.changes[0]!.selected],skipped}
     }
     const old=target&&evidenceFor(before,accepted,site,site)

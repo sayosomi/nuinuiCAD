@@ -857,3 +857,23 @@ test('shared absolute verifies unselected uses, exact operands, nested downstrea
   Object.assign(plan.snapshot,{revision:'stale'})
   reject({})
 })
+
+
+test('mixed selection still skips unsupported shared formula and converts a valid singleton',async()=>{
+  const {old,search}=await shared('point(dx,20)',s=>s.replace('return {first,second}',
+    'const S=point(10,20), single=point(13,20)\n  return {first,second,S,single}'))
+  const single=old.evidence.outputs.find(o=>o.path.join('.')==='single')!
+  const formula=old.evidence.outputs.find(o=>o.path.join('.')==='second.B')!
+  assert.ok(single&&formula)
+  for(const outputs of [[single,formula],[formula,single]]){
+    const mixed=search('offset',{outputs})
+    assert.ok(mixed)
+    assert.deepEqual(mixed.selected,[single]);assert.deepEqual(mixed.skipped,[formula])
+    const candidate=mixed.candidates.find(c=>c.label==='S')!
+    assert.ok(candidate)
+    const plan=planBaseConversion(candidate);assert.ok(plan)
+    const {sites,evidence}=await publication(plan.snapshot)
+    assert.deepEqual(evidence.geometry,old.evidence.geometry)
+    assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.map(o=>o.path),[['single']])
+  }
+})
