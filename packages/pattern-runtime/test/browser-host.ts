@@ -85,8 +85,9 @@ const host = {
         if(reply.status!=='success'||!reply.demand)throw Error('Expected actual private reply')
         const point=reply.canvasGeometry?.find(row=>row.kind==='point')
         if(point?.kind!=='point')throw Error('Expected actual point')
+        if(!Object.is(point.point.y,0))throw Error('Expected positive zero witness')
         frozen=Object.isFrozen(reply)&&Object.isFrozen(point.point)&&Object.isFrozen(reply.value)
-        for(const mutate of [()=>Object.defineProperty(point.point,'x',{value:-0}),()=>Object.defineProperty(reply,'hidden',{value:1}),()=>Object.defineProperty(reply,'canvasGeometry',{value:undefined})]){
+        for(const mutate of [()=>Object.defineProperty(point.point,'y',{value:-0}),()=>Object.defineProperty(reply,'hidden',{value:1}),()=>Object.defineProperty(reply,'canvasGeometry',{value:undefined})]){
           try{mutate()}catch{blocked++}
         }
         return clone?{...reply}:reply

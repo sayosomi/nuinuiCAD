@@ -140,6 +140,9 @@ test('resolved public binding observations do not force unused drawing, refs or 
   assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:forgedNumeric}},'test',observed.canvasGeometry),false)
   assert.ok(sourceObservation.bindingInspections.length)
   assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:[]}},'test',observed.canvasGeometry),false)
+  const scalar=sourceObservation.bindingInspections.find(row=>row.value.kind==='number')!
+  assert.ok(scalar)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:sourceObservation.bindingInspections.map(row=>row===scalar?{...row,geometry:aliases[0]!.origin}:row)}},'test',observed.canvasGeometry),false)
 })
 
 test('static write census excludes a second potential Part execution even if demand leaves it unread',async()=>{
