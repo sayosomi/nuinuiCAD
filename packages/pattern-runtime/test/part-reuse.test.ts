@@ -832,23 +832,27 @@ const Panel=definePart(({width}:{width:number})=>{
 export function view(input:{width:number}){
   return {left:Panel({width:input.width}),right:Panel({width:30})}
 }`
-    const s=snapshot('group-trace',text),p=await prepared(s),a=auth(s)
-    const full=await preparePattern(s,entry,a,{forceFresh:true})
-    assert.equal(p.reusable,true)
-    await page.evaluate(a=>window.patternTest.reset(a,5000),a)
-    const run=(width:number)=>page.evaluate(({pattern,wasm,input})=>window.patternTest.run(pattern,wasm,input),{pattern:p,wasm,input:{width}})
-    const fresh=(width:number)=>page.evaluate(({pattern,wasm,input})=>window.patternTest.fresh(pattern,wasm,input),{pattern:full,wasm,input:{width}})
-    for(const [width,evaluated,reused] of [[20,2,0],[20,0,2],[25,1,1]] as const){
-      const current=result(await run(width))
-      assert.deepEqual(current.counts,{evaluated,reused})
-      const complete=await fresh(width)
-      if(complete.status!=='success')assert.fail(JSON.stringify(complete))
-      assert.deepEqual(current.value,complete.value)
-      const value=current.value as {left:{edge:{length:number};outline:object};right:{edge:{length:number};outline:object}}
-      assert.equal(value.left.edge.length,width)
-      assert.equal(value.right.edge.length,30)
-      assert.deepEqual(value.left.outline,{})
-      assert.deepEqual(value.right.outline,{})
+    const nested=text.replace('const edge=segment(a,b),curve=bezier(a,b,{startAngle:40,startLength:3,endAngle:-40,endLength:3})\n  const outline=group([edge,curve,edge])\n  return {edge,curve,outline}', 'const cutting={outline:{edge:segment(a,b),curve:bezier(a,b,{startAngle:40,startLength:3,endAngle:-40,endLength:3})}}\n  const outline=group([cutting,cutting])\n  return {cutting,outline}')
+    for(const [label,author] of [['array',text],['record',nested]] as const){
+      const s=snapshot('group-trace-'+label,author),p=await prepared(s),a=auth(s)
+      const full=await preparePattern(s,entry,a,{forceFresh:true})
+      assert.equal(p.reusable,true)
+      await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+      const run=(width:number)=>page.evaluate(({pattern,wasm,input})=>window.patternTest.run(pattern,wasm,input),{pattern:p,wasm,input:{width}})
+      const fresh=(width:number)=>page.evaluate(({pattern,wasm,input})=>window.patternTest.fresh(pattern,wasm,input),{pattern:full,wasm,input:{width}})
+      for(const [width,evaluated,reused] of [[20,2,0],[20,0,2],[25,1,1]] as const){
+        const current=result(await run(width))
+        assert.deepEqual(current.counts,{evaluated,reused})
+        const complete=await fresh(width)
+        if(complete.status!=='success')assert.fail(JSON.stringify(complete))
+        assert.deepEqual(current.value,complete.value)
+        type PanelResult={edge?:{length:number};cutting?:{outline:{edge:{length:number}}};outline:object}
+        const value=current.value as {left:PanelResult;right:PanelResult}
+        assert.equal((value.left.edge??value.left.cutting?.outline.edge)?.length,width)
+        assert.equal((value.right.edge??value.right.cutting?.outline.edge)?.length,30)
+        assert.deepEqual(value.left.outline,{})
+        assert.deepEqual(value.right.outline,{})
+      }
     }
   }finally{
     await browser?.close()

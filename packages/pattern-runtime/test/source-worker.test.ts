@@ -3016,6 +3016,40 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.ok(!result.canvasGeometry?.some(g=>g.path.includes('helper')||g.path.includes('outline')))
 }))
 
+test('actual Canvas Worker projects named record Groups without extra drawing or sibling conflation',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,segment,group} from '@nuinuicad/sdk'
+export const Piece=definePart(()=>{
+  const a=point(0,0),b=point(10,0),d=point(0,20),helper=point(99,99)
+  const cutting={outline:{top:segment(a,b),left:segment(a,d)},notches:{center:segment(point(5,0),point(5,2))}}
+  return {cutting,selected:group([cutting,{helper}])}
+})`
+  const text=`import {canvas,definePart,group} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart(()=>{
+  const first=Piece({}),second=Piece({})
+  return {first,second,combined:group([first.cutting,second.cutting,first.cutting])}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'named-group-record',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(tree?.groups)
+  const bodies=['first','second'].flatMap(side=>['outline.top','outline.left','notches.center'].map(key=>side+'.cutting.'+key))
+  assert.deepEqual(tree.bodies.map(b=>b.path.join('.')),bodies)
+  assert.notEqual(tree.bodies[0]!.object,tree.bodies[3]!.object)
+  const members=(path:string)=>{
+    const row=tree.groups!.aliases.find(a=>a.path.join('.')===path)
+    assert.ok(row)
+    return tree.groups!.members[row.id]?.map(index=>bodies[index])
+  }
+  assert.deepEqual(members('first.selected'),bodies.slice(0,3))
+  assert.deepEqual(members('second.selected'),bodies.slice(3))
+  assert.deepEqual(members('combined'),bodies)
+  assert.ok(!result.canvasGeometry?.some(g=>g.path.includes('helper')||g.path.includes('selected')||g.path.includes('combined')))
+  assert.deepEqual(result.canvasGeometry?.filter(g=>g.kind!=='point').map(g=>g.path.join('.')),bodies)
+}))
+
 test('aggregate transform follows actual Part and geometry aliases through a mirror',()=>withSourceWorker(async page=>{
   const text=`
 import {canvas,definePart,point,segment,group,transform,mirrorMove} from '@nuinuicad/sdk'
