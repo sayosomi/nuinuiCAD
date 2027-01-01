@@ -1260,3 +1260,21 @@ test('qualified source conversion preserves direct downstream root point and lin
   approximate.files[0]!.text=approximate.files[0]!.text.replace('return {second,first,T}','const dependent=offset(T,1,0)\n  return {second,first,T,dependent}')
   assert.equal((await qualified(approximate)).plan('polar'),undefined)
 })
+
+
+test('qualified public point names start end and center are not path projections',async()=>{
+  for(const member of ['start','end','center']){
+    const snapshot=qualifiedSnapshot(`offset(second.${member}, 3, 0)`)
+    snapshot.files[1]!.text=snapshot.files[1]!.text.replace('return {Anchor,edge}',`return {${member}:Anchor,edge}`)
+    const {old,plan}=await qualified(snapshot)
+    const proposal=plan('point');assert.ok(proposal,member)
+    assert.ok(proposal.snapshot.files[0]!.text.includes(`point(second.${member}.x + 3, second.${member}.y + 0)`))
+    const fresh=await qualified(proposal.snapshot)
+    assert.deepEqual(fresh.old.evidence.geometry,old.evidence.geometry)
+    assert.ok(verifyPointConversion(proposal,fresh.old.sites,fresh.old.evidence))
+    const reverse=fresh.plan('offset');assert.ok(reverse)
+    assert.deepEqual(reverse.snapshot.files,snapshot.files)
+    const roundtrip=await publication(reverse.snapshot)
+    assert.ok(verifyPointConversion(reverse,roundtrip.sites,roundtrip.evidence))
+  }
+})

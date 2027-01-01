@@ -41,12 +41,20 @@ export function literal(node:ts.Expression):number|undefined{
   }
 }
 
-function baseReference(node:ts.Expression){
+function baseReference(node:ts.Expression,checker:ts.TypeChecker,table:SourceSites){
   if(ts.isIdentifier(node))return {root:node,projection:'result' as const,member:undefined}
   if(!ts.isPropertyAccessExpression(node)||node.questionDotToken||!ts.isIdentifier(node.name))return
   const projection=node.name.text,receiver=node.expression
   if(ts.isIdentifier(receiver)){
-    if(projection==='start'||projection==='end'||projection==='center')return {root:receiver,projection,member:undefined} as const
+    // A Part may publish a Point named start/end/center. Only use those
+    // spellings as path projections when the receiver is not a direct
+    // compiler-owned Part invocation; the qualified owner proof still
+    // independently verifies the exact binding and public member receipt.
+    const declaration=checker.getSymbolAtLocation(receiver)?.valueDeclaration
+    const part=declaration&&ts.isVariableDeclaration(declaration)&&declaration.initializer&&ts.isCallExpression(declaration.initializer)
+      &&table.calls.some(c=>c.operation==='part'&&c.file===declaration.getSourceFile().fileName.slice(AUTHOR.length)
+        &&c.call.start===declaration.initializer!.getStart()&&c.call.end===declaration.initializer!.end)
+    if(!part&&(projection==='start'||projection==='end'||projection==='center'))return {root:receiver,projection,member:undefined} as const
     return {root:receiver,projection:'result' as const,member:projection}
   }
   if((projection==='start'||projection==='end')&&ts.isPropertyAccessExpression(receiver)&&!receiver.questionDotToken
@@ -54,14 +62,14 @@ function baseReference(node:ts.Expression){
     return {root:receiver.expression,projection,member:receiver.name.text} as const
 }
 
-function relative(node:ts.Expression,axis:string){
+function relative(node:ts.Expression,axis:string,checker:ts.TypeChecker,table:SourceSites){
   if(ts.isPropertyAccessExpression(node)&&!node.questionDotToken&&node.name.text===axis){
-    const base=baseReference(node.expression)
+    const base=baseReference(node.expression,checker,table)
     if(base)return {base,bare:true as const}
   }
   if(!ts.isBinaryExpression(node)||!ts.isPropertyAccessExpression(node.left)||node.left.questionDotToken
     ||node.left.name.text!==axis)return
-  const base=baseReference(node.left.expression)
+  const base=baseReference(node.left.expression,checker,table)
   if(!base)return
   const sign=node.operatorToken.kind
   if(sign!==ts.SyntaxKind.PlusToken&&sign!==ts.SyntaxKind.MinusToken)return
@@ -173,10 +181,10 @@ export function conversionOperands(source:ts.SourceFile,program:ts.Program,table
   if(!first||!second)return
   const x=expressionAt(call,first.value.start),y=expressionAt(call,second.value.start)
   if(!x||!y)return
-  const axes=[relative(x,'x'),relative(y,'y')]
+  const axes=[relative(x,'x',checker,table),relative(y,'y',checker,table)]
   const origin=site.arguments.find(a=>a.role==='from')
   const operand=origin&&expressionAt(call,origin.value.start)
-  const reference=from==='point'?axes[0]?.base:operand&&baseReference(operand)
+  const reference=from==='point'?axes[0]?.base:operand&&baseReference(operand,checker,table)
   if(!reference)return
   const {root:base,projection}=reference
   const symbol=ts.isShorthandPropertyAssignment(base.parent)?checker.getShorthandAssignmentValueSymbol(base.parent):checker.getSymbolAtLocation(base)
