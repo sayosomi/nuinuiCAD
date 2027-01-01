@@ -161,6 +161,24 @@ export function baseChoices(table:SourceSites,input:PatternSnapshot,sources:Map<
     if(!base||requested.includes(base)||!declaration(source,base))continue
     const origin=singlePoint(accepted,base.id)
     if(!origin||!equal(origin.occurrence.frames,first.old.selected.frames))continue
+    // Introducing a dependency differs from rewriting an existing one. A
+    // parameter-dependent base can move an unobserved instance of a shared
+    // Part even when the current occurrence is exactly preserved. Admit a
+    // shared definition only if the base itself is direct constant point data.
+    const baseDecl=declaration(source,base),baseCall=baseDecl?.initializer
+    const axes=base.arguments.map(a=>baseCall&&ts.isCallExpression(baseCall)?expressionAt(baseCall,a.value.start):undefined)
+    const coords=Object.fromEntries(base.arguments.map((a,i)=>[a.role,axes[i]?constant(axes[i]!):undefined]))
+    const baseRows=accepted.inspections.filter(r=>r.target.site===base.id)
+    const fixedBase=base.operation==='point'&&base.arguments.length===2&&baseCall&&ts.isCallExpression(baseCall)
+      &&sdkValue(program.getTypeChecker(),baseCall.expression,'point')&&equal(coords,origin.point)
+      &&!accepted.uses.some(u=>u.target.site===base.id)&&baseRows.length===3
+      &&baseRows.every(r=>sameReferenceOccurrence(r.target,origin.occurrence))
+      &&(['x','y'] as const).every(role=>baseRows.filter(r=>r.role===role&&r.value.kind==='number'&&equal(r.value.value,coords[role])).length===1)
+    if(!fixedBase){
+      const root=rootCall(source,before,program.getTypeChecker())
+      if(!root||root.site.id!==first.old.selected.frames[0]?.site||
+        !targets.every(t=>exclusiveConversionOwners(program,before,t.old.selected)))continue
+    }
     const outputs=accepted.outputs.filter(o=>o.site===base.id),output=outputs[0]
     if(outputs.length>1||output&&(!sameReferenceOccurrence(output,origin.occurrence)
       ||!output.bindings?.some(b=>b.binding===binding&&!b.members.length&&b.count===1&&b.totalCount===1&&equal(b.frames,output.frames))

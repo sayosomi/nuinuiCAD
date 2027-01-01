@@ -18,7 +18,7 @@ async function evaluate(snapshot:PatternSnapshot){
   // native SDK serialization as the ordinary Canvas worker.
   const text=instrumentSourceSites(sites,entry.file,snapshot.files[0]!.text)
     .replace('nui:source-trace','@nuinuicad/sdk/development')
-  const bundle=await build({stdin:{contents:text+"\nexport * as runtime from '@nuinuicad/sdk/development'",resolveDir:process.cwd()},
+  const bundle=await build({stdin:{contents:text+"\nexport * as runtime from '@nuinuicad/sdk/development'",resolveDir:process.cwd(),loader:'ts'},
     bundle:true,write:false,format:'esm',platform:'node'})
   // Each ordinary Worker starts with fresh Part definition identities.
   const {view,runtime}: {view:unknown;runtime:typeof import('@nuinuicad/sdk/development')}=
@@ -255,4 +255,27 @@ test('selected skipped bases, local aliases, later declarations and shadowed nam
     '  { const A=1; const B=pt(12,13), later=pt(2,3); return {B,dynamic,later} }',
   ].join('\r\n'),'dynamic')
   assert.deepEqual(search('offset',select('B','dynamic'))?.candidates,[])
+})
+
+test('new dependency must not change an unobserved shared Part with a dynamic base',async()=>{
+  const text=[
+    "import {canvas, definePart, point, offset, polar} from '@nuinuicad/sdk'",
+    'export const Root=definePart(({x}:{x:number})=>{',
+    '  const A=point(x,20), B=point(13,24), Fixed=point(10,20), C=point(13,24)',
+    '  return {A,B,Fixed,C}',
+    '})',
+    'export const view=canvas({draw:()=>Root({x:10})})',
+  ].join('\n')
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await evaluate(snapshot)
+  const select=(path:string)=>({outputs:[old.evidence.outputs.find(o=>o.path[0]===path)!]})
+  const query=(path:string)=>pointConversionBaseCandidates(old.sites,snapshot,entry,old.authority,old.evidence,select(path),'offset',wasm)
+  assert.deepEqual(query('B')?.candidates.map(c=>c.label),[])
+  assert.deepEqual(query('C')?.candidates.map(c=>c.label),['B','Fixed'])
+  const plan=planBaseConversion(query('C')!.candidates[1]!)
+  assert.ok(plan)
+  const {sites,evidence}=await evaluate(plan.snapshot)
+  assert.ok(verifyBaseConversion(plan,sites,evidence))
+  const other=(s:PatternSnapshot)=>({...s,files:s.files.map(f=>({...f,text:f.text.replace('Root({x:10})','Root({x:30})')}))})
+  assert.deepEqual((await evaluate(other(plan.snapshot))).evidence.geometry,(await evaluate(other(snapshot))).evidence.geometry)
 })
