@@ -1,0 +1,123 @@
+import ts from 'typescript'
+
+// A source proof addresses a returned *occurrence*, not an object identity.
+// The runtime must independently join this path to the actual evaluated Part
+// invocation and actual target. No source edit authority is granted here.
+export type PresentationTargetProof=Readonly<{
+  path:readonly string[]
+  owner:Readonly<{start:number;end:number}>
+  mode:'inline'|'forwarded'|'statement'
+}>
+
+type ValuePredicate=(expression:ts.Expression)=>boolean
+const invalidNames=new Set(['__proto__','constructor','prototype','toJSON'])
+const propertyName=(name:ts.PropertyName):string|undefined=>{
+  const key=ts.isIdentifier(name)||ts.isStringLiteral(name)?name.text:undefined
+  return key&&!invalidNames.has(key)?key:undefined
+}
+function safeRecord(node:ts.ObjectLiteralExpression){
+  const names=new Set<string>()
+  for(const prop of node.properties){
+    if(!ts.isPropertyAssignment(prop)&&!ts.isShorthandPropertyAssignment(prop))return false
+    const name=propertyName(prop.name)
+    if(name===undefined||names.has(name))return false
+    names.add(name)
+  }
+  return true
+}
+
+// Admit only direct named-data slots. A spread, computed property, arbitrary
+// function or sibling duplicate cannot manufacture a presentation occurrence.
+function resultPath(node:ts.Node,root:ts.Expression):string[]|undefined{
+  const path:string[]=[]
+  while(node!==root){
+    const parent:ts.Node=node.parent
+    if(ts.isParenthesizedExpression(parent)&&parent.expression===node){node=parent;continue}
+    if((ts.isPropertyAssignment(parent)&&parent.initializer===node||ts.isShorthandPropertyAssignment(parent)&&parent.name===node)
+      &&ts.isObjectLiteralExpression(parent.parent)&&safeRecord(parent.parent)){
+      const key=propertyName(parent.name)
+      if(key===undefined)return
+      path.unshift(key);node=parent.parent;continue
+    }
+    return
+  }
+  return path
+}
+
+function enclosingPart(call:ts.CallExpression,isPart:ValuePredicate){
+  let node:ts.Node=call.parent
+  while(!ts.isFunctionLike(node)&&!ts.isSourceFile(node))node=node.parent
+  if(!ts.isArrowFunction(node)&&!ts.isFunctionExpression(node))return
+  const fn=node
+  let arg:ts.Node=node,explicit=false
+  if(ts.isPropertyAssignment(arg.parent)&&arg.parent.initializer===arg&&propertyName(arg.parent.name)==='draw'
+    &&ts.isObjectLiteralExpression(arg.parent.parent)&&arg.parent.parent.properties.length===1&&safeRecord(arg.parent.parent)){
+    explicit=true;arg=arg.parent.parent
+  }
+  const definition=arg.parent
+  if(!ts.isCallExpression(definition)||definition.questionDotToken||definition.arguments.length!==1||definition.arguments[0]!==arg||!isPart(definition.expression))return
+  let root:ts.Expression
+  if(ts.isBlock(fn.body)){
+    const final=fn.body.statements.at(-1)
+    if(!final||!ts.isReturnStatement(final)||!final.expression)return
+    let returns=0
+    const visit=(child:ts.Node)=>{if(ts.isFunctionLike(child))return;if(ts.isReturnStatement(child))returns++;ts.forEachChild(child,visit)}
+    visit(fn.body)
+    if(returns!==1)return
+    root=final.expression
+  }else root=fn.body
+  return {fn,root,explicit}
+}
+
+function localConst(declaration:ts.Declaration|undefined,fn:ts.ArrowFunction|ts.FunctionExpression):declaration is ts.VariableDeclaration{
+  return !!declaration&&ts.isVariableDeclaration(declaration)&&ts.isIdentifier(declaration.name)&&!!declaration.initializer
+    &&ts.isVariableDeclarationList(declaration.parent)&&!!(declaration.parent.flags&ts.NodeFlags.Const)
+    &&ts.isVariableStatement(declaration.parent.parent)&&declaration.parent.parent.parent===fn.body
+}
+
+// One immutable binding may forward to one structural path. We intentionally
+// hold escaping aliases, arbitrary computed access and writes rather than
+// guess a presentation target from the runtime object alone.
+function uniqueReturnPath(checker:ts.TypeChecker,fn:ts.ArrowFunction|ts.FunctionExpression,root:ts.Expression,
+  binding:ts.Symbol,decl:ts.VariableDeclaration,isStyle:ValuePredicate):string[]|undefined{
+  let result:string[]|undefined,invalid=false
+  function visit(node:ts.Node){
+    if(invalid)return
+    if(ts.isIdentifier(node)&&node!==decl.name){
+      const parent=node.parent
+      const symbol=ts.isShorthandPropertyAssignment(parent)&&parent.name===node?checker.getShorthandAssignmentValueSymbol(parent):checker.getSymbolAtLocation(node)
+      if(symbol===binding){
+        const path=resultPath(node,root)
+        if(path){if(result)invalid=true;else result=path}
+        else if(!(ts.isCallExpression(parent)&&parent.arguments[0]===node&&isStyle(parent.expression)
+          &&ts.isExpressionStatement(parent.parent)&&parent.parent.parent===fn.body))invalid=true
+      }
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(fn.body)
+  return invalid?undefined:result
+}
+
+// Caller verifies the actual imported SDK value and TypeScript signature.
+// No text/name match for SDK functions is accepted by this source proof.
+export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpression,isPart:ValuePredicate,isStyle:ValuePredicate):PresentationTargetProof|undefined{
+  if(call.questionDotToken||call.arguments.length!==2||!isStyle(call.expression))return
+  const owner=enclosingPart(call,isPart)
+  if(!owner)return
+  const {fn,root,explicit}=owner
+  let path=resultPath(call,root),mode:PresentationTargetProof['mode']='inline'
+  if(!path){
+    const parent=call.parent
+    if(ts.isVariableDeclaration(parent)&&parent.initializer===call&&localConst(parent,fn)){
+      const binding=checker.getSymbolAtLocation(parent.name)
+      if(binding){path=uniqueReturnPath(checker,fn,root,binding,parent,isStyle);mode='forwarded'}
+    }else if(ts.isExpressionStatement(parent)&&parent.parent===fn.body&&ts.isIdentifier(call.arguments[0]!)){
+      const binding=checker.getSymbolAtLocation(call.arguments[0]!)
+      const decl=binding?.valueDeclaration
+      if(binding&&localConst(decl,fn)){path=uniqueReturnPath(checker,fn,root,binding,decl,isStyle);mode='statement'}
+    }
+  }
+  if(!path||explicit&&path[0]!=='drawing')return
+  return {path:explicit?path.slice(1):path,owner:{start:fn.getStart(),end:fn.getEnd()},mode}
+}
