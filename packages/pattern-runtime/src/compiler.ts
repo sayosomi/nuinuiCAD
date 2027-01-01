@@ -224,8 +224,8 @@ export function collectCanvasSources(entry:string,read:(file:string)=>string):re
   return [...seen].map(([path,text])=>({path,text}))
 }
 
-export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string):readonly string[] {
-  return discoverCanvasEntries(fileMap(snapshot.files),readSdk(),file)
+export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMarkers?:Parameters<typeof discoverCanvasEntries>[3]):readonly string[] {
+  return discoverCanvasEntries(fileMap(snapshot.files),readSdk(),file,onMarkers)
 }
 
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
@@ -425,6 +425,7 @@ export function referencePickExpressions(table:SourceSites,snapshot:PatternSnaps
   if(!target||!arg)return []
   const bindings=applicableReferenceBindings(table,target,role,selected,uses)
   return [...scopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start,bindings)]
+    .filter(c=>!table.pendingPicks?.some(p=>p.site===site)||c.sequentialInitialization)
     .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
 }
 
@@ -440,7 +441,9 @@ export function referencePickExpressionRoster(table:SourceSites,snapshot:Pattern
   if(!bindings.length)return []
   const resolve=prepareScopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start)
   if(!resolve)return []
-  return bindings.map(({selected,bindings})=>({selected,choices:[...resolve(bindings)].sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))})).filter(v=>v.choices.length)
+  const held=table.pendingPicks?.some(p=>p.site===site)
+  return bindings.map(({selected,bindings})=>({selected,choices:[...resolve(bindings)].filter(c=>!held||c.sequentialInitialization)
+    .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))})).filter(v=>v.choices.length)
 }
 
 // Kept separate from the point roster. Angle-only targets are available

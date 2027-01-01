@@ -8,6 +8,12 @@ const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
 const canvasKind: unique symbol = Symbol('canvas')
 export type Point = Readonly<{ x: number; y: number; [pointKind]: true }>
+// Placeholder calls are recognized by the Canvas compiler. A normal
+// execution must never treat an unfinished reference as real geometry.
+export const pick = Object.freeze({
+  point(): Point { throw new Error('Unassigned point reference. Select pick.point() on Canvas.') },
+  path(): Path { throw new Error('Unassigned path reference. Select pick.path() on Canvas.') }
+})
 export type Path = Readonly<{
   start: Point
   end: Point
