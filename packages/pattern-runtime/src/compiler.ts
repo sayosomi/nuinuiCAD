@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
+import { literalRecordMemberKind } from './source-record-shape.ts'
 import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
 import type { SourceSites, Span, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange } from './source-sites.ts'
 import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
@@ -535,7 +536,9 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
       const aggregateMember=selected.member!==undefined&&sdkInitializer!==undefined
         &&isTransform(sdkInitializer.operation)&&sdkInitializer.id===selected.site
         &&candidate.members.length>0
-      const stableMember=pairMember||aggregateMember||candidate.members.length===0||candidate.members.length===1
+      const explicitPartMember=sdkInitializer?.operation==='part'&&sdkInitializer.explicitPart===true
+        &&candidate.members.length>0&&candidate.members.every(member=>!(/^(0|[1-9][0-9]*)$/u.test(member)))
+      const stableMember=pairMember||aggregateMember||explicitPartMember||declaration.recordLiteral!==undefined&&literalRecordMemberKind(declaration.recordLiteral,candidate.members)===referenceKind(table,selected)||candidate.members.length===0||candidate.members.length===1
         &&sdkInitializer!==undefined&&(sdkInitializer.operation==='part'||sourceProducesPath(sdkInitializer.operation)
           ||isTransform(sdkInitializer.operation)&&sdkInitializer.id===selected.site&&selected.pathKind!==undefined)
         &&!candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))
