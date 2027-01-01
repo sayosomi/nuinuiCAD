@@ -16,7 +16,7 @@ import ts from 'typescript'
 import { authorized } from './contracts.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
 import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
-import type { SourceSites, Span, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange } from './source-sites.ts'
+import type { SourceSites, Span, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange, CanvasSourceDiscovery } from './source-sites.ts'
 import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
 import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal} from './reference-pick.ts'
@@ -230,7 +230,8 @@ export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMar
   return discoverCanvasEntries(fileMap(snapshot.files),readSdk(),file,onMarkers)
 }
 
-type PrepareOptions = Readonly<{ selective?:boolean; forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }>
+export type { CanvasSourceDiscovery } from './source-sites.ts'
+type PrepareOptions = Readonly<{ onCanvasDiscovery?:(data:CanvasSourceDiscovery)=>void; selective?:boolean; forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }>
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
   options: PrepareOptions = {}): Promise<PreparedPattern> {
   return preparePatternOwned(snapshot,entry,authority,options)
@@ -279,7 +280,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
   const creationSites=pointCreation&&coordinatePointSourceSites(pointCreation,identity,sources,sdk)
   if(pointCreation&&!creationSites)throw Error('Coordinate point compiler proof is stale')
-  const sites = (demandPlan||deps.size!==0)?undefined:options.canvasPreview?creationSites??analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
+  const sites = (demandPlan||deps.size!==0)?undefined:options.canvasPreview?creationSites??analyzeCanvasSourceSites(identity,sources,sdk,options.onCanvasDiscovery):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
   const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
   const step=dragTarget&&stepOf(dragTarget)
   const proof=dragTarget&&'stepProof' in dragTarget?dragTarget.stepProof:undefined

@@ -164,26 +164,28 @@ export function discoverCanvasEntries(sources:ReadonlyMap<string,string>, sdk:Re
   onMarkers?:(markers:readonly ArgumentSite[])=>void):readonly string[] {
   if(!sources.has(file))return []
   const program=createProgram(sources,sdk,file)
-  const source=program.getSourceFile(AUTHOR+file)
-  if(source&&onMarkers){
-    const checker=program.getTypeChecker(),markers:ArgumentSite[]=[]
-    function visit(node:ts.Node){
-      if(ts.isCallExpression(node)&&!node.questionDotToken&&node.arguments.length===0
-        &&markerKind(node,e=>valueDeclaration(checker,e))){
-        let parent:ts.Node=node.parent
-        while(parent&&!ts.isCallExpression(parent))parent=parent.parent
-        if(!parent||parent.questionDotToken)return
-        const sig=checker.getResolvedSignature(parent),op=sdkOperation(sig?.getDeclaration())
-        if(!op||!sig||!sdkValue(checker,parent.expression,op))return
-        const target=argumentsFor(checker,sig,parent)?.find(a=>a.marker&&a.value.start===node.getStart())
-        if(target)markers.push(target)
-      }
-      ts.forEachChild(node,visit)
-    }
-    visit(source)
-    onMarkers(markers)
-  }
+  if(onMarkers)onMarkers(canvasMarkersFromProgram(program,file))
   return canvasEntriesFromProgram(program,file)
+}
+function canvasMarkersFromProgram(program:ts.Program,file:string):readonly ArgumentSite[]{
+  const source=program.getSourceFile(AUTHOR+file)
+  if(!source)return []
+  const checker=program.getTypeChecker(),markers:ArgumentSite[]=[]
+  function visit(node:ts.Node){
+    if(ts.isCallExpression(node)&&!node.questionDotToken&&node.arguments.length===0
+      &&markerKind(node,e=>valueDeclaration(checker,e))){
+      let parent:ts.Node=node.parent
+      while(parent&&!ts.isCallExpression(parent))parent=parent.parent
+      if(!parent||parent.questionDotToken)return
+      const sig=checker.getResolvedSignature(parent),op=sdkOperation(sig?.getDeclaration())
+      if(!op||!sig||!sdkValue(checker,parent.expression,op))return
+      const target=argumentsFor(checker,sig,parent)?.find(a=>a.marker&&a.value.start===node.getStart())
+      if(target)markers.push(target)
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(source)
+  return markers
 }
 export function canvasEntriesFromProgram(program:ts.Program,file:string):readonly string[] {
   const checker=program.getTypeChecker()
@@ -510,11 +512,17 @@ export function analyzeSourceSites(identity: ExecutionIdentity, sources: Readonl
   if(identity.sourceFingerprint!==sourceFingerprint(sources))throw new Error('Source identity is stale')
   return analyzeProgramSites(identity,createProgram(sources,sdk,identity.entry.file))
 }
+// Discovery is only the compiler-derived UI entry/marker roster. Do not
+// expose the Program, source edit authority, or execution approval.
+export type CanvasSourceDiscovery = Readonly<{file:string;sourceFingerprint:string;entries:readonly string[];markers:readonly ArgumentSite[]}>
 // Share the same actual TypeScript Program for eligibility and provenance.
-export function analyzeCanvasSourceSites(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>):SourceSites {
+export function analyzeCanvasSourceSites(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,
+  onDiscovery?:(data:CanvasSourceDiscovery)=>void):SourceSites {
   if(identity.sourceFingerprint!==sourceFingerprint(sources))throw new Error('Source identity is stale')
   const program=createProgram(sources,sdk,identity.entry.file)
-  if(!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
+  const entries=canvasEntriesFromProgram(program,identity.entry.file)
+  if(!entries.includes(identity.entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
+  if(onDiscovery)onDiscovery({file:identity.entry.file,sourceFingerprint:identity.sourceFingerprint,entries,markers:canvasMarkersFromProgram(program,identity.entry.file)})
   return analyzeProgramSites(identity,program,true)
 }
 function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindingsEnabled=false):SourceSites {

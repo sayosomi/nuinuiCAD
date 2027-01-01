@@ -4542,6 +4542,17 @@ const testCommandBoundary=async()=>{
   await until(canvasActive,'actual Reveal activates existing Canvas')
   assert.equal(panels('nuinuiCAD.tsCanvas'),1)
   write({step:'actual Source shortcut initial Open then Reveal, ordinary TS refusal, no duplicate Canvas',revealed,passGeometry:true,passSource:true})
+  await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const sharedBefore=(await state()).entryDiscoveryCounts.shared
+  const original=doc.getText(),changed=original.replace('point(24,14)','point(25,14)')
+  assert.notEqual(changed,original)
+  await replace(doc,changed)
+  const updated=await renderedAfter(first.generation);assert.ok(!updated.diagnostic)
+  assert.deepEqual(updated.geometry.find(g=>g.path.join('.')==='upper').point,{x:25,y:14})
+  await until(async()=>{const c=await state();return c.entryDiscoveryCounts.shared>sharedBefore&&c.source===doc.uri.toString()&&c.settled&&c.available?c:undefined},'actual current root availability shares ordinary compiler discovery')
+  await replace(doc,original)
+  await renderedAfter(updated.generation)
+  write({step:'current exact shared compiler entry roster after native edit',pass:true})
   await cmd('workbench.action.closeAllEditors')
 }
 const testCommandMatrix=async(menu=false)=>{
@@ -4909,7 +4920,16 @@ exports.run=async()=>{try{
     const result=await until(async()=>{const v=await observation();return v?.type==='rendered'&&v.viewName===name?v:undefined},'selected preview '+name);
     assert.ok(!result.diagnostic);assert.deepEqual(result.geometry.find(g=>g.path.join('.')==='marker').point,{x,y:2});return result;
   };
-  const firstView=await selectPreview(false,'first',11);const secondView=await selectPreview(true,'second',22);write({step:'multiple explicit preview selection',firstView,secondView});
+  const beforeChoice=multi.getText()
+  await vscode.window.showTextDocument(multi,{viewColumn:vscode.ViewColumn.One})
+  const staleOpen=cmd('nuinuiCAD.openCanvas')
+  await until(async()=>{const e=await cmd('nuinuiCAD.testTsCanvasDiscovery');return e?.join()==='first,second'},'native preview roster before stale choice')
+  const stalePanelCount=panels('nuinuiCAD.tsCanvas')
+  await replace(multi,beforeChoice.replace('export const first','const first'))
+  await cmd('workbench.action.acceptSelectedQuickOpenItem');await staleOpen
+  assert.equal(panels('nuinuiCAD.tsCanvas'),stalePanelCount,'changed entry cannot reuse initial preview choice')
+  await replace(multi,beforeChoice)
+  const firstView=await selectPreview(false,'first',11);const secondView=await selectPreview(true,'second',22);write({step:'multiple explicit preview selection including stale roster rejection',firstView,secondView});
   await cmd('workbench.action.closeAllEditors');
   const navDoc=await open('navigation.ts');await cmd('nuinuiCAD.openCanvas');
   const navView=await renderedAfter(0);assert.ok(!navView.diagnostic,navView.diagnostic);
