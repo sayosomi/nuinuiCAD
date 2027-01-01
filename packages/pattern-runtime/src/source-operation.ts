@@ -109,7 +109,7 @@ export function scalarOperandAcceptsProducer(operation:string,role:string,produc
 // path construction except a direct arc center, whose consumed Point origin
 // requires its own precise witness.
 export function privateDemandSourceOperation(operation:string):boolean{
-  return sourceProducesScalar(operation)||['part','point','offset','polar','between','segment','polarLine','onLine','tangentOffset','polyline','bezier','arc','through'].includes(operation)
+  return sourceProducesScalar(operation)||['part','point','offset','polar','between','segment','polarLine','onLine','tangentOffset','intersection','commonTangent','bezierExtremePoint','bezierBulgePoint','polyline','bezier','arc','through'].includes(operation)
 }
 export function privateDemandPathMembers(operation:string):readonly ('start'|'end'|'center')[]{
   if(!privateDemandSourceOperation(operation)||!sourceProducesPath(operation))return []
