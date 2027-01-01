@@ -1916,6 +1916,70 @@ const testBezierDrag=async()=>{
   write({step:'TS Bezier signed Shift handle motion, fixed angle, shared knot, exact overlap selection, cancel/blur and source Step Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testSourceConvert=async()=>{
+  const doc=await open('source-convert.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  const originalGeometry=view.geometry
+  const select=async(name)=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const start=doc.getText().indexOf('const '+name+'=')+'const '.length
+    assert.ok(start>=0)
+    editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+name.length))
+    await until(async()=>vscode.window.activeTextEditor===editor&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal===true,'source conversion current editor')
+    return editor
+  }
+  const direct=async(name,command,old,replacement,route)=>{
+    await select(name);const version=doc.version
+    const expected=text.replace(old,replacement);assert.notEqual(expected,text)
+    if(route)write({step:'TS conversion '+name+' '+route});else await cmd('nuinuiCAD.'+command)
+    await until(()=>doc.getText()===expected,'exact conversion '+name)
+    assert.equal(doc.version,version+1)
+    view=await renderedAfter(view.generation);text=doc.getText()
+    assert.deepEqual(view.geometry,originalGeometry)
+  }
+  await direct('a','convertPointToCoordinate','CAD.offset(base, /* keep */ dx, dx+2)','CAD.point(/* keep */ base.x + dx, base.y + (dx+2))','palette')
+  await direct('b','convertPointToXYOffset','CAD.point(base.x + dx, base.y - 2)','CAD.offset(base, dx, -2)','key')
+  await direct('c','convertPointToAngleDistanceOffset','CAD.point({x: base.x + 3, y: base.y + 0})','CAD.polar({from: base, angle: 0, distance: 3})','key')
+  await direct('e','convertPointToXYOffset','CAD.polar({from:base, angle:0, distance:-4})','CAD.offset({from:base, dx:-4, dy:-0})')
+  await direct('f','convertPointToCoordinate','CAD.polar(base, 0, 4)','CAD.point(base.x + 4, base.y + 0)')
+  await select('d');const before=text,version=doc.version
+  // The registered command returns after creating the asynchronous proof.
+  const waitConfirmation=async(history,step)=>{
+    await until(async()=>{const rows=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='pointConversionStatus');const failure=rows.find(o=>o.state==='finished'&&o.diagnostic);if(failure)throw Error(failure.diagnostic);return rows.some(o=>o.state==='confirming')},step)
+    write({step})
+  }
+  const cancelHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await cmd('nuinuiCAD.testTsPointConversionDecision',false)
+  await cmd('nuinuiCAD.convertPointToAngleDistanceOffset');await waitConfirmation(cancelHistory,'TS conversion approximate cancel ready')
+  await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.some(o=>o.type==='pointConversionStatus'&&o.state==='cancelled')},'native approximation declined')
+  assert.equal(doc.getText(),before);assert.equal(doc.version,version)
+  await select('d')
+  const acceptHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await cmd('nuinuiCAD.testTsPointConversionDecision',true)
+  await cmd('nuinuiCAD.convertPointToAngleDistanceOffset');await waitConfirmation(acceptHistory,'TS conversion approximate accept ready')
+  const expected=before.replace('CAD.offset(base, 0, 4)','CAD.polar(base, 90, 4)')
+  await until(()=>doc.getText()===expected,'approximation accepted exact source')
+  assert.equal(doc.version,version+1);view=await renderedAfter(view.generation)
+  assert.deepEqual(view.geometry,originalGeometry)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===before)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+  await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'reopened conversion Canvas')
+  const editor=await select('a'),oldVersion=doc.version,oldText=doc.getText(),selected=editor.selection
+  const heldHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await cmd('nuinuiCAD.testTsPointConversionHold',true)
+  await cmd('nuinuiCAD.convertPointToXYOffset')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(heldHistory).some(o=>o.type==='pointConversionStatus'&&o.state==='verification held'),'actual fresh conversion verification held')
+  const other=doc.positionAt(oldText.indexOf('const absolute=')+6)
+  editor.selection=new vscode.Selection(other,other)
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(heldHistory).some(o=>o.type==='pointConversionStatus'&&o.state==='finished'),'caret departure retires conversion')
+  editor.selection=selected
+  await cmd('nuinuiCAD.testTsPointConversionHold',false)
+  assert.equal(doc.getText(),oldText);assert.equal(doc.version,oldVersion)
+  write({step:'TS pending conversion caret departure and return refuses late actual proof'})
+  write({step:'TS direct point conversion six source routes, test-host approximation decision cancel/accept, exact geometry and Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testPointCreate=async()=>{
   const doc=await open('point-create.ts'),initialVersion=doc.version,initialText=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);await until(canvasActive,'creation Canvas active')
@@ -2947,6 +3011,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceConvert'){await testSourceConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateMenu'){await testPointCreateMenu();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreate'){await testPointCreate();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideStep'){await testCurveSideStep();write({pass:true});return}

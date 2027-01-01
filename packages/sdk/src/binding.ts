@@ -28,6 +28,17 @@ const decoder = new TextDecoder('utf-8', { fatal: true })
 
 export function initializeGeometryWasm(module: WebAssembly.Module): void {
   if (binding) throw new Error('Geometry WASM is already initialized')
+  binding = instantiateGeometry(module)
+  // Capture the instance identity before any authored module is evaluated.
+  // No imported Wasm host function or network call is needed. A runtime
+  // without this facility retains the ordinary strict raw path.
+  if(typeof globalThis.crypto?.getRandomValues==='function'){
+    referenceNonce=Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')
+  }
+
+}
+
+function instantiateGeometry(module: WebAssembly.Module): GeometryExports {
   if (WebAssembly.Module.imports(module).length !== 0) {
     throw new Error('Expected a geometry WASM module without host imports')
   }
@@ -39,20 +50,28 @@ export function initializeGeometryWasm(module: WebAssembly.Module): void {
     || typeof exports.nui_geometry_reset !== 'function') {
     throw new Error('Incompatible geometry WASM exports')
   }
-  binding = {
+  return {
     memory: exports.memory,
     nui_geometry_prepare: exports.nui_geometry_prepare as GeometryExports['nui_geometry_prepare'],
     nui_geometry_run: exports.nui_geometry_run as GeometryExports['nui_geometry_run'],
     nui_geometry_result_len: exports.nui_geometry_result_len as GeometryExports['nui_geometry_result_len'],
     nui_geometry_reset: exports.nui_geometry_reset as GeometryExports['nui_geometry_reset'],
   }
-  // Capture the instance identity before any authored module is evaluated.
-  // No imported Wasm host function or network call is needed. A runtime
-  // without this facility retains the ordinary strict raw path.
-  if(typeof globalThis.crypto?.getRandomValues==='function'){
-    referenceNonce=Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')
-  }
+}
 
+// A private instance keeps conversion witnesses independent of the active
+// drawing and its retained path references. Negative zero exposes both signs.
+export function polarConversionWitness(module:WebAssembly.Module,angle:number,distance:number){
+  const wasm=instantiateGeometry(module)
+  const origin=pointResultForWitness(constructWith(wasm,'point',{x:-0,y:-0}))
+  if(!Object.is(origin[0],-0)||!Object.is(origin[1],-0))throw Error('Invalid witness origin')
+  return pointResultForWitness(constructWith(wasm,'polar',{from:origin,angle,distance}))
+}
+
+function pointResultForWitness(value:unknown):readonly [number,number]{
+  if(!value||typeof value!=='object'||!('point' in value)||!Array.isArray(value.point)
+    ||value.point.length!==2||!value.point.every(Number.isFinite))throw Error('Invalid witness point')
+  return [value.point[0],value.point[1]]
 }
 
 export function requireGeometryWasm(): GeometryExports {
@@ -112,7 +131,10 @@ export function discardPacket(value:unknown):void{
 }
 
 export function construct(op: string, args: object): unknown {
-  const wasm = requireGeometryWasm()
+  return constructWith(requireGeometryWasm(),op,args)
+}
+
+function constructWith(wasm:GeometryExports,op:string,args:object):unknown{
   // JSON numeric deserialization on the native boundary can round a
   // shortest decimal by an ULP. Carry exact finite binary64 inputs as
   // decimal strings; Rust parses these without changing legacy parsing.

@@ -73,6 +73,7 @@ type ModuleSourceAuthority = {
 };
 
 export type CoordinatePointConversionFeatureHost = {
+  convertTypeScriptSource?: (mode: "xy" | "angle-distance") => boolean;
   graphAuthorityFor?: (document: vscode.TextDocument) => VscodeGraphScalarEvaluationAuthority | null;
   readModuleSourceAuthority?: (document: vscode.TextDocument) => ModuleSourceAuthority | null;
   readSourceAuthority?: (document: vscode.TextDocument) => ModuleSourceAuthority | null;
@@ -414,6 +415,7 @@ const sourceTargetResolutionFor = async (
 
 export const registerVscodeCoordinatePointConversionFeature = ({
   sourceToOffset,
+  convertTypeScriptSource,
   readModuleSourceAuthority,
   readSourceAuthority,
   graphAuthorityFor,
@@ -1260,6 +1262,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
 
   const commands = [
     vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, () => {
+      if (convertTypeScriptSource?.("xy")) return;
       if (activeCanvasEndpoint()) {
         sourceInteractionEpoch += 1;
         pendingSource = null;
@@ -1271,6 +1274,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       const ticket = polarConversionTicketFrom(argument);
       if (ticket === "malformed") return;
       if (ticket) return convertFromSource("angle-distance", ticket);
+      if (convertTypeScriptSource?.("angle-distance")) return;
       if (activeCanvasEndpoint()) {
         sourceInteractionEpoch += 1;
         pendingSource = null;

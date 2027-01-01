@@ -31,6 +31,7 @@ const sourceWhen = "editorLangId == nui && resourceScheme == file && resourceExt
 const canvasWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
 const tsCanvasWhen = "activeWebviewPanelId == 'nuinuiCAD.tsCanvas'";
 const tsSourceWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)";
+const tsConversionWhen = "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly";
 const canvasDefinitionWhen = `${canvasWhen} || ${tsCanvasWhen}`;
 const sourceRevealWhen = `(${sourceWhen}) || ${tsSourceWhen}`;
 const sourceRevealEnablement = `(${sourceWhen} && nuinuiCAD.revealInCanvasSourceTarget) || ${tsSourceWhen}`;
@@ -50,12 +51,12 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.revealInCanvas", sourceRevealEnablement],
   ["nuinuiCAD.revealInOutputPreview", `${sourceWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`],
   ["nuinuiCAD.pickReferenceFromCanvas", `(${sourceWhen} || ${tsSourceWhen}) && !editorReadonly`],
-  ["nuinuiCAD.convertPointToXYOffset", `(${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`],
-  ["nuinuiCAD.convertPointToAngleDistanceOffset", `(${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`],
+  ["nuinuiCAD.convertPointToXYOffset", `((${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen})`],
+  ["nuinuiCAD.convertPointToAngleDistanceOffset", `((${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen})`],
   ["nuinuiCAD.replaceGeometryReferences", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.shortenReference", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.expandReference", `${sourceWhen} && !editorReadonly`],
-  ["nuinuiCAD.convertPointToCoordinate", `${sourceWhen} && !editorReadonly`],
+  ["nuinuiCAD.convertPointToCoordinate", `(${sourceWhen} && !editorReadonly) || (${tsConversionWhen})`],
   ["nuinuiCAD.convertGeometryToConst", `(${sourceWhen} && !editorReadonly && activeCustomEditorId != 'nuinuiCAD.canvas') || (${canvasWhen} && nuinuiCAD.canvasHasGeometryConstConversionTarget) || (webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1)`],
   ["nuinuiCAD.convertConstToDrawableGeometry", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.stepSourceValueForward", `(${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || (${tsSourceWhen} && !editorReadonly)`],
@@ -81,12 +82,12 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.revealInCanvas", sourceRevealWhen],
   ["nuinuiCAD.revealInOutputPreview", sourceWhen],
   ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} || ${tsSourceWhen}`],
-  ["nuinuiCAD.convertPointToXYOffset", sourceOrCanvasWhen],
-  ["nuinuiCAD.convertPointToAngleDistanceOffset", sourceOrCanvasWhen],
+  ["nuinuiCAD.convertPointToXYOffset", `(${sourceOrCanvasWhen}) || (${tsConversionWhen})`],
+  ["nuinuiCAD.convertPointToAngleDistanceOffset", `(${sourceOrCanvasWhen}) || (${tsConversionWhen})`],
   ["nuinuiCAD.replaceGeometryReferences", sourceWhen],
   ["nuinuiCAD.shortenReference", sourceWhen],
   ["nuinuiCAD.expandReference", sourceWhen],
-  ["nuinuiCAD.convertPointToCoordinate", sourceWhen],
+  ["nuinuiCAD.convertPointToCoordinate", `(${sourceWhen}) || (${tsConversionWhen})`],
   ["nuinuiCAD.convertGeometryToConst", sourceOrCanvasWhen],
   ["nuinuiCAD.convertConstToDrawableGeometry", sourceWhen],
   ["nuinuiCAD.stepSourceValueForward", sourceRevealWhen],

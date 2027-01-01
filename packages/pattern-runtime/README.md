@@ -144,6 +144,7 @@ With the same actual WASM and Chromium setup, run:
 
 ```sh
 TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/source-sites.test.ts packages/pattern-runtime/test/source-worker.test.ts
+TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/point-conversion.node.ts
 ```
 
 The tests compare exact hand-marked TypeScript ranges, local binding

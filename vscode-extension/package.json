@@ -208,13 +208,13 @@
         "command": "nuinuiCAD.convertPointToXYOffset",
         "key": "ctrl+shift+alt+y",
         "mac": "ctrl+shift+y",
-        "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
+        "when": "((editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)) || (editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
       },
       {
         "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
         "key": "ctrl+shift+alt+p",
         "mac": "ctrl+shift+p",
-        "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
+        "when": "((editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)) || (editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
       },
       {
         "command": "nuinuiCAD.pickReferenceFromCanvas",
@@ -332,11 +332,11 @@
         },
         {
           "command": "nuinuiCAD.convertPointToXYOffset",
-          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas') || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
         },
         {
           "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
-          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas') || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
         },
         {
           "command": "nuinuiCAD.replaceGeometryReferences",
@@ -352,7 +352,7 @@
         },
         {
           "command": "nuinuiCAD.convertPointToCoordinate",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
         },
         {
           "command": "nuinuiCAD.convertGeometryToConst",
@@ -905,14 +905,14 @@
         "title": "%command.convertPointToXYOffset.title%",
         "shortTitle": "%command.convertPointToXYOffset.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)"
+        "enablement": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
       },
       {
         "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
         "title": "%command.convertPointToAngleDistanceOffset.title%",
         "shortTitle": "%command.convertPointToAngleDistanceOffset.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)"
+        "enablement": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
       },
       {
         "command": "nuinuiCAD.replaceGeometryReferences",
@@ -935,7 +935,7 @@
         "command": "nuinuiCAD.convertPointToCoordinate",
         "title": "%command.convertPointToCoordinate.title%",
         "category": "nuinuiCAD",
-        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
       },
       {
         "command": "nuinuiCAD.convertGeometryToConst",

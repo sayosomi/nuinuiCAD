@@ -1335,7 +1335,7 @@ export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sd
 }
 
 // Internal compiler helpers shared with explicit coordinate creation.
-export {createProgram, AUTHOR, collectReturnGeometryTargets, sdkValue, unwrapReturnExpression}
+export {createProgram, analyzeProgramSites, AUTHOR, collectReturnGeometryTargets, sdkValue, unwrapReturnExpression}
 export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralExpression,file:string,names:readonly string[]){
   const text=source.text,last=object.properties.at(-1),close=object.end-1
   if(text[close]!=='}')return undefined

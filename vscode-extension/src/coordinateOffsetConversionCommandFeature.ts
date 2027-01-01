@@ -55,6 +55,7 @@ export const confirmApproximatePointSource=async(proof:ApproximatePolarProof,ja:
 };
 
 type Host = {
+  convertTypeScriptSource?: () => boolean;
   activeSourceEditor: () => vscode.TextEditor | undefined;
   readAuthority: (document: vscode.TextDocument) => {
     compiled: CompiledDslDocument;
@@ -201,7 +202,10 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
   };
 
   const reverse = vscode.commands.registerCommand(VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID,
-    (ticket?: GeometryConstConversionTicket) => execute("to-coordinate", host.activeSourceEditor(), () => true, ticket));
+    (ticket?: GeometryConstConversionTicket) => {
+      if (!ticket && host.convertTypeScriptSource?.()) return;
+      return execute("to-coordinate", host.activeSourceEditor(), () => true, ticket);
+    });
   return {
     sourceToOffset: (editor: vscode.TextEditor, stillCurrent: () => boolean) =>
       execute("to-offset", editor, stillCurrent),
