@@ -26,24 +26,40 @@ export type MotionNumber=number|'-0'
 export const cartesianRole=(role:SelectiveMotionRole):'dx'|'dy'=>role==='x'||role==='dx'?'dx':'dy'
 export const motionNumber=(value:number):MotionNumber=>Object.is(value,-0)?'-0':value
 export const observedMotionNumber=(value:MotionNumber)=>value==='-0'?-0:value
-export function canonicalMotionRoles(roles:readonly SelectiveMotionRole[],operation?:string):boolean{
-  if(!Array.isArray(roles)||roles.length<1||roles.length>2||Reflect.ownKeys(roles).length!==roles.length+1||Array.from({length:roles.length},(_,i)=>i).some(i=>!Object.hasOwn(roles,i)))return false
-  const permitted=operation==='point'?['x','y']:operation==='offset'?['dx','dy']:undefined
-  const roster=permitted??(roles[0]==='x'||roles[0]==='y'?['x','y']:['dx','dy'])
-  return roles.every((role,i)=>roster.includes(role)&&(i===0||roster.indexOf(roles[i-1]!)<roster.indexOf(role)))
+// Snapshot an exact own-data vector. No getters, hidden slots, custom
+// prototype methods, extra keys or sparse indexes can supply role/value
+// authority. Use only copied data after validation.
+function ownMotionVector(input:unknown,count:number):unknown[]|undefined{
+  try{
+    if(count<1||count>2||!Array.isArray(input)||Object.getPrototypeOf(input)!==Array.prototype||
+      input.length!==count||Reflect.ownKeys(input).length!==count+1)return
+    const items:unknown[]=[]
+    for(let i=0;i<count;i++){
+      const item=Object.getOwnPropertyDescriptor(input,String(i))
+      if(!item||!('value' in item)||!item.enumerable)return
+      items.push(item.value)
+    }
+    return items
+  }catch{return undefined}
 }
+export function selectiveMotionRoles(input:unknown,operation?:string):SelectiveMotionRole[]|undefined{
+  let items:unknown[]|undefined
+  try{if(!Array.isArray(input))return;items=ownMotionVector(input,input.length)}catch{return}
+  if(!items)return
+  const roster=operation==='point'?['x','y']:operation==='offset'?['dx','dy']:items[0]==='x'||items[0]==='y'?['x','y']:['dx','dy']
+  if(!items.every((role,i)=>typeof role==='string'&&roster.includes(role)&&(i===0||roster.indexOf(items[i-1] as string)<roster.indexOf(role))))return
+  return items as SelectiveMotionRole[]
+}
+export function canonicalMotionRoles(roles:unknown,operation?:string):boolean{return !!selectiveMotionRoles(roles,operation)}
 export function selectiveMotionValues(input:unknown,count:number):number[]|undefined{
   try{
-    if(count<1||count>2||!input||typeof input!=='object'||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==1)return
+    if(!input||typeof input!=='object'||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==1)return
     const field=Object.getOwnPropertyDescriptor(input,'values')
     if(!field||!('value' in field)||!field.enumerable)return
-    const vector=field.value
-    if(!Array.isArray(vector)||Object.getPrototypeOf(vector)!==Array.prototype||vector.length!==count||Reflect.ownKeys(vector).length!==count+1)return
+    const vector=ownMotionVector(field.value,count)
+    if(!vector)return
     const values:number[]=[]
-    for(let i=0;i<count;i++){
-      const item=Object.getOwnPropertyDescriptor(vector,String(i))
-      if(!item||!('value' in item)||!item.enumerable)return
-      const value=item.value
+    for(const value of vector){
       if(value!=='-0'&&(typeof value!=='number'||!Number.isFinite(value)||Object.is(value,-0)))return
       values.push(value==='-0'?-0:value)
     }

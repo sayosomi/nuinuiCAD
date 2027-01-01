@@ -8,7 +8,7 @@ import {isTransform} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
 import {selectedNumericDragLiteral} from './drag-target.ts'
-import {canonicalMotionRoles,motionNumber} from './contracts.ts'
+import {selectiveMotionRoles,motionNumber} from './contracts.ts'
 import type { ExecutionIdentity, SelectiveSourcePublicPath, SelectiveMotionRequest, SelectiveMotionPlan, SelectiveMotionOperand } from './contracts.ts'
 
 function admit(condition:unknown,node:ts.Node):asserts condition{
@@ -26,10 +26,11 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const motionSite=motionRequest&&sites.calls.find(call=>call.id===motionRequest.site&&(call.operation==='point'||call.operation==='offset'))
   const operands:SelectiveMotionOperand[]=[]
   if(motionRequest){
-    if(!observeSource||!motionSite||!canonicalMotionRoles(motionRequest.roles,motionSite.operation)||
+    const roles=motionSite&&selectiveMotionRoles(motionRequest.roles,motionSite.operation)
+    if(!observeSource||!motionSite||!roles||
       !Array.isArray(motionRequest.path)||!motionRequest.path.length||motionRequest.path.length>128||!motionRequest.path.every(k=>typeof k==='string'&&k.length<=1024))
       throw Error('Unproven selective numeric motion literal')
-    for(const role of motionRequest.roles){
+    for(const role of roles){
       const argument=motionSite.arguments.find(arg=>arg.role===role)
       const literal=argument&&selectedNumericDragLiteral(sites,motionSite.file,sources.get(motionSite.file)!,argument.value)
       if(!argument||!literal||literal.site!==motionSite.id||literal.literal.sourceRole!==role)
