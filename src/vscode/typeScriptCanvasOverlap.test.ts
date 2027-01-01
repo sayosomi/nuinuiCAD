@@ -920,4 +920,45 @@ it('connects the shared Layer panel to current visibility without evaluating or 
   fireEvent.click(screen.getByRole('checkbox',{name:'Show all layers named Cut'}))
   expect(paint.mock.lastCall![0].visibleElementIds.has(JSON.stringify(first))).toBe(true)
   expect(run.mock.calls.length).toBe(evaluations)
+  fireEvent.click(screen.getByRole('checkbox',{name:'Show all layers named Cut'}))
+  const predecessor=generation
+  generation++;host({type:'invalidate'})
+  host({type:'showReferenceDraft',predecessor})
+  expect(paint.mock.lastCall![0].visibleElementIds.has(JSON.stringify(first))).toBe(false)
+  expect(paint.mock.lastCall![0].visibleElementIds.has(JSON.stringify(second))).toBe(true)
+  expect(screen.getByRole('checkbox',{name:'Show all layers named Cut'})).toBeDisabled()
+  host({type:'startReferencePick',request:451,kind:'point',site:'draft',role:'start',provisionalGeneration:predecessor})
+  expect(paint.mock.lastCall![0].visibleElementIds.has(JSON.stringify(first))).toBe(false)
+  expect(messages.filter(m=>m.type==='keyboardPickRequest').at(-1)?.candidates.some(o=>JSON.stringify(o.path)===JSON.stringify(first))).toBe(false)
+  host({type:'finishReferencePick',request:451})
+  expect(paint.mock.lastCall![0].visibleElementIds.size).toBe(0)
+})
+
+it('retains the canonical fill for a hidden Layer across accepted evaluations and shows it without rerunning geometry',async()=>{
+  const path=['square'],id=JSON.stringify(path)
+  const p=[{x:0,y:0},{x:20,y:0},{x:20,y:20},{x:0,y:20}]
+  const shape={kind:'polyline',path,start:p[0],end:p[0],segments:p.map((start,i)=>({start,end:p[(i+1)%4],length:20})),closed:true,length:80,reverseSum:false,startTangentAngleDeg:0,endTangentAngleDeg:90}
+  const tree={parts:[{path:[],parent:-1,start:0,end:1,frames:frames.slice(0,1),object:0}],bodies:[{path,owner:0,object:1}],styles:[{site:'style',ownerPath:[],path,order:0,properties:{fill:'#cc3311',fillOpacity:1},members:[0]}],
+    layers:{definitions:[{id:'square-layer',name:'Square',site:'sample:200',frames:[]}],published:[],applications:[{site:'square-app',ownerPath:[],path,order:0,kind:'body',layer:'square-layer',members:[0]}]}}
+  const layerSites={...sites,calls:[...sites.calls,{id:'square',operation:'polyline'}]}
+  const publish=async()=>{
+    generation++;host({type:'invalidate'})
+    returnedParts.mockReturnValueOnce(tree)
+    run.mockResolvedValueOnce({status:'success',canvasGeometry:[structuredClone(shape)],sourceOutputs:[{path,site:'square',projection:'result',frames:[],ordinal:0,instance:'root'}],sourceUses:[]})
+    await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:layerSites},authority:{},wasm:[]}}))})
+    host({type:'accept'})
+  }
+  await publish()
+  const toggle=()=>fireEvent.click(screen.getByRole('checkbox',{name:'Show all layers named Square'}))
+  expect(paint.mock.lastCall![0].canvasFills.has(id)).toBe(true)
+  toggle();expect(paint.mock.lastCall![0].visibleElementIds.has(id)).toBe(false)
+  await publish()
+  expect(paint.mock.lastCall![0].visibleElementIds.has(id)).toBe(false)
+  const fills=paint.mock.lastCall![0].canvasFills
+  expect(fills.has(id)).toBe(true)
+  const evaluations=run.mock.calls.length
+  toggle()
+  expect(paint.mock.lastCall![0].visibleElementIds.has(id)).toBe(true)
+  expect(paint.mock.lastCall![0].canvasFills).toBe(fills)
+  expect(run.mock.calls.length).toBe(evaluations)
 })

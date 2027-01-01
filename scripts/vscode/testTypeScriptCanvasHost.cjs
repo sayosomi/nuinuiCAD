@@ -3545,7 +3545,7 @@ const testLayerPanel=async()=>{
   const priorTabs=vscode.window.tabGroups.all.flatMap(group=>group.tabs).filter(tab=>tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))
   if(priorTabs.length)assert.equal(await vscode.window.tabGroups.close(priorTabs),true)
   await until(()=>panels('nuinuiCAD.tsCanvas')===0,'older synthetic panels closed')
-  const doc=await open('layer-panel.ts'),original=doc.getText(),version=doc.version
+  const doc=await open('layer-panel.ts'),original=doc.getText();let version=doc.version
   await cmd('nuinuiCAD.openCanvas')
   const view=await until(async()=>{const o=await observation();if(o?.type==='rendered'&&o.diagnostic)throw Error(o.diagnostic);return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='left.edge')?o:undefined},'Layer Panel accepted geometry')
   await until(canvasActive,'Layer Panel current Canvas')
@@ -3553,12 +3553,23 @@ const testLayerPanel=async()=>{
   const hit=()=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+10*view.viewport.zoom,y:view.size.height/2+view.viewport.panY})
   await hit()
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='left.edge'},'visible Layer line hit')
-  const renders=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+  let renders=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
   write({step:'layer panel ready',view:{viewport:view.viewport,size:view.size}})
   await barrier('group-hidden')
   assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,false)
   await hit()
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null},'hidden Layer edge not hit')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,renders,'initial Layer toggles do not evaluate')
+  // Accept a different geometry revision while the Layer is hidden, then
+  // restore it. Turning the Layer on must still have its canonical fill.
+  await replace(doc,original.replace('point(20,40)','point(22,40)'))
+  const changed=await renderedAfter(view.generation)
+  assert.equal(changed.geometry.find(g=>g.path.join('.')==='baseline').end.x,22)
+  await replace(doc,original)
+  const restored=await renderedAfter(changed.generation)
+  assert.deepEqual(restored.geometry,view.geometry)
+  version=doc.version
+  renders=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
   write({step:'layer hidden hit rejected'})
   await barrier('reset')
   assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,renders,'Layer toggles produce no new evaluation')

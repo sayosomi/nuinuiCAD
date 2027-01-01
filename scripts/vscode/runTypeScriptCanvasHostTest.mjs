@@ -633,7 +633,7 @@ const Drawing=definePart(()=>{
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
-if(testScenario==='layerNested')writeFileSync(join(workspace,'layer-panel.ts'),`import {canvas,definePart,point,offset,segment,layer,inLayer,style} from '@nuinuicad/sdk'
+if(testScenario==='layerNested')writeFileSync(join(workspace,'layer-panel.ts'),`import {canvas,definePart,point,offset,segment,polyline,layer,inLayer,style} from '@nuinuicad/sdk'
 import type {Point} from '@nuinuicad/sdk'
 const Piece=definePart(({base}:{base:Point})=>{
  const cutLayer=layer("cut")
@@ -645,7 +645,8 @@ const Drawing=definePart(()=>{
  const baseline=style(segment(point(0,40),point(20,40)),{color:'#0055aa',widthPx:4})
  const thirdLayer=layer("cut")
  const third=segment(point(0,60),point(20,60))
- return {left,right,baseline,third:inLayer(style(third,{color:'#cc3311',widthPx:4}),thirdLayer)}
+ const square=polyline([point(0,70),point(20,70),point(20,90),point(0,90)],true)
+ return {left,right,baseline,third:inLayer(style(third,{color:'#cc3311',widthPx:4}),thirdLayer),square:inLayer(style(square,{fill:'#44aa66',fillOpacity:1}),thirdLayer)}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
@@ -1984,17 +1985,20 @@ try{
       }
       const marker=name=>writeFileSync(join(workspace,'layer-panel-'+name),'ok')
       const waitPaint=()=>canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
-      const red=[204,51,17],blue=[0,85,170]
+      const red=[204,51,17],blue=[0,85,170],green=[68,170,102]
       await group.waitFor();assert.equal(await group.isChecked(),true)
-      await pixel(0,red,true);await pixel(20,red,true);await pixel(40,blue,true);await pixel(60,red,true)
+      await pixel(0,red,true);await pixel(20,red,true);await pixel(40,blue,true);await pixel(60,red,true);await pixel(80,green,true)
       await group.click();await waitPaint();assert.equal(await group.isChecked(),false)
-      await pixel(0,red,false);await pixel(20,red,false);await pixel(40,blue,true);await pixel(60,red,false)
+      await pixel(0,red,false);await pixel(20,red,false);await pixel(40,blue,true);await pixel(60,red,false);await pixel(80,green,false)
       assert.equal(await canvas.evaluate(el=>el.ownerDocument.activeElement===el),true)
       await canvas.hover({position:{x:size.width/2+viewport.panX+10*viewport.zoom,y:size.height/2+viewport.panY}})
       await waitPaint()
       assert.equal(await frame.locator('.overlay-element-identity-hovered').count(),0,'hidden Layer does not hover')
       marker('group-hidden');await waitCommandStep('layer hidden hit rejected')
+      assert.equal(await group.isChecked(),false,'hidden Layer override survives an accepted unrelated Source edit')
+      await pixel(80,green,false)
       await group.click();await waitPaint();assert.equal(await group.isChecked(),true)
+      await pixel(80,green,true)
       await panel.getByRole('button',{name:'Individual layers for cut'}).click()
       const left=panel.getByRole('checkbox',{name:'Show layer left.cut'})
       const right=panel.getByRole('checkbox',{name:'Show layer right.cut'})

@@ -599,7 +599,7 @@ function resetPick(publish=true){
   if(activePick?.fitted&&viewport===activePick.fitted.during)viewport=activePick.fitted.before
   if(activePick?.priorSelection)selection=activePick.priorSelection
   if(activePick?.provisional&&!navigationData){
-    geometry=[];presentation=undefined;fillProjection=undefined;selection=canvasSelection();provisionalDisplay=false
+    geometry=[];presentation=undefined;fillProjection=undefined;layerFrame=undefined;selection=canvasSelection();provisionalDisplay=false
   }
   activePick=undefined;proofSession?.stop();proofSession=undefined
   if(wasActive&&publish)publishCurrentContext()
@@ -607,10 +607,10 @@ function resetPick(publish=true){
 const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path),navigationData.bindingInspections)):undefined)
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|{request:number;computed:ComputedReveal}|undefined
 let startedGeneration:number|undefined
-const data=()=>{
+const data=(items=visibleGeometry())=>{
   const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[],arcs:ComputedArcLine[]=[],polylines:ComputedPolyline[]=[],joinedPaths:(ComputedJoinedPath & {preserveGaps?:boolean})[]=[],offsetLines:ComputedOffsetLine[]=[]
   const ids:string[]=[],paths=new Map<string,readonly string[]>()
-  for(const item of visibleGeometry()){
+  for(const item of items){
     const elementId=JSON.stringify(item.path),name=item.path.join('.')
     ids.push(elementId);paths.set(elementId,item.path)
     if(item.kind==='point')points.push({kind:'point',elementId,name,...item.point})
@@ -812,7 +812,11 @@ function paint(){
   const rankById=new Map(d.ids.map((id,index)=>[id,index]))
   const theme=resolveVSCodeCanvasTheme(getComputedStyle(document.body)),shown=previewSelection()??selection
   if(presentation&&(fillProjection?.presentation!==presentation||fillProjection.geometry!==geometry)){
-    const closed=new Map([...d.polylines,...d.joinedPaths,...d.offsetLines].map(item=>[item.elementId,item]))
+    // Canonical fill evidence must not depend on whichever Layers were
+    // visible when this generation first painted. A later view toggle uses
+    // the exact same geometry and authored fill, without reevaluation.
+    const all=visibleGeometry()===geometry?d:data(geometry.filter(item=>item.kind==='polyline'||item.kind==='joinedPath'||item.kind==='offsetLine'))
+    const closed=new Map([...all.polylines,...all.joinedPaths,...all.offsetLines].map(item=>[item.elementId,item]))
     fillProjection={presentation,geometry,fills:projectResolvedCanvasFills(presentation.resolutions,id=>closed.get(id))}
   }
   renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
@@ -1024,7 +1028,7 @@ window.addEventListener('message',async event=>{
   if(message.type==='showReferenceDraft'){
     const retained=lastDisplay
     if(message.generation!==generation||activePick||navigationData||!retained||retained.generation!==message.predecessor)return
-    provisionalDisplay=true;geometry=retained.geometry;presentation=retained.presentation;viewport=retained.viewport;selection=canvasSelection()
+    provisionalDisplay=true;geometry=retained.geometry;presentation=retained.presentation;layerFrame=retained.layer;viewport=retained.viewport;selection=canvasSelection()
     diagnostic.textContent='';status.textContent='Draft · previous Canvas · Option+Enter to pick';paint()
     send({type:'referenceDraftDisplay',generation,predecessor:retained.generation,geometry,viewport,size:size(),status:status.textContent});return
   }
