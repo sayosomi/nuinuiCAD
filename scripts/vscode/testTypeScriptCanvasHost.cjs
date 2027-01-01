@@ -4542,7 +4542,19 @@ const testCommandBoundary=async()=>{
   await until(canvasActive,'actual Reveal activates existing Canvas')
   assert.equal(panels('nuinuiCAD.tsCanvas'),1)
   write({step:'actual Source shortcut initial Open then Reveal, ordinary TS refusal, no duplicate Canvas',revealed,passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
+const testEntryDiscoveryReuse=async()=>{
+  const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  const doc=await open('hand.ts')
+  await until(async()=>{const c=await state();return c.source===doc.uri.toString()&&c.settled&&c.available},'initial explicit source entry')
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0)
+  assert.ok(!first.diagnostic)
+  await until(canvasActive,'actual initial Canvas focus')
+  await cmd('workbench.action.focusFirstEditorGroup')
   await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  await until(async()=>{const c=await state();return vscode.window.activeTextEditor?.document===doc&&c.source===doc.uri.toString()&&c.available&&c.settled?c:undefined},'current source tab and entry availability before edit')
   const sharedBefore=(await state()).entryDiscoveryCounts.shared
   const original=doc.getText(),changed=original.replace('point(24,14)','point(25,14)')
   assert.notEqual(changed,original)
@@ -4796,6 +4808,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='intersection'){await testIntersection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineDistance'){await testLineDistance();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='entryDiscoveryReuse'){await testEntryDiscoveryReuse();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commandBoundary'){await testCommandBoundary();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commandMatrix'){await testCommandMatrix();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commandMenu'){await testCommandMatrix(true);write({pass:true});return}
