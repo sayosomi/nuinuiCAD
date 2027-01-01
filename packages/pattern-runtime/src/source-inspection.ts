@@ -325,7 +325,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
       }else if(item.value.kind!=='point')return false
       continue
     }
-    if((item.value.kind==='boolean')!==((call.operation==='intersection'&&item.role==='extensions')||(call.operation==='polyline'&&item.role==='closed')))return false
+    if((item.value.kind==='boolean')!==((call.operation==='intersection'&&item.role==='extensions')||((call.operation==='polyline'||call.operation==='join')&&item.role==='closed')))return false
     if(call.operation==='intersection'&&item.role==='index'&&(item.value.kind!=='number'||!Number.isSafeInteger(item.value.value)||item.value.value<0))return false
     const choices=choiceDomain(call.operation,item.role)
     if(item.value.kind==='choice'&&(!choices||!choices.includes(item.value.value)))return false

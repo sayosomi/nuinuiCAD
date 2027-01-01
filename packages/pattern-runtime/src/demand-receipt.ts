@@ -3,10 +3,11 @@ import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence }
 import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import { demandOperands } from './demand-operands.ts'
+import {matchesDemandPathData} from './demand-path-data.ts'
 import {validPrivateConstructionInputs} from './demand-construction-inputs.ts'
 import { nativeSequence } from './demand-native.ts'
 import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
-import { validScalarUse,matchingScalarLedgers,matchingSpreadAngles,completeScalarRosters } from './scalar-invocation.ts'
+import { validScalarUse,matchingScalarLedgers,matchingSpreadAngles,completeScalarRosters,sameSummary } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
 import { matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, scalarMeasurementOperands, scalarInspectionChoices, sourceReferenceKind, validResultKind, privateDemandSourceOperation, privateDemandPathMembers } from './source-operation.ts'
@@ -148,6 +149,11 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const {site,instance,origin,native,consumer}=row
     const operation=calls.get(site)?.operation
     if(!validPrivateConstructionInputs(row,operation,!!plan.sourceObservationSites))return false
+    if(plan.sourceObservationSites&&operation==='extract'){
+      const stations=row.extractionStations
+      if(!stations||Object.keys(stations).length!==2||!['left','right'].every(role=>Object.hasOwn(stations,role)))return false
+      for(const station of [stations.left,stations.right])if(!station||Object.keys(station).length!==2||!Object.hasOwn(station,'segmentIndex')||!Object.hasOwn(station,'t')||!Number.isSafeInteger(station.segmentIndex)||station.segmentIndex<0||!Number.isFinite(station.t)||station.t<0||station.t>1)return false
+    }else if(Object.hasOwn(row,'extractionStations'))return false
     const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
     if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
     if(observesScalar&&operation==='lineAngle'){
@@ -499,7 +505,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const vertices=operation==='polyline'||operation==='bezier'?demandOperands(operation)?.(row.inputCount):undefined
       const handles=operation==='bezier'&&vertices?['startAngle','startLength','endAngle','endLength',...Array.from({length:vertices.length-2},(_,i)=>['angle','incoming','outgoing'].map(role=>'intermediates['+i+'].'+role)).flat()]:[]
       const constructed=row.constructionNumbers&&operation&&demandOperands(operation)?.(row.inputCount)
-      const expected=constructed?[...constructed.map(([role])=>role),...row.constructionNumbers!.map(n=>n.role),...(row.constructionChoices??[]).map(choice=>choice.role),'result']:
+      const expected=operation==='extract'?['source','left','right','result']:constructed?[...constructed.map(([role])=>role),...row.constructionNumbers!.map(n=>n.role),...(row.constructionChoices??[]).map(choice=>choice.role),'result']:
         operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:operation==='arc'?['center','radius','startAngle','endAngle','direction','result']:operation==='through'?['point1','point2','point3','startAngle','endAngle','result']:
         vertices?[...vertices.map(([role])=>role),...(operation==='polyline'?['closed']:handles),'result']:[]
       if(!roles||roles.size!==expected.length||!expected.every(role=>roles.has(role)))return false
@@ -519,6 +525,8 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         // domain have already been checked. Native use rows below match
         // consumed geometry by its actual occurrence and summary.
         if(result?.kind!=='point')return false
+      }else if(operation==='join'||operation==='extract'){
+        if(result?.kind!=='path'||result.pathKind!=='joinedPath'||operation==='join'&&roles.get('closed')?.kind!=='boolean')return false
       }else if(operation==='commonTangent'){
         if(result?.kind!=='path'||result.pathKind!=='segment')return false
       }else if(operation==='polarLine'){
@@ -597,6 +605,15 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           if(!native||typeof native!=='object')return false
           const selected=native as Record<string,unknown>
           if(selected.kind!=='segment'||selected.length!==inspectedPath.length||selected.startAngleDeg!==inspectedPath.startAngleDeg||selected.endAngleDeg!==inspectedPath.endAngleDeg)return false
+        }
+      }else if(item.kind==='joinedPath'){
+        const path=inspected.get(originKey(output))?.get('result'),row=work.get(JSON.stringify([output.instance,output.site])),operation=calls.get(output.site)?.operation
+        if((operation!=='join'&&operation!=='extract')||path?.kind!=='path'||path.pathKind!=='joinedPath'||!samePoint(path.start,item.start)||!samePoint(path.end,item.end)||
+          !Object.is(path.length,item.length)||!Object.is(path.startAngleDeg??null,item.startTangentAngleDeg)||!Object.is(path.endAngleDeg??null,item.endTangentAngleDeg))return false
+        if(operation==='join'?row?.constructionChoices?.find(choice=>choice.role==='closed')?.value!==item.closed:item.closed)return false
+        if(operation==='extract'){
+          const selected=canvasValueAtPath(value,output.path)
+          if(!selected||typeof selected!=='object'||!row?.extractionStations||!sameSummary(row.extractionStations,(selected as Record<string,unknown>).extractionStations,true))return false
         }
       }else if(item.kind==='polyline'){
         const id=originKey(output),witness=polylines.get(id),path=inspected.get(id)?.get('result')
@@ -680,7 +697,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(expectedInspections.size)return false
     return true
   }
-  const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length&&validObservationStructure()
+  const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length&&validObservationStructure()&&matchesDemandPathData(receipt,geometry)
   if(complete&&validatedPresentation)onPresentation?.(validatedPresentation)
   if(complete&&validatedLayers)onLayers?.(validatedLayers)
   return complete

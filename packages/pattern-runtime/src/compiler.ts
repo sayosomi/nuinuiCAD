@@ -39,14 +39,14 @@ export type { Entry, ExecutionAuthority, PreparedPattern } from './contracts.ts'
 
 export type PatternSnapshot = Readonly<{ projectId: string; revision: string; files: readonly SourceFile[]; dependencies: readonly DependencySnapshot[] }>
 
-const SDK_FILES = ['binding.ts', 'geometry.ts', 'index.ts', 'development.ts', 'part-reuse.ts', 'demand.ts', 'demand-wire.ts', 'named-target.ts']
+const SDK_FILES = ['binding.ts', 'geometry.ts', 'index.ts', 'development.ts', 'part-reuse.ts', 'demand.ts', 'demand-wire.ts', 'demand-path-data.ts', 'named-target.ts']
 declare const __NUI_PACKAGED_SDK__: Readonly<Record<string,string>> | undefined
 const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK__!=='undefined'
   ? __NUI_PACKAGED_SDK__![file]! : readFileSync(new URL('../../sdk/src/' + file, import.meta.url), 'utf8')]))
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { demand, encodeDemandReceipt, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasGroupCapture, canvasPairOccurrence, captureLayerPublication, sourceBindingLeaves } from '@nuinuicad/sdk/development';
+import { demand, encodeDemandReceipt, needsDemandPathData, demandPathDataDigest, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasGroupCapture, canvasPairOccurrence, captureLayerPublication, sourceBindingLeaves } from '@nuinuicad/sdk/development';
 __NUI_MOTION_IMPORT__
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
@@ -117,7 +117,9 @@ self.addEventListener('message', async (event) => {
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       if (motion || !persistent || evaluation.fallback) disposeNativePathReferences();
-      const demandWire=selective?encodeDemandReceipt(demand.receipt(publication,__NUI_DEMAND_ID__,serialized.outputs,serialized.uses,serialized.pairPaths,selectivePresentation?serialized.returned:undefined,observeSource?{bindings:serialized.observedBindings,inspections:serialized.inspections,bindingInspections:serialized.bindingInspections}:undefined)):undefined;
+      let demandResult=selective?demand.receipt(publication,__NUI_DEMAND_ID__,serialized.outputs,serialized.uses,serialized.pairPaths,selectivePresentation?serialized.returned:undefined,observeSource?{bindings:serialized.observedBindings,inspections:serialized.inspections,bindingInspections:serialized.bindingInspections}:undefined):undefined;
+      if(demandResult?.sourceObservation&&needsDemandPathData(geometry))demandResult={...demandResult,sourceObservation:{...demandResult.sourceObservation,pathDataDigest:demandPathDataDigest(demandResult,geometry)}};
+      const demandWire=demandResult?encodeDemandReceipt(demandResult):undefined;
       post({status:'success',requestId,json,demandWire,...(motion?{motionWorkerTiming:{startedAt:motionStartedAt,completedAt:Date.now()}}:{}),bezierEvidence:evaluation.bezier,consumed:evaluation.consumed,stepOperands:evaluation.stepOperands,polarEvidence:evaluation.polar,returnedParts:selective?undefined:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview&&!selective?serialized.uses:undefined,sourceInspections:canvasPreview&&!selective?serialized.inspections:undefined,bindingInspections:canvasPreview&&!selective?serialized.bindingInspections:undefined,computedBindings:canvasPreview&&!selective?serialized.computedBindings:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview&&!selective?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview&&!selective?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview&&!selective?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview&&!selective?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview&&!selective?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent || evaluation.fallback) close();
     } catch(error) {

@@ -1,4 +1,5 @@
 import { finite, observeNativeDispatch } from './binding.ts'
+import type {ExtractionStations} from './geometry.ts'
 import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive } from './part-reuse.ts'
 import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SourceBindingObservation, SourceInspection, BindingInspection, SpreadAngleInvocation } from './part-reuse.ts'
 
@@ -14,14 +15,14 @@ export type AggregateTransformEvidence=Readonly<{
 type ScalarSelectors=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end'}>
 type ConstructionNumber=Readonly<{role:string;value:number}>
 type ConstructionChoice=Readonly<{role:string;value:string|boolean}>
-type Work = {constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
+type Work = {extractionStations?:ExtractionStations;constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
 type MotionLiteral=Readonly<{site:string;operands:readonly Readonly<{role:string;original:number;value:number}>[]}>
 type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 // Private observed evidence is not a complete ordinary Source receipt.
-export type DemandSourceObservation=Readonly<{bindings:readonly SourceBindingObservation[];inspections:readonly SourceInspection[];bindingInspections:readonly BindingInspection[]}>
+export type DemandSourceObservation=Readonly<{pathDataDigest?:string;bindings:readonly SourceBindingObservation[];inspections:readonly SourceInspection[];bindingInspections:readonly BindingInspection[]}>
 export type DemandReceipt = {
   counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number;layerDeclarations?:number;collectionExtra?:number}
   angles:readonly SpreadAngleInvocation[]
@@ -45,6 +46,7 @@ export function createDemand(context:{
   geometry:(value:object)=>boolean
   pathParts:(value:object)=>readonly (readonly ['start'|'end'|'center',object])[]|undefined
   layer:(value:object)=>boolean
+  extractionStations?:(fn:(...args:never[])=>unknown,value:unknown)=>ExtractionStations|undefined
   constructionInputs?:(fn:(...args:never[])=>unknown,values:unknown[])=>Readonly<{numbers:readonly ConstructionNumber[];choices?:readonly ConstructionChoice[]}>|undefined
   scalarSelectors?:(fn:(...args:never[])=>unknown,values:unknown[])=>ScalarSelectors|undefined
   transformOperands?:(fn:(...args:never[])=>unknown,values:unknown[])=>unknown[]|undefined
@@ -346,8 +348,10 @@ export function createDemand(context:{
         const scalarSelectors=scalarResult===undefined?undefined:context.scalarSelectors?.(fn,values)
         if(scalarResult!==undefined)current(32+(scalarSelectors?48:0))
         const constructionInputs=owner.observeSource?context.constructionInputs?.(fn,values):undefined
+        const extractionStations=owner.observeSource?context.extractionStations?.(fn,value):undefined
+        if(extractionStations)current(96)
         if(constructionInputs)current(constructionInputs.numbers.reduce((n,row)=>n+row.role.length+32,0)+(constructionInputs.choices?.reduce((n,row)=>n+row.role.length+(typeof row.value==='string'?row.value.length:5)+32,0)??0))
-        owner.work.push({site,instance,native,operands,origin,...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
+        owner.work.push({site,instance,native,operands,origin,...(extractionStations?{extractionStations}:{}),...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },

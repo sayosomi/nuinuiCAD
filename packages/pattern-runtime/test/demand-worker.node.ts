@@ -1,5 +1,7 @@
 import {observedSourceOutputs} from '../src/demand-source-observation.ts'
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import {demandPathSha256} from '@nuinuicad/sdk/development'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Worker } from 'node:worker_threads'
@@ -11,7 +13,7 @@ import type { WorkerReply } from '../src/contracts.ts'
 import { allowanceModules, fixture, fixtureHeader, modules, stationModules, scaleDemandModules, scaleIndependentDemandModules } from './demand-fixture.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
-async function run(pattern:Awaited<ReturnType<typeof fixture>>,stationProbe=false){
+async function run(pattern:Awaited<ReturnType<typeof fixture>>,stationProbe=false,pathDataProbe=false){
   // Probe both boundaries independently of the selective receipt, including
   // eager and throwing calls. Only these fixed fixtures run in Node.
   let bundle=pattern.bundle.replace('function traceSourceCall(site, fn, args) {',
@@ -28,17 +30,23 @@ async function run(pattern:Awaited<ReturnType<typeof fixture>>,stationProbe=fals
     bundle=bundle.replace('function stationPath(path) {','$& stationCalls++;').replace('const geometry = geometryEvidence(path, [], true);','$& if(geometry) stationElements += "segments" in geometry ? geometry.segments.length : 1;')
     assert.ok(bundle.includes('stationCalls++')&&bundle.includes('stationElements +='),'probe the actual station materialization boundary')
   }
+  if(pathDataProbe){
+    bundle=bundle.replace('function demandPathDataDigest(receipt, geometry) {',`$& digestCalls++;const begin=performance.now();try{return probedPathData(receipt,geometry)}finally{digestMs+=performance.now()-begin}}
+function probedPathData(receipt, geometry) {`)
+      .replace('function demandPathSha256(bytes) {','$& digestBytes+=bytes.byteLength;')
+    assert.ok(bundle.includes('digestCalls++')&&bundle.includes('digestBytes+='))
+  }
   const worker=new Worker(`
-    const {parentPort}=require('node:worker_threads'),calls=[],outside=[];let activeCall,stationCalls=0,stationElements=0;
+    const {parentPort}=require('node:worker_threads'),calls=[],outside=[];let activeCall,stationCalls=0,stationElements=0,digestCalls=0,digestBytes=0,digestMs=0;
     globalThis.self={origin:'null',addEventListener(_,start){
       parentPort.once('message',data=>start({data,ports:[{
-        close(){},postMessage(reply){parentPort.postMessage({...reply,calls,outside,stationCalls,stationElements})}
+        close(){},postMessage(reply){parentPort.postMessage({...reply,calls,outside,stationCalls,stationElements,digestCalls,digestBytes,digestMs})}
       }]}))
     }};
     ${bundle}`,{eval:true,execArgv:[]})
   const timer=setTimeout(()=>void worker.terminate(),10000)
   try{
-    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;wireBytes?:number;stationCalls:number;stationElements:number;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
+    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;wireBytes?:number;stationCalls:number;stationElements:number;digestCalls:number;digestBytes:number;digestMs:number;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
       worker.once('error',reject).once('message',message=>{
         const {demandWire,...reply}=message
         try{resolve(demandWire===undefined?reply:{...reply,demand:decodeDemandReceipt(demandWire),wireBytes:Buffer.byteLength(demandWire)})}catch(error){reject(error)}
@@ -2112,5 +2120,43 @@ export const view=canvas({draw:()=>Drawing({})})`}
     assert.deepEqual(observed.outside,unobserved.outside)
     assert.ok(observed.demand.sourceObservation?.inspections.every(row=>!row.onLinePath&&!row.tangentMotion&&!row.curveSideInputs))
     console.log(JSON.stringify({count,ordinaryStationCalls:ordinary.stationCalls,ordinaryStationElements:ordinary.stationElements,privateStationCalls:observed.stationCalls,privateStationElements:observed.stationElements,native:observed.demand.counts.dispatches,unobservedWireBytes:unobserved.wireBytes,observedWireBytes:observed.wireBytes}))
+  }
+})
+
+
+test('opaque-worker complex path SHA-256 agrees with independent Node digest and padding boundaries',()=>{
+  assert.equal(demandPathSha256(new TextEncoder().encode('abc')),'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+  for(const length of [0,1,3,55,56,63,64,65,127,128,129,1024,100000,1048576]){
+    const bytes=Uint8Array.from({length},(_,i)=>(i*31+17)%256)
+    assert.equal(demandPathSha256(bytes),createHash('sha256').update(bytes).digest('hex'))
+  }
+})
+
+test('joined result data witness hashes once per visible observed generation and never demands hidden path projection',async()=>{
+  for(const count of [4,200]){
+    const text=`import {polyline,join,onLine} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const rail=polyline([${Array.from({length:count},(_,i)=>`point(${i},0)`).join(',')}])
+  const path=join([rail,segment(point(${count-1},0),point(${count+3},0))])
+  const station=onLine(path,2)
+  return {drawing:{path,station}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+    const files={'Hand.ts':text},pattern=await fixture('Hand.ts',true,files,true)
+    const observed=await run(pattern,true,true),unobserved=await run(await fixture('Hand.ts',true,files),true,true)
+    const hidden=await run(await fixture('Hand.ts',true,{'Hand.ts':text.replace('drawing:{path,station}','drawing:{station}')},true),true,true)
+    const ordinary=await run(await fixture('Hand.ts',false,files),true,true)
+    for(const result of [observed,unobserved,hidden,ordinary])assert.equal(result.status,'success',result.diagnostic)
+    assert.ok(observed.demand&&pattern.selective&&validDemand(pattern.selective,observed.demand,'test',observed.canvasGeometry,JSON.parse(observed.json)))
+    assert.equal(observed.digestCalls,1);assert.ok(observed.digestBytes>0)
+    for(const result of [unobserved,hidden,ordinary])assert.equal(result.digestCalls,0)
+    assert.deepEqual(observed.calls,unobserved.calls)
+    // The hidden source has a different Part definition ID but identical authored calls.
+    const work=(result:typeof observed)=>result.calls.map(({site,op,native})=>({site,op,native}))
+    assert.deepEqual(work(observed),work(hidden))
+    assert.deepEqual(observed.canvasGeometry,ordinary.canvasGeometry)
+    assert.equal(observed.stationCalls,0);assert.equal(hidden.stationCalls,0)
+    assert.ok(!hidden.demand?.sourceObservation?.pathDataDigest)
+    console.log(JSON.stringify({count,digestCalls:observed.digestCalls,digestBytes:observed.digestBytes,digestMs:observed.digestMs,native:observed.demand.counts.dispatches,observedWire:observed.wireBytes,baseWire:unobserved.wireBytes,hiddenDigestCalls:hidden.digestCalls}))
   }
 })
