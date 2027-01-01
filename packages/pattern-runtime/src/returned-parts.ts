@@ -12,7 +12,7 @@ type Groups=Readonly<{
   // null holds an unresolved invocation. [] is a resolved empty selection.
   members:readonly (readonly number[]|null)[]
 }>
-export type ReturnedStyleApplication=Readonly<{site:string;ownerPath:Path;path:Path;order:number;properties:Readonly<Record<string,string|number>>;members:readonly number[]}>
+export type ReturnedStyleApplication=Readonly<{site:string;ownerPath:Path;path:Path;order:number;properties:Readonly<Record<string,string|number|boolean>>;members:readonly number[]}>
 export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[];groups?:Groups;styles?:readonly ReturnedStyleApplication[]}>
 // Presentation consumers need only named drawing body membership and
 // concrete owner paths, never author-edit/returned-Part authority.
@@ -269,10 +269,10 @@ function readReturnedStyles(raw:unknown,tree:ReturnedParts,sites:ReturnedPartSit
     required.delete(unique)
     seen.add(unique);orders.set(instance,entry.order+1)
     if(!entry.properties||typeof entry.properties!=='object'||Array.isArray(entry.properties))return
-    const properties:Record<string,string|number>={}
+    const properties:Record<string,string|number|boolean>={}
     for(const key of Object.keys(entry.properties)){
       const field=(entry.properties as Record<string,unknown>)[key]
-      if(key==='__proto__'||key==='constructor'||key==='prototype'||typeof field!=='string'&&(typeof field!=='number'||!Number.isFinite(field)))return
+      if(key==='__proto__'||key==='constructor'||key==='prototype'||typeof field!=='string'&&(typeof field!=='number'||!Number.isFinite(field))&&(key!=='visible'||typeof field!=='boolean'))return
       properties[key]=field
     }
     Object.freeze(properties)

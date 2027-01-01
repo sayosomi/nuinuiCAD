@@ -165,8 +165,11 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
               // its own immutable module receipt exists, run it fresh.
               const rawStyle=ts.isSatisfiesExpression(init)||ts.isAsExpression(init)?init.expression:init
               const fixedStyle=canvasMode&&ts.isObjectLiteralExpression(rawStyle)&&rawStyle.properties.every(p=>
-                ts.isPropertyAssignment(p)&&propertyName(p.name)&&ts.isIdentifier(p.name)&&['widthPx','lineType','color','fill','fillOpacity','background'].includes(p.name.text)
-                &&(ts.isStringLiteral(p.initializer)||ts.isNumericLiteral(p.initializer)))
+                ts.isPropertyAssignment(p)&&propertyName(p.name)&&ts.isIdentifier(p.name)
+                &&(p.name.text==='visible'
+                  ?p.initializer.kind===ts.SyntaxKind.TrueKeyword||p.initializer.kind===ts.SyntaxKind.FalseKeyword
+                  :['widthPx','lineType','color','fill','fillOpacity','background'].includes(p.name.text)
+                    &&(ts.isStringLiteral(p.initializer)||ts.isNumericLiteral(p.initializer))))
               supported(fixedStyle||literal(init) || ts.isPrefixUnaryExpression(init)
                 && (init.operator===ts.SyntaxKind.MinusToken || init.operator===ts.SyntaxKind.PlusToken)
                 && ts.isNumericLiteral(init.operand))

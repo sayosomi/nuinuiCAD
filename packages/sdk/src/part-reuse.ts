@@ -38,7 +38,7 @@ type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {
 type ReturnedCall = { frame:SourceFrame; caller:ReturnedCall|undefined }
 type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin}
 type PresentationKind='body'|'part'|'group'|'record'
-type PresentationApplication=Readonly<{site:string;owner:SourceFrame;path:readonly string[];kind:PresentationKind;properties:Readonly<Record<string,string|number>>;order:number;target:object}>
+type PresentationApplication=Readonly<{site:string;owner:SourceFrame;path:readonly string[];kind:PresentationKind;properties:Readonly<Record<string,string|number|boolean>>;order:number;target:object}>
 type PresentationRecording={byInstance:Map<string,PresentationApplication[]>;targets:WeakSet<object>;snapshots:WeakMap<object,object>;count:number}
 type SourceRecording = { presentation?:PresentationRecording; station:MotionBudget; tangent:MotionBudget; curveSide:MotionBudget; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
@@ -517,7 +517,7 @@ function allocateSourceCoordinate(site:string):SourceCoordinate|undefined {
 // Style applications are separate from geometry and Source allocation. A
 // numeric preview uses the same geometry without adding a presentation row.
 export const transientPresentationActive=()=>!!transaction?.drag
-export function recordPresentationApplication(site:string,path:readonly string[],target:object,kind:PresentationKind,properties:Readonly<Record<string,string|number>>){
+export function recordPresentationApplication(site:string,path:readonly string[],target:object,kind:PresentationKind,properties:Readonly<Record<string,string|number|boolean>>){
   const source=transaction?.source
   if(!source?.bindingMode)return
   const owner=currentFrame()?.sourceFrame

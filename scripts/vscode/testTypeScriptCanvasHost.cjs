@@ -580,6 +580,11 @@ const testViewportGrid=async()=>{
   assert.equal(displaySource.getText(),displayOriginal);assert.equal(displaySource.isDirty,false)
   write({step:'display ribbon/actual palette, hidden point and independent names PASS'})
   await cmd('workbench.action.closeAllEditors')
+  await testGlobalHiddenPointReveal()
+}
+
+const testGlobalHiddenPointReveal=async()=>{
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),'actual global hidden Reveal '+name)
   const prefs=vscode.workspace.getConfiguration('nuinuiCAD.canvas.display')
   for(const [key,value] of [['showPoints',false],['showPointNames',false],['showGeometryNames',true],['showDirectionArrows',true]])await prefs.update(key,value,vscode.ConfigurationTarget.Workspace)
   await open('display.ts');await cmd('nuinuiCAD.openCanvas')
@@ -599,14 +604,27 @@ const testViewportGrid=async()=>{
   const hiddenRevealCaret=hiddenRevealDoc.positionAt(hiddenRevealText.indexOf('loner=offset')+8)
   hiddenRevealEditor.selection=new vscode.Selection(hiddenRevealCaret,hiddenRevealCaret)
   await cmd('nuinuiCAD.revealInCanvas')
-  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.length===1&&o.paths[0].join('.')==='loner'?o:undefined},'actual hidden point Reveal')
+  const firstReveal=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.length===1&&o.paths[0].join('.')==='loner'&&o.temporaryPaths?.[0]?.join('.')==='loner'&&o.selectedPaths?.length===0?o:undefined},'actual read-only hidden point Reveal')
   await until(canvasActive,'actual hidden point Reveal Canvas focus')
   write({step:'hidden point revealed'})
   await barrier('hidden-point-reveal-cleared')
-  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null},'hidden Point Reveal cleared')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,false,'temporary Reveal must not create ordinary selection')
   assert.equal(prefs.inspect('showPoints').workspaceValue,false)
   assert.equal(hiddenRevealDoc.getText(),hiddenRevealText);assert.equal(hiddenRevealDoc.isDirty,false)
   write({step:'hidden point Reveal cleared without changing display or source'})
+  const again=await vscode.window.showTextDocument(hiddenRevealDoc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  again.selection=new vscode.Selection(hiddenRevealCaret,hiddenRevealCaret)
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.request!==firstReveal.request&&o.temporaryPaths?.[0]?.join('.')==='loner'},'fresh hidden point Reveal before display change')
+  await until(canvasActive,'fresh hidden point Reveal focus')
+  write({step:'hidden point revealed again for display change'})
+  await barrier('hidden-point-display-change-cleared')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,false)
+  assert.equal(prefs.inspect('showPoints').workspaceValue,false)
+  assert.equal(prefs.inspect('showPointNames').workspaceValue,false)
+  assert.equal(hiddenRevealDoc.getText(),hiddenRevealText)
+  write({step:'display setting change retires temporary Reveal without persistence'})
+
   const hidePickDoc=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'display.ts')))
   const hidePickOriginal=hidePickDoc.getText(),editor=await vscode.window.showTextDocument(hidePickDoc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const slot=hidePickOriginal.indexOf('segment(base,tip)')+'segment('.length
@@ -616,9 +634,6 @@ const testViewportGrid=async()=>{
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+15*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-25*ready.viewport.zoom})
   await until(()=>hidePickDoc.getText()===hidePickOriginal.replace('segment(base,tip)','segment(loner,tip)'),'hidden point Pick source exact')
   write({step:'active Pick retains actual hidden point eligibility'})
-
-
-
 }
 
 const testNumericEpoch=async()=>{
@@ -3360,6 +3375,96 @@ const testCartesian=async()=>{
   write({step:'TS Cartesian Shift initial/release, fixed-axis no-edit, independent literal axes, absolute grid snap, cancel/blur and Step burst Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testStyleVisibility=async()=>{
+  const doc=await open('style-visibility.ts'),original=doc.getText();let version=doc.version
+  await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0);assert.ok(!view.diagnostic,view.diagnostic)
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'visibility-'+name)),'actual style visibility '+name)
+  const click=(v,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:v.size.width/2+v.viewport.panX+x*v.viewport.zoom,y:v.size.height/2+v.viewport.panY-y*v.viewport.zoom})
+  write({step:'style visibility hidden paint',view:{viewport:view.viewport,size:view.size}});await barrier('hidden')
+  // Named Style visibility must not disable the established certified
+  // drag of an unrelated visible point.
+  const pointer=(x,y)=>({x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...pointer(0,0)})
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...pointer(2,3)})
+  const draggedFrame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'?o:undefined},'named hidden Style unrelated visible point transient drag')
+  const moved=draggedFrame.geometry.find(g=>g.path.join('.')==='anchor').point
+  assert.ok(Math.abs(moved.x-2)<1e-8&&Math.abs(moved.y-3)<1e-8)
+  assert.equal(doc.version,version)
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...pointer(2,3)})
+  await until(()=>doc.getText()!==original,'named hidden Style one visible point drag write')
+  assert.equal(doc.version,version+1)
+  view=await renderedAfter(view.generation)
+  assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='anchor').point,moved)
+
+  write({step:'named hidden Style visible point drag committed'})
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'reopened named visibility Canvas')
+  view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='anchor')?.point?.x===0?o:undefined},'native Undo fresh Canvas')
+  version=doc.version
+  assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='anchor').point,{x:0,y:0})
+  write({step:'named hidden Style unrelated visible point drag and Undo PASS'})
+  await click(view,0,0)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='anchor'},'visible anchor selection')
+  await click(view,25,10)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null},'hidden line is not an ordinary hit')
+  await click(view,0,0)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='anchor'},'restore visible anchor selection')
+  const reveal=async(expression,name)=>{
+    const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=original.indexOf(expression);assert.ok(at>=0)
+    source.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+expression.length))
+    await cmd('nuinuiCAD.revealInCanvas')
+    await until(async()=>{
+      const o=await observation()
+      if(o?.type!=='revealApplied'||!o.temporaryPaths?.some(p=>p.join('.')===name))return
+      assert.deepEqual(o.selectedPaths,[['anchor']]);return true
+    },'read-only hidden Reveal '+name)
+    await until(canvasActive,'hidden Reveal Canvas focus')
+  }
+  await reveal('point(20,5)','box.hidden');write({step:'style visibility hidden point Reveal'});await barrier('point')
+  await reveal('segment(point(20,10),point(30,10))','box.edge');write({step:'style visibility hidden line Reveal'});await barrier('escape')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,true)
+  await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='point(0,0)','Escape preserves original ordinary anchor F12')
+  await reveal('point(20,5)','box.hidden')
+  const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=original.indexOf('consumer=segment(a,b)')+'consumer=segment(a,'.length
+  source.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+1))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'hidden Style active Pick focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'hidden Style Pick ready')
+  write({step:'style visibility pick ready'});await barrier('pick-overlay-cleared')
+  const within=(x,y)=>{const px=ready.size.width/2+ready.viewport.panX+x*ready.viewport.zoom,py=ready.size.height/2+ready.viewport.panY-y*ready.viewport.zoom;assert.ok(px>0&&px<ready.size.width&&py>0&&py<ready.size.height,'actual human-clickable point')}
+  within(20,5);await click(ready,20,5)
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='noHit'},'hidden Point is not a Pick candidate')
+  assert.equal(doc.getText(),original)
+  write({step:'style visibility hidden point pick rejected'})
+  within(24,6);await click(ready,24,6)
+  const picked=original.slice(0,at)+'target'+original.slice(at+1)
+  await until(()=>doc.getText()===picked,'visible point Pick remains available')
+  await renderedAfter(view.generation)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'reopened Canvas after Pick Undo')
+  view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='consumer')?.end?.x===10?o:undefined},'Pick Undo fresh Canvas')
+  version=doc.version
+  await click(view,0,0)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='anchor'},'restore anchor before revision Reveal')
+  write({step:'style visibility visible point pick and Undo PASS'})
+  await reveal('point(20,5)','box.hidden')
+  write({step:'style visibility revision overlay'});await barrier('revision-overlay')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  const updated=original.replace('visible:false','visible:true')
+  await replace(doc,updated)
+  const next=await renderedAfter(view.generation);assert.ok(!next.diagnostic,next.diagnostic)
+  assert.deepEqual(next.geometry.map(g=>{const copy={...g};delete copy.pairOccurrence;return copy}),view.geometry.map(g=>{const copy={...g};delete copy.pairOccurrence;return copy}))
+  view=next
+  write({step:'style visibility restored paint',view:{viewport:view.viewport,size:view.size}});await barrier('visible')
+  await click(view,25,10)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='box.edge'},'restored visible exact line selection')
+  write({step:'Style visible false/true, hidden overlay names/no selection, Escape and exact hit PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testNestedRecord=async()=>{
   const doc=await open('nested-record.ts'),original=doc.getText()
   const selectReturn=async()=>{
@@ -4059,6 +4164,15 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  const theme=process.env.NUI_TS_CANVAS_TEST_THEME
+  if(['Default Dark Modern','Default Light Modern','Dark Modern','Light Modern'].includes(theme)){
+    const canonical=theme.replace(/^Default /,'')
+    const expected=canonical==='Dark Modern'?vscode.ColorThemeKind.Dark:vscode.ColorThemeKind.Light
+    await until(()=>vscode.window.activeColorTheme.kind===expected,'actual requested VS Code theme')
+    const configured=vscode.workspace.getConfiguration('workbench').get('colorTheme')
+    assert.equal(configured.replace(/^Default /,''),canonical)
+    write({step:'actual requested VS Code theme',theme:configured,kind:vscode.window.activeColorTheme.kind})
+  }
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='belongingRange'){await testBelongingRange();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectInstance'){await testSelectInstance();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='clearSelection'){await testClearSelection();write({pass:true});return}
@@ -4104,6 +4218,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();write({pass:true});return}
   if(['nestedRecord','styleNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}

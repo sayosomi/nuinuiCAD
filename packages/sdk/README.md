@@ -291,5 +291,10 @@ its geometry object and normal reference identity; here the separately returned
 returned at several ambiguous aliases is rejected rather than styling all of
 those aliases accidentally. The ordinary Canvas supports this bounded named
 record, Part, Group and leaf path; unproved dynamic/escaping selectors, mixed record targets containing Group handles,
-styled transformed Part propagation, the selective evaluator, presentation-only visibility/Reveal and
-source-revision reuse are not certified by this ordinary-stage contract.
+styled transformed Part propagation are not certified by this ordinary-stage contract.
+`visible: false` hides only this drawing occurrence in the Canvas; an explicit
+caller Style may restore it with `visible: true`. Construction and canonical
+body membership are unchanged. Source Reveal can temporarily display a hidden
+emitted shape without making it normally selectable or changing Style. The
+internal selective evaluator has a separate bounded literal-only revision
+contract; the normal VS Code Canvas does not yet use that private mode.

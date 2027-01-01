@@ -28,9 +28,8 @@ export type OccurrenceStyleBody = Readonly<{
   applications: readonly OccurrenceStyleApplication[];
 }>;
 
-// This first ordinary TypeScript presentation stage admits only paint.
-// The canonical legacy presentation-only visible property is retained; its
-// TypeScript admission is held for shared visibility/Reveal integration.
+// Visibility is presentation-only; it must never suppress native construction
+// or change the canonical named drawing/Output membership.
 // Unspecified (including optional undefined) leaves
 // the previous property in place; explicit "none" clears paint.
 export function occurrenceStyleProperties(input: unknown): DrawingModifierProperties | undefined {
@@ -38,12 +37,16 @@ export function occurrenceStyleProperties(input: unknown): DrawingModifierProper
       || Object.getPrototypeOf(input) !== Object.prototype && Object.getPrototypeOf(input) !== null) return undefined;
   const properties: DrawingModifierProperties = {};
   for (const key of Reflect.ownKeys(input)) {
-    if (typeof key !== "string" || !["widthPx", "lineType", "color", "fill", "fillOpacity", "background"].includes(key)) return undefined;
+    if (typeof key !== "string" || !["visible", "widthPx", "lineType", "color", "fill", "fillOpacity", "background"].includes(key)) return undefined;
     const slot = Object.getOwnPropertyDescriptor(input, key);
     if (!slot || !slot.enumerable || !("value" in slot)) return undefined;
     const value: unknown = slot.value;
     if (value === undefined) continue;
     switch (key) {
+      case "visible":
+        if(typeof value !== "boolean") return undefined;
+        properties.visible = value;
+        break;
       case "widthPx":
         if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined;
         properties.widthPx = value;

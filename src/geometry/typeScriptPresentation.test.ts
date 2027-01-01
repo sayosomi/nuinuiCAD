@@ -27,8 +27,8 @@ describe('TypeScript current-publication style projection',()=>{
     expect(actual.resolutions.get(id('back','line'))?.fillOpacity.value).toBe(0.4)
     expect(projectTypeScriptStyleProjection(drawingStyleProjection(tree),geometry)).toEqual(actual)
   })
-  it('does not accept Style visibility or invalid values or an unrelated occurrence',()=>{
-    for(const properties of [{visible:false},{widthPx:-1},{color:'#bad'},{fillOpacity:2}]){
+  it('does not accept invalid Style values or an unrelated occurrence',()=>{
+    for(const properties of [{visible:'no'},{widthPx:-1},{color:'#bad'},{fillOpacity:2}]){
       expect(()=>projectTypeScriptPresentation({...tree,styles:[{...tree.styles![0]!,properties:properties as unknown as Record<string,string|number>}]},geometry)).toThrow('Invalid Style')
     }
     expect(()=>projectTypeScriptPresentation(tree,geometry.slice(1))).toThrow('Style body')

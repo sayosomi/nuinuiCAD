@@ -4134,7 +4134,7 @@ export const view=canvas({draw:()=>Root({})})`}
 
 test('literal-only Style revision reuses verified geometry with zero native execution, never stale Source authority',()=>withSourceWorker(async page=>{
   const text=`import {canvas,definePart,point,segment,style,type Style} from '@nuinuicad/sdk'
-const paint:Style={color:'#ff0000',widthPx:1}
+const paint:Style={color:'#ff0000',widthPx:1,visible:false}
 const Hand=definePart({draw:()=>{
  const a=point(0,0),b=point(7,0)
  const cutting={edge:segment(a,b)}
@@ -4151,7 +4151,7 @@ export const view=canvas({draw:()=>Hand({})})`
   if(first.status!=='success')assert.fail(JSON.stringify(first))
   assert.equal(first.demand?.counts.constructions,3)
   assert.equal(first.presentationReuse,undefined)
-  const nextText=text.replace('widthPx:1','widthPx:25').replace("'accent'","'#123456'")
+  const nextText=text.replace('widthPx:1','widthPx:25').replace('visible:false','visible:true').replace("'accent'","'#123456'")
   const revised={...snap,revision:'2',files:[{path:'entry.ts',text:nextText}]}
   const current=await prepare(revised)
   assert.equal(current.selective!.styleRevision!.geometryKey,initial.selective!.styleRevision!.geometryKey)
@@ -4169,7 +4169,7 @@ export const view=canvas({draw:()=>Hand({})})`
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['cutting','edge'])),undefined)
   const actual=await page.evaluate(()=>({projection:window.patternTest.selectivePresentation(),traffic:window.patternTest.stats().traffic}))
   assert.equal(actual.traffic.length,1,'no second Worker created')
-  assert.deepEqual(actual.projection?.styles.map(s=>s.properties),[{color:'#ff0000',widthPx:25},{color:'#123456'}])
+  assert.deepEqual(actual.projection?.styles.map(s=>s.properties),[{color:'#ff0000',widthPx:25,visible:true},{color:'#123456'}])
   assert.deepEqual(reused.value,first.value)
   assert.deepEqual(reused.canvasGeometry,first.canvasGeometry)
   const ordinary=await preparePattern(revised,entry,auth(revised),{canvasPreview:true})
