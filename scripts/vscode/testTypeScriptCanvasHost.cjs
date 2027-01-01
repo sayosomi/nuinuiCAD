@@ -368,6 +368,11 @@ const testPickMarkers=async()=>{
   editor.selection=new vscode.Selection(reopened.positionAt(at),reopened.positionAt(at+12))
   await cmd('nuinuiCAD.openCanvas')
   await vscode.window.showTextDocument(reopened,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  // Explicit native Source activation after reopening the Canvas. Opening the
+  // panel and showing the editor are asynchronous native focus operations.
+  // The first-marker race above remains intentionally un-synchronized.
+  await cmd('workbench.action.focusFirstEditorGroup')
+  await until(()=>vscode.window.activeTextEditor?.document===reopened&&vscode.window.activeTextEditor.document.getText(vscode.window.activeTextEditor.selection)==='pick.point()','reopened marker native Source selection')
   write({step:'reopened point marker shortcut'})
   await until(()=>reopened.getText()===partial.replace('pick.point()','c'),'point completed after reopen')
   const done=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='marker')?o:undefined},'dependent marker came back')
