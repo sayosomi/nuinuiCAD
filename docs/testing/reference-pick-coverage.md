@@ -323,3 +323,19 @@ switches the same isolated Host Dark→Light→Dark and checks actual canvas
 pixels. Theme resolution caches only the exact effective CSS palette, never
 the theme name or a timed result. Free drag, Step and production enablement
 remain separate acceptance gates; no sandbox restriction is relaxed.
+
+The same accepted drawing now owns the WASM bytes for ordinary and private
+numeric gestures; neither preparation nor final verification retransmits
+the artifact through the extension host. The motion compiler may reuse
+TypeScript Program structure only with the exact compiler-owned current plan,
+source, SDK and standard library inputs; the final edited source is parsed
+and checked again. The actual private final proof is eligible for publication
+only after the exact native document transaction and successful native result.
+`NUI_TS_MOTION_HOLD_NATIVE=1` verifies that native success is required even
+after the candidate and document event arrive; `NUI_TS_MOTION_REJECT_NATIVE=1`
+verifies rejection after observation discards the candidate and performs a
+fresh normal preview. Browser tests also reject wrong revision, revoked
+authority, cloned, transient and already consumed candidates and compare
+incremental compilation against independent fresh compilation. Pointer-down,
+warm input, source confirmation and accepted-render timestamps are distinct;
+synthetic timestamp files are atomically published to the test host.
