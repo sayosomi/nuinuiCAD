@@ -114,3 +114,26 @@ test('Select Instance uses the nearest actual nested frame and full ancestry',()
  assert.equal(nav.owningInstance(root.path),undefined)
  assert.equal(nav.owningInstance(['missing']),undefined)
 })
+
+
+test('a checked direct construction binding name navigates only actual current result occurrences',()=>{
+ const table:SourceSites={...sites,bindings:[{id:'direct',file:'piece.ts',fileHash:'hash',name:{start:12,end:17},initializer:{start:20,end:40},arrayLiteral:false,computed:{site:'line',kind:'path',name:'edge'}}]}
+ const whole=receipt('a','a1',['edge'])
+ const endpoint=receipt('a','a1',['edge','start'],'start')
+ const repeated={...whole,instance:'b1',frames:[{site:'b',instance:'b1',definition:1,ordinal:0}],path:['other']}
+ const nav=createCanvasNavigation(table,[whole,endpoint],[whole.path,endpoint.path])
+ assert.deepEqual(nav.fromSource('piece.ts',15)?.paths,[whole.path])
+ assert.deepEqual(nav.fromSource('piece.ts',17)?.paths,[whole.path])
+ const alias={...whole,path:['alias']}
+ assert.deepEqual(createCanvasNavigation(table,[whole,alias],[whole.path,alias.path]).fromSource('piece.ts',15)?.paths,[whole.path,alias.path])
+
+ assert.equal(createCanvasNavigation(table,[endpoint],[endpoint.path]).fromSource('piece.ts',15),undefined)
+ const both=createCanvasNavigation(table,[whole,repeated],[whole.path,repeated.path])
+ assert.equal(both.fromSource('piece.ts',15),undefined)
+ assert.deepEqual(both.fromSource('piece.ts',15,both.fromCanvas(repeated.path))?.paths,[repeated.path])
+ assert.equal(createCanvasNavigation({...table,bindings:table.bindings!.map(b=>({...b,fileHash:'stale'}))},[whole],[whole.path]).fromSource('piece.ts',15),undefined)
+ assert.equal(createCanvasNavigation({...table,bindings:table.bindings!.map(b=>({...b,initializer:{start:21,end:40}}))},[whole],[whole.path]).fromSource('piece.ts',15),undefined)
+ const wrongPartBinding={...table,bindings:[{...table.bindings![0]!,file:'main.ts',name:{start:2,end:7},initializer:{start:10,end:20},computed:{site:'a',kind:'point' as const,name:'fake'}}]}
+ assert.equal(createCanvasNavigation(wrongPartBinding,[whole],[whole.path]).fromSource('main.ts',5),undefined)
+
+})

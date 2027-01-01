@@ -3770,6 +3770,16 @@ const testLayerPanel=async()=>{
   await until(canvasActive,'hidden Layer Reveal active')
   write({step:'layer hidden reveal visible'});await barrier('reveal-cleared')
   assert.equal(doc.version,version);assert.equal(doc.getText(),original)
+  const pointSource=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const pointAt=original.indexOf('hiddenPoint=point(5,65)')
+  assert.ok(pointAt>=0)
+  pointSource.selection=new vscode.Selection(doc.positionAt(pointAt),doc.positionAt(pointAt+'hiddenPoint'.length))
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.temporaryPaths?.some(path=>path.join('.')==='hiddenPoint')&&o.selectedPaths?.length===0},'actual hidden Layer Point temporary Reveal, no selection')
+  await until(canvasActive,'hidden Layer Point Reveal active')
+  write({step:'layer hidden point reveal visible'});await barrier('reveal-point-cleared')
+  assert.equal(doc.version,version);assert.equal(doc.getText(),original)
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,renders,'Layer-hidden Point and line Reveal do not reevaluate')
   write({step:'Layer panel visibility, selection, focus and source navigation PASS'})
 }
 
