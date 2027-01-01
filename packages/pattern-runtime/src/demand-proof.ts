@@ -1,0 +1,221 @@
+import ts from 'typescript'
+import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue } from './source-sites.ts'
+import { binary, nameIsSafe } from './reuse-proof.ts'
+import type { ExecutionIdentity } from './contracts.ts'
+
+function admit(condition:unknown,node:ts.Node):asserts condition{
+  if(!condition)throw Error('Unsupported selective Canvas expression at '+node.getSourceFile().fileName+':'+node.getStart())
+}
+
+// Emit only from the checked original tree. No second parse of instrumented
+// text, invented call IDs, or type-based substitution for a runtime callee.
+export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>){
+  const program=createProgram(sources,sdk,identity.entry.file)
+  const checker=program.getTypeChecker()
+  const sites=analyzeProgramSites(identity,program,true)
+  if(sites.hasAuthorDiagnostics||!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName))
+    throw Error('Unsupported selective Canvas: expected a type-checked local preview')
+  const files=new Map<string,string>()
+  type Dependency=ts.VariableDeclaration|ts.SourceFile
+  const graph=new Map<Dependency,Set<Dependency>>()
+  const slots=new Set<string>()
+  for(const file of program.getSourceFiles()){
+    const path=authorPath(file.fileName)
+    if(!path)continue
+    admit(!file.isDeclarationFile&&path.endsWith('.ts')&&!/@ts-(ignore|nocheck|expect-error)/i.test(file.text),file)
+    graph.set(file,new Set())
+    const calls=new Map(sites.calls.filter(c=>c.file===path).map(c=>[c.call.start,c]))
+    const bindings=new Map(sites.bindings?.filter(b=>b.file===path).map(b=>[b.name.start,b]))
+    const names=new Set<string>()
+    function collect(node:ts.Node){
+      if(ts.isIdentifier(node))names.add(node.text)
+      ts.forEachChild(node,collect)
+    }
+    collect(file)
+    function fresh(name:string){
+      while(names.has(name))name+='_'
+      names.add(name)
+      return name
+    }
+    const helper=fresh('__nuiDemand'),bind=fresh('__nuiBinding')
+    const parameters=new Map<ts.Declaration,string>()
+    const lines=[`import { demand as ${helper}, traceSourceBinding as ${bind} } from "nui:source-trace";`]
+    function declaration(id:ts.Identifier){
+      let symbol=ts.isShorthandPropertyAssignment(id.parent)?checker.getShorthandAssignmentValueSymbol(id.parent):checker.getSymbolAtLocation(id)
+      if(symbol&&(symbol.flags&ts.SymbolFlags.Alias))symbol=checker.getAliasedSymbol(symbol)
+      return symbol?.valueDeclaration
+    }
+    function key(node:ts.PropertyName){
+      admit((ts.isIdentifier(node)||ts.isStringLiteral(node))&&nameIsSafe(node.text),node)
+      return JSON.stringify(node.text)
+    }
+    function slotOf(node:ts.Node){
+      const slot=path+':'+node.getStart(file)+'-'+node.end
+      slots.add(slot)
+      return JSON.stringify(slot)
+    }
+    function memo(node:ts.Node,body:string){
+      return `${helper}.memo(${slotOf(node)},()=> (${body}))`
+    }
+    function factory(node:ts.VariableDeclaration,operation:string){
+      const call=node.initializer
+      return call&&ts.isCallExpression(call)&&ts.isIdentifier(call.expression)&&sdkValue(checker,call.expression,operation)
+    }
+    function primitive(type:ts.Type):boolean{
+      return type.isUnion()?type.types.every(primitive):!!(type.flags&(ts.TypeFlags.StringLike|ts.TypeFlags.NumberLike
+        |ts.TypeFlags.BooleanLike|ts.TypeFlags.Null|ts.TypeFlags.Undefined))
+    }
+    function expression(node:ts.Expression,owner:ts.VariableDeclaration):string{
+      const emit=(child:ts.Expression)=>expression(child,owner)
+      admit(!(checker.getTypeAtLocation(node).flags&ts.TypeFlags.Any),node)
+      if(node.kind===ts.SyntaxKind.NullKeyword||ts.isNumericLiteral(node)||ts.isStringLiteral(node)||node.kind===ts.SyntaxKind.TrueKeyword||node.kind===ts.SyntaxKind.FalseKeyword)return node.getText(file)
+      if(ts.isParenthesizedExpression(node))return '('+emit(node.expression)+')'
+      if(ts.isIdentifier(node)){
+        const target=declaration(node)
+        admit(target,node)
+        const parameter=parameters.get(target)
+        if(parameter)return parameter
+        admit(ts.isVariableDeclaration(target)&&!factory(target,'definePart')&&!factory(target,'canvas'),node)
+        graph.get(owner)!.add(target)
+        return node.getText(file)+'.read()'
+      }
+      if(ts.isObjectLiteralExpression(node)){
+        const keys=new Set<string>()
+        const fields=node.properties.map(prop=>{
+          admit(ts.isPropertyAssignment(prop)||ts.isShorthandPropertyAssignment(prop)&&!prop.objectAssignmentInitializer,prop)
+          const name=key(prop.name)
+          admit(!keys.has(name),prop)
+          keys.add(name)
+          return name+':'+memo(prop,emit(ts.isPropertyAssignment(prop)?prop.initializer:prop.name))
+        })
+        return helper+'.record({'+fields.join(',')+'})'
+      }
+      if(ts.isPropertyAccessExpression(node)){
+        admit(!node.questionDotToken,node)
+        return helper+'.field('+emit(node.expression)+','+key(node.name)+')'
+      }
+      if(ts.isConditionalExpression(node))return '('+helper+'.branch('+slotOf(node)+','+emit(node.condition)+')?'+emit(node.whenTrue)+':'+emit(node.whenFalse)+')'
+      if(ts.isBinaryExpression(node)){
+        admit(binary.has(node.operatorToken.kind),node)
+        const op=node.operatorToken.getText(file)
+        const shortCircuit=['&&','||','??'].includes(op)
+        // A snapshot of a public record is not the author's private object.
+        // No observing container identity or implicit object conversion.
+        admit(shortCircuit||primitive(checker.getTypeAtLocation(node.left))&&primitive(checker.getTypeAtLocation(node.right)),node)
+        const left=shortCircuit?helper+'.branch('+slotOf(node)+','+emit(node.left)+','+(op==='??')+')':emit(node.left)
+        return '('+left+' '+op+' '+emit(node.right)+')'
+      }
+      if(ts.isPrefixUnaryExpression(node)){
+        admit(node.operator===ts.SyntaxKind.ExclamationToken||primitive(checker.getTypeAtLocation(node.operand)),node)
+        admit([ts.SyntaxKind.MinusToken,ts.SyntaxKind.PlusToken,ts.SyntaxKind.ExclamationToken].includes(node.operator),node)
+        return '('+ts.tokenToString(node.operator)+'('+emit(node.operand)+'))'
+      }
+      admit(ts.isCallExpression(node)&&ts.isIdentifier(node.expression)&&!node.questionDotToken,node)
+      const site=calls.get(node.getStart(file)),target=declaration(node.expression)
+      admit(site&&target&&site.call.end===node.end,node)
+      const prefix=JSON.stringify(site.id)+','+node.expression.getText(file)+',['
+      if(site.operation==='part'){
+        // A top-level Part call can execute its callback before a later
+        // captured module binding is initialized. Deferring it would repair
+        // the ordinary JS initialization order rather than preserve it.
+        // The bounded mode only admits Part calls inside explicit draw callbacks.
+        let lexical:ts.Node=node.parent
+        while(!ts.isArrowFunction(lexical)&&!ts.isSourceFile(lexical))lexical=lexical.parent
+        admit(ts.isArrowFunction(lexical),node)
+        admit(ts.isVariableDeclaration(target)&&factory(target,'definePart')&&node.arguments.length===1,node)
+        graph.get(owner)!.add(target)
+        const arg=node.arguments[0]!
+        return helper+'.part('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(arg,emit(arg))+')'
+      }
+      admit(ts.isFunctionDeclaration(target)&&['point','offset','segment','polar'].includes(site.operation),node)
+      return helper+'.call('+prefix+node.arguments.map(emit).join(',')+'])'
+    }
+    function variable(node:ts.VariableDeclaration,top:boolean):string{
+      const init=node.initializer
+      admit(ts.isIdentifier(node.name)&&nameIsSafe(node.name.text)&&init&&ts.isVariableDeclarationList(node.parent)&&(node.parent.flags&ts.NodeFlags.Const)&&!(node.parent.flags&ts.NodeFlags.Using),node)
+      admit(!top||node.name.text!=='then',node)
+      graph.set(node,new Set())
+      const prefix='const '+node.name.getText(file)+'='
+      const part=factory(node,'definePart')
+      if(!part&&!factory(node,'canvas')){
+        const binding=bindings.get(node.name.getStart(file))
+        const body=expression(init,node)
+        const traced=binding?bind+'('+JSON.stringify(binding.id)+',false,'+body+(binding.inspection?','+JSON.stringify(binding.inspection):'')+')':body
+        return prefix+memo(init,traced)+';'
+      }
+      admit(top&&ts.isCallExpression(init)&&!init.questionDotToken&&init.arguments.length===1&&ts.isIdentifier(init.expression),node)
+      const target=declaration(init.expression)
+      admit(target&&ts.isFunctionDeclaration(target),node)
+      const options=init.arguments[0]!
+      admit(ts.isObjectLiteralExpression(options)&&options.properties.length===1,options)
+      const draw=options.properties[0]!
+      admit(ts.isPropertyAssignment(draw)&&key(draw.name)==='"draw"'&&ts.isArrowFunction(draw.initializer),draw)
+      const callback=draw.initializer
+      admit(!callback.modifiers&&callback.parameters.length<=(part?1:0),callback)
+      const input=fresh('__nuiInput'),param=callback.parameters[0]
+      if(param){
+        admit(!param.initializer&&!param.dotDotDotToken&&!param.questionToken,param)
+        if(ts.isIdentifier(param.name))parameters.set(param,input+'.read()')
+        else{
+          admit(ts.isObjectBindingPattern(param.name),param)
+          for(const item of param.name.elements){
+            admit(ts.isIdentifier(item.name)&&!item.dotDotDotToken&&!item.initializer,item)
+            parameters.set(item,helper+'.field('+input+'.read(),'+key(item.propertyName??item.name)+')')
+          }
+        }
+      }
+      const body=callback.body,locals:string[]=[]
+      let result:ts.Expression
+      if(ts.isBlock(body)){
+        const last=body.statements.at(-1)
+        admit(last&&ts.isReturnStatement(last)&&last.expression,body)
+        for(const stmt of body.statements.slice(0,-1)){
+          admit(ts.isVariableStatement(stmt)&&!stmt.modifiers,stmt)
+          for(const local of stmt.declarationList.declarations){
+            locals.push(variable(local,false))
+            graph.get(node)!.add(local)
+          }
+        }
+        result=last.expression
+      }else result=body
+      while(ts.isParenthesizedExpression(result))result=result.expression
+      if(part){
+        admit(ts.isObjectLiteralExpression(result)&&result.properties.some(p=>p.name&&key(p.name)==='"drawing"')
+          &&result.properties.every(p=>p.name&&['"drawing"','"refs"'].includes(key(p.name))),result)
+      }
+      return prefix+init.expression.getText(file)+'({draw:('+input+')=>{'+locals.join('\n')+'return '+expression(result,node)+';}});'
+    }
+    for(const stmt of file.statements){
+      if(ts.isImportDeclaration(stmt)){
+        const clause=stmt.importClause
+        admit(ts.isStringLiteral(stmt.moduleSpecifier)&&!stmt.attributes&&clause&&!clause.name&&clause.namedBindings&&ts.isNamedImports(clause.namedBindings),stmt)
+        const spec=stmt.moduleSpecifier.text
+        admit(spec==='@nuinuicad/sdk'||spec.startsWith('./')||spec.startsWith('../'),stmt)
+        if(spec!=='@nuinuicad/sdk'){
+          const imported=checker.getSymbolAtLocation(stmt.moduleSpecifier)?.valueDeclaration
+          admit(imported&&ts.isSourceFile(imported),stmt)
+          graph.get(file)!.add(imported)
+        }
+        lines.push(stmt.getText(file)+';')
+      }else if(ts.isTypeAliasDeclaration(stmt)||ts.isInterfaceDeclaration(stmt))continue
+      else{
+        admit(ts.isVariableStatement(stmt)&&!stmt.modifiers?.some(m=>m.kind!==ts.SyntaxKind.ExportKeyword),stmt)
+        for(const node of stmt.declarationList.declarations)lines.push((stmt.modifiers?.length?'export ':'')+variable(node,true))
+      }
+    }
+    files.set(path,lines.join('\n'))
+  }
+  const active=new Set<Dependency>(),done=new Set<Dependency>()
+  function visit(node:Dependency){
+    if(done.has(node))return
+    if(active.has(node))throw Error('Cyclic selective dependency')
+    const edges=graph.get(node)
+    admit(edges,node)
+    active.add(node)
+    for(const child of edges)visit(child)
+    active.delete(node)
+    done.add(node)
+  }
+  for(const node of graph.keys())visit(node)
+  return {files,sites,slots:[...slots]}
+}

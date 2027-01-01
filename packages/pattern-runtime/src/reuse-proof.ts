@@ -25,7 +25,7 @@ export type ReusableCanvasProof = Readonly<{
 const GEOMETRY = new Set(['point', 'offset', 'polar', 'segment', 'bezier'])
 const STATION_GEOMETRY=new Set(['split','tangentOffset','between','onLine','arc','polyline','join','offsetLine','reverse','polarLine','extract'])
 const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'toJSON', 'valueOf', 'toString'])
-const binary = new Set([
+export const binary = new Set([
   ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,
   ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken,
   ts.SyntaxKind.LessThanToken, ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken,
@@ -35,7 +35,7 @@ const binary = new Set([
 function supported(condition: unknown): asserts condition {
   if (!condition) throw new Error('Unproven author code')
 }
-function nameIsSafe(name: string) { return !UNSAFE_KEYS.has(name) && name !== 'Error' && name !== 'undefined' }
+export function nameIsSafe(name: string) { return !UNSAFE_KEYS.has(name) && name !== 'Error' && name !== 'undefined' }
 function literal(node: ts.Expression): boolean {
   return ts.isStringLiteral(node) || ts.isNumericLiteral(node) || node.kind === ts.SyntaxKind.TrueKeyword
     || node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword

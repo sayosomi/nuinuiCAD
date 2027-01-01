@@ -685,6 +685,18 @@ Transient drag frames do not claim a fresh warning census; the authoritative
 normal evaluation refreshes it. It is not an arbitrary Node
 execution sandbox. CLI and MCP do not have a TypeScript execution entry.
 
+The internal selective Canvas option in `packages/pattern-runtime` certifies
+a local immutable subset with the same checked source program. Its compiler
+emits lexical memo closures around original SDK calls. The SDK restores
+the owning Part invocation and source frames on each first read. Explicit
+public fields and private drawing roots are demanded separately. Only the
+selected drawing is projected for ordinary Canvas geometry serialization.
+The private Worker reply carries generation-local reads, branch decisions,
+producer occurrences, consumed geometry and native dispatch counts. The
+session checks this evidence against the current request and compiler sites.
+Unsupported selective requests fail closed. This mode provides no retained
+cache entries, ordinary source-edit receipts or additional Host command.
+
 The #3542 VS Code Canvas surface uses the existing registered `openCanvas`
 command for an explicitly selected named SDK `canvas({ draw })` declaration.
 Discovery is compiler-only, and the declaration is a lazy opaque identity;

@@ -929,3 +929,34 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
   const uses=totals.size?source.uses.map(use=>totals.has(use.target.site)?{...use,invocationCount:totals.get(use.target.site)!}:use):source.uses
   return {json,returned:source.disabled?undefined:traversal?.finish(),...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }
+
+// A deferred initializer belongs to the lexical producer, even after draw
+// returned. Keep the real frame objects (including ReturnedCall ancestry)
+// and share the transaction's counters. Never revive a retired generation.
+export function captureSourceProducer(){
+  const owner=transaction
+  if(!owner?.source||owner.source.disabled)throw Error('Selective evaluation requires source recording')
+  const frames=owner.stack.slice()
+  return function restore<T>(read:()=>T):T{
+    if(transaction!==owner||!sourceRecordingActive())throw Error('Stale selective producer')
+    const previous=owner.stack
+    owner.stack=frames.slice()
+    try{return read()}finally{owner.stack=previous}
+  }
+}
+export function selectiveOrigin(value:object){
+  return transaction?.source?.receipts.get(value)
+}
+export function selectiveInstance(){
+  return currentFrame()?.instance??'entry'
+}
+export function selectiveFrame(value:object){
+  const call=transaction?.source?.returned.get(value)
+  if(!call||!('frame' in call))throw Error('Missing selective Part occurrence')
+  return call.frame
+}
+export function selectiveCensus(){
+  const source=transaction?.source
+  if(!source||source.disabled||source.usesOverflow)throw Error('Incomplete selective source census')
+  return {constructions:source.recorded,parts:source.partCount}
+}

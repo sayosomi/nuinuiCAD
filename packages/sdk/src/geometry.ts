@@ -1,3 +1,4 @@
+import { createDemand } from './demand.ts'
 import { namedTargetMembers, normalizeNamedTarget } from './named-target.ts'
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
@@ -2099,6 +2100,20 @@ function registerPart<O extends object>(result: O, identity: object, drawing?:ob
   return value
 }
 
+export const demand=createDemand({
+  capture(){
+    const owner=activeInvocation
+    return function invoke<T>(read:()=>T){
+      const previous=activeInvocation
+      activeInvocation=owner
+      try{return read()}finally{activeInvocation=previous}
+    }
+  },
+  geometry:value=>points.has(value)||paths.has(value),
+  drawing:privateDrawingRecord,
+  trace:traceSourceCall,
+})
+
 const applySourceFunction=Reflect.apply
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O>
 export function definePart<I extends object, R extends PublicRefs = Record<never,never>>(options:{draw:(input:I)=>ExplicitResult<R>}):(input:I)=>Part<ReadonlyRefs<R>>
@@ -2117,6 +2132,8 @@ export function definePart<I extends object>(definitionOrDraw: ((input:I)=>objec
         const result = draw(input)
         if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
         if(!explicit)return registerPart(result, activeInvocation)
+        const deferred=demand.register(result,()=>registerPart({},activeInvocation!))
+        if(deferred)return deferred
         const output=explicitPartFields(result,['drawing'],['refs'])
         const drawing=output.drawing
         namedPartRecord(drawing)

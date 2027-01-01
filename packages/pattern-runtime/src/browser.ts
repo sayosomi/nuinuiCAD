@@ -117,6 +117,12 @@ function validSourceUses(value:unknown):value is readonly SourceUse[]{
 // travel to the transport. The actual private Worker response alone can
 // publish membership for that exact request and original reply object.
 const partRequests=new WeakMap<PartPublication,{bundle:string;wasm:Uint8Array;exportName:string;inputJson:string}>()
+const demandReceipts=new WeakMap<WorkerReply,{publication:PartPublication;original:string}>()
+export function consumeDemandReceipt(reply:WorkerReply,publication:PartPublication){
+  const pinned=demandReceipts.get(reply)
+  demandReceipts.delete(reply)
+  return pinned?.publication===publication&&pinned.original===JSON.stringify(reply)
+}
 const returnedPartReceipts=new WeakMap<WorkerReply,{publication:PartPublication;receipt:string}>()
 export function preparePartPublication(bundle:string,wasm:Uint8Array,exportName:string,input:unknown):{publication:PartPublication;input:unknown}|undefined{
   const id=globalThis.crypto?.randomUUID?.()
@@ -289,6 +295,11 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
                 if(this.persistent&&!this.transientCanvas||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
                 reply={...reply,canvasGeometry:message.canvasGeometry}
+                if('demand' in message&&message.demand!==undefined){
+                  if(!publication||this.persistent||JSON.stringify(message.demand).length>MAX_RESULT_CHARS)throw Error('Invalid selective publication')
+                  reply={...reply,demand:message.demand as import('@nuinuicad/sdk/development').DemandReceipt}
+                  demandReceipts.set(reply,{publication,original:JSON.stringify(reply)})
+                }
                 if(publication&&!this.persistent&&'returnedParts' in message){
                   // The actual private channel owns this receipt; pin its
                   // original identity and bytes before exposing the reply.
