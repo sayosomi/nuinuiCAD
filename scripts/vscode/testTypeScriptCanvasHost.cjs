@@ -3888,6 +3888,18 @@ const testNumericMetadataSource=async()=>{
   assert.equal(doc.version-fastVersion,accepted,'each actual admitted fast command writes once')
   assert.equal(doc.getText(),fastText.replace('=0','='+String(accepted)))
   write({step:'numeric faster burst PASS',accepted,rejected,elapsed:Date.now()-start})
+  // CDP repeated keydown of one held key (autoRepeat), not an OS timer:
+  // each observed genuine workbench repeat is accepted or refused once.
+  const held=await counts(),heldVersion=doc.version,heldText=doc.getText(),heldStart=Date.now()
+  write({step:'numeric held-key repeat'})
+  await until(async()=>{
+    const next=await counts()
+    return next.native-held.native+next.busyRejected-held.busyRejected===12&&!(await context()).nativeSourcePending
+  },'12 actual workbench held-key repeats accounted')
+  const heldEnd=await counts(),heldAccepted=heldEnd.native-held.native,heldRejected=heldEnd.busyRejected-held.busyRejected
+  assert.equal(doc.version-heldVersion,heldAccepted)
+  assert.equal(doc.getText(),heldText.replace('='+String(accepted),'='+String(accepted+heldAccepted)))
+  write({step:'numeric held-key repeat accounted',accepted:heldAccepted,rejected:heldRejected,elapsed:Date.now()-heldStart})
   write({step:'numeric metadata Source-only physical 12+12 accounted (lossless only if zero busy rejects), boundary, palette/menu, Undo/Redo, invalid/dependency rejection, option and Canvas PASS'})
   await cmd('workbench.action.closeAllEditors')
 }

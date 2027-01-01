@@ -1327,6 +1327,11 @@ try{
     writeFileSync(join(workspace,'numeric-unresolved-physical'),'ready')
     await waitCommandStep('numeric faster burst')
     for(let i=0;i<12;i++){await chord();await new Promise(resolve=>setTimeout(resolve,10))}
+    await waitCommandStep('numeric held-key repeat')
+    const modifier=process.platform==='darwin'?'Meta':'Control'
+    await window.keyboard.down(modifier);await window.keyboard.down('Shift')
+    try{for(let i=0;i<12;i++){await window.keyboard.down('.');await new Promise(resolve=>setTimeout(resolve,25))}}
+    finally{await window.keyboard.up('.');await window.keyboard.up('Shift');await window.keyboard.up(modifier)}
   }
   if(testScenario==='numericWrapperDrag'){
     await waitCommandStep('wrapped actual drag ready')

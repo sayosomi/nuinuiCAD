@@ -232,7 +232,7 @@ export type NumericOptions = Readonly<
   { step?: number; min: number; max?: number } |
   { step?: number; min?: number; max: number }
 >
-export function numeric(value:number,_options:NumericOptions):number{return value}
+export function numeric(value:number,options:NumericOptions):number{void options;return value}
 
 /** Create a coordinate point in the Y-up drafting plane.
  * @param x Horizontal coordinate in mm, positive right.
