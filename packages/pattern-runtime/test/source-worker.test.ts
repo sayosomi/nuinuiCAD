@@ -4455,4 +4455,14 @@ export const view=canvas({draw:()=>Parent({})})`
   assert.ok(child.geometry.some(g=>g.kind==='point'&&g.path.join('.')==='mark'&&g.point.x===12))
   assert.ok(!child.geometry.some(g=>g.path.includes('edge')))
   await assert.rejects(()=>evaluate(shared.replace('refs:{a}', 'refs:{a,edge}')),/Pick marker/)
+  // Reject before the Worker can publish a transient fallback as pickable.
+  for(const record of [
+    '{a,b,edge,guide,get flag(){return this.edge?.end ?? fallback}}',
+    '{a,b,...prior,edge,guide}',
+  ]){
+    await assert.rejects(()=>evaluate(initial.replace('return {a,b,c,twin,edge,guide,marker}',
+      'const fallback=point(999,3),prior={edge:segment(a,fallback)}; return '+record)),/Pick marker/)
+  }
+  await assert.rejects(()=>evaluate(shared.replace('refs:{a}', 'get refs(){return {a:this.drawing.edge?.end ?? a}}')),/Pick marker/)
+  await assert.rejects(()=>evaluate(shared.replace('drawing:{a,b,edge}', 'drawing:{a,b,nested:{...{edge:segment(a,b)},edge}}')),/Pick marker/)
 }))

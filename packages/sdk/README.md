@@ -33,8 +33,10 @@ named, already initialized geometry with a unique binding. The preview
 withholds pending declarations and their dependents. A callback part
 that returns unfinished members must be a local top-level constant called directly by
 `canvas({ draw: () => Piece({}) })`. For shared parts use an explicit
-private `drawing` and keep the public `refs` complete. A preview that
-could expose a missing member to author code is rejected.
+private `drawing` and keep the public `refs` complete. Use distinct,
+explicit properties in each record enclosing a pending member. Getters,
+spreads and computed keys there can hide a missing member or expose a
+different shape. The preview rejects those records before drawing.
 
 You can select the endpoint in `bezier(a, pick.point(), opts)` or
 `between(a, pick.point(), opts)` when `opts` is a local plain data

@@ -21,7 +21,10 @@ Include a marker point whose position depends on this distance.
    dependent point stay unavailable. No placeholder or stale geometry
    becomes a pick target, a measured value or an export.
 2. Start on either marker using a caret or a snippet selection and the
-   first Option/Alt+Enter. Prove that the shortcut reaches the extension
+   first Option/Alt+Enter immediately on returning to Source. Check
+   that the file is eligible while Canvas has focus, that unrelated files
+   stay ineligible and that closing Canvas clears eligibility.
+   Prove that the shortcut reaches the extension
    before accepting the first drawing. Verify both orders. Show the target, compatible
    candidates, pointer cursor, hover and provisional selection on Canvas.
    Resolve overlaps at the click location. Confirm only the chosen slot
@@ -58,6 +61,8 @@ Include a marker point whose position depends on this distance.
    before producing the drawing. Include implicit reads inside nested
    named SDK calls such as `segment(point(coords), pick.point())`. A private
    drawing may omit a member while keeping its public references intact.
+   Reject sibling getters and shadowed keys from spreads in the returned
+   drawing or any enclosing record before they can expose a substitute.
 9. Select the endpoint in `bezier(a, pick.point(), opts)` and
    `between(a, pick.point(), opts)` with plain local options. Check the
    leading, interior and terminal caret positions and the exact selection.

@@ -144,6 +144,19 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   let editorListener:vscode.Disposable|undefined
   let sourceAuthoringPositions:VscodeSourceAuthoringPositionFeature|undefined
   const matching=(doc:vscode.TextDocument)=>[...sessions.values()].filter(session=>session.canReveal(doc))
+  // VS Code resolves the key before it notifies the extension of an
+  // editor focus change. Project the eligible files while Canvas has
+  // focus. The workbench matches its current resource synchronously.
+  let pickSources:string[]=[]
+  let publishingPickSources:Thenable<unknown>|undefined
+  const refreshPickSources=()=>{
+    const next=sessions.size&&vscode.workspace.isTrusted?vscode.workspace.textDocuments
+      .filter(doc=>!doc.isClosed&&isTypeScriptCanvasSource(doc)&&matching(doc).length===1)
+      .map(doc=>doc.uri.toString()):[]
+    if(next.length===pickSources.length&&next.every((uri,i)=>uri===pickSources[i]))return
+    pickSources=next
+    publishingPickSources=vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasPickSources',next)
+  }
   let revealContextAvailable=false,stepContextAvailable:boolean|undefined
   let clearSelectionContextAvailable:boolean|undefined
   let instanceSelectionContextAvailable:boolean|undefined
@@ -629,6 +642,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(disposed||!ready||id!==generation||retired||pendingPick?.draft||freshLedger)return
           if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
           const current=snapshot(String(id))
+          refreshPickSources()
           const identity=compiler.inspectPatternIdentity(current,entry)
           attempted={snapshot:current,identity}
           // A missing trailing positional argument can still be legal TS
@@ -1760,7 +1774,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           await vscode.window.showTextDocument(document,{viewColumn:column,selection:range,preview:false})
         }catch(error){if(requestCurrent(request))void vscode.window.showErrorMessage('Canvas definition: '+message(error))}
       }
-      const sessionDispose=()=>{if(disposed)return;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);finishPointConversion();disposed=true;if(barrier?.owner.dispose===sessionDispose)setHoldNativeResult(false);finishPointCreation();sourcePositions.disposeSession(creationAnchorSession,document);generation++;clearTimeout(timer);clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);retireStepContinuation();if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose();refreshContext()}
+      const sessionDispose=()=>{if(disposed)return;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);finishPointConversion();disposed=true;if(barrier?.owner.dispose===sessionDispose)setHoldNativeResult(false);finishPointCreation();sourcePositions.disposeSession(creationAnchorSession,document);generation++;clearTimeout(timer);clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);retireStepContinuation();if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose();refreshPickSources();refreshContext()}
       let gridPending=false
       const grid=(settings:CanvasGridSettings)=>{
         gridPending=!ready||!panel.visible
@@ -1783,6 +1797,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         canSelectBelongingRange:()=>rangeSelectionAvailable&&!!published&&published.generation===generation,
         canCreatePoint,creatingPoint:()=>!!pointCreation,createPoint:beginPointCreation,pointConversionOffer,convertPoint:requestPointConversion,
         grid,ribbon,dispose:sessionDispose,active:()=>!disposed&&panel.active,canReveal:doc=>!disposed&&panel.visible&&doc.uri.scheme==='file'&&reader.tracked.has(canonicalPath(doc.uri)),reveal:requestReveal,inspect:requestInspection,definition:requestDefinition,pick:requestPick,copy:requestCopy,step:requestStep})
+      refreshPickSources()
       editorListener??=vscode.window.onDidChangeActiveTextEditor(refreshContext)
       refreshContext()
       const admitCandidate=(raw:Extract<PreviewViewMessage,{type:'candidate'}>)=>{
@@ -1811,7 +1826,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         post({type:'numericInteraction',generation,...interaction,
           claimed:pendingDrag?.state==='claimed'?pendingDrag.id:expectedDragCommit?.request})
       }
-      subscriptions.push(panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{
+      subscriptions.push(vscode.workspace.onDidOpenTextDocument(refreshPickSources),
+        panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{
+        refreshPickSources()
         if(pendingPointConversion&&(!panel.visible||pendingPointConversion.canvasFocus&&!panel.active&&!pendingPointConversion.transition))finishPointConversion()
         if(pointCreation&&(!panel.visible||!panel.active&&(pointCreation.inFlight||pointCreation.waiting)))finishPointCreation()
         refreshContext()
@@ -2125,16 +2142,17 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         schedule()
       }),
         vscode.workspace.onDidSaveTextDocument(doc=>{if(relevant(doc.uri))relevantChange()}),
-        vscode.workspace.onDidCloseTextDocument(doc=>{if(doc.uri.toString()===key)sessionDispose();else if(relevant(doc.uri))relevantChange()}))
+        vscode.workspace.onDidCloseTextDocument(doc=>{if(doc.uri.toString()===key)sessionDispose();else if(relevant(doc.uri)){refreshPickSources();relevantChange()}}))
       const watcher=vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root),'**/*.{ts,mts,js,mjs}'))
       subscriptions.push(watcher,watcher.onDidChange(uri=>{if(relevant(uri))relevantChange()}),watcher.onDidCreate(uri=>{if(relevant(uri))relevantChange()}),watcher.onDidDelete(uri=>{if(relevant(uri))relevantChange()}))
       if(context.extensionMode===vscode.ExtensionMode.Test)testInput=input=>{if(!disposed)post({type:'testInput',generation,input})}
       panel.webview.html=previewHtml(context,panel,ribbonHost?.get().display)
+      await publishingPickSources
     }catch(error){if(token===opening)void vscode.window.showErrorMessage('Canvas preview: '+message(error))}
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {reportBusy,setHoldNativeResult,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,reveal:revealContextAvailable,step:stepContextAvailable,clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
+  return {reportBusy,setHoldNativeResult,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,pickSources:[...pickSources],reveal:revealContextAvailable,step:stepContextAvailable,clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldPointConversionProof:async(hold:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test){holdPointConversionProof=hold;if(!hold)for(const deliver of heldPointConversions.splice(0))await deliver()}},
     setPointConversionDecision:(decision:boolean|readonly boolean[])=>{if(context.extensionMode===vscode.ExtensionMode.Test){const values=typeof decision==='boolean'?[decision]:Array.isArray(decision)?[...decision]:[];testPointConversionDecisions=values.every(value=>typeof value==='boolean')?values:[]}},
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},

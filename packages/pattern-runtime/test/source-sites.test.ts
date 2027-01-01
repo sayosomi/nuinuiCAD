@@ -944,6 +944,23 @@ test('pending Pick keeps a mixed endpoint addressable without exposing variable 
   }
 })
 
+test('pending Pick cannot reveal fallback geometry through the returned record or any enclosing record',()=>{
+  for(const record of [
+    '{a,b,edge,get flag(){return this.edge?.end ?? fallback}}',
+    '{a,b,...prior,edge}',
+    '{a,b,nested:{...prior,edge}}',
+    '{a,b,nested:{edge},get flag(){return this.nested.edge?.end ?? fallback}}',
+    '{a,b,[key]:prior.edge,edge}',
+    '{a,b,"edge":prior.edge,edge}',
+    '{a,b,__proto__:prior,edge}',
+  ]){
+    assert.throws(()=>markerTable(`const fallback=point(999,3),prior={edge:segment(a,fallback)},key='edge' as string
+      const edge=segment(a,pick.point()),next=segment(b,pick.point())
+      return ${record}`),/Pick marker/,record)
+  }
+  assert.ok(markerTable('const edge=segment(a,pick.point()); return {a,b,nested:{edge,kept:b}}').pendingPicks)
+})
+
 test('pending Pick requires a proven Canvas-only consumer even through namespaces and indexed access',()=>{
   const declarations=`import {canvas,definePart,point,segment,pick} from '@nuinuicad/sdk'
   namespace N {

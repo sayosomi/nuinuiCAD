@@ -327,9 +327,10 @@ const testPickMarkers=async()=>{
   await cmd('nuinuiCAD.testTsCanvasHold',true)
   try{
     await cmd('nuinuiCAD.openCanvas')
+    const routing=await cmd('nuinuiCAD.testTsCanvasCommandContext')
+    assert.deepEqual(routing.pickSources,[doc.uri.toString()],'register the file before returning to Source')
     await select('pick.path()')
-    await until(async()=>vscode.window.activeTextEditor?.document===doc&&
-      (await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'marker Source owns the shortcut')
+    // No wait for the active-editor context to catch up.
     write({step:'first marker shortcut'})
     await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents.includes('pick:marker-queued'),'first real shortcut queued')
     assert.equal(doc.getText(),initial)
@@ -359,6 +360,7 @@ const testPickMarkers=async()=>{
   await until(async()=>{const o=await observation();return o?.request===resumed.request&&o.status==='finished'},'cancel resumed marker')
   assert.equal(doc.getText(),partial)
   await cmd('workbench.action.closeAllEditors')
+  assert.deepEqual((await cmd('nuinuiCAD.testTsCanvasCommandContext')).pickSources,[])
   const reopened=await open('markers.ts')
   assert.equal(reopened.getText(),partial)
   const editor=vscode.window.activeTextEditor
@@ -4165,6 +4167,7 @@ const testLineDistance=async()=>{
 const testCommandBoundary=async()=>{
   const plain=await open('plain.ts')
   const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  assert.deepEqual((await state()).pickSources,[])
   await until(async()=>{const c=await state();return c.source===plain.uri.toString()&&c.settled&&!c.available&&!c.reveal?c:undefined},'ordinary TypeScript has no CAD open/reveal shortcut target')
   await cmd('nuinuiCAD.openCanvas')
   assert.equal(panels('nuinuiCAD.tsCanvas'),0)
@@ -4186,6 +4189,9 @@ const testCommandBoundary=async()=>{
   write({step:'TS Open chord ready'})
   const first=await renderedAfter(0);assert.ok(!first.diagnostic)
   assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+  const {pickSources}=await state()
+  assert.ok(pickSources.includes(doc.uri.toString()))
+  assert.ok(!pickSources.includes(plain.uri.toString())&&!pickSources.includes(availability.uri.toString()))
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const at=doc.getText().indexOf('point(24,14)')
   assert.ok(at>=0)

@@ -221,7 +221,20 @@ export function pendingPickProjection(
     if(!blocked.size)continue
     // Reject every use outside the held initializers and direct returned
     // properties, including closure captures and mutation of other values.
+    // Omitting a member must not unmask a spread or a duplicate key, or
+    // let a sibling getter observe a partial result via `this`. Check each
+    // enclosing record, including the public wrapper of a private drawing.
+    function requirePlainRecord(record:ts.ObjectLiteralExpression){
+      const keys=new Set<string>()
+      for(const p of record.properties){
+        if(!(ts.isPropertyAssignment(p)||ts.isShorthandPropertyAssignment(p)&&!p.objectAssignmentInitializer)||
+          ts.isComputedPropertyName(p.name)||p.name.text==='__proto__'||keys.has(p.name.text))
+          return unsupported(file,p,'require distinct plain properties around pending drawing members')
+        keys.add(p.name.text)
+      }
+    }
     function omitUnavailable(record:ts.ObjectLiteralExpression){
+      requirePlainRecord(record)
       for(const member of record.properties){
         if(!depends(member))continue
         if(ts.isPropertyAssignment(member)&&ts.isIdentifier(member.name)&&ts.isObjectLiteralExpression(member.initializer)){
@@ -242,14 +255,16 @@ export function pendingPickProjection(
       if(removed.has(node))return
       if(ts.isVariableDeclaration(node)&&declarations.has(node)){prove(node.initializer!);return}
       if(ts.isReturnStatement(node)&&node.parent===body&&node.expression&&ts.isObjectLiteralExpression(node.expression)){
+        if(!depends(node.expression))return
         if(explicit){
+          requirePlainRecord(node.expression)
           for(const property of node.expression.properties){
             if(!depends(property))continue
             if(!ts.isPropertyAssignment(property)||!ts.isIdentifier(property.name)||property.name.text!=='drawing'||
               !ts.isObjectLiteralExpression(property.initializer))return unsupported(file,property)
             omitUnavailable(property.initializer)
           }
-        }else if(depends(node.expression)){
+        }else{
           publicOmission=true
           omitUnavailable(node.expression)
         }

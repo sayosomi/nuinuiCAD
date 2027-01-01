@@ -78,14 +78,17 @@ For an intentional unassigned TypeScript reference use the SDK's
 `pick.point()` or `pick.path()` in a matching argument. Highlight only
 the resolved marker with theme-aware decorations and identify the current
 slot by a stronger border. A caret or the exact marker selection starts
-the same Canvas interaction. If the preview is still opening, retain only
+the same Canvas interaction. Register eligible Source files for Pick
+when a single visible Canvas tracks them, before focus returns to Source.
+Recheck the actual editor and session on invocation. If the preview is still opening, retain only
 the invocation for the unchanged source and selection. Never reuse a
 candidate from an earlier preview.
 
 A separate plain options variable leaves the independently resolved
 positional reference available. It grants no edits inside the options.
 Reject a partial drawing when a missing public member could be observed
-by another part or an omitted expression might invoke an author getter.
+by another part, when a returned record could expose a fallback through
+a getter or shadowed key, or when a suspended expression might invoke an author getter.
 Within a supported part the current Canvas includes independent geometry
 while multiple definitions wait for references. Confirm one marker per
 editor edit, in either order. For a suspended call require an observed
