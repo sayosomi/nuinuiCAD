@@ -3474,7 +3474,7 @@ describe("VS Code native Refactor Code Action lifecycle", () => {
     const convert=vi.fn(()=>true),readOffer=vi.fn(()=>offer);
     context.subscriptions.push(registerTypeScriptPointConversionRefactor(readOffer,convert));
     const provider=mocks.codeActionRegistrations.at(-1)!.provider as vscode.CodeActionProvider;
-    const native=document as unknown as vscode.TextDocument,range=new vscode.Range(at,at);
+    const native=document as unknown as vscode.TextDocument,position=new vscode.Position(at.line,at.character),range=new vscode.Range(position,position);
     const actions=(doc:vscode.TextDocument,only:string)=>provider.provideCodeActions(doc,range,
       {diagnostics:[],triggerKind:vscode.CodeActionTriggerKind.Invoke,only:only as unknown as vscode.CodeActionKind},
       {isCancellationRequested:false} as vscode.CancellationToken) as vscode.CodeAction[];
