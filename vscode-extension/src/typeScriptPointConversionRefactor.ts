@@ -18,8 +18,14 @@ export function registerTypeScriptPointConversionRefactor(offer:(editor:vscode.T
   const provider=vscode.languages.registerCodeActionsProvider([{language:'typescript',scheme:'file',pattern:'**/*.ts'},{language:'typescript',scheme:'file',pattern:'**/*.mts'}],{
     provideCodeActions(document,range,context,token){
       const editor=vscode.window.activeTextEditor
-      if(token.isCancellationRequested||context.only&&!context.only.contains(kind)||!editor||editor.document!==document||!isTypeScriptCanvasSource(document)||
-        editor.selections.length!==1||!range.isEqual(editor.selection)||vscode.workspace.fs.isWritableFileSystem(document.uri.scheme)===false)return []
+      if(token.isCancellationRequested||!editor||editor.document!==document||!isTypeScriptCanvasSource(document)||editor.selections.length!==1||!range||
+        vscode.workspace.fs.isWritableFileSystem(document.uri.scheme)===false)return []
+      if(context.only){
+        const requested=typeof context.only==='string'?context.only:context.only.value
+        const offered=typeof kind==='string'?kind:kind.value
+        if(typeof context.only.contains==='function'?!context.only.contains(kind):requested!==offered&&!offered.startsWith(requested+'.'))return []
+      }
+      if(document.offsetAt(range.start)!==document.offsetAt(editor.selection.start)||document.offsetAt(range.end)!==document.offsetAt(editor.selection.end))return []
       const current=offer(editor)
       if(!current)return []
       return operations.filter(to=>to!==current.operation).map(to=>{

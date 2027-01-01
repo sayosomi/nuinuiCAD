@@ -1826,6 +1826,14 @@ const setupAuthoredNativeGraph = (editor: TestEditor, document: TestDocument) =>
     });
 };
 
+// Registered native providers are dispatched by their document selector, not
+// by the order they happened to be registered. Retain exact legacy ownership.
+export const isNuiRefactorRegistration=(registration:typeof mocks.codeActionRegistrations[number]):boolean=>{
+  const selector=registration.selector as {language?:string;scheme?:string}|null
+  return !!selector&&!Array.isArray(selector)&&selector.language==='nui'&&selector.scheme==='file'&&
+    registration.providedCodeActionKinds.includes('refactor.rewrite')
+}
+
 export {
   acceptCoordinatePointCreationStart,
   canvasTabInputFor,
