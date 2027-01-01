@@ -1,5 +1,6 @@
 import { checkReturnedParts } from './returned-parts.ts'
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import type { SourceOutput } from '@nuinuicad/sdk/development'
 import { createServer } from 'node:http'
 import { Worker } from 'node:worker_threads'
@@ -22,6 +23,7 @@ const root=fileURLToPath(new URL('../../../',import.meta.url))
 const location=process.env.NUI_GEOMETRY_WASM
 if(!location)throw new Error('Set NUI_GEOMETRY_WASM')
 const wasm=[...readFileSync(resolve(location))]
+const wasmBase64=Buffer.from(wasm).toString('base64')
 const entry:Entry={file:'entry.ts',exportName:'view'}
 function auth(s:PatternSnapshot):ExecutionAuthority{return {...inspectPatternIdentity(s,entry),trusted:true}}
 
@@ -46,9 +48,12 @@ async function withSourceWorker(check:(page:import('playwright').Page)=>Promise<
 }
 
 test('real Worker binds serialized selection to exact source site and actual part or loop occurrence',()=>withSourceWorker(async page=>{
-    await checkReturnedParts((pattern,matching)=>page.evaluate(({pattern,wasm,matching})=>window.patternTest.parts(pattern,wasm,matching),{pattern,wasm,matching}))
-    const run=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm})
-    const fresh=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input,wasm})
+    assert.deepEqual(await page.evaluate(encoded=>window.patternTest.fixtureArtifactProof(encoded),wasmBase64),{
+      byteLength:wasm.length,digest:createHash('sha256').update(Buffer.from(wasm)).digest('hex'),independent:true
+    })
+    await checkReturnedParts((pattern,matching)=>page.evaluate(({pattern,wasm,matching})=>window.patternTest.parts(pattern,wasm,matching),{pattern,wasm:wasmBase64,matching}))
+    const run=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm:wasmBase64})
+    const fresh=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input,wasm:wasmBase64})
     const stats=()=>page.evaluate(()=>window.patternTest.stats())
     // A fresh provenance run follows the actual executed instances, not
     // identical geometry coordinates or source order. Loop and equal-valued
@@ -2483,7 +2488,7 @@ self.addEventListener('message',async event=>{
   try{
     browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
     const page=await browser.newPage();await page.goto('http://127.0.0.1:'+addr.port);await page.addScriptTag({content:host})
-    const observed=await page.evaluate(({probe,wasm})=>window.patternTest.nativeReferenceProbe(probe,wasm,[{show:true},{show:true},{show:false},{finish:true}]),{probe,wasm})
+    const observed=await page.evaluate(({probe,wasm})=>window.patternTest.nativeReferenceProbe(probe,wasm,[{show:true},{show:true},{show:false},{finish:true}]),{probe,wasm:wasmBase64})
     const records=observed.values.map(result=>{
       assert.equal(result.status,'success',JSON.stringify(result))
       if(result.status!=='success')throw Error('Native reference Worker probe failed')
@@ -2587,7 +2592,7 @@ export const view=canvas({draw:()=>Drawing({})})
   const snapshot:PatternSnapshot={projectId:'moves',revision:'moves',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.reset(a,10000),auth(snapshot))
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   const {sourceOutputs:outputs,sourceUses:uses,sourceInspections:rows,bindingInspections:bindings}=result
   assert.ok(outputs&&uses&&rows&&bindings)
@@ -2702,7 +2707,7 @@ export const view=canvas({draw:()=>Drawing({})})
   const revised={...snapshot,revision:'moves-revised',files:[{path:'entry.ts',text:revisedText}]}
   const revisedPattern=await preparePattern(revised,entry,auth(revised),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.reset(a,10000),auth(revised))
-  const updated=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:revisedPattern,wasm})
+  const updated=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:revisedPattern,wasm:wasmBase64})
   if(updated.status!=='success')assert.fail(JSON.stringify(updated))
   const updatedValue=updated.value as {shifted:unknown;alias:unknown;link:{start:unknown};copies:unknown;reflected:unknown}
   assert.deepEqual(updatedValue.shifted,{x:16,y:9})
@@ -2724,7 +2729,7 @@ export const view=canvas({draw:()=>Drawing({})})
   const nonPreview={...snapshot,revision:'moves-navigation-only',files:[{path:'entry.ts',text:text.replace('export const view=canvas({draw:()=>Drawing({})})','export const view=Drawing')}]}
   const navigationOnly=await preparePattern(nonPreview,entry,auth(nonPreview),{sourceIdentity:true})
   await page.evaluate(a=>window.patternTest.reset(a,10000),auth(nonPreview))
-  const navRun=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:navigationOnly,wasm})
+  const navRun=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:navigationOnly,wasm:wasmBase64})
   if(navRun.status!=='success')assert.fail(JSON.stringify(navRun))
   assert.deepEqual(navRun.value,result.value)
   assert.equal(navRun.sourceOutputs!.find(o=>o.path.join('.')==='copies.0')?.resultKind,'point')
@@ -2752,7 +2757,7 @@ export const view=canvas({draw:()=>Drawing({})})
   async function evaluate(s:PatternSnapshot){
     const pattern=await preparePattern(s,entry,auth(s),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,10000),auth(s))
-    const run=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    const run=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
     if(run.status!=='success')assert.fail(JSON.stringify(run))
     return {sites:pattern.sourceSites!,outputs:run.sourceOutputs!,uses:run.sourceUses!}
   }
@@ -2835,7 +2840,7 @@ export const view=canvas({draw:()=>Drawing({})})
   const snapshot:PatternSnapshot={projectId:'collection-transform',revision:'collection-transform',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.reset(a,10000),auth(snapshot))
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   const value=result.value as {a:{x:number;y:number};line:{length:number};moved:[{x:number;y:number},{length:number},{x:number;y:number}];reflected:[{x:number;y:number},{length:number},{x:number;y:number}];same:boolean;different:boolean;reflectedSame:boolean}
   assert.deepEqual(value.a,{x:4,y:2})
@@ -2875,7 +2880,7 @@ export const view=canvas({draw:()=>Drawing({})})
   const snapshot:PatternSnapshot={projectId:'named-collection',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.reset(a,10000),auth(snapshot))
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   const value=result.value as {base:{x:number;y:number};same:boolean;shared:boolean;reflectionShared:boolean;moved:{front:{base:{x:number;y:number};tip:{x:number;y:number}}};reflected:{front:{tip:{x:number;y:number}}}}
   assert.equal(value.same,true)
@@ -2930,7 +2935,7 @@ export const view=canvas({draw:()=>Root({})})
 `
     const snapshot:PatternSnapshot={projectId:'explicit-group',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
     const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-    const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
     if(result.status!=='success')assert.fail(JSON.stringify(result))
     assert.ok(tree&&result.canvasGeometry)
     assert.deepEqual(tree.bodies.map(b=>b.path),[['left','edge'],['left','base'],['left','curve'],['right','edge'],['right','base'],['right','curve']])
@@ -2962,7 +2967,7 @@ const Root=definePart(()=>{
 export const view=canvas({draw:()=>Root({})})
 `}]}
     const ordinary=await preparePattern(plain,entry,auth(plain),{canvasPreview:true})
-    const baseline=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+    const baseline=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
     assert.equal(baseline.result.status,'success')
     assert.ok(baseline.tree)
     assert.equal(baseline.tree.groups,undefined)
@@ -2996,7 +3001,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `
   const snapshot:PatternSnapshot={projectId:'group-module',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(tree?.groups)
   const groups=tree.groups
@@ -3034,7 +3039,7 @@ const Drawing=definePart(()=>{
 export const view=canvas({draw:()=>Drawing({})})`
   const snapshot:PatternSnapshot={projectId:'named-group-record',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(tree?.groups)
   const bodies=['first','second'].flatMap(side=>['outline.top','outline.left','notches.center'].map(key=>side+'.cutting.'+key))
@@ -3072,7 +3077,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `
   const snapshot:PatternSnapshot={projectId:'aggregate',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(tree&&result.sourceOutputs&&result.sourceUses&&tree.groups)
   const {sourceOutputs:outputs,sourceUses:uses}=result
@@ -3127,7 +3132,7 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.deepEqual((result.value as {flipped:{edge:{end:unknown}}}).flipped.edge.end,{x:-7,y:3})
   const changed={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('left=Piece({width:5})','left=Piece({width:8})')}]}
   const next=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
-  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:next,wasm})
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:next,wasm:wasmBase64})
   if(fresh.result.status!=='success')assert.fail(JSON.stringify(fresh.result))
   assert.deepEqual(fresh.tree,tree)
   assert.deepEqual(fresh.result.sourceOutputs,outputs)
@@ -3151,7 +3156,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `
   const snapshot:PatternSnapshot={projectId:'empty',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(tree&&result.sourceOutputs&&result.sourceUses&&result.sourceInspections)
   assert.deepEqual(tree.bodies.map(b=>b.path),[['moved','edge']])
@@ -3189,7 +3194,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `
     const snapshot:PatternSnapshot={projectId:'mixed-empty',revision:members,dependencies:[],files:[{path:'entry.ts',text}]}
     const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-    const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
     if(result.status!=='success')assert.fail(JSON.stringify(result))
     assert.ok(tree&&result.sourceOutputs&&result.sourceUses&&result.sourceInspections)
     assert.deepEqual(result.sourceOutputs.map(o=>o.path.join('.')),paths)
@@ -3232,8 +3237,8 @@ export function view(input:{width:number}){
   assert.equal(fresh.reusable,undefined)
   await page.evaluate(a=>window.patternTest.reset(a,5000),a)
   for(const [width,left,right] of [[5,'evaluated','evaluated'],[5,'reused','reused'],[8,'evaluated','reused']] as const){
-    const result=await page.evaluate(({pattern,wasm,width})=>window.patternTest.run(pattern,wasm,{width}),{pattern,wasm,width})
-    const expected=await page.evaluate(({fresh,wasm,width})=>window.patternTest.fresh(fresh,wasm,{width}),{fresh,wasm,width})
+    const result=await page.evaluate(({pattern,wasm,width})=>window.patternTest.run(pattern,wasm,{width}),{pattern,wasm:wasmBase64,width})
+    const expected=await page.evaluate(({fresh,wasm,width})=>window.patternTest.fresh(fresh,wasm,{width}),{fresh,wasm:wasmBase64,width})
     if(result.status!=='success'||expected.status!=='success')assert.fail(JSON.stringify({result,expected}))
     assert.deepEqual(result.value,expected.value)
     assert.equal(result.reuseFallback,false)
@@ -3267,7 +3272,7 @@ export const view=canvas({draw:()=>Drawing({})})
   async function evaluate(snapshot:PatternSnapshot){
     const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,10000),auth(snapshot))
-    const run=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    const run=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
     if(run.status!=='success')assert.fail(JSON.stringify(run))
     return {sites:pattern.sourceSites!,outputs:run.sourceOutputs!,uses:run.sourceUses!}
   }
@@ -3314,7 +3319,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `
   const snapshot:PatternSnapshot={projectId:'named-copies',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(tree&&tree.groups&&result.sourceOutputs&&result.sourceUses)
   const {sourceOutputs:outputs,sourceUses:uses}=result
@@ -3409,8 +3414,8 @@ export function view(input:{width:number;a:number;b:number}){
     [8,12,30,[run,reuse,run,run]],
   ] as const){
     const input={width,a:x,b:y}
-    const result=await page.evaluate(({pattern,wasm,input})=>window.patternTest.run(pattern,wasm,input),{pattern,wasm,input})
-    const expected=await page.evaluate(({fresh,wasm,input})=>window.patternTest.fresh(fresh,wasm,input),{fresh,wasm,input})
+    const result=await page.evaluate(({pattern,wasm,input})=>window.patternTest.run(pattern,wasm,input),{pattern,wasm:wasmBase64,input})
+    const expected=await page.evaluate(({fresh,wasm,input})=>window.patternTest.fresh(fresh,wasm,input),{fresh,wasm:wasmBase64,input})
     if(result.status!=='success'||expected.status!=='success')assert.fail(JSON.stringify({result,expected}))
     assert.deepEqual(result.value,expected.value)
     assert.equal(result.reuseFallback,false)
@@ -3445,7 +3450,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `
   const snapshot:PatternSnapshot={projectId:'copied-meeting',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const {result}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const {result}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(result.sourceOutputs&&result.sourceUses,'actual endpoint-processing source correspondence')
   const at=(key:string)=>result.sourceOutputs!.find(o=>o.path.join('.')===key)!
@@ -3477,7 +3482,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `
   const snapshot:PatternSnapshot={projectId:'standalone-copies',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(tree&&result.sourceOutputs&&result.sourceUses)
   const at=(name:string)=>result.sourceOutputs!.find(o=>o.path.join('.')===name)!
@@ -3504,7 +3509,7 @@ test('C53 explicit root coordinate creation in the real Worker',()=>withSourceWo
   async function evaluate(snapshot:PatternSnapshot,plan?:ReturnType<typeof planCoordinatePointCreation>){
     const pattern=plan?await prepareCoordinatePointCreation(plan,entry,auth(snapshot)):await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
-    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern,wasm})
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern,wasm:wasmBase64})
     if(result.status!=='success')throw Error(JSON.stringify(result))
     return {sites:pattern.sourceSites!,evidence:{geometry:result.canvasGeometry!,outputs:result.sourceOutputs!,uses:result.sourceUses!}}
   }
@@ -3565,7 +3570,7 @@ test('C53 anchored root coordinate creation advances without changing subsequent
   async function evaluate(snapshot:PatternSnapshot,plan?:ReturnType<typeof planCoordinatePointCreation>){
     const pattern=plan?await prepareCoordinatePointCreation(plan,entry,auth(snapshot)):await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
-    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern,wasm})
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern,wasm:wasmBase64})
     if(result.status!=='success')throw Error(JSON.stringify(result))
     return {sites:pattern.sourceSites!,evidence:{geometry:result.canvasGeometry!,outputs:result.sourceOutputs!,uses:result.sourceUses!}}
   }
@@ -3615,7 +3620,7 @@ const Drawing=definePart(()=>{
 export const view=canvas({draw:()=>Drawing({})})`
   const snapshot:PatternSnapshot={projectId:'private-drawing',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(tree?.groups&&result.sourceOutputs)
   assert.deepEqual(tree.bodies.map(b=>b.path.join('.')),[
@@ -3649,11 +3654,11 @@ test('ordinary Worker source recording preserves explicit public result instead 
  const traced=await preparePattern(snapshot,entry,auth(snapshot),{sourceIdentity:true})
  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{forceFresh:true})
  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
- const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:traced,wasm})
+ const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:traced,wasm:wasmBase64})
  assert.equal(result.status,'success')
  if(result.status!=='success')throw Error('Expected actual source execution')
  assert.deepEqual(result.value,{piece:{joint:{x:3,y:4}},empty:{}})
- assert.deepEqual(await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm}),{status:'success',value:result.value})
+ assert.deepEqual(await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm:wasmBase64}),{status:'success',value:result.value})
 }))
 
 test('selective Canvas binds actual cold work to the private Worker reply and denies source authority',()=>withSourceWorker(async page=>{
@@ -3665,7 +3670,7 @@ test('selective Canvas binds actual cold work to the private Worker reply and de
     if(initial)await page.evaluate(auth=>window.patternTest.reset(auth,5000),authority)
     else await page.evaluate(auth=>window.patternTest.notifyAuthority(auth),authority)
     initial=false
-    const selected=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    const selected=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
     if(selected.status!=='success')assert.fail(JSON.stringify(selected))
     assert.equal(selected.sourceOutputs,undefined)
     assert.equal(selected.sourceUses,undefined)
@@ -3688,7 +3693,7 @@ test('selective Canvas binds actual cold work to the private Worker reply and de
       assert.equal(work[0]!.instance,work[2]!.instance)
       assert.equal(work[1]!.origin.frames[0]!.instance,work[0]!.instance)
     }else assert.equal(work.length,8)
-    const eager=await page.evaluate(({ordinary,wasm})=>window.patternTest.fresh(ordinary,wasm,{}),{ordinary,wasm})
+    const eager=await page.evaluate(({ordinary,wasm})=>window.patternTest.fresh(ordinary,wasm,{}),{ordinary,wasm:wasmBase64})
     if(eager.status!=='success')assert.fail(JSON.stringify(eager))
     assert.deepEqual(selected.value,eager.value)
     assert.deepEqual(selected.canvasGeometry,eager.canvasGeometry)
@@ -3708,7 +3713,7 @@ export const view=canvas({draw:()=>Drawing({})})`
  const snapshot:PatternSnapshot={projectId:'direct-nested-reference',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
- const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+ const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
  if(result.status!=='success')assert.fail(JSON.stringify(result))
  const selected=result.sourceOutputs!.find(o=>o.path.join('.')==='cutting.outline.top.end')!
  assert.ok(selected)
@@ -3723,7 +3728,7 @@ export const view=canvas({draw:()=>Drawing({})})`
  const proposed={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end)}]}
  const next=await preparePattern(proposed,entry,auth(proposed),{canvasPreview:true})
  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(proposed))
- const evaluated=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:next,wasm})
+ const evaluated=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:next,wasm:wasmBase64})
  if(evaluated.status!=='success')assert.fail(JSON.stringify(evaluated))
  assert.equal(verifyReferenceProposal(pattern.sourceSites!,next.sourceSites!,edit,consumer,'end',selected,result.sourceUses!,evaluated.sourceOutputs!,evaluated.sourceUses!),true)
  for(const extra of [
@@ -3739,7 +3744,7 @@ export const view=canvas({draw:()=>Drawing({})})`
    const changed={...snapshot,revision:extra,files:[{path:'entry.ts',text:text.replace('return {cutting,consumer}',extra+'\n return {cutting,consumer}')}]}
    const changedPattern=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changed))
-   const changedResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changedPattern,wasm})
+   const changedResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changedPattern,wasm:wasmBase64})
    if(changedResult.status!=='success')assert.fail(JSON.stringify(changedResult))
    const value=changedResult.sourceOutputs!.find(o=>o.path.join('.')==='cutting.outline.top.end')!
    assert.ok(value)
@@ -3759,7 +3764,7 @@ export const view=canvas({draw:()=>Drawing({})})`
    const changed={...snapshot,revision:assignment,files:[{path:'entry.ts',text:restoredText}]}
    const changedPattern=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changed))
-   const changedResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changedPattern,wasm})
+   const changedResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changedPattern,wasm:wasmBase64})
    if(changedResult.status!=='success')assert.fail(JSON.stringify(changedResult))
    const value=changedResult.sourceOutputs!.find(o=>o.path.join('.')==='cutting.outline.top.end')!
    assert.ok(value)
@@ -3789,7 +3794,7 @@ export const view=canvas({draw:()=>Drawing({})})`
  const snapshot:PatternSnapshot={projectId:'public-nested-reference',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
- const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+ const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
  if(result.status!=='success')assert.fail(JSON.stringify(result))
  const front=result.sourceOutputs!.find(o=>o.path.join('.')==='front.cutting.outline.top.end')!
  const other=result.sourceOutputs!.find(o=>o.path.join('.')==='other.cutting.outline.top.end')!
@@ -3821,7 +3826,7 @@ const Hand=definePart({draw:()=>{
 export const view=canvas({draw:()=>Hand({})})`}
   const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
   await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(result.demand)
   assert.equal(result.sourceOutputs,undefined)
@@ -3830,7 +3835,7 @@ export const view=canvas({draw:()=>Hand({})})`}
   assert.notEqual(first.site,second.site)
   assert.equal(first.site,back.site)
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['first','center'])),undefined)
-  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm})
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm:wasmBase64})
   if(eager.status!=='success')assert.fail(JSON.stringify(eager))
   assert.deepEqual(result.value,eager.value)
   assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
@@ -3853,7 +3858,7 @@ export const view=canvas({draw:()=>Hand({})})`}
   const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
   const authority={...selective.selective!.identity,trusted:true}
   await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(result.demand)
   assert.equal(result.sourceOutputs,undefined)
@@ -3869,7 +3874,7 @@ export const view=canvas({draw:()=>Hand({})})`}
   assert.equal(outputs.find(o=>o.path.join('.')==='other.center')?.splitId,far.splitId)
   assert.equal(outputs.find(o=>o.path.join('.')==='again')?.splitId,near.splitId)
   assert.equal(inputs.find(use=>use.input?.projection==='center')?.input?.splitId,near.splitId)
-  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm})
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm:wasmBase64})
   if(eager.status!=='success')assert.fail(JSON.stringify(eager))
   assert.deepEqual(result.value,eager.value)
   // The two generated centers have no ordinary pair receipt. Keep all
@@ -3899,7 +3904,7 @@ export const view=canvas({draw:()=>Drawing({})})`
   const run=async(snapshot:PatternSnapshot)=>{
     const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
-    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
     if(result.status!=='success')assert.fail(JSON.stringify(result))
     assert.ok(pattern.sourceSites&&result.sourceOutputs&&result.sourceUses)
     return {sites:pattern.sourceSites,outputs:result.sourceOutputs,uses:result.sourceUses}
@@ -3949,7 +3954,7 @@ const Hand=definePart({draw:()=>{
 export const view=canvas({draw:()=>Hand({})})`}
   const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
   await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(result.demand)
   assert.equal(result.sourceOutputs,undefined)
@@ -3964,7 +3969,7 @@ export const view=canvas({draw:()=>Hand({})})`}
   assert.notEqual(first.site,second.site)
   const centers=inputs.filter(use=>use.input?.projection==='center')
   assert.deepEqual(centers.map(use=>use.input?.site),[first.site,second.site])
-  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm})
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm:wasmBase64})
   if(eager.status!=='success')assert.fail(JSON.stringify(eager))
   assert.deepEqual(result.value,eager.value)
   assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
@@ -3987,7 +3992,7 @@ export const view=canvas({draw:()=>Root({})})`
   const snap:PatternSnapshot={projectId:'style-identity',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snap,entry,auth(snap),{canvasPreview:true})
   assert.deepEqual(pattern.sourceSites!.calls.filter(c=>c.operation==='style').map(c=>c.presentation?.path),[['cutting'],['painted']])
-  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   assert.equal(actual.result.status,'success',JSON.stringify(actual.result))
   if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
   assert.ok(actual.tree&&actual.tree.styles,JSON.stringify(actual))
@@ -4032,7 +4037,7 @@ export const view=canvas({draw:()=>Drawing({})})`
   const snap:PatternSnapshot={projectId:'style-group',revision:'1',dependencies:[],files:[{path:'entry.ts',text:source}]}
   const prepare=(s:PatternSnapshot)=>preparePattern(s,entry,auth(s),{canvasPreview:true})
   const pattern=await prepare(snap)
-  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
   assert.ok(actual.tree?.styles)
   const {tree}=actual
@@ -4041,12 +4046,12 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(plain.site,painted.site);assert.equal(plain.instance,painted.instance)
   const ordinary={...snap,revision:'2',files:[{path:'entry.ts',text:source.replace("style(crossing,{color:'accent'})",'').replace("style(edge,{color:'#123456'})",'edge')}]}
   const freshPattern=await prepare(ordinary)
-  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:freshPattern,wasm})
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:freshPattern,wasm:wasmBase64})
   if(fresh.result.status!=='success')assert.fail(JSON.stringify(fresh.result))
   assert.deepEqual(actual.result.canvasGeometry,fresh.result.canvasGeometry)
   const bad={...snap,revision:'3',files:[{path:'entry.ts',text:source.replace("style(crossing,{color:'accent'})","style(edge,{color:'accent'})").replace("style(edge,{color:'#123456'})",'edge')}]}
   const badPattern=await prepare(bad)
-  const rejected=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:badPattern,wasm})
+  const rejected=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:badPattern,wasm:wasmBase64})
   assert.equal(rejected.result.status,'error')
   if(rejected.result.status==='error')assert.match(rejected.result.diagnostic,/Style requires a certified drawing occurrence/)
 }))
@@ -4059,7 +4064,7 @@ const Root=definePart(()=>({a:A({}),b:B({})}))
 export const view=canvas({draw:()=>Root({})})`
   const snap:PatternSnapshot={projectId:'style-mandatory',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snap,entry,auth(snap),{canvasPreview:true})
-  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
   assert.ok(actual.tree?.styles&&actual.receipt&&actual.publication)
   assert.deepEqual(actual.tree.styles.map(row=>row.path),[['a','edge']])
@@ -4085,7 +4090,7 @@ const Drawing=definePart(()=>{
   const run=async(text:string,revision:string)=>{
     const snap:PatternSnapshot={projectId:'style-record-safety',revision,dependencies:[],files:[{path:'entry.ts',text:prefix+text+suffix}]}
     const pattern=await preparePattern(snap,entry,auth(snap),{canvasPreview:true})
-    return page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    return page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   }
   const actual=await run(`const cutting={edge};style(cutting,{color:'accent'});const selected=group([cutting]);return {cutting,selected}`,'1')
   if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
@@ -4119,7 +4124,7 @@ const Root=definePart({draw:()=>{
 export const view=canvas({draw:()=>Root({})})`}
   const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
   await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.ok(result.demand?.presentation)
   assert.equal(result.sourceOutputs,undefined)
@@ -4129,7 +4134,7 @@ export const view=canvas({draw:()=>Root({})})`}
   const checked=acceptReturnedParts(result.demand.presentation.returned,result.demand.id,selective.selective!.presentationSites!,result.value,result.canvasGeometry!)
   assert.deepEqual(checked?.styles?.map(s=>s.path.join('.')),['visible.cutting','visible.helper'])
   assert.equal(result.demand.work.filter(w=>selective.selective!.calls.find(c=>c.id===w.site)?.operation==='distance').length,1)
-  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
   if(eager.result.status!=='success')assert.fail(JSON.stringify(eager.result))
   assert.deepEqual(result.value,eager.result.value)
   assert.deepEqual(result.canvasGeometry,eager.result.canvasGeometry)
@@ -4158,7 +4163,7 @@ export const view=canvas({draw:()=>Hand({})})`
   const initial=await prepare(snap)
   assert.ok(initial.selective?.styleRevision)
   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snap))
-  const first=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:initial,wasm})
+  const first=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:initial,wasm:wasmBase64})
   if(first.status!=='success')assert.fail(JSON.stringify(first))
   assert.equal(first.demand?.counts.constructions,3)
   assert.equal(first.presentationReuse,undefined)
@@ -4168,7 +4173,7 @@ export const view=canvas({draw:()=>Hand({})})`
   assert.equal(current.selective!.styleRevision!.geometryKey,initial.selective!.styleRevision!.geometryKey)
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(revised))
   assert.equal(await page.evaluate(()=>window.patternTest.stats().latest),undefined)
-  const reused=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:current,wasm})
+  const reused=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:current,wasm:wasmBase64})
   if(reused.status!=='success')assert.fail(JSON.stringify(reused))
   assert.equal(reused.presentationReuse?.nativeDispatches,0)
   assert.equal(reused.presentationReuse?.geometrySource.revision,'1')
@@ -4184,7 +4189,7 @@ export const view=canvas({draw:()=>Hand({})})`
   assert.deepEqual(reused.value,first.value)
   assert.deepEqual(reused.canvasGeometry,first.canvasGeometry)
   const ordinary=await preparePattern(revised,entry,auth(revised),{canvasPreview:true})
-  const oracle=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  const oracle=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
   if(oracle.result.status!=='success')assert.fail(JSON.stringify(oracle.result))
   const {drawingStyleProjection}=await import('../src/returned-parts.ts')
   assert.deepEqual(actual.projection,drawingStyleProjection(oracle.tree!))
@@ -4192,7 +4197,7 @@ export const view=canvas({draw:()=>Hand({})})`
   const geom={...revised,revision:'3',files:[{path:'entry.ts',text:nextText.replace('point(7,0)','point(8,0)')}]}
   const changed=await prepare(geom)
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(geom))
-  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changed,wasm})
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changed,wasm:wasmBase64})
   if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
   assert.equal(fresh.presentationReuse,undefined)
   assert.equal(fresh.demand?.counts.constructions,3)
@@ -4201,7 +4206,7 @@ export const view=canvas({draw:()=>Hand({})})`
   const afterRevoke=await prepare(fourth)
   await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),auth(geom))
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(fourth))
-  const revoked=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:afterRevoke,wasm})
+  const revoked=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:afterRevoke,wasm:wasmBase64})
   if(revoked.status!=='success')assert.fail(JSON.stringify(revoked))
   assert.equal(revoked.presentationReuse,undefined)
   assert.equal(revoked.demand?.counts.constructions,3)
@@ -4210,7 +4215,7 @@ export const view=canvas({draw:()=>Hand({})})`
   const fifth={...fourth,revision:'5',files:[{path:'entry.ts',text:fourth.files[0]!.text.replace('widthPx:3','widthPx:4')}]}
   const tampered=await prepare(fifth)
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(fifth))
-  const rerun=await page.evaluate(({pattern,wasm})=>window.patternTest.run({...pattern,bundle:pattern.bundle+'\n// different compiler artifact'},wasm,{}),{pattern:tampered,wasm})
+  const rerun=await page.evaluate(({pattern,wasm})=>window.patternTest.run({...pattern,bundle:pattern.bundle+'\n// different compiler artifact'},wasm,{}),{pattern:tampered,wasm:wasmBase64})
   if(rerun.status!=='success')assert.fail(JSON.stringify(rerun))
   assert.equal(rerun.presentationReuse,undefined)
   assert.equal(rerun.demand?.counts.constructions,3)
@@ -4231,17 +4236,17 @@ export const view=canvas({draw:()=>Root({})})`
   const prepare=(s:PatternSnapshot)=>preparePattern(s,entry,auth(s),{canvasPreview:true,selective:true})
   const first=await prepare(snapshot)
   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
-  const original=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:first,wasm})
+  const original=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:first,wasm:wasmBase64})
   if(original.status!=='success')assert.fail(JSON.stringify(original))
   assert.ok(original.canvasGeometry?.some(item=>'pairOccurrence'in item))
   const second={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('widthPx:1','widthPx:10000')}]}
   const next=await prepare(second)
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(second))
-  const reused=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:next,wasm})
+  const reused=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:next,wasm:wasmBase64})
   if(reused.status!=='success')assert.fail(JSON.stringify(reused))
   assert.equal(reused.presentationReuse?.nativeDispatches,0)
   assert.notDeepEqual(reused.canvasGeometry,original.canvasGeometry,'source IDs changed even though physical geometry did not')
-  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:next,wasm})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:next,wasm:wasmBase64})
   if(actual.status!=='success')assert.fail(JSON.stringify(actual))
   assert.deepEqual(reused.value,actual.value)
   assert.deepEqual(reused.canvasGeometry,actual.canvasGeometry)
@@ -4249,8 +4254,8 @@ export const view=canvas({draw:()=>Root({})})`
   const third={...second,revision:'3',files:[{path:'entry.ts',text:second.files[0]!.text.replace('widthPx:10000','widthPx:2')}]}
   const nextAgain=await prepare(third)
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(third))
-  const again=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:nextAgain,wasm})
-  const oracle=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:nextAgain,wasm})
+  const again=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:nextAgain,wasm:wasmBase64})
+  const oracle=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:nextAgain,wasm:wasmBase64})
   if(again.status!=='success'||oracle.status!=='success')assert.fail(JSON.stringify({again,oracle}))
   assert.equal(again.presentationReuse?.geometrySource.revision,'1')
   assert.equal(again.presentationReuse?.nativeDispatches,0)
@@ -4278,7 +4283,7 @@ test('real private Worker computed Reveal keeps unreturned geometry separate fro
   const snapshot:PatternSnapshot={projectId:'computed-reveal',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.deepEqual(result.canvasGeometry?.map(g=>g.path),[['a'],['shown']])
   assert.deepEqual(result.sourceOutputs?.map(g=>g.path),[['a'],['shown']])
@@ -4297,7 +4302,7 @@ test('real private Worker computed Reveal keeps unreturned geometry separate fro
   const full=await preparePattern(all,entry,auth(all),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(all))
   assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
-  const displayed=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:full,wasm})
+  const displayed=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:full,wasm:wasmBase64})
   if(displayed.status!=='success')assert.fail(JSON.stringify(displayed))
   for(const row of reveals)assert.deepEqual({...displayed.canvasGeometry!.find(g=>g.path.join('.')===row.name)!,path:[]},row.geometry)
   assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
@@ -4306,7 +4311,7 @@ test('real private Worker computed Reveal keeps unreturned geometry separate fro
   const repeated={...snapshot,revision:'3',files:[{path:'entry.ts',text:repeatedText}]}
   const repeat=await preparePattern(repeated,entry,auth(repeated),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(repeated))
-  const repeats=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:repeat,wasm})
+  const repeats=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:repeat,wasm:wasmBase64})
   assert.equal(repeats.status,'success',JSON.stringify(repeats))
   assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
 }))
@@ -4400,7 +4405,7 @@ test('actual Worker Layer identities share the emitted Style target and preserve
   const text=layerMembershipFixture
   const snapshot:PatternSnapshot={projectId:'layer-membership',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   const result=actual.result
   if(result.status!=='success')assert.fail(JSON.stringify({result,sites:pattern.sourceSites?.calls.filter(c=>['layer','inLayer','style'].includes(c.operation))}))
   const tree:import('../src/returned-parts.ts').ReturnedParts|undefined=actual.tree
@@ -4467,7 +4472,7 @@ const Root=definePart(()=>{
 export const view=canvas({draw:()=>Root({})})`
   const snapshot:PatternSnapshot={projectId:'layer-public-group',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
   const tree=actual.tree
   assert.ok(tree?.layers)
@@ -4488,7 +4493,7 @@ export const view=canvas({draw:()=>Root({})})`
   assert.deepEqual(actual.result.canvasGeometry!.filter(g=>g.kind==='segment').map(g=>g.path.join('.')),['front.outer.top','front.notches.mark'])
   const unavailable={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('front.layers.cut','front.layers.privateLayer')},{path:'piece.ts',text:piece}]}
   const bad=await preparePattern(unavailable,entry,auth(unavailable),{canvasPreview:true})
-  const denied=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:bad,wasm})
+  const denied=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:bad,wasm:wasmBase64})
   assert.equal(denied.result.status,'error')
 }))
 
@@ -4506,7 +4511,7 @@ const Drawing=definePart({draw:()=>{
 export const view=canvas({draw:()=>Drawing({})})`
     const snapshot:PatternSnapshot={projectId:'layer-root-only',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
     const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-    const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
     if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
     assert.ok(actual.tree?.layers?.published.some(r=>r.path.join('.')==='outside'))
     const {acceptReturnedParts}=await import('../src/returned-parts.ts')
@@ -4527,7 +4532,7 @@ const Drawing=definePart(()=>{
 export const view=canvas({draw:()=>Drawing({})})`
     const snapshot:PatternSnapshot={projectId:'layer-direct-record',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
     const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-    const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
     const result=actual.result
     if(result.status!=='success')assert.fail(JSON.stringify(result))
     assert.equal(actual.tree?.layers?.applications.length,nested?2:1)
@@ -4555,7 +4560,7 @@ export const view=canvas({draw:()=>Drawing({})})`
   const snapshot:PatternSnapshot={projectId:'layer-imported-root',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'root.ts',text:moduleText},{path:'unused.ts',text:unusedText}]}
   const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
   assert.deepEqual(pattern.sourceSites?.rootLayerSites?.map(site=>site.split(':')[0]),['root.ts'])
-  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
   if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
   assert.ok(actual.tree?.layers?.published.some(r=>r.path.join('.')==='root'))
   assert.deepEqual(actual.tree?.layers?.definitions.map(d=>d.name),['default','root'])
@@ -4603,7 +4608,7 @@ export const view=canvas({draw:()=>Piece({})})`
     const snapshot:PatternSnapshot={projectId:'markers',revision:'m',dependencies:[],files:[{path:'entry.ts',text}]}
     const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
-    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
     if(result.status!=='success')throw Error(JSON.stringify(result).slice(0,480))
     return {text,snapshot,sites:pattern.sourceSites!,outputs:result.sourceOutputs!,uses:result.sourceUses!,geometry:result.canvasGeometry!}
   }
@@ -4701,7 +4706,7 @@ export const view=canvas({draw:()=>Piece({})})`
   async function evaluate(source:string){
     const snapshot:PatternSnapshot={projectId:'layer-marker',revision:'1',dependencies:[],files:[{path:'entry.ts',text:source}]}
     const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
-    const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm:wasmBase64})
     assert.equal(actual.result.status,'success',JSON.stringify(actual.result).slice(0,700))
     assert.ok(actual.tree?.layers)
     if(actual.result.status!=='success')throw Error('Layer marker Worker failed')
@@ -4768,7 +4773,7 @@ export const view=canvas({draw:()=>Drawing({})})`}
   const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
   assert.ok(selective.selective!.styleRevision?.layerProof,'Layer-bearing certificate seals the exact presentation proof')
   await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.equal(result.sourceOutputs,undefined)
   assert.equal(result.sourceUses,undefined)
@@ -4780,7 +4785,7 @@ export const view=canvas({draw:()=>Drawing({})})`}
   assert.equal(layers.layers.definitions.filter(d=>d.name==='unused').length,2)
   assert.equal(result.demand?.counts.layerDeclarations,5)
   assert.equal(result.demand?.work.filter(w=>selective.selective!.calls.find(c=>c.id===w.site)?.operation==='segment').length,5)
-  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
   if(eager.result.status!=='success')assert.fail(JSON.stringify(eager.result))
   assert.deepEqual(result.value,eager.result.value)
   assert.deepEqual(result.canvasGeometry,eager.result.canvasGeometry)
@@ -4825,7 +4830,7 @@ const Drawing=definePart({draw:()=>({drawing:{piece:Piece({n:3}),layers:{shared,
 export const view=canvas({draw:()=>Drawing({})})`}
   const selected=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
   await page.evaluate(a=>window.patternTest.reset(a,5000),{...selected.selective!.identity,trusted:true})
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selected,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selected,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   const projection=await page.evaluate(()=>window.patternTest.selectiveLayerPresentation())
   assert.ok(projection?.layers)
@@ -4834,7 +4839,7 @@ export const view=canvas({draw:()=>Drawing({})})`}
   assert.equal(result.sourceOutputs,undefined)
   assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['piece','edge'])),undefined)
-  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
   if(eager.result.status!=='success')assert.fail(JSON.stringify(eager.result))
   assert.deepEqual(result.canvasGeometry,eager.result.canvasGeometry)
   assert.ok(eager.tree?.layers)
@@ -4855,7 +4860,7 @@ export const view=canvas({draw:()=>Drawing({})})`}
     assert.equal(plan.selective?.layerPresentation,true)
     assert.equal(!!plan.selective?.styleRevision?.layerProof,drawing.includes('style('))
     await page.evaluate(a=>window.patternTest.reset(a,5000),{...plan.selective!.identity,trusted:true})
-    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm:wasmBase64})
     if(result.status!=='success')assert.fail(JSON.stringify(result))
     const layers=await page.evaluate(()=>window.patternTest.selectiveLayerPresentation())
     assert.deepEqual(layers?.layers?.published,[{id:'source-layer:builtin:default',path:['published']}])
@@ -4868,7 +4873,7 @@ const Drawing=definePart({draw:()=>({drawing:{a:point(1,2),published:true?defaul
 export const view=canvas({draw:()=>Drawing({})})`}
   const plan=await fixture('Hand.ts',true,dynamic)
   await page.evaluate(a=>window.patternTest.reset(a,5000),{...plan.selective!.identity,trusted:true})
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm:wasmBase64})
   assert.equal(result.status,'error')
   assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
 }))
@@ -4890,7 +4895,7 @@ export const view=canvas({draw:()=>Drawing({})})`
   const first=await prepare(snapshot)
   assert.ok(first.selective?.styleRevision,'Layer-bearing literal Style requires a sealed current Layer proof')
   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
-  const initial=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:first,wasm})
+  const initial=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:first,wasm:wasmBase64})
   if(initial.status!=='success')assert.fail(JSON.stringify(initial))
   const before=await page.evaluate(()=>window.patternTest.selectiveLayerPresentation())
   assert.ok(before?.layers)
@@ -4900,7 +4905,7 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(plan.selective!.styleRevision!.geometryKey,first.selective!.styleRevision!.geometryKey)
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(changed))
   assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.equal(result.presentationReuse?.nativeDispatches,0)
   assert.equal(result.sourceOutputs,undefined)
@@ -4911,7 +4916,7 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.notDeepEqual(current.layer?.layers?.definitions,before.layers.definitions,'offset-shifted Layer ids must be current')
   assert.equal(current.layer?.layers?.published.filter(row=>row.id==='source-layer:builtin:default').length,2)
   const ordinary=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
-  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
   if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
   const {drawingLayerProjection,drawingStyleProjection}=await import('../src/returned-parts.ts')
   assert.deepEqual(current.layer,drawingLayerProjection(actual.tree!))
@@ -4921,7 +4926,7 @@ export const view=canvas({draw:()=>Drawing({})})`
   const layerEdit:PatternSnapshot={...changed,revision:'3',files:[{path:'entry.ts',text:changed.files[0]!.text.replace("layer('outer')","layer('outerChanged')")} ]}
   const changedLayer=await prepare(layerEdit)
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(layerEdit))
-  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changedLayer,wasm})
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changedLayer,wasm:wasmBase64})
   if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
   assert.equal(fresh.presentationReuse,undefined)
   assert.ok(fresh.demand?.counts.constructions)
@@ -4929,7 +4934,7 @@ export const view=canvas({draw:()=>Drawing({})})`
   const correct=await prepare(fourth),tampered=structuredClone(correct)
   const forged={...tampered,selective:{...tampered.selective!,presentationSites:{...tampered.selective!.presentationSites!,rootLayerSites:[]}}}
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(fourth))
-  const rejected=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:forged,wasm})
+  const rejected=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:forged,wasm:wasmBase64})
   assert.equal(rejected.status,'error','missing source-certified root Layer cannot be admitted by Style cache')
   assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
 }))
@@ -4953,18 +4958,18 @@ export const view=canvas({draw:()=>Drawing({})})`}
   const selected=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
   const authority={...selected.selective!.identity,trusted:true}
   await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
-  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selected,wasm})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selected,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.equal(result.demand?.work.filter(row=>row.aggregate).length,4)
   assert.equal(result.demand?.counts.collectionExtra,8)
   assert.equal(result.sourceOutputs,undefined);assert.equal(result.sourceUses,undefined)
   assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['first','moved','edge'])),undefined)
-  const full=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  const full=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
   if(full.result.status!=='success')assert.fail(JSON.stringify(full.result))
   assert.deepEqual(result.value,full.result.value);assert.deepEqual(result.canvasGeometry,full.result.canvasGeometry)
   const forged={...selected,selective:{...selected.selective!,calls:selected.selective!.calls.map(c=>c.aggregateSource?{...c,aggregateSource:c.aggregateSource.slice(0,1)}:c)}}
-  const failed=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:forged,wasm})
+  const failed=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:forged,wasm:wasmBase64})
   assert.equal(failed.status,'error')
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['first','moved','edge'])),undefined)
 }))

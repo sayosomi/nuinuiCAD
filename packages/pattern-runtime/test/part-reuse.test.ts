@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import { createServer } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -19,6 +20,7 @@ const root=fileURLToPath(new URL('../../../',import.meta.url))
 const location=process.env.NUI_GEOMETRY_WASM
 if(!location)throw new Error('Set NUI_GEOMETRY_WASM')
 const wasm=[...readFileSync(resolve(location))]
+const wasmBase64=Buffer.from(wasm).toString('base64')
 const entry:Entry={file:'entry.ts',exportName:'view'}
 const hand=readFileSync(join(root,'packages/sdk/examples/hand.ts'),'utf8')
 const body=`
@@ -248,14 +250,17 @@ test('real same-revision Worker reuses independent instances, tracks branch and 
     const page=await browser.newPage()
     await page.goto('http://127.0.0.1:'+addr.port)
     await page.addScriptTag({content:host})
+    assert.deepEqual(await page.evaluate(encoded=>window.patternTest.fixtureArtifactProof(encoded),wasmBase64),{
+      byteLength:wasm.length,digest:createHash('sha256').update(Buffer.from(wasm)).digest('hex'),independent:true
+    })
     const s=snapshot(),p=await prepared(s),a=auth(s)
     const ordinary=await preparePattern(s,entry,a,{forceFresh:true})
     assert.equal(ordinary.reusable,undefined)
     assert.equal(p.reusable,true)
     await page.evaluate(a=>window.patternTest.reset(a,5000),a)
     const input={width:12,leftX:24,chooseLeft:true,fail:false,cycle:false}
-    const run=(pattern:typeof p, i:unknown, bytes=wasm)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input:i,wasm:bytes})
-    const fresh=(pattern:typeof p,i:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input:i,wasm})
+    const run=(pattern:typeof p, i:unknown, bytes:readonly number[]|string=wasmBase64)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input:i,wasm:bytes})
+    const fresh=(pattern:typeof p,i:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input:i,wasm:wasmBase64})
     const stats=()=>page.evaluate(()=>window.patternTest.stats())
     const workerCreated=page.waitForEvent('worker')
     const first=result(await run(p,input))
@@ -593,7 +598,7 @@ export const view=canvas({draw:()=>Root({})})
     browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
     const page=await browser.newPage(),oracle=await browser.newPage()
     for(const p of [page,oracle]){await p.goto('http://127.0.0.1:'+addr.port);await p.addScriptTag({content:code})}
-    const onPage=(p:typeof page,pattern:PreparedPattern,input:unknown)=>p.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm})
+    const onPage=(p:typeof page,pattern:PreparedPattern,input:unknown)=>p.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm:wasmBase64})
     await run({text,snapshot,page,oracle,onPage})
   }finally{
     await browser?.close()
@@ -863,8 +868,8 @@ export function view(input:{width:number}){
       const full=await preparePattern(s,entry,a,{forceFresh:true})
       assert.equal(p.reusable,true)
       await page.evaluate(a=>window.patternTest.reset(a,5000),a)
-      const run=(width:number)=>page.evaluate(({pattern,wasm,input})=>window.patternTest.run(pattern,wasm,input),{pattern:p,wasm,input:{width}})
-      const fresh=(width:number)=>page.evaluate(({pattern,wasm,input})=>window.patternTest.fresh(pattern,wasm,input),{pattern:full,wasm,input:{width}})
+      const run=(width:number)=>page.evaluate(({pattern,wasm,input})=>window.patternTest.run(pattern,wasm,input),{pattern:p,wasm:wasmBase64,input:{width}})
+      const fresh=(width:number)=>page.evaluate(({pattern,wasm,input})=>window.patternTest.fresh(pattern,wasm,input),{pattern:full,wasm:wasmBase64,input:{width}})
       for(const [width,evaluated,reused] of [[20,2,0],[20,0,2],[25,1,1]] as const){
         const current=result(await run(width))
         assert.deepEqual(current.counts,{evaluated,reused})
@@ -926,7 +931,7 @@ export const view=canvas({draw:()=>Root({})})
       const text=template.replace('offset({from:base,dx:3,dy:4})',call)
       const s=snapshot('canvas-group-drag',text),a=auth(s)
       const normal=await preparePattern(s,entry,a,{canvasPreview:true})
-      const run=(p:typeof page,pattern:PreparedPattern,input:unknown)=>p.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm})
+      const run=(p:typeof page,pattern:PreparedPattern,input:unknown)=>p.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm:wasmBase64})
       await page.evaluate(a=>window.patternTest.reset(a,5000),a)
       const original=await run(page,normal,{})
       if(original.status!=='success')assert.fail(JSON.stringify(original))
