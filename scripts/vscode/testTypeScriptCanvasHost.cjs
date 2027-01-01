@@ -1288,7 +1288,7 @@ const testNumericStep=async()=>{
   assert.equal(doc.version,burstVersion+1,'rapid burst is one native edit')
   assert.equal(burstEvents.filter(o=>o.type==='numericDragPrepared').length,1,'one certified transient preparation')
   assert.equal(burstEvents.filter(o=>o.type==='numericDragVerified'&&o.outputs).length,1,'one final authorization proof')
-  write({step:'rapid 12-key burst measured',issuedMs,writeMs,elapsedMs:Date.now()-burstStart,finalValue:-6,docVersionDelta:doc.version-burstVersion,prepared:1,verified:1})
+  write({step:'certified transaction internal 12-key burst measured',issuedMs,writeMs,elapsedMs:Date.now()-burstStart,finalValue:-6,docVersionDelta:doc.version-burstVersion,prepared:1,verified:1})
   await selectDx();const zeroVersion=doc.version,zeroHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
   await stepKey(1);await stepKey(-1);await stepKey(-1);await stepKey(1)
   await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(zeroHistory);return h.some(o=>o.type==='numericStepStatus'&&o.state==='finished without write')},'opposite keys cancel without edit')
@@ -1328,7 +1328,7 @@ const testNumericStep=async()=>{
   view=await renderedAfter(view.generation)
   assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:31,y:2})
   assert.equal(doc.version,holdVersion+1)
-  write({step:'long keyboard repeat measured',count:32,issuedMs:holdIssuedMs,elapsedMs:Date.now()-holdStart,movingFrames,finalValue:31,docVersionDelta:doc.version-holdVersion})
+  write({step:'certified transaction internal repeat measured',count:32,issuedMs:holdIssuedMs,elapsedMs:Date.now()-holdStart,movingFrames,finalValue:31,docVersionDelta:doc.version-holdVersion})
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===source.replace('dx: -18','dx: -1'))
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===source.replace('dx: -18','dx: 31'))
   await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic)
@@ -1372,7 +1372,7 @@ const testNumericStep=async()=>{
   await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
   assert.equal(doc.getText(),source);assert.equal(doc.version,beforeCancel)
   view=await renderedAfter(held.generation)
-  write({step:'native source Step forward/backward shares certified actual Worker and one source write; held proof retired after selection change',view})
+  write({step:'internal certified geometry Step shares actual Worker and one source write; held proof retired after selection change',view})
   const readonlyEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const readonlyAt=source.indexOf('dx: -18')+4
   readonlyEditor.selection=new vscode.Selection(doc.positionAt(readonlyAt),doc.positionAt(readonlyAt+3))
