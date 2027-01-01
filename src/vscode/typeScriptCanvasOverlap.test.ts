@@ -9,7 +9,7 @@ vi.mock('../../packages/pattern-runtime/src/session',()=>({PatternSession:class 
 vi.mock('../components/canvasRenderer',()=>({renderCanvasGeometry:paint}))
 vi.mock('./VSCodeCanvasRibbonOverlay',()=>({VSCodeCanvasRibbonOverlay:()=>null}))
 
-let generation=0
+let generation=0,epoch=0
 const messages:PreviewViewMessage[]=[]
 const host=(data:object)=>act(()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,...data}}))})
 const command=(commandId:string)=>host({type:'canvasCommand',commandId})
@@ -64,6 +64,7 @@ beforeEach(async()=>{
 async function publishFixture(){
   messages.length=0
   host({type:'invalidate'})
+  host({type:'numericInteraction',epoch:++epoch,enabled:true})
   await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:sites},authority:{},wasm:[]}}))})
   host({type:'accept'})
   command('resetCanvasView')
@@ -213,6 +214,44 @@ it('keeps keyboard focus on the active option and returns focus on cancellation'
   fireEvent.keyDown(rows[2]!,{key:'Escape'})
   expect(document.activeElement).toBe(canvas)
   expect(selections()).toEqual([])
+})
+it('drops pre-threshold and queued drags across synthetic focus transitions without evaluating geometry',()=>{
+  const evaluations=run.mock.calls.length
+  const transition=()=>{
+    host({type:'numericInteraction',epoch:++epoch,enabled:false})
+    host({type:'numericInteraction',epoch:++epoch,enabled:true})
+  }
+  click();key('ArrowDown');key('Enter')
+  pointer('pointerdown');transition();pointer('pointermove',406);pointer('pointerup')
+  const starts=()=>messages.filter(m=>m.type==='numericDragStart')
+  expect(starts()).toHaveLength(0)
+  pointer('pointerdown');pointer('pointermove',406)
+  const held=starts()[0]!
+  expect(held).toMatchObject({generation,epoch,selected:{path:first}})
+  transition()
+  host({type:'startNumericStep',epoch:held.epoch,request:33,site:first.join('.'),role:'dx',delta:1})
+  expect(starts()).toHaveLength(1)
+  pointer('pointerdown');pointer('pointermove',406)
+  const fresh=starts()[1]!
+  expect(fresh).toMatchObject({generation,epoch,selected:{path:first}})
+  host({type:'finishNumericDrag',epoch:held.epoch,request:fresh.request})
+  pointer('pointercancel')
+  expect(messages.filter(m=>m.type==='numericDragCancelled')).toEqual([
+    {type:'numericDragCancelled',generation,epoch,request:fresh.request}
+  ])
+  expect(run.mock.calls.length).toBe(evaluations)
+})
+it('binds Step to its initiating epoch and keeps a claimed display until exact cleanup',()=>{
+  host({type:'startNumericStep',epoch,request:33,site:first.join('.'),role:'dx',delta:1})
+  const start=messages.find(m=>m.type==='numericDragStart')!
+  expect(start).toMatchObject({generation,epoch,stepRequest:33})
+  host({type:'numericInteraction',epoch:++epoch,enabled:false,claimed:start.request})
+  host({type:'numericInteraction',epoch:++epoch,enabled:true,claimed:start.request})
+  host({type:'startNumericStep',epoch,request:34,site:first.join('.'),role:'dx',delta:1})
+  expect(messages).toContainEqual({type:'numericStepUnavailable',epoch,generation,request:34})
+  host({type:'finishNumericDrag',epoch:start.epoch,request:start.request})
+  host({type:'startNumericStep',epoch,request:35,site:first.join('.'),role:'dx',delta:1})
+  expect(messages.filter(m=>m.type==='numericDragStart').at(-1)).toMatchObject({generation,epoch,stepRequest:35})
 })
 it('admits drag only for the committed editable owner, never the provisional front',()=>{
   click();key('ArrowDown');key('Enter')

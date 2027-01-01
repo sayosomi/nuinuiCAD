@@ -621,6 +621,53 @@ const testViewportGrid=async()=>{
 
 }
 
+const testNumericEpoch=async()=>{
+  const doc=await open('drag-positional.ts'),initial=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0)
+  await until(canvasActive,'actual epoch Canvas active')
+  const startCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length
+  const renderCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+  const tip=view.geometry.find(g=>g.path.join('.')==='hand.tip').point
+  const start={x:view.size.width/2+view.viewport.panX+tip.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-tip.y*view.viewport.zoom}
+  const at={x:start.x+3*view.viewport.zoom,y:start.y-2*view.viewport.zoom}
+  const hold=action=>cmd('nuinuiCAD.testTsCanvasNumericStart',action)
+  const gesture=async count=>{
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...start})
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...at})
+    await until(async()=>await hold('count')===count,'real queued start '+count)
+    const rows=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').slice(startCount)
+    return rows.at(-1)
+  }
+  await hold('hold')
+  try{
+    const old=await gesture(1)
+    assert.ok(old&&Number.isSafeInteger(old.epoch));assert.equal(old.generation,view.generation)
+    assert.equal(doc.getText(),initial);assert.equal(doc.version,version)
+    await cmd('workbench.action.focusFirstEditorGroup')
+    await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&panels('nuinuiCAD.tsCanvas')===1,'Source temporarily active while Canvas remains open')
+    await cmd('workbench.action.focusSecondEditorGroup')
+    await until(canvasActive,'native Canvas reactivation')
+    const fresh=await gesture(2)
+    assert.ok(fresh.epoch>old.epoch);assert.equal(fresh.generation,old.generation)
+    // Both messages came from the actual renderer. Release the earlier one
+    // after reactivation; it must neither prepare nor cancel the newer drag.
+    assert.equal(await hold('release-one'),1)
+    assert.equal(doc.getText(),initial);assert.equal(doc.version,version)
+    assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).some(o=>o.type==='numericDragPrepared'&&o.request===old.request&&o.generation===old.generation))
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,renderCount)
+    assert.equal(await hold('release-one'),0)
+    const frame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'&&o.request===fresh.request&&o.generation===fresh.generation&&o},'new actual pointer preparation survives obsolete start')
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...at})
+    await until(()=>doc.version===version+1,'fresh exact native edit')
+    const text=doc.getText();assert.equal(text,initial.replace('offset(base, -18, /* dy */ 2)','offset(base, -15, /* dy */ 4)'))
+    const rendered=await renderedAfter(view.generation);assert.deepEqual(rendered.geometry,frame.geometry)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
+    write({step:'TS actual visible Canvas deactivation/reactivation retired queued start, no reevaluation or stale edit, newer real pointer and native Undo/Redo PASS'})
+  }finally{await hold('release-all')}
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testNumericDrag=async()=>{
   const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
   const exerciseFence=async(phase,doc)=>{
@@ -2076,6 +2123,68 @@ const testEndpointConvert=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 
+const testSharedAbsolute=async()=>{
+  const doc=await open('shared-absolute.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0)
+  assert.ok(!view.diagnostic);await until(canvasActive,'shared absolute Canvas active')
+  const geometry=view.geometry,source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const start=initial.indexOf('const tip=')+6
+  source.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+3))
+  await cmd('workbench.action.focusActiveEditorGroup')
+  await until(async()=>vscode.window.activeTextEditor===source&&doc.getText(source.selection)==='tip'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'exact source declaration')
+  const version=doc.version
+  write({step:'TS shared absolute Source search'});await cmd('nuinuiCAD.convertPointToXYOffset')
+  const xy=initial.replace('point(13,20)','offset(A, 3,0)')
+  await until(()=>doc.getText()===xy,'single exact source shared XY edit')
+  assert.equal(doc.version,version+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,geometry)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'fresh shared Canvas active')
+  const pos=name=>{const g=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(g);return {x:view.size.width/2+view.viewport.panX+g.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-g.point.y*view.viewport.zoom}}
+  fs.writeFileSync(path.join(root,'ts-shared-absolute-position.json'),JSON.stringify({tip:pos('second.tip'),base:pos('second.A')}))
+  write({step:'TS shared absolute second target'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='second.tip'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'actual second shared owner target')
+  const prior=doc.version
+  write({step:'TS shared absolute Canvas base'});await cmd('nuinuiCAD.convertPointToAngleDistanceOffset')
+  const polar=initial.replace('point(13,20)','polar(twin, 0,3)')
+  await until(()=>doc.getText()===polar,'single exact Canvas shared polar edit')
+  assert.equal(doc.version,prior+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,geometry)
+  assert.ok(view.selectedPaths.some(p=>p.join('.')==='second.tip'))
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===polar)
+  // Divergent private child bases must not authorize a rewrite from the
+  // currently selected/first instance alone, although the target is literal.
+  const divergent=initial.replace('const second=Piece({base:point(10,20)})','const second=Piece({base:point(11,20)})')
+  assert.notEqual(divergent,initial);await replace(doc,divergent)
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0)
+  assert.ok(!view.diagnostic)
+  const divergentEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  divergentEditor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+3))
+  await cmd('workbench.action.focusActiveEditorGroup')
+  await until(async()=>vscode.window.activeTextEditor===divergentEditor&&doc.getText(divergentEditor.selection)==='tip'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'divergent shared source')
+  const divergentVersion=doc.version,h=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await cmd('nuinuiCAD.convertPointToXYOffset')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(h).some(o=>o.type==='pointConversionStatus'&&o.state==='finished'&&o.diagnostic),'divergent shared base rejected')
+  assert.equal(doc.getText(),divergent);assert.equal(doc.version,divergentVersion)
+  write({step:'TS shared absolute exact Source first and actual Canvas second source/base identity, all geometry unchanged and native Undo/Redo; divergent instances rejected without write PASS'})
+  await cmd('workbench.action.closeAllEditors')
+  const mixedDoc=await open('shared-mixed.ts'),mixedText=mixedDoc.getText(),mixedVersion=mixedDoc.version
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'mixed shared formula Canvas')
+  const mixedGeometry=view.geometry
+  fs.writeFileSync(path.join(root,'ts-shared-mixed-position.json'),JSON.stringify({formula:pos('second.formula'),single:pos('single')}))
+  write({step:'TS shared mixed select formula'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='second.formula'&&!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'unsupported shared formula alone')
+  write({step:'TS shared mixed add singleton'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.paths?.some(p=>p.join('.')==='second.formula')&&o.paths?.some(p=>p.join('.')==='single')&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'mixed selection keeps supported singleton')
+  write({step:'TS shared mixed choose singleton base'});await cmd('nuinuiCAD.convertPointToXYOffset')
+  const mixedExpected=mixedText.replace('single=point(100,100)','single=offset(origin, 3,0)')
+  await until(()=>mixedDoc.getText()===mixedExpected,'mixed conversion skips shared formula')
+  assert.equal(mixedDoc.version,mixedVersion+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,mixedGeometry)
+  await sourceUndoOrRedo(mixedDoc,'undo',()=>mixedDoc.getText()===mixedText)
+  await sourceUndoOrRedo(mixedDoc,'redo',()=>mixedDoc.getText()===mixedExpected)
+  write({step:'TS mixed shared formula skipped; singleton source and all geometry preserved with native Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testSharedRelative=async()=>{
   const doc=await open('shared-relative.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -3525,6 +3634,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointOverlap'){await testEndpointOverlap();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideExtracted'){await testExtractedCurveSide();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedAbsolute'){await testSharedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedRelative'){await testSharedRelative();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='importedConvert'){await testImportedConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceConvert'){await testSourceConvert();write({pass:true});return}
@@ -3549,6 +3659,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='inspection'){await testInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericEpoch'){await testNumericEpoch();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
   const source=await open('hand.ts');await cmd('nuinuiCAD.openCanvas');
   const first=await renderedAfter(0);write({step:'actual Worker and shared Canvas',first});assert.ok(!first.diagnostic,first.diagnostic);

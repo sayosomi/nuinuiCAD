@@ -31,7 +31,7 @@ export function polarChange(values:Pair,reverse:boolean,module:WebAssembly.Modul
     requiresConfirmation:original.some((n,i)=>!Object.is(n,proposed[i])||!Object.is(reference[i],xy[i]))}
 }
 
-function literal(node:ts.Expression):number|undefined{
+export function literal(node:ts.Expression):number|undefined{
   if(ts.isParenthesizedExpression(node))return literal(node.expression)
   if(ts.isNumericLiteral(node))return Number(node.text)
   if(ts.isPrefixUnaryExpression(node)&&ts.isNumericLiteral(node.operand)){
