@@ -103,10 +103,28 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   }
   if(counts.dispatches!==dispatches||counts.disposals!==sequence.disposals()
     ||angleIndex!==receipt.angles.length||next!==receipt.inputs.length)return false
-  return receipt.outputs.every((output,index)=>{
-    const item=geometry[index]!
-    return !output.bindings&&kind(output)===(item.kind==='point'?'point':'path')
-      &&(item.kind==='point'||item.kind===(output.pathKind??sourcePathKind(calls.get(output.site)!.operation)))
-      &&JSON.stringify(output.path)===JSON.stringify(item.path)
+  const pending=new Map<string,SourceOccurrence>()
+  const displayed=new Set<string>()
+  const valid=receipt.outputs.every((output,index)=>{
+    const item=geometry[index]
+    if(!output||!item)return false
+    const {path,bindings,...occurrence}=output
+    if(bindings!==undefined||!Array.isArray(path)||!validTarget(occurrence))return false
+    const key=JSON.stringify(path)
+    if(displayed.has(key)||key!==JSON.stringify(item.path))return false
+    displayed.add(key)
+    const expected=pending.get(key)
+    if(expected){
+      if(!sameReferenceOccurrence(expected,occurrence))return false
+      pending.delete(key)
+    }
+    if(kind(output)!==(item.kind==='point'?'point':'path')
+      ||item.kind!=='point'&&item.kind!==(output.pathKind??sourcePathKind(calls.get(output.site)!.operation)))return false
+    // Path projections are actual returned children of this producer.
+    // The same geometry coordinates alone cannot establish endpoint identity.
+    if(item.kind!=='point')for(const role of ['start','end'] as const)
+      pending.set(JSON.stringify([...path,role]),{...occurrence,projection:role})
+    return true
   })
+  return valid&&pending.size===0
 }

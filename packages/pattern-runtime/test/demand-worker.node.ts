@@ -610,3 +610,24 @@ export const view=canvas({draw:()=>Both({})})`)
   assert.deepEqual(cuts.map(c=>c.invocationCount),[2,2])
   reject({inputs:inputs.map(use=>use===cuts[1]?{...use,input:cuts[0]!.input!}:use)})
 })
+
+test('displayed ordinary path endpoints retain their exact producer and projection',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {reverse} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const line=segment(point(0,0),point(10,0))
+ const other=reverse(segment(point(20,0),point(10,0)))
+ return {drawing:{line,other}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const {outputs}=result.demand
+  const geometry=result.canvasGeometry
+  const at=(path:string)=>outputs.findIndex(o=>o.path.join('.')===path)
+  for(const [a,b] of [['line.start','line.end'],['line.end','other.start'],['other.start','other.end']] as const){
+    const left=at(a),right=at(b)
+    assert.ok(left>=0&&right>=0)
+    const swapped=outputs.map((o,i)=>i===left?{...outputs[right]!,path:o.path}:i===right?{...outputs[left]!,path:o.path}:o)
+    assert.equal(validDemand(result.plan,{...result.demand,outputs:swapped},'test',geometry),false,a)
+    assert.equal(validDemand(result.plan,{...result.demand,outputs:outputs.filter((_,i)=>i!==left)},'test',geometry.filter((_,i)=>i!==left)),false,a+' missing')
+  }
+})
