@@ -172,20 +172,21 @@ function importedConstructor(program:ts.Program,symbol:ts.Symbol,operation:'poin
   return decl
 }
 
-export function qualifiedReferences(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
+export function qualifiedReferences(source:ts.SourceFile,program:ts.Program,table:SourceSites,sites:readonly CallSite[],
   receiver:ts.Declaration|undefined){
   const checker=program.getTypeChecker()
   if(!receiver||!ts.isVariableDeclaration(receiver)||!ts.isIdentifier(receiver.name)
     ||!receiver.initializer||!ts.isCallExpression(receiver.initializer)||!ts.isIdentifier(receiver.initializer.expression)
-    ||receiver.end>site.call.start||receiver.getSourceFile()!==source)return
+    ||sites.some(site=>receiver.end>site.call.start)||receiver.getSourceFile()!==source)return
   const childSymbol=checker.getSymbolAtLocation(receiver.initializer.expression)
   if(!childSymbol)return
   const child=childSymbol.flags&ts.SymbolFlags.Alias?importedConstructor(program,childSymbol,'definePart'):childSymbol.valueDeclaration
   if(!child||!ts.isVariableDeclaration(child))return
-  return qualifiedOwners(source,program,table,site,childSymbol,child)
+  return qualifiedOwners(source,program,table,sites,childSymbol,child)
 }
 
-export function conversionOperands(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite){
+export function conversionOperands(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
+  resolveQualified?:NonNullable<ReturnType<typeof qualifiedReferences>>){
   const checker=program.getTypeChecker()
   const from=site.operation as PointOperation,file=site.file
   if(!Object.hasOwn(roles,from)||site.arguments.length!==(from==='point'?2:3))return
@@ -219,7 +220,7 @@ export function conversionOperands(source:ts.SourceFile,program:ts.Program,table
   if(reference.member){
     if(imported||!symbol||from==='point'&&axes.some(a=>a?.bare))return
     const receiver=symbol.valueDeclaration
-    const qualified=qualifiedReferences(source,program,table,site,receiver)?.(receiver,reference.member,projection)
+    const qualified=(resolveQualified??qualifiedReferences(source,program,table,[site],receiver))?.(receiver,reference.member,projection)
     if(qualified)return {...operands,qualified,baseSite:qualified.base,aliased:false,member:reference.member}
     return
   }

@@ -1383,13 +1383,18 @@ test('absolute Part uses saved named import, moved sibling and confirmed polar d
   }
 })
 
-test('absolute Part excludes later callers and holds qualified multi while intersecting ordinary bases',async()=>{
+test('absolute Part excludes later callers and intersects qualified and ordinary bases',async()=>{
   const snapshot=qualifiedSnapshot('point(13,20)',true)
   snapshot.files[0]!.text=snapshot.files[0]!.text.replace('const first=', 'const A=point(0,0), first=')
     .replace(', second=', ', U=point(8,9), second=').replace('first,T}', 'first,T,A,U}')
   const {search}=await absolutePart(snapshot)
   assert.deepEqual(search('offset',['U'])!.candidates.map(c=>c.expression),['A','first.Anchor','first.edge.start','first.edge.end'])
-  assert.deepEqual(search('offset',['T','U'])!.candidates.map(c=>c.expression),['A'])
+  const common=search('offset',['T','U'])!.candidates
+  assert.deepEqual(common.map(c=>c.expression),['A','first.Anchor','first.edge.start','first.edge.end'])
+  const plan=planBaseConversion(common[2]!)
+  assert.ok(plan)
+  const {sites,evidence}=await publication(plan.snapshot)
+  assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.map(o=>o.path),[['T'],['U']])
 })
 
 test('absolute Part rejects hidden, aliased, dynamic and non-private caller rosters',async()=>{
@@ -1569,8 +1574,77 @@ test('qualified multi absolute ordinary targets use exact common second caller a
   assert.deepEqual(fresh.evidence.geometry,old.evidence.geometry)
   assert.deepEqual(verifyBaseConversion(plan,fresh.sites,fresh.evidence)?.map(o=>o.path),[['T'],['U']])
   const other=fresh.evidence.outputs.find(o=>o.path.join('.')==='first.edge.start')!
-  const u=fresh.evidence.outputs.find(o=>o.path[0]==='U')!
   const {path,bindings,...wrong}=other
   assert.deepEqual(path,['first','edge','start']); assert.ok(bindings)
-  assert.equal(verifyBaseConversion(plan,fresh.sites,{...fresh.evidence,uses:fresh.evidence.uses.map(use=>use.target.site===u.site&&use.role==='from'?{...use,input:wrong}:use)}),undefined)
+  for(const name of ['T','U']){
+    const target=fresh.evidence.outputs.find(o=>o.path[0]===name)!
+    const uses=fresh.evidence.uses.map(use=>use.target.site===target.site&&use.role==='from'?{...use,input:wrong}:use)
+    assert.equal(verifyBaseConversion(plan,fresh.sites,{...fresh.evidence,uses}),undefined)
+    const inspections=fresh.evidence.inspections.map(r=>r.target.site===target.site&&r.role==='dx'
+      ?{...r,value:{kind:'number' as const,value:99}}:r)
+    assert.equal(verifyBaseConversion(plan,fresh.sites,{...fresh.evidence,inspections}),undefined)
+  }
+  assert.equal(verifyBaseConversion(plan,old.sites,fresh.evidence),undefined)
+  for(const e of [old.evidence,fresh.evidence]){
+    const downstream=e.outputs.find(o=>o.path[0]==='E')!
+    for(const incomplete of [
+      {...e,uses:e.uses.filter(u=>u.target.site!==downstream.site)},
+      {...e,inspections:e.inspections.filter(r=>r.target.site!==downstream.site)},
+      {...e,outputs:e.outputs.filter(o=>o.path[0]!=='first'),geometry:e.geometry.filter(g=>g.path[0]!=='first')},
+    ]){
+      if(e===old.evidence)assert.ok(!search('offset',['T','U'],incomplete)?.candidates.some(c=>c.expression.includes('.')))
+      else assert.equal(verifyBaseConversion(plan,fresh.sites,incomplete),undefined)
+    }
+  }
+})
+
+test('qualified multi saved child preserves selection order and requires each approximate witness',async()=>{
+  const snapshot=qualifiedSnapshot('point(30,44)')
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('return {second,first,T}',
+    'const U=point(30,48), V=point(35,40)\n  return {second,first,T,U,V}')
+  const {search}=await absolutePart(snapshot)
+  const choice=search('polar',['U','V','T'])!.candidates.find(c=>c.expression==='second.Anchor')
+  assert.ok(choice)
+  const plan=planBaseConversion(choice)
+  assert.ok(plan?.requiresConfirmation)
+  assert.deepEqual(plan.snapshot.files[1],snapshot.files[1])
+  assert.deepEqual(plan.witnesses.map(p=>p?.requiresConfirmation),[true,false,true])
+  const {sites,evidence}=await publication(plan.snapshot)
+  assert.equal(verifyBaseConversion(plan,sites,evidence),undefined)
+  assert.deepEqual(verifyBaseConversion(plan,sites,evidence,true)?.map(o=>o.path),[['U'],['V'],['T']])
+  for(const index of [0,2]){
+    const witness=plan.witnesses[index]!
+    Object.assign(witness,{requiresConfirmation:false})
+    assert.equal(verifyBaseConversion(plan,sites,evidence,true),undefined)
+    Object.assign(witness,{requiresConfirmation:true})
+  }
+})
+
+test('qualified multi rejects approximation of a downstream reader on either target',async()=>{
+  for(const name of ['T','U']){
+    const snapshot=qualifiedSnapshot('point(30,44)',true)
+    snapshot.files[0]!.text=snapshot.files[0]!.text.replace('return {second,first,T}',
+      `const U=point(30,48), D=offset(${name},1,1)\n  return {second,first,T,U,D}`)
+    const {search}=await absolutePart(snapshot)
+    assert.ok(search('offset',['T','U'])!.candidates.some(c=>c.expression==='second.Anchor'))
+    assert.ok(!search('polar',['T','U'])!.candidates.some(c=>c.expression==='second.Anchor'))
+  }
+})
+
+test('qualified multi saved Bezier endpoint keeps the provider and both downstream inputs',async()=>{
+  const snapshot=qualifiedSnapshot('point(36,40)')
+  snapshot.files[1]!.text=snapshot.files[1]!.text.replace('segment}', 'bezier}').replace('segment(Anchor,point(x+5,y))',
+    'bezier(Anchor,point(x+5,y),{startAngle:90,startLength:10,endAngle:270,endLength:10})')
+  snapshot.files[0]!.text=snapshot.files[0]!.text.replace('return {second,first,T}',
+    'const U=point(37,41), D=segment(T,U)\n  return {second,first,T,U,D}')
+  const {old,search}=await absolutePart(snapshot)
+  const choice=search('offset',['T','U'])!.candidates.find(c=>c.expression==='second.edge.end')
+  assert.ok(choice)
+  const plan=planBaseConversion(choice)
+  assert.ok(plan)
+  assert.deepEqual(plan.snapshot.files[1],snapshot.files[1])
+  const {sites,evidence}=await publication(plan.snapshot)
+  assert.deepEqual(evidence.geometry,old.evidence.geometry)
+  assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.map(o=>o.path),[['T'],['U']])
+  assert.equal(verifyBaseConversion(plan,sites,old.evidence),undefined)
 })

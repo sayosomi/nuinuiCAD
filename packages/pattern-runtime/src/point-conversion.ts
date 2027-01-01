@@ -142,11 +142,12 @@ function indexedPublication(e:PointConversionEvidence,indexed:NonNullable<Change
   })
 }
 
-export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite,projection:BaseProjection='result',qualified?:QualifiedOwners,indexed?:Change['indexed']){
+export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite,projection:BaseProjection='result',
+  qualified?:ReturnType<typeof qualifiedEvidence>,indexed?:Change['indexed']){
   if(!Array.isArray(e.outputs)||!Array.isArray(e.uses)||!Array.isArray(e.geometry)
     ||!validInspectionSites(table,e.inspections))return
   const outputs:readonly SourceOutput[]=e.outputs.filter(o=>o.site===site.id),selected=outputs[0]
-  const lane=qualified?qualifiedEvidence(qualified,e,site):e
+  const lane=qualified?qualified(site,e):e
   if(!lane)return
   const result=singlePoint(e,site.id),origin=conversionOrigin(lane,base,projection,table)
   if(!selected||outputs.length!==1||!result||!origin||!sameReferenceOccurrence(selected,result.occurrence)
@@ -252,14 +253,14 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   const change=conversionSource(source,program,before,site,to,module)
   if(!change)return
   const {baseSite:base,projection,edits,next,polar,qualified,indexed}=change
-  if(qualified&&polar?.requiresConfirmation&&!qualified.exclusiveTarget)return
+  if(qualified&&polar?.requiresConfirmation&&!qualified.targets[0]!.exclusiveTarget)return
   const multi=hasSharedOwner(source,before,site)
   // Shared alias binding multiplicities need their own complete receipt.
   if(multi&&(qualified||indexed||change.aliased))return
   const shared=multi&&projection==='result'?sharedOwners(source,program.getTypeChecker(),before,site,base):undefined
   if(multi&&!shared)return
   const selected=shared?sharedRoster(shared,before,accepted,site,base,polar,observed):
-    evidenceFor(before,accepted,site,base,projection,qualified,indexed)?.selected
+    evidenceFor(before,accepted,site,base,projection,qualifiedEvidence(qualified,accepted),indexed)?.selected
   if(!selected||observed&&!equal(selected,observed))return
   if((indexed||projection!=='result')&&rootCall(source,before,program.getTypeChecker())?.site.id!==selected.frames[0]?.site)return
   if((indexed||qualified||projection!=='result'||polar?.requiresConfirmation)&&!exclusiveConversionOwners(program,before,selected))return
@@ -307,8 +308,8 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
     if(!selected||!verifyConversionRoster(before,after,edits,accepted,actual,[{site,target}],true))return
     return actual.outputs.find(o=>o.site===target.id&&equal(o.path,receipt.selected.path))
   }
-  const old=evidenceFor(before,accepted,site,base,projection,receipt.qualified,receipt.indexed)
-  const next=evidenceFor(after,actual,target,origin,projection,receipt.patchedOwners,receipt.indexed)
+  const old=evidenceFor(before,accepted,site,base,projection,qualifiedEvidence(receipt.qualified,accepted),receipt.indexed)
+  const next=evidenceFor(after,actual,target,origin,projection,qualifiedEvidence(receipt.patchedOwners,actual),receipt.indexed)
   if(!old||!next||!equal(old.base,next.base)||!equal(old.selected.path,next.selected.path))return
   if(receipt.offset){
     const observed=site.operation==='offset'?old.operands:next.operands
