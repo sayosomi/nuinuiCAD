@@ -4,11 +4,11 @@ import {authorPath,type SourceSites} from './source-sites.ts'
 import type {ExecutionIdentity} from './contracts.ts'
 
 type Properties=Readonly<Record<string,string|number>>
-export type StyleRevisionPlan=Readonly<{geometryKey:string;styles:readonly Readonly<{site:string;key:string;properties:Properties}>[]}>
+export type StyleRevisionPlan=Readonly<{geometryKey:string;sites:readonly Readonly<{site:string;key:string;operation:string}>[];styles:readonly Readonly<{site:string;key:string;properties:Properties}>[]}>
 export type StyleRevisionCertificate=StyleRevisionPlan&Readonly<{artifactHash:string;seal:string}>
 export function sealStyleRevision(plan:StyleRevisionPlan,identity:ExecutionIdentity,bundle:string):StyleRevisionCertificate{
   const artifactHash=createHash('sha256').update(bundle).digest('hex')
-  const seal=createHash('sha256').update(JSON.stringify([identity,plan.geometryKey,plan.styles,artifactHash])).digest('hex')
+  const seal=createHash('sha256').update(JSON.stringify([identity,plan.geometryKey,plan.sites,plan.styles,artifactHash])).digest('hex')
   return Object.freeze({...plan,artifactHash,seal})
 }
 const names=new Set(['widthPx','lineType','color','fill','fillOpacity','background'])
@@ -121,5 +121,11 @@ export function proveStyleRevision(program:ts.Program,sites:SourceSites,sdk:Read
     ordinals.set(file,ordinal+1)
     return Object.freeze({site,key:JSON.stringify([file,ordinal]),properties})
   })
-  return Object.freeze({geometryKey,styles:Object.freeze(styles)})
+  const callOrdinals=new Map<string,number>()
+  const callSites=[...sites.calls].sort((a,b)=>a.file.localeCompare(b.file)||a.call.start-b.call.start).map(call=>{
+    const ordinal=callOrdinals.get(call.file)??0
+    callOrdinals.set(call.file,ordinal+1)
+    return Object.freeze({site:call.id,key:JSON.stringify([call.file,ordinal]),operation:call.operation})
+  })
+  return Object.freeze({geometryKey,sites:Object.freeze(callSites),styles:Object.freeze(styles)})
 }

@@ -4204,3 +4204,44 @@ export const view=canvas({draw:()=>Hand({})})`
   assert.equal(rerun.presentationReuse,undefined)
   assert.equal(rerun.demand?.counts.constructions,3)
 }))
+
+test('literal Style revision remaps paired-path carriers and nested Part frames exactly to fresh Worker',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,split,style} from '@nuinuicad/sdk'
+const paint={widthPx:1}
+const Piece=definePart({draw:()=>{
+ const a=point(0,0),b=point(10,0),path=segment(a,b),halves=split(path,point(4,0))
+ const cutting={near:halves.near,far:halves.far}
+ style(cutting,paint)
+ return {drawing:{cutting}}
+}})
+const Root=definePart({draw:()=>({drawing:{first:Piece({}),second:Piece({})}})})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot:PatternSnapshot={projectId:'style-pair-revision',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const prepare=(s:PatternSnapshot)=>preparePattern(s,entry,auth(s),{canvasPreview:true,selective:true})
+  const first=await prepare(snapshot)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const original=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:first,wasm})
+  if(original.status!=='success')assert.fail(JSON.stringify(original))
+  assert.ok(original.canvasGeometry?.some(item=>'pairOccurrence'in item))
+  const second={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('widthPx:1','widthPx:10000')}]}
+  const next=await prepare(second)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(second))
+  const reused=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:next,wasm})
+  if(reused.status!=='success')assert.fail(JSON.stringify(reused))
+  assert.equal(reused.presentationReuse?.nativeDispatches,0)
+  assert.notDeepEqual(reused.canvasGeometry,original.canvasGeometry,'source IDs changed even though physical geometry did not')
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:next,wasm})
+  if(actual.status!=='success')assert.fail(JSON.stringify(actual))
+  assert.deepEqual(reused.value,actual.value)
+  assert.deepEqual(reused.canvasGeometry,actual.canvasGeometry)
+  assert.equal((await page.evaluate(()=>window.patternTest.stats())).traffic.length,1)
+  const third={...second,revision:'3',files:[{path:'entry.ts',text:second.files[0]!.text.replace('widthPx:10000','widthPx:2')}]}
+  const nextAgain=await prepare(third)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(third))
+  const again=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:nextAgain,wasm})
+  const oracle=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:nextAgain,wasm})
+  if(again.status!=='success'||oracle.status!=='success')assert.fail(JSON.stringify({again,oracle}))
+  assert.equal(again.presentationReuse?.geometrySource.revision,'1')
+  assert.equal(again.presentationReuse?.nativeDispatches,0)
+  assert.deepEqual(again.canvasGeometry,oracle.canvasGeometry)
+}))

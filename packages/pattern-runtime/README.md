@@ -132,7 +132,9 @@ cache key. The first result must have been accepted from the real private
 Worker and its executed Style values must match the compiler certificate.
 The next trusted revision receives a newly mapped presentation-only
 publication (`presentationReuse.nativeDispatches === 0`), not the previous
-demand receipt or any old Source authority. Geometry and Style values
+demand receipt or any old Source authority. Exact compiler call ordinals
+and independently verified Part frame chains remap paired-path carrier
+site/instance metadata to the current source offsets. Geometry and Style values
 match the fresh ordinary oracle; changing a geometry expression, opaque
 or shared style value, artifact, input, WASM, dependency, trust or entry
 cannot take this lane. Explicit stop clears its single bounded snapshot.

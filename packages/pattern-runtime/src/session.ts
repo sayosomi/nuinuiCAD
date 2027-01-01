@@ -17,7 +17,7 @@ import { literalRecordMemberKind } from './source-record-shape.ts'
 import type { SourceSites } from './source-sites.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
-import {compatibleStyleProjection,reviseStyleProjection,sameStyleScope,verifyStyleRevision} from './style-revision-cache.ts'
+import {compatibleStyleProjection,reviseStyleGeometry,reviseStyleProjection,sameStyleScope,verifyStyleRevision} from './style-revision-cache.ts'
 import type {StyleRevisionCertificate} from './style-revision.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
@@ -30,7 +30,7 @@ export class PatternSession {
   private active: ExecutionTransport | undefined
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean}|undefined
   private runningIdentity: ExecutionIdentity | undefined
-  private paintCache:{identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];warnings?:readonly string[];presentation:DrawingStyleProjection}|undefined
+  private paintCache:{identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection}|undefined
   private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; sourceSites?: SourceSites } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
@@ -157,10 +157,11 @@ export class PatternSession {
         &&cachedPaint.plan.geometryKey===stylePlan.geometryKey&&await verifyStyleRevision(stylePlan,identity,bundle)){
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
         const presentation=reviseStyleProjection(cachedPaint.presentation,cachedPaint.plan,stylePlan)
-        if(presentation){
-          const result={status:'success' as const,value:structuredClone(cachedPaint.value),canvasGeometry:structuredClone(cachedPaint.geometry),
+        const revised=reviseStyleGeometry(cachedPaint.geometry,cachedPaint.frames,cachedPaint.plan,stylePlan)
+        if(presentation&&revised){
+          const result={status:'success' as const,value:structuredClone(cachedPaint.value),canvasGeometry:structuredClone(revised.geometry),
             presentationReuse:Object.freeze({geometrySource:cachedPaint.geometrySource,identity,nativeDispatches:0 as const}),...(cachedPaint.warnings?{offsetWarnings:[...cachedPaint.warnings]}:{})}
-          this.paintCache={...cachedPaint,identity,plan:stylePlan,presentation:structuredClone(presentation)}
+          this.paintCache={...cachedPaint,identity,plan:stylePlan,geometry:revised.geometry,frames:revised.frames,presentation:structuredClone(presentation)}
           this.latest={identity,result,selectivePresentation:presentation}
           return result
         }
@@ -223,7 +224,7 @@ export class PatternSession {
           return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
         if(presentation&&stylePlan&&typeof inputJson==='string'&&compatibleStyleProjection(presentation,stylePlan)&&await verifyStyleRevision(stylePlan,identity,bundle)){
           if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
-          this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation)}
+          this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),frames:structuredClone(result.demand.frames),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation)}
         }
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
         this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{})}
