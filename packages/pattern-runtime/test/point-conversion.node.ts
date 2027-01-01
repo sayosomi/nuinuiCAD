@@ -877,3 +877,16 @@ test('mixed selection still skips unsupported shared formula and converts a vali
     assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.map(o=>o.path),[['single']])
   }
 })
+
+test('eligible shared and singleton cannot be combined into a multi-authored rewrite',async()=>{
+  const {old,search}=await shared('point(13,20)',s=>sameBase(s).replace('return {first,second}',
+    'const S=point(10,20), single=point(13,20)\n  return {first,second,S,single}'))
+  const single=old.evidence.outputs.find(o=>o.path.join('.')==='single')!
+  const sharedPoint=old.evidence.outputs.find(o=>o.path.join('.')==='second.B')!
+  assert.ok(single&&sharedPoint)
+  for(const to of ['offset','polar'] as const){
+    assert.ok(search(to,{outputs:[single]})?.candidates.length)
+    assert.ok(search(to,{outputs:[sharedPoint]})?.candidates.length)
+    for(const outputs of [[single,sharedPoint],[sharedPoint,single]])assert.equal(search(to,{outputs}),undefined)
+  }
+})
