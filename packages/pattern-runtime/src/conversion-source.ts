@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import { polarConversionWitness } from '@nuinuicad/sdk/development'
-import { programReferenceExpressions, sdkValue } from './source-sites.ts'
+import { AUTHOR, programReferenceExpressions, sdkValue } from './source-sites.ts'
 import type { CallSite, SourceSites, ArgumentEdit } from './source-sites.ts'
 
 export type PointOperation='point'|'offset'|'polar'
@@ -90,6 +90,62 @@ export function expressionAt(call:ts.CallExpression,start:number){
   return call.arguments.find(arg=>arg.getStart()===start)
 }
 
+// Only follow edges already resolved by the author Program. A cycle can
+// expose a partially initialized module even for a direct named export.
+function completeImports(program:ts.Program,source:ts.SourceFile){
+  const checker=program.getTypeChecker()
+  const active=new Set<ts.SourceFile>(),done=new Set<ts.SourceFile>()
+  function visit(file:ts.SourceFile):boolean{
+    if(done.has(file))return true
+    if(active.has(file)||!file.fileName.startsWith(AUTHOR)||program.getSyntacticDiagnostics(file).length
+      ||program.getSemanticDiagnostics(file).length)return false
+    active.add(file)
+    function invalidEdge(node:ts.Node):boolean{
+      const spec=ts.isImportDeclaration(node)||ts.isExportDeclaration(node)?node.moduleSpecifier:
+        ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword?node.arguments[0]:
+        ts.isImportTypeNode(node)&&ts.isLiteralTypeNode(node.argument)?node.argument.literal:undefined
+      if(!spec)return ts.forEachChild(node,invalidEdge)??false
+      if(ts.isStringLiteral(spec)&&spec.text==='@nuinuicad/sdk')return false
+      const child=checker.getSymbolAtLocation(spec)?.valueDeclaration
+      return !child||!ts.isSourceFile(child)||!visit(child)
+    }
+    if(invalidEdge(file))return false
+    active.delete(file)
+    done.add(file)
+    return true
+  }
+  const entry=program.getSourceFile(program.getRootFileNames()[0]!)
+  return !!entry&&visit(entry)&&done.has(source)
+}
+
+function importedPoint(program:ts.Program,symbol:ts.Symbol){
+  const checker=program.getTypeChecker()
+  const binding=symbol.declarations?.[0]
+  if(!binding||symbol.declarations?.length!==1||!ts.isImportSpecifier(binding)||binding.isTypeOnly
+    ||binding.propertyName&&!ts.isIdentifier(binding.propertyName))return
+  const clause=binding.parent.parent
+  if(clause.isTypeOnly||!ts.isImportDeclaration(clause.parent))return
+  const spec=clause.parent.moduleSpecifier
+  if(!ts.isStringLiteral(spec)||!(spec.text.startsWith('./')||spec.text.startsWith('../')))return
+  const target=checker.getAliasedSymbol(symbol),decl=target.valueDeclaration
+  if(target.declarations?.length!==1||!decl||!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name)
+    ||decl.name.text!==(binding.propertyName??binding.name).text||!decl.initializer||!ts.isCallExpression(decl.initializer)
+    ||!sdkValue(checker,decl.initializer.expression,'point'))return
+  // sdkValue also follows local const aliases. Here require the constructor
+  // itself to come directly from the SDK import.
+  const callee=decl.initializer.expression
+  const sdkBinding=checker.getSymbolAtLocation(ts.isPropertyAccessExpression(callee)?callee.expression:callee)?.declarations?.[0]
+  const sdkClause=sdkBinding&&(ts.isImportSpecifier(sdkBinding)?sdkBinding.parent.parent:
+    ts.isNamespaceImport(sdkBinding)?sdkBinding.parent:undefined)
+  if(!sdkClause||!ts.isImportDeclaration(sdkClause.parent)||!ts.isStringLiteral(sdkClause.parent.moduleSpecifier)
+    ||sdkClause.parent.moduleSpecifier.text!=='@nuinuicad/sdk')return
+  const statement=decl.parent.parent,file=decl.getSourceFile()
+  if(!ts.isVariableStatement(statement)||statement.parent!==file
+    ||!statement.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword)
+    ||checker.getSymbolAtLocation(spec)?.valueDeclaration!==file||!completeImports(program,file))return
+  return decl
+}
+
 export function conversionSource(source:ts.SourceFile,program:ts.Program,table:SourceSites,site:CallSite,
   to:PointOperation,module?:WebAssembly.Module){
   const checker=program.getTypeChecker()
@@ -116,13 +172,16 @@ export function conversionSource(source:ts.SourceFile,program:ts.Program,table:S
   if(!reference)return
   const {root:base,projection}=reference
   const symbol=ts.isShorthandPropertyAssignment(base.parent)?checker.getShorthandAssignmentValueSymbol(base.parent):checker.getSymbolAtLocation(base)
-  const declaration=symbol?.valueDeclaration
+  const imported=!!symbol&&(symbol.flags&ts.SymbolFlags.Alias)!==0
+  if(imported&&projection!=='result')return
+  const declaration=imported?importedPoint(program,symbol):symbol?.valueDeclaration
   if(!declaration||!ts.isVariableDeclaration(declaration)||!declaration.initializer||!ts.isCallExpression(declaration.initializer)
     ||!ts.isVariableDeclarationList(declaration.parent)||!(declaration.parent.flags&ts.NodeFlags.Const)
-    ||declaration.getSourceFile()!==source||declaration.end>call.getStart())return
+    ||!imported&&(declaration.getSourceFile()!==source||declaration.end>call.getStart()))return
+  const baseFile=declaration.getSourceFile().fileName.slice(AUTHOR.length)
   const start=declaration.initializer.getStart()
-  const baseSite=table.calls.find(c=>c.file===file&&c.call.start===start&&c.call.end===declaration.initializer!.end)
-  if(!baseSite||from==='point'&&axes.some(a=>!a||a.base.projection!==projection||checker.getSymbolAtLocation(a.base.root)!==symbol))return
+  const baseSite=table.calls.find(c=>c.file===baseFile&&c.call.start===start&&c.call.end===declaration.initializer!.end)
+  if(!baseSite||imported&&baseSite.operation!=='point'||from==='point'&&axes.some(a=>!a||a.base.projection!==projection||checker.getSymbolAtLocation(a.base.root)!==symbol))return
   if(projection!=='result'){
     if(!ts.isIdentifier(declaration.name)||!ts.isBlock(declaration.parent.parent.parent)
       ||!sdkValue(checker,declaration.initializer.expression,baseSite.operation))return

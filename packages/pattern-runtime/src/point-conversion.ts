@@ -99,9 +99,19 @@ export function evidenceFor(table:SourceSites,e:PointConversionEvidence,site:Cal
   const uses=e.uses.filter(u=>u.target.site===site.id),use=uses[0]
   const rows=e.inspections.filter(r=>r.target.site===site.id)
   if(rows.length!==site.arguments.length+1||rows.some(r=>!sameReferenceOccurrence(r.target,selected)))return
-  if(projection!=='result'){
+  if(base.file!==site.file){
+    const baseRows=e.inspections.filter(r=>r.target.site===base.id)
+    if(origin.occurrence.frames.length||baseRows.length!==3||baseRows.some(r=>!sameReferenceOccurrence(r.target,origin.occurrence))
+      ||e.uses.some(u=>u.target.site===base.id))return
+    for(const axis of ['x','y'] as const){
+      const value=baseRows.find(r=>r.role===axis)?.value
+      if(value?.kind!=='number'||!Object.is(value.value,origin.point[axis]))return
+    }
+  }
+  if(projection!=='result'||base.file!==site.file){
     const binding=table.bindings?.find(b=>b.file===base.file&&equal(b.initializer,base.call))
-    if(!binding||!equal(selected.frames,origin.occurrence.frames)||!originPublication(e,base,projection,origin,binding.id))return
+    if(!binding||projection!=='result'&&!equal(selected.frames,origin.occurrence.frames)
+      ||!originPublication(e,base,projection,origin,binding.id))return
   }
   if(site.operation==='point'){
     if(uses.length)return
@@ -225,7 +235,7 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
     if(!equal(old.point,coordinates(p.original))||!equal(next.point,coordinates(p.proposed))
       ||!admissible(old.point.x,next.point.x)||!admissible(old.point.y,next.point.y))return
   }else if(!equal(old.point,next.point))return
-  if(verifyConversionRoster(before,after,edits,accepted,actual,[{site,target,selected:next.selected,point:next.point}],projection!=='result'))return next.selected
+  if(verifyConversionRoster(before,after,edits,accepted,actual,[{site,target,selected:next.selected,point:next.point}],projection!=='result'||base.file!==site.file))return next.selected
 }
 
 export function verifyConversionRoster(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],
