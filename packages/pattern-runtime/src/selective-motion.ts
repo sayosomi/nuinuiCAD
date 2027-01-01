@@ -1,7 +1,8 @@
 import type {DemandReceipt,CanvasGeometry,SourceOutput} from '@nuinuicad/sdk/development'
-import type {SelectivePlan,SelectiveMotionPlan} from './contracts.ts'
+import {canonicalMotionRoles,motionNumber} from './contracts.ts'
+import type {SelectivePlan,SelectiveMotionPlan,SelectiveMotionRole,SelectiveMotionOperand} from './contracts.ts'
 import {sameReferenceOccurrence} from './source-occurrence.ts'
-import {siteAfterEdits} from './reference-pick.ts'
+import {siteAfterEdits,correspondsEdits} from './reference-pick.ts'
 import type {ArgumentEdit} from './source-sites.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 
@@ -10,14 +11,13 @@ const samePath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a
 // This verifies only a transient private publication. It cannot certify a
 // Source write, and it requires the actual existing observed construction
 // and operand rather than just accepting an echoed motion value.
-export function validSelectiveMotionFrame(plan:SelectivePlan,receipt:DemandReceipt,value:number,geometry:readonly CanvasGeometry[]):boolean{
+export function validSelectiveMotionFrame(plan:SelectivePlan,receipt:DemandReceipt,values:readonly number[],geometry:readonly CanvasGeometry[]):boolean{
   const motion=plan.motion,sites=plan.sourceObservationSites,observation=receipt.sourceObservation
-  if(!motion||!sites||!observation||!Number.isFinite(value)||!Array.isArray(motion.path)||!motion.path.length)return false
+  if(!motion||!sites||!observation||!Array.isArray(motion.operands)||values.length!==motion.operands.length||!values.every(Number.isFinite)||!Array.isArray(motion.path)||!motion.path.length)return false
   const call=sites.calls.find(c=>c.id===motion.site&&c.file===motion.file&&(c.operation==='point'||c.operation==='offset'))
   const frame=plan.sourceUniquePaths?.find(row=>row.site===motion.site)
-  if(!call||!frame||!samePath(frame.frames,motion.frames)||
-    !(call.operation==='point'?['x','y']:['dx','dy']).includes(motion.role)||
-    !call.arguments.some(arg=>arg.role===motion.role&&arg.value.start===motion.range.start&&arg.value.end===motion.range.end))return false
+  if(!call||!frame||!samePath(frame.frames,motion.frames)||!canonicalMotionRoles(motion.operands.map(o=>o.role),call.operation)||
+    motion.operands.some(operand=>!call.arguments.some(arg=>arg.role===operand.role&&arg.value.start===operand.range.start&&arg.value.end===operand.range.end)))return false
   const work=receipt.work.filter(row=>row.site===motion.site)
   const outputs=observedSourceOutputs(receipt)?.filter(row=>samePath(row.path,motion.path))??[]
   const drawn=geometry.filter(row=>samePath(row.path,motion.path))
@@ -25,30 +25,52 @@ export function validSelectiveMotionFrame(plan:SelectivePlan,receipt:DemandRecei
   const selected=outputs[0]!
   if(selected.site!==motion.site||selected.projection!=='result'||
     !samePath(selected.frames.map(f=>f.site),frame.frames)||!sameReferenceOccurrence(work[0]!.origin,selected))return false
-  const consumed=observation.inspections.filter(row=>row.target.site===motion.site&&row.role===motion.role)
-  return consumed.length===1&&sameReferenceOccurrence(consumed[0]!.target,selected)&&
-    consumed[0]!.value.kind==='number'&&Object.is(consumed[0]!.value.value,value)
+  return motion.operands.every((operand,index)=>{
+    const consumed=observation.inspections.filter(row=>row.target.site===motion.site&&row.role===operand.role)
+    return consumed.length===1&&sameReferenceOccurrence(consumed[0]!.target,selected)&&
+      consumed[0]!.value.kind==='number'&&Object.is(consumed[0]!.value.value,values[index])
+  })
 }
 
+export type SelectiveCartesianValue=Readonly<{role:SelectiveMotionRole;original:number;value:number}>
 
-// Both before and after must be ordinary *private selective* publications
-// of actual original / edited source, not a transient motion reply. The
-// caller still checks the source edit itself against the compiler.
+// Both before and after must be ordinary private selective publications.
+// Verify every permitted operand, including unchanged axes, and the exact
+// changed subset. Edited source spans are mapped from original coordinates,
+// independently of the canonical role order.
 export function verifySelectiveCartesianProposal(before:SelectivePlan,after:SelectivePlan,oldReceipt:DemandReceipt,newReceipt:DemandReceipt,
-  edit:ArgumentEdit,selected:SourceOutput,role:SelectiveMotionPlan['role'],original:number,value:number,oldGeometry:readonly CanvasGeometry[],newGeometry:readonly CanvasGeometry[]):boolean{
+  edits:readonly ArgumentEdit[],selected:SourceOutput,operands:readonly SelectiveCartesianValue[],oldGeometry:readonly CanvasGeometry[],newGeometry:readonly CanvasGeometry[]):boolean{
   const b=before.sourceObservationSites,a=after.sourceObservationSites
-  if(before.motion||after.motion||!b||!a||oldReceipt.identity!==JSON.stringify(before.identity)||newReceipt.identity!==JSON.stringify(after.identity))return false
-  const next=siteAfterEdits(b,a,[edit],selected.site)
+  if(before.motion||after.motion||!b||!a||oldReceipt.identity!==JSON.stringify(before.identity)||newReceipt.identity!==JSON.stringify(after.identity)||
+    !operands.every(o=>Number.isFinite(o.original)&&Number.isFinite(o.value)))return false
+  const sorted=[...edits].sort((x,y)=>x.range.start-y.range.start)
+  if(!sorted.length||sorted.length!==operands.filter(o=>!Object.is(o.original,o.value)).length||sorted.some((edit,i)=>i>0&&sorted[i-1]!.range.end>edit.range.start))return false
+  const next=siteAfterEdits(b,a,sorted,selected.site)
   const old=observedSourceOutputs(oldReceipt)?.filter(output=>samePath(output.path,selected.path)&&sameReferenceOccurrence(output,selected))
-  if(!next||old?.length!==1)return false
-  const motion=(plan:SelectivePlan,site:string,v:number):SelectiveMotionPlan|undefined=>{
-    const call=plan.sourceObservationSites?.calls.find(c=>c.id===site&&c.file===edit.file)
-    const arg=call?.arguments.find(a=>a.role===role),frames=plan.sourceUniquePaths?.find(row=>row.site===site)
-    if(!call||!arg||!frames)return
-    return {site,role,path:selected.path,frames:frames.frames,file:call.file,range:arg.value,original:Object.is(v,-0)?'-0':v}
+  const current=observedSourceOutputs(newReceipt)?.filter(output=>samePath(output.path,selected.path))
+  if(!next||old?.length!==1||current?.length!==1||!correspondsEdits(b,a,sorted,selected,current[0]!))return false
+  const oldCall=b.calls.find(c=>c.id===selected.site),newCall=a.calls.find(c=>c.id===next)
+  if(!oldCall||!newCall||oldCall.file!==newCall.file||!canonicalMotionRoles(operands.map(o=>o.role),oldCall.operation)||sorted.some(edit=>edit.file!==oldCall.file))return false
+  const first:SelectiveMotionOperand[]=[],last:SelectiveMotionOperand[]=[]
+  for(const {role,original,value} of operands){
+    const oldArg=oldCall.arguments.find(arg=>arg.role===role),newArg=newCall.arguments.find(arg=>arg.role===role)
+    if(!oldArg||!newArg||oldArg.kind!=='literal'||newArg.kind!=='literal')return false
+    const matches=sorted.filter(edit=>edit.range.start===oldArg.value.start&&edit.range.end===oldArg.value.end)
+    const changed=!Object.is(original,value)
+    if(matches.length!==(changed?1:0))return false
+    if(sorted.some(edit=>edit.range.start<oldArg.value.end&&edit.range.end>oldArg.value.start&&!matches.includes(edit)))return false
+    const shift=sorted.filter(edit=>edit.range.end<=oldArg.value.start).reduce((delta,edit)=>delta+edit.newText.length-edit.oldText.length,0)
+    if(newArg.value.start!==oldArg.value.start+shift||newArg.value.end!==newArg.value.start+(matches[0]?.newText.length??oldArg.value.end-oldArg.value.start))return false
+    first.push({role,range:oldArg.value,original:motionNumber(original)})
+    last.push({role,range:newArg.value,original:motionNumber(value)})
   }
-  const first=motion(before,selected.site,original),last=motion(after,next,value)
-  return !!first&&!!last&&first.range.start===edit.range.start&&first.range.end===edit.range.end&&
-    validSelectiveMotionFrame({...before,motion:first},oldReceipt,original,oldGeometry)&&
-    validSelectiveMotionFrame({...after,motion:last},newReceipt,value,newGeometry)
+  const motion=(plan:SelectivePlan,site:string,items:readonly SelectiveMotionOperand[]):SelectiveMotionPlan|undefined=>{
+    const frames=plan.sourceUniquePaths?.find(row=>row.site===site)
+    if(!frames)return
+    return {site,path:selected.path,frames:frames.frames,file:oldCall.file,operands:items}
+  }
+  const beforeMotion=motion(before,selected.site,first),afterMotion=motion(after,next,last)
+  return !!beforeMotion&&!!afterMotion&&
+    validSelectiveMotionFrame({...before,motion:beforeMotion},oldReceipt,operands.map(o=>o.original),oldGeometry)&&
+    validSelectiveMotionFrame({...after,motion:afterMotion},newReceipt,operands.map(o=>o.value),newGeometry)
 }

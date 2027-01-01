@@ -72,10 +72,11 @@ self.addEventListener('message', async (event) => {
     const motionStartedAt=motion?Date.now():0;
     try {
       if (motion) {
-        if (!publication || !input || Object.keys(input).length !== 1 || !Object.hasOwn(input,'value') || !(input.value==='-0'||typeof input.value==='number'&&Number.isFinite(input.value)&&!Object.is(input.value,-0)))
+        if (!publication || !input || Object.keys(input).length !== 1 || !Object.hasOwn(input,'values') || !Array.isArray(input.values) || input.values.length!==motion.operands.length ||
+          input.values.some(value=>!(value==='-0'||typeof value==='number'&&Number.isFinite(value)&&!Object.is(value,-0))))
           throw new Error('Invalid selective motion frame');
         beginSourceEvaluation(true,[],true);
-        demand.begin(true,{site:motion.site,role:motion.role,original:motion.original==='-0'?-0:motion.original,value:input.value==='-0'?-0:input.value});
+        demand.begin(true,{site:motion.site,operands:motion.operands.map((operand,i)=>({role:operand.role,original:operand.original==='-0'?-0:operand.original,value:input.values[i]==='-0'?-0:input.values[i]}))});
         entry = createSelectiveAuthor()[exportName];
       }
       sweepNativePathReferences();
@@ -302,20 +303,21 @@ export async function prepareSelectiveMotion(plan:SelectivePlan,snapshot:Pattern
   }
   return preparePatternOwned(snapshot,entry,authority,options)
 }
-export async function prepareSelectiveMotionFinal(prepared:PreparedPattern,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,edit:ArgumentEdit){
+export async function prepareSelectiveMotionFinal(prepared:PreparedPattern,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,edits:readonly ArgumentEdit[]){
   const receipt=motionPrograms.get(prepared)
   motionPrograms.delete(prepared)
   const options={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
   if(receipt){
-    const sources=fileMap(snapshot.files),next=identityFor(snapshot,entry,sources),old=receipt.sources.get(edit.file)
+    const sources=fileMap(snapshot.files),next=identityFor(snapshot,entry,sources),old=receipt.sources.get(receipt.motion.file)
+    const sorted=[...edits].sort((a,b)=>a.range.start-b.range.start)
     const exact=authorized(authority,next)&&receipt.identity.projectId===next.projectId&&receipt.identity.entry.file===entry.file&&receipt.identity.entry.exportName===entry.exportName&&
-      !snapshot.dependencies.length&&edit.file===receipt.motion.file&&edit.range.start===receipt.motion.range.start&&edit.range.end===receipt.motion.range.end&&
-      old!==undefined&&old.slice(edit.range.start,edit.range.end)===edit.oldText&&
-      /^[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u.test(edit.newText)&&Number.isFinite(Number(edit.newText.replace(/\s/gu,'')))&&
-      sources.size===receipt.sources.size&&[...receipt.sources].every(([file,text])=>sources.get(file)===(file===edit.file?text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end):text))
-    // TypeScript's oldProgram path rechecks all current semantic diagnostics
-    // and parses the changed source from exact bytes. Only the unmodified
-    // graph and installed library may reuse incremental checker structure.
+      !snapshot.dependencies.length&&sorted.length>=1&&sorted.length<=receipt.motion.operands.length&&old!==undefined&&
+      sorted.every((edit,index)=>edit.file===receipt.motion.file&&receipt.motion.operands.some(operand=>edit.range.start===operand.range.start&&edit.range.end===operand.range.end)&&
+      (index===0||sorted[index-1]!.range.end<=edit.range.start)&&old.slice(edit.range.start,edit.range.end)===edit.oldText&&
+      /^[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u.test(edit.newText)&&Number.isFinite(Number(edit.newText.replace(/\s/gu,''))))&&
+      sources.size===receipt.sources.size&&[...receipt.sources].every(([file,text])=>sources.get(file)===(file===receipt.motion.file?[...sorted].reverse().reduce((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text):text))
+    // Changed author bytes are always re-parsed and checked. Reuse only
+    // exact unmodified compiler inputs, never the old plan or source proof.
     if(exact&&programInputsCurrent(receipt.program,receipt.sources,readSdk()))return preparePatternOwned(snapshot,entry,authority,options,undefined,receipt.program)
   }
   return preparePatternOwned(snapshot,entry,authority,options)
@@ -511,11 +513,11 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   return prepared
 }
 
-// Test-only initial Cartesian target. A single literal is intentionally
-// writable in this bounded lane. The ordinary editable target and Source
-// identity are not minted by the private compiler projection.
+// Test-only Cartesian target. At most two direct numeric literals from
+// one unique point/offset may be writable; a certified Step selects one.
+// Ordinary edit authority is not minted by the private compiler projection.
 type PrivateCartesianTarget={request:SelectiveMotionRequest;target:import('./drag-target.ts').CertifiedDragTarget}
-function selectiveCartesianResolver(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority){
+function selectiveCartesianResolver(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,onlyRole?:'dx'|'dy'){
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   const sites=plan.sourceObservationSites
   if(!sites||plan.motion||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
@@ -533,16 +535,18 @@ function selectiveCartesianResolver(plan:SelectivePlan,snapshot:PatternSnapshot,
     hashes.set(call.file,hash)
     if(hash!==call.fileHash)return
     if(!literalCache.has(call.id))literalCache.set(call.id,cartesianDragLiterals(call,text))
-    const literals=literalCache.get(call.id)
-    if(!literals||!!literals.dx===!!literals.dy)return
-    const literal=literals.dx??literals.dy!,role=literal.role
-    return {request:{site:call.id,role:literal.sourceRole,path:[...selected.path]},
-      target:{operation:call.operation as 'point'|'offset',site:call.id,path:frames,outputPath:[...selected.path],writable:[role],
-        original:{dx:role==='dx'?literal.value:0,dy:role==='dy'?literal.value:0},file:call.file,call:call.call,[role]:literal}}
+    const available=literalCache.get(call.id)
+    if(!available)return
+    const literals=onlyRole?{dx:onlyRole==='dx'?available.dx:undefined,dy:onlyRole==='dy'?available.dy:undefined}:available
+    if(!literals.dx&&!literals.dy)return
+    const operands=[literals.dx,literals.dy].filter(o=>o!==undefined)
+    return {request:{site:call.id,roles:operands.map(literal=>call.operation==='point'?(literal.role==='dx'?'x':'y'):literal.role),path:[...selected.path]},
+      target:{operation:call.operation as 'point'|'offset',site:call.id,path:frames,outputPath:[...selected.path],writable:operands.map(literal=>literal.role),
+        original:{dx:literals.dx?.value??0,dy:literals.dy?.value??0},file:call.file,call:call.call,...(literals.dx?{dx:literals.dx}:{}),...(literals.dy?{dy:literals.dy}:{})}}
   }
 }
-export function selectiveCartesianTarget(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,selected:SourceOutput){
-  return selectiveCartesianResolver(plan,snapshot,entry,authority)?.(selected)
+export function selectiveCartesianTarget(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,selected:SourceOutput,onlyRole?:'dx'|'dy'){
+  return selectiveCartesianResolver(plan,snapshot,entry,authority,onlyRole)?.(selected)
 }
 export function selectiveCartesianRoster(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,outputs:readonly SourceOutput[]){
   const resolve=selectiveCartesianResolver(plan,snapshot,entry,authority)

@@ -302,8 +302,8 @@ native evaluator, and run the ordinary preview-artifact regression separately.
 ## Demand-driven Cartesian motion (#3766)
 
 The separate `--selective-motion` ExtensionMode.Test experiment accepts only
-a single direct numeric literal on a statically unique displayed point or
-offset. The other coordinate remains its authored expression. Both real
+one or two direct numeric literals on a statically unique displayed point or
+offset. An expression in the other coordinate remains authored and fixed. Both real
 Worker publications and the final native source edit are independently
 checked. A transient frame cannot become a source, inspection or Pick
 authority. Fresh author modules (including imports), demand cells, Source
@@ -321,8 +321,8 @@ are not a claim about all patterns or old Canvas parity. Both themes run
 independently; `NUI_TS_MOTION_SWITCH_THEME=1` with a Dark+ test profile also
 switches the same isolated Host Dark→Light→Dark and checks actual canvas
 pixels. Theme resolution caches only the exact effective CSS palette, never
-the theme name or a timed result. Free drag, Step and production enablement
-remain separate acceptance gates; no sandbox restriction is relaxed.
+the theme name or a timed result. Advanced targets and default production
+enablement remain separate acceptance gates; no sandbox restriction is relaxed.
 
 The same accepted drawing now owns the WASM bytes for ordinary and private
 numeric gestures; neither preparation nor final verification retransmits
@@ -339,3 +339,21 @@ authority, cloned, transient and already consumed candidates and compare
 incremental compilation against independent fresh compilation. Pointer-down,
 warm input, source confirmation and accepted-render timestamps are distinct;
 synthetic timestamp files are atomically published to the test host.
+
+
+`NUI_TS_MOTION_VECTOR=1` adds actual two-axis point motion and a named
+offset with reversed authored operand order. The vector compiler and runtime
+use one canonical role order and require exactly one consumption for each
+authorized role, even for an unchanged operand. The changed subset is checked
+against original source spans and mapped after length changes; signed zero,
+coincident distractors and unchanged axes are checked in actual Browser
+evidence. Actual mouse Shift release/re-press while dragging, grid snapping
+(`NUI_TS_MOTION_VECTOR_GRID=1`), no-op return to origin (no native write),
+Escape, stale proof and one Undo per applied gesture are observed. The
+user's stock native number-step fallback and production mode are unchanged.
+`NUI_TS_MOTION_PRIVATE_STEP=1` exercises the existing certified Step
+input controller on a single direct private Cartesian literal: coalesced
+repeat, exact source selection, native promise/result barrier, tail
+re-resolution in the newly admitted revision, stale proof refusal and
+Undo/Redo. It does not admit expression, polar, or complex geometry Step
+or change plain native-number routing.

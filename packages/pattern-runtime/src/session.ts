@@ -4,7 +4,7 @@ import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
 import { validDemand } from './demand-receipt.ts'
-import {validSelectiveMotionFrame,verifySelectiveCartesianProposal} from './selective-motion.ts'
+import {validSelectiveMotionFrame,verifySelectiveCartesianProposal,type SelectiveCartesianValue} from './selective-motion.ts'
 import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt, readComputedBindingReceipt } from './browser.ts'
 import { completeTransformRosters } from './transform-invocation.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
@@ -12,13 +12,13 @@ import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './
 import { matchingCornerBindings, completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters, matchingSpreadAngles, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
 import { isTransform, validResultKind, isEndpointOperation, validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isPairProjection } from './source-operation.ts'
-import { authorized, validOffsetWarnings, selectiveMotionValue } from './contracts.ts'
+import { authorized, validOffsetWarnings, selectiveMotionValues, motionNumber } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
 import type { SourceSites, ArgumentEdit, CallSite } from './source-sites.ts'
 import {verifySelectiveReferenceProposal} from './reference-pick.ts'
-import type {SelectivePlan,SelectiveMotionPlan} from './contracts.ts'
+import type {SelectivePlan} from './contracts.ts'
 import {canvasSourceLocation,createCanvasNavigation} from './canvas-navigation.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 import type { CanvasNavigationSelection } from './canvas-navigation.ts'
@@ -99,14 +99,14 @@ export class PatternSession {
     return !!currentTarget&&verifySelectiveReferenceProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edit,currentTarget,role,selected)
   }
 
-  verifySelectiveCartesianEdit(expected:ExecutionResult,candidate:PatternSession,next:ExecutionResult,edit:ArgumentEdit,selected:SourceOutput,role:SelectiveMotionPlan['role'],original:number,value:number){
+  verifySelectiveCartesianEdit(expected:ExecutionResult,candidate:PatternSession,next:ExecutionResult,edits:readonly ArgumentEdit[],selected:SourceOutput,operands:readonly SelectiveCartesianValue[]){
     this.authorityChanged()
     candidate.authorityChanged()
     const before=this.latest,after=candidate.latest
     if(candidate===this||before?.result!==expected||after?.result!==next||!before.selectivePlan||!after.selectivePlan||
       !before.selectiveReadNavigation||!after.selectiveReadNavigation||expected.status!=='success'||next.status!=='success'||
       !expected.demand||!next.demand||!expected.canvasGeometry||!next.canvasGeometry)return false
-    return verifySelectiveCartesianProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edit,selected,role,original,value,expected.canvasGeometry,next.canvasGeometry)
+    return verifySelectiveCartesianProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edits,selected,operands,expected.canvasGeometry,next.canvasGeometry)
   }
 
   // Transfer an already admitted *normal private selective* source result
@@ -205,8 +205,8 @@ export class PatternSession {
     const targets=[pattern.curveSideStepTarget,pattern.tangentDragTarget,pattern.stationDragTarget,pattern.dragTarget,pattern.polarDragTarget,pattern.bezierDragTarget].filter(t=>t!==undefined)
     const preview=pattern.canvasPreview===true,transientCanvas=targets.length>0
     const freshSelectiveMotion=selective?.motion?true as const:undefined
-    const motionValue=freshSelectiveMotion?selectiveMotionValue(input):undefined
-    if(freshSelectiveMotion&&motionValue===undefined){this.stop();return {status:'error',diagnostic:'Invalid selective motion input'}}
+    const motionValues=freshSelectiveMotion?selectiveMotionValues(input,selective?.motion?.operands?.length??0):undefined
+    if(freshSelectiveMotion&&motionValues===undefined){this.stop();return {status:'error',diagnostic:'Invalid selective motion input'}}
     const reusable=pattern.reusable===true&&!preview||!!freshSelectiveMotion
     if(transientCanvas&&(!reusable||sites||targets.length!==1)){
       this.stop();return {status:'error',diagnostic:'Invalid transient Canvas authority'}
@@ -239,7 +239,7 @@ export class PatternSession {
     try {
       const stylePlan=selective?.styleRevision
       const inputJson=stylePlan?JSON.stringify(input):undefined
-      const styleInput=freshSelectiveMotion?{value:Object.is(motionValue,-0)?'-0':motionValue}:typeof inputJson==='string'?JSON.parse(inputJson) as unknown:input
+      const styleInput=freshSelectiveMotion?{values:motionValues!.map(motionNumber)}:typeof inputJson==='string'?JSON.parse(inputJson) as unknown:input
       if(stylePlan&&cachedPaint&&cachedPaint.layerPlan===layerPlan&&typeof inputJson==='string'&&cachedPaint.inputJson===inputJson
         &&sameStyleScope(this.authority(),cachedPaint.identity)&&sameWasm(cachedPaint.wasm,artifact)
         &&cachedPaint.plan.geometryKey===stylePlan.geometryKey&&await verifyStyleRevision(stylePlan,identity,bundle,layerSites)){
@@ -313,7 +313,7 @@ export class PatternSession {
           ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p},p=>{layers=p}))
           return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
         if(freshSelectiveMotion){
-          if(motionValue===undefined||!validSelectiveMotionFrame(selective,result.demand,motionValue,result.canvasGeometry))return {status:'error',diagnostic:'Invalid selective motion consumption'}
+          if(motionValues===undefined||!validSelectiveMotionFrame(selective,result.demand,motionValues,result.canvasGeometry))return {status:'error',diagnostic:'Invalid selective motion consumption'}
           // Motion never grants ordinary Source sites, read navigation or
           // Pick proof authority. Only a fresh final source run can do so.
           this.latest={identity,result}

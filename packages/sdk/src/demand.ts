@@ -14,7 +14,7 @@ export type AggregateTransformEvidence=Readonly<{
 type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
-type MotionLiteral=Readonly<{site:string;role:string;original:number;value:number}>
+type MotionLiteral=Readonly<{site:string;operands:readonly Readonly<{role:string;original:number;value:number}>[]}>
 type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 // Private observed evidence is not a complete ordinary Source receipt.
@@ -57,7 +57,7 @@ export function createDemand(context:{
   let state:{
     work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[]
     next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number;observeSource:boolean
-    attempts:number;dispatches:number;disposals:number;native:string[]|undefined;motion?:MotionLiteral;motionReads:number
+    attempts:number;dispatches:number;disposals:number;native:string[]|undefined;motion?:MotionLiteral;motionReads:Set<string>
     presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>
   }|undefined
   // Charge repeated strings before serialization. Deep frames and repeated
@@ -225,8 +225,8 @@ export function createDemand(context:{
       return value
     },
     begin(observeSource=false,motion?:MotionLiteral){
-      if(state||!sourceRecordingActive()||motion&&(!observeSource||!Number.isFinite(motion.original)||!Number.isFinite(motion.value)))throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),...(motion?{motion:Object.freeze({...motion})}:{}),motionReads:0}
+      if(state||!sourceRecordingActive()||motion&&(!observeSource||motion.operands.length<1||motion.operands.length>2||new Set(motion.operands.map(o=>o.role)).size!==motion.operands.length||motion.operands.some(o=>!Number.isFinite(o.original)||!Number.isFinite(o.value))))throw Error('Invalid selective generation')
+      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set()}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
@@ -242,9 +242,11 @@ export function createDemand(context:{
     end(){state=undefined;observeNativeDispatch(undefined)},
     motionLiteral(site:string,role:string,original:number){
       const owner=current(),motion=owner.motion
-      if(!motion||motion.site!==site||motion.role!==role||!Object.is(motion.original,original)||++owner.motionReads!==1)
+      const operand=motion?.operands.find(o=>o.role===role)
+      if(!motion||motion.site!==site||!operand||!Object.is(operand.original,original)||owner.motionReads.has(role))
         throw Error('Invalid selective motion operand')
-      return motion.value
+      owner.motionReads.add(role)
+      return operand.value
     },
     register(result:object,register:()=>object){
       const fields=records.get(result)
@@ -425,7 +427,7 @@ export function createDemand(context:{
     },
     receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown,sourceObservation?:DemandSourceObservation):DemandReceipt{
       const {root,work,reads,frames,branches,attempts,dispatches,disposals,declaredLayers}=current()
-      if(!root||!id||!partDrawings.has(root)||state?.motion&&state.motionReads!==1)throw Error('Missing selective root or motion operand')
+      if(!root||!id||!partDrawings.has(root)||state?.motion&&state.motionReads.size!==state.motion.operands.length)throw Error('Missing selective root or motion operand')
       const {angles,parts:partCount,constructions,layerDeclarations,collectionExtra}=selectiveCensus()
       const counts={parts:partCount,constructions,attempts,dispatches,disposals,...(layerDeclarations?{layerDeclarations}:{}),...(collectionExtra?{collectionExtra}:{})}
       if(layerDeclarations!==declaredLayers||counts.parts!==frames.length||counts.constructions!==work.length||attempts!==work.length
