@@ -1,3 +1,4 @@
+import { stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
@@ -139,10 +140,14 @@ export class PatternSession {
         this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'){
-        const step=pattern.dragTarget?.expressionStep,operands=result.stepOperands
-        const index=step?.operation==='offset'?2:0
-        const selected=index+(step?.literal.role==='dy'?1:0)
-        if(step?(!Number.isFinite(result.consumed)||!Array.isArray(operands)||operands.length!==index+2
+        const step=pattern.dragTarget?.expressionStep??pattern.polarDragTarget?.stepProof?.expressionStep??pattern.stationDragTarget?.stepProof?.expressionStep,operands=result.stepOperands
+        const station=pattern.stationDragTarget,polar=pattern.polarDragTarget
+        const index=step?.operation==='offset'||polar?2:0
+        const selected=index+(step?.literal.role==='dy'||step?.literal.role==='distance'?1:0)
+        if(step?(!Number.isFinite(result.consumed)||!Array.isArray(operands)||operands.length!==(step.operation==='point'?2:station?8:4)
+          ||station&&stationStepOperands(result.consumed!,station,station.geometry).some((n,i)=>!Object.is(n,operands[i]))
+          ||polar&&(!Object.is(operands[0],polar.from.x)||!Object.is(operands[1],polar.from.y)
+            ||!Object.is(operands[2],result.polarEvidence?.angle)||!Object.is(operands[3],result.polarEvidence?.distance))
           ||!operands.every(Number.isFinite)||!Object.is(operands[selected],result.consumed)):
           result.consumed!==undefined||operands!==undefined)return {status:'error',diagnostic:'Invalid Step argument evidence'}
       }
@@ -150,7 +155,8 @@ export class PatternSession {
         const target=pattern.polarDragTarget,evidence=result.polarEvidence
         const motion=input as Partial<import('@nuinuicad/sdk/development').PolarDragValues>
         if(!target||!evidence||!Object.is(evidence.from.x,target.from.x)||!Object.is(evidence.from.y,target.from.y)
-          ||evidence.angle!==motion?.angle||evidence.distance!==motion?.distance
+          ||(target.stepProof?.expressionStep.literal.role==='angle'?!Object.is(evidence.angle,result.consumed):evidence.angle!==motion?.angle)
+          ||(target.stepProof?.expressionStep.literal.role==='distance'?!Object.is(evidence.distance,result.consumed):evidence.distance!==motion?.distance)
           ||!target.angle&&!Object.is(evidence.angle,target.original.angle)||!target.distance&&!Object.is(evidence.distance,target.original.distance))
           return {status:'error',diagnostic:'Invalid polar motion evidence'}
       }

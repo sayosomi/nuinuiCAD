@@ -29,7 +29,7 @@ type ProducerRows=(site:string)=>readonly SourceInspection[]
 
 // One unique call produces either one result or both split members. Resolve
 // the enclosing receipt first, then the exact object used in this role.
-function fixedOperand(origin:SourceOccurrence,value:InspectionValue|undefined,rows:ProducerRows){
+export function fixedOperand(origin:SourceOccurrence,value:InspectionValue|undefined,rows:ProducerRows){
   const {projection,site}=origin
   let parent='entry'
   for(const frame of origin.frames){

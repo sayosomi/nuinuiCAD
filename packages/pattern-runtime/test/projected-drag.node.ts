@@ -41,10 +41,10 @@ async function evaluate(bundle:string,input:object={},motion?:object,intermediat
   }finally{clearTimeout(deadline);await worker.terminate()}
 }
 
-async function admit(pattern:PreparedPattern,reply:WorkerReply){
+async function admit(pattern:PreparedPattern,reply:WorkerReply,input:object={}){
   const session=new PatternSession(()=>({...pattern,trusted:true}),()=>({run:async()=>reply,dispose(){}}),5000)
   try{
-    const result=await session.run(pattern,wasm,{})
+    const result=await session.run(pattern,wasm,input)
     if(result.status!=='success')assert.fail(JSON.stringify(result))
     return result
   }finally{session.stop()}
@@ -354,17 +354,25 @@ test('expression Step rejects a shared result and invalid dependent geometry',as
   }
 })
 
-for(const [call,formula,token,role] of [
-  ['polar(A,10 + 5,20)','10 + 5','5','angle'],
-  ['polar(A,15,2 + 3)','2 + 3','3','distance'],
-  ['onLine(L,{distance:2 + 3})','2 + 3','3','distance'],
-  ['between(A,B,{ratio:(1 + 1) / 10})','1 + 1','1','ratio'],
+for(const [call,formula,token,role,expected] of [
+  ['polar(A,10 + 5,20)','10 + 5','5','angle',16],
+  ['polar({from:A,angle:10 + 5,distance:2 + 3})','2 + 3','3','distance',6],
+  ['polar(A,15,2 + 3)','2 + 3','3','distance',6],
+  ['onLine(L,{distance:2 + 3})','2 + 3','3','distance',6],
+  ['between(A,B,{ratio:(1 + 1) / 10})','1 + 1','1','ratio',0.3],
+  ["onLine(L,{ratio:(1 + 1) / 10,from:'end'})",'1 + 1','1','ratio',0.3],
+  ['between(A,B,{distance:10 + -2 * 2})','10 + -2','-2','distance',8],
+  ['onLine(L,{distance:-1 * (1 + -2)})','1 + -2','-2','distance',-0],
+  ['polar(A,15,-1 * (1 + -2))','1 + -2','-2','distance',-0],
+  ['between(L.start,L.end,{distance:10 / (2 + 2)})','2 + 2','2','distance',2],
+  ["onLine(L,4 + 3,'end')",'4 + 3','3','distance',8],
 ] as const)test('non-Cartesian expression Step selects exact leaf '+call,async()=>{
   const text=`import {canvas,definePart,point,segment,polar,onLine,between} from '@nuinuicad/sdk'
+const Sibling=definePart(()=>({mark:point(30,4)}))
 const Root=definePart(()=>{
   const A=point(0,0), B=point(20,0), L=segment(A,B)
   const tip=${call}
-  return {tip}
+  return {tip,downstream:segment(tip,B),sibling:Sibling({})}
 })
 export const view=canvas({draw:()=>Root({})})`
   const {snapshot,authority}=expressionSnapshot(text)
@@ -377,4 +385,108 @@ export const view=canvas({draw:()=>Root({})})`
   assert.ok(step)
   assert.equal(step.literal.sourceRole,role)
   assert.deepEqual(step.literal.range,{start,end})
+  assert.deepEqual(selectedExpressionStep(sites,entry.file,text,{start,end:start}),step)
+  const {sourceUses:uses,sourceInspections:inspections,sourceOutputs:outputs,canvasGeometry:geometry}=accepted
+  assert.ok(uses&&inspections&&outputs&&geometry)
+  const stepFrame={uses,outputs,geometry}
+  const numericDrag={sites,selected,expressionStep:step,inspections,stepFrame}
+  const prepared=await preparePattern(snapshot,entry,authority,{numericDrag})
+  const target=prepared.polarDragTarget??prepared.stationDragTarget
+  assert.ok(target?.stepProof)
+  assert.deepEqual(planNumericDragEdits(target,text,target.original),[])
+  const value=Number(token)+1,motion={...target.original,[step.literal.role]:value}
+  const moved=await evaluate(prepared.bundle,target.original,motion,[{...target.original,[step.literal.role]:value+1}])
+  assert.equal(moved.reuseFallback,false)
+  assert.ok(moved.trace?.some(t=>t.status==='reused'))
+  assert.equal(moved.consumed,expected)
+  assert.ok(moved.stepOperands)
+  await admit(prepared,moved,motion)
+  const altered=moved.stepOperands.map((v,i)=>i===1?v+1:v)
+  await assert.rejects(admit(prepared,{...moved,stepOperands:altered},motion),/Invalid Step/)
+  assert.equal(planNumericDragEdits(target,text+' ',motion),undefined)
+  assert.equal(planNumericDragEdits(target,text,{...motion,[step.literal.role]:Infinity}),undefined)
+  if(token.startsWith('-'))assert.equal(selectedExpressionStep(sites,entry.file,text,{start:start+1,end}),undefined)
+  assert.equal(selectedExpressionStep(sites,entry.file,text,{start:start-1,end}),undefined)
+  const edits=planNumericDragEdits(target,text,motion)
+  assert.deepEqual(edits,[{file:entry.file,range:{start,end},oldText:token,newText:String(value)}])
+  const changed=text.slice(0,start)+value+text.slice(end)
+  const proposal=expressionSnapshot(changed,'2')
+  const fresh=await preparePattern(proposal.snapshot,entry,proposal.authority,{canvasPreview:true})
+  const after=await admit(fresh,await evaluate(fresh.bundle))
+  assert.ok(fresh.sourceSites&&after.sourceOutputs&&after.sourceInspections&&after.canvasGeometry&&moved.canvasGeometry)
+  assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
+  assert.notDeepEqual(moved.canvasGeometry,geometry)
+  const frames={uses:after.sourceUses,geometry:after.canvasGeometry,motion:moved.canvasGeometry,consumed:Number(expected),stepOperands:moved.stepOperands}
+  const verify=(proof=frames,rows=after.sourceInspections)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,changed,motion,after.sourceOutputs!,rows,proof)
+  assert.ok(verify())
+  assert.ok(!verify({...frames,consumed:value}))
+  assert.ok(!verify({...frames,stepOperands:[expected]}))
+  assert.ok(!verify({...frames,motion:geometry}))
+  assert.ok(!verify({...frames,uses:frames.uses?.map(u=>u.input?{...u,input:{...u.input,site:'wrong'}}:u)}))
+  assert.ok(!verify(frames,[]))
+  assert.ok(!verify({...frames,uses:[]}))
+  assert.ok(!verify({...frames,stepOperands:altered}))
+  assert.ok(!verify({...frames,motion:moved.canvasGeometry.slice(0,1)}))
+  assert.ok(!verify(frames,after.sourceInspections.map(row=>row.onLinePath?{...row,onLineSource:{...row.onLineSource!,site:'fake'}}:
+    row.betweenSources?{...row,betweenSources:[...row.betweenSources].reverse()}:
+    row.role==='from'&&row.value.kind==='point'?{...row,value:{kind:'point',point:{x:1,y:0}}}:row)))
+  if(Object.is(expected,-0))assert.ok(!verify({...frames,consumed:0}))
+  if(role==='angle'){
+    await assert.rejects(preparePattern(snapshot,entry,authority,{numericDrag:{...numericDrag,expressionStep:{...step,fileHash:'stale'}}}))
+    await assert.rejects(preparePattern(snapshot,entry,authority,{numericDrag:{...numericDrag,expressionStep:{...step,literal:{...step.literal,value:100}}}}))
+    await assert.rejects(evaluate(prepared.bundle,target.original,{...motion,distance:21}),/Invalid numeric drag input/)
+    const pointer=await preparePattern(snapshot,entry,authority,{numericDrag:{sites,selected,inspections}})
+    assert.deepEqual(pointer.polarDragTarget?.writable,['distance'])
+  }
+  await assert.rejects(preparePattern(snapshot,entry,authority,{numericDrag:{...numericDrag,stepFrame:{...stepFrame,outputs:[...outputs,selected]}}}))
+})
+
+for(const call of ['polar(A,0,1 + 2)','between(A,B,{distance:1 + 2})','onLine(L,{distance:1 + 2})']){
+  test('non-Cartesian Step rejects a substituted coincident producer '+call,async()=>{
+    const text=`import {canvas,definePart,point,segment,polar,onLine,between} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(0,0), B=point(20,0), C=point(0,0)
+  const L=segment(A,B), M=segment(C,B)
+  const tip=${call}
+  return {tip,other:${call.startsWith('onLine')?'M':'C'}}
+})
+export const view=canvas({draw:()=>Root({})})`
+    const {snapshot,authority}=expressionSnapshot(text)
+    const normal=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+    const {sourceOutputs:outputs,sourceUses:uses,sourceInspections:rows,canvasGeometry:geometry}=await admit(normal,await evaluate(normal.bundle))
+    const sites=normal.sourceSites,selected=outputs?.find(o=>o.path[0]==='tip'),other=outputs?.find(o=>o.path[0]==='other'&&o.projection==='result')
+    assert.ok(sites&&selected&&other&&outputs&&uses&&rows&&geometry)
+    const start=text.indexOf('1 + 2'),expressionStep=selectedExpressionStep(sites,entry.file,text,{start,end:start+1})
+    assert.ok(expressionStep)
+    const replacement=rows.find(r=>r.role==='result'&&r.target.site===other.site)!.target
+    assert.ok(replacement.projection==='result')
+    const origin={...replacement,projection:'result' as const}
+    const inspections=rows.map(row=>row.onLineSource?{...row,onLineSource:origin}:
+      row.betweenSources?{...row,betweenSources:[origin,row.betweenSources[1]!]}:row)
+    const changed=uses.map(u=>u.target.site===selected.site&&u.role!=='end'?{...u,input:origin}:u)
+    const numericDrag={sites,selected,expressionStep,inspections,stepFrame:{outputs,uses:changed,geometry}}
+    const prepared=await preparePattern(snapshot,entry,authority,{numericDrag})
+    const target=prepared.polarDragTarget??prepared.stationDragTarget
+    assert.ok(target)
+    await assert.rejects(evaluate(prepared.bundle,target.original),/origin changed|Station construction changed/)
+  })
+}
+
+test('non-Cartesian Step rejects dynamic arithmetic and nonfinite intermediate motion',async()=>{
+  for(const formula of ['2 + A.x','2 ** 3','1 / (2 / 1)','2 + 1e999','2 + 3','2 + 4']){
+    const text=expressionSource('0').replace('point,offset','point,offset,polar')
+      .replace('const tip=point({x:0,y:0})','const A=point(0,0), tip=polar(A,0,'+formula+')')
+    const source=formula==='2 + 3'?text+'\nconst invalid:string=1':formula==='2 + 4'?text.replace('polar(A,0,','polar(A,A.x,'):text
+    const {snapshot,authority}=expressionSnapshot(source)
+    const normal=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+    const sites=normal.sourceSites,start=source.indexOf(formula)+(formula.includes('/')?9:0)
+    assert.ok(sites)
+    const expressionStep=selectedExpressionStep(sites,entry.file,source,{start,end:start+1})
+    if(!formula.includes('/')){assert.equal(expressionStep,undefined);continue}
+    const {sourceOutputs:outputs,sourceUses:uses,sourceInspections:inspections,canvasGeometry:geometry}=await admit(normal,await evaluate(normal.bundle))
+    const selected=outputs?.[0]
+    assert.ok(expressionStep&&outputs&&selected&&uses&&inspections&&geometry)
+    const prepared=await preparePattern(snapshot,entry,authority,{numericDrag:{sites,selected,expressionStep,inspections,stepFrame:{outputs,uses,geometry}}})
+    await assert.rejects(evaluate(prepared.bundle,prepared.polarDragTarget!.original,{angle:0,distance:0}),/Step operand must be a finite number/)
+  }
 })

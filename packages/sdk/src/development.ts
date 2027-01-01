@@ -2,6 +2,8 @@
 export { polarConversionWitness, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, nativePathReferenceStats, ordinaryPathCertificateStats } from './binding.ts'
 export { ensureOrdinaryPathCertificate, inspectBezierEvidence, inspectArcEvidence, traceSourceCall, traceSourceBinding, traceSourceArrayMap, captureNumericDragPoint, sourceBindingLeaves, runCanvas, canvasGeometry, canvasBodyKeys, compactGroupIndex, canvasGroupCapture } from './geometry.ts'
 
-export { captureStationProducer, stationGeometryKey, runReusableEvaluation, runNumericDragEvaluation, readNumericDragLiteral, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, canvasPairOccurrence, serializeSourceResult } from './part-reuse.ts'
+import { finite } from './binding.ts'
+export function finiteStepOperand(value:number){return finite(value,'Step operand')}
+export { stationStepOperands, captureStationProducer, stationGeometryKey, runReusableEvaluation, runNumericDragEvaluation, readNumericDragLiteral, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, canvasPairOccurrence, serializeSourceResult } from './part-reuse.ts'
 export type { StationGeometry, CurveSideStepValues, CurveSideStepTarget, TangentDragTarget, StationDragTarget, StationDragValues, PartTrace, SpreadAngleInvocation, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue, SourceOccurrence, SourceInvocation, NumericDragTarget, NumericDragValues, PolarDragTarget, PolarDragValues, PolarEvidence, BezierDragTarget, BezierHandle, BezierEvidence, BezierDragValues } from './part-reuse.ts'
 export type { CanvasGeometry, CanvasJoinedPrimitive, CanvasPosition, CanvasCubic } from './geometry.ts'

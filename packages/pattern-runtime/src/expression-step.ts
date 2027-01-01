@@ -1,23 +1,24 @@
 import ts from 'typescript'
 import type { SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { ArgumentSite, CallSite, SourceSites, Span } from './source-sites.ts'
-import type { DragLiteral } from './drag-target.ts'
+import type { DragLiteral, PolarLiteral, StationLiteral } from './drag-target.ts'
 
 export type ExpressionStep = Readonly<{
-  identity:SourceSites['identity']; site:string; file:string; fileHash:string; call:Span; argument:Span
-  operation:'point'|'offset'; literal:DragLiteral
+  identity:SourceSites['identity']; site:string; file:string; fileHash:string; call:Span; argument:Span; fixed?:Span
+  operation:'point'|'offset'|'polar'|'onLine'|'between'; literal:DragLiteral|PolarLiteral|StationLiteral
 }>
 
-// Parse only the compiler-owned argument. Never evaluate arithmetic here.
-// The innermost unary sign belongs to its numeric token, unlike binary minus.
-export function expressionStep(identity:SourceSites['identity'],call:CallSite,arg:ArgumentSite,text:string,selection:Span):ExpressionStep|undefined{
-  const {operation}=call
-  if((operation!=='point'&&operation!=='offset')||arg.kind!=='expression'||arg.shorthand||arg.type!=='number')return
+type Leaf=Pick<DragLiteral,'range'|'text'|'value'>
+
+// Parse compiler-owned numeric operands only. The innermost unary sign
+// belongs to its token, unlike binary minus. Arithmetic runs in the Worker.
+function literalArithmetic(arg:ArgumentSite,text:string,selection?:Span){
+  if(arg.shorthand||arg.type!=='number'||arg.kind!=='expression'&&arg.kind!=='literal')return
   const raw=text.slice(arg.value.start,arg.value.end)
   const file=ts.createSourceFile('operand.ts','('+raw+')',ts.ScriptTarget.Latest,true)
   const statement=file.statements[0]
   if(!statement||file.statements.length!==1||!ts.isExpressionStatement(statement)||!ts.isParenthesizedExpression(statement.expression))return
-  const matches:DragLiteral[]=[]
+  const matches:Leaf[]=[]
   function visit(node:ts.Expression):boolean{
     if(ts.isParenthesizedExpression(node))return visit(node.expression)
     if(ts.isBinaryExpression(node))return [ts.SyntaxKind.PlusToken,ts.SyntaxKind.MinusToken,ts.SyntaxKind.AsteriskToken,ts.SyntaxKind.SlashToken].includes(node.operatorToken.kind)
@@ -33,15 +34,31 @@ export function expressionStep(identity:SourceSites['identity'],call:CallSite,ar
     const value=sign*Number(token.text)
     if(!Number.isFinite(value))return false
     const start=arg.value.start+node.getStart(file)-1,end=arg.value.start+node.end-1
-    if(selection.start===selection.end?start<=selection.start&&selection.start<=end:start===selection.start&&end===selection.end){
+    if(selection&&(selection.start===selection.end?start<=selection.start&&selection.start<=end:start===selection.start&&end===selection.end)){
       const spelling=text.slice(start,end)
       if(/\/\/|\/\*/u.test(spelling))return false
-      matches.push({range:{start,end},value,text:spelling,sourceRole:arg.role as DragLiteral['sourceRole'],role:arg.role==='x'||arg.role==='dx'?'dx':'dy'})
+      matches.push({range:{start,end},value,text:spelling})
     }
     return true
   }
-  if(!visit(statement.expression.expression)||matches.length!==1)return
-  return {identity,site:call.id,file:call.file,fileHash:call.fileHash,call:call.call,operation,argument:arg.value,literal:matches[0]!}
+  return visit(statement.expression.expression)?matches:undefined
+}
+
+export function expressionStep(identity:SourceSites['identity'],call:CallSite,arg:ArgumentSite,text:string,selection:Span):ExpressionStep|undefined{
+  if(arg.kind!=='expression')return
+  const {operation}=call,sourceRole=arg.role
+  const matches=literalArithmetic(arg,text,selection)
+  if(matches?.length!==1)return
+  const leaf=matches[0]!,common={identity,site:call.id,file:call.file,fileHash:call.fileHash,call:call.call,argument:arg.value}
+  if(operation==='polar'&&(sourceRole==='angle'||sourceRole==='distance')){
+    const fixed=call.arguments.filter(a=>a.role===(sourceRole==='angle'?'distance':'angle'))
+    if(fixed.length!==1||!literalArithmetic(fixed[0]!,text))return
+    return {...common,operation,literal:{...leaf,sourceRole,role:sourceRole},fixed:fixed[0]!.value}
+  }
+  if((operation==='between'||operation==='onLine')&&(sourceRole==='distance'||sourceRole==='ratio'))
+    return {...common,operation,literal:{...leaf,sourceRole,role:'station'}}
+  if(operation==='point'&&(sourceRole==='x'||sourceRole==='y')||operation==='offset'&&(sourceRole==='dx'||sourceRole==='dy'))
+    return {...common,operation,literal:{...leaf,sourceRole,role:sourceRole==='x'||sourceRole==='dx'?'dx':'dy'}}
 }
 
 // Instance strings include source offsets, so check each snapshot against

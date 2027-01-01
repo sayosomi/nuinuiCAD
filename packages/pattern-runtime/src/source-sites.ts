@@ -21,6 +21,7 @@ export type CallSite = Readonly<{
 }>
 export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true}>
 export type SourceSites = Readonly<{
+  hasAuthorDiagnostics?:true
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
   helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string}[]
   bindings?: readonly BindingSite[]
@@ -309,6 +310,7 @@ export function analyzeCanvasSourceSites(identity:ExecutionIdentity,sources:Read
 }
 function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindingsEnabled=false):SourceSites {
   const checker = program.getTypeChecker()
+  let hasAuthorDiagnostics=false
   const calls: CallSite[] = []
   const bindings:BindingSite[]=[]
   const helpers:{file:string;name:string;bindingName?:string;mapName?:string}[]=[]
@@ -326,6 +328,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
     const identifiers=new Set<string>()
     const initialCount=calls.length,initialBindings=bindings.length
     const diagnostics = [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)]
+    if(diagnostics.length)hasAuthorDiagnostics=true
     const visit = (node: ts.Node) => {
       if(ts.isIdentifier(node))identifiers.add(node.text)
       if(bindingsEnabled&&ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer
@@ -385,7 +388,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         ...(bindings.slice(initialBindings).some(b=>b.arrayMap)?{mapName}:{})})
     }
   }
-  return { identity, calls, helpers, ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
+  return { identity, calls, helpers, ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
 }
 
 // The cursor is allowed only in an actual omitted positional slot, not
