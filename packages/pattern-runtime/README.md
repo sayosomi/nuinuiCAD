@@ -233,7 +233,7 @@ member. Computed references, aliases as bases, projected or nested member
 expressions, repeated occurrences, cross-Part choices and multi-Part
 approximation remain outside this proof. The Node WASM fixtures above cover
 the package boundary only. Registered commands, search, visual picking and
-editor transactions require separate Host evidence.
+editor transactions require separate Host evidence. Direct prior ordinary path endpoints may be chosen as existing absolute conversion bases only when exact projection, private ownership and fresh proof agree. Imported and nested projections are not admitted. The isolated actual VS Code runner exercises that surface with `--endpoint-convert`.
 
 ## Projected fixed-operand motion proof (#3634)
 
@@ -244,3 +244,5 @@ NUI_GEOMETRY_WASM=/path/to/geometry.wasm TSX_TSCONFIG_PATH=packages/pattern-runt
 ```
 
 The ten fixtures exercise ordinary endpoint and split member/endpoint identities, native station/tangent/curvature-side transient geometry, both curve-side choice overloads with fixed expression distances, fresh accepted source correspondence, coincident and swapped operands, duplicate or missing receipts, and repeated invocation refusal. The native fixture is intentionally not an ordinary Vitest file. The real Chromium Worker regression in `part-reuse.test.ts` and isolated actual VS Code projected Host scenarios separately exercise normal browser/Host transport.
+
+Run the isolated actual VS Code `--curve-side-step` scenario with `NUI_TS_PROJECTED_OPERANDS_TEST=1` for projected operands; add `NUI_TS_CURVE_CHOICE_TEST=1` to exercise discrete choice bursts, otherwise it exercises the actual numeric Palette and Source menu. Run both variants in Dark and Light.
