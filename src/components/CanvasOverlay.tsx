@@ -1,5 +1,5 @@
 import { CanvasSelectionRectangle } from "./CanvasSelectionRectangle";
-import { CanvasIdentityNameLabel, CanvasDirectionArrowMarker, CanvasDraggableTargetRing, CanvasBezierHandleMarker } from "./CanvasDisplayMarkers";
+import { CanvasIdentityNameLabel, CanvasDirectionArrowMarker, CanvasDraggableTargetRing, CanvasBezierHandleMarker, CanvasPointMarker, CanvasSelectionStroke, type CanvasSelectionShape } from "./CanvasDisplayMarkers";
 import { CanvasContainerFrame } from "./CanvasContainerFrame";
 import { canvasIdentityLabelPosition } from "./DrawingCanvasHitTest";
 import type { DrawingModifierStroke, ElementId } from "../types/geometry";
@@ -163,16 +163,9 @@ export const CanvasOverlay = ({
   });
   const candidateOverridesNormal = (elementId: ElementId) =>
     (isNumericReferencePickActive || isLinePickActive) && pickCandidateLineIds.has(elementId);
-  const normalLineSelectionStyle = (width: number, isPickSelected = false) => ({
-    pointerEvents: "none" as const,
-    strokeWidth: Math.max(isPickSelected ? 13 : 10, width + 9)
-  });
-  type LineShape =
-    | { x1: number; y1: number; x2: number; y2: number }
-    | { points: string } | { d: string };
   const renderLineLike = (
     elementId: ElementId,
-    shape: LineShape,
+    shape: CanvasSelectionShape,
     markerCenter: ScreenPoint | undefined,
     pointerTransparent = false
   ) => {
@@ -190,14 +183,8 @@ export const CanvasOverlay = ({
     return (
       <g key={elementId}>
         {showNormalLayer ? (
-          <Line
-            {...shape}
-            className={["d" in shape?"overlay-offset-run":"",isPickSelected
-              ? "overlay-selected-line overlay-normal-selection-layer"
-              : "overlay-selected-line"].filter(Boolean).join(" ")}
-            data-normal-selection={isPickSelected ? "true" : undefined}
-            style={normalLineSelectionStyle(effectiveDrawingModifierStrokes?.get(elementId)?.widthPx ?? 1, isPickSelected)}
-          />
+          <CanvasSelectionStroke shape={shape} pickSelected={isPickSelected}
+            width={effectiveDrawingModifierStrokes?.get(elementId)?.widthPx}/>
         ) : null}
         <Line
           {...shape}
@@ -307,14 +294,8 @@ export const CanvasOverlay = ({
     ))}
     {mirrorCopySelectionPaths.map(({ ownerId, points, widthPx }, index) => (
       selectedElementIdSet.has(ownerId) && points.length > 1 ? (
-        <polyline
-          key={`mirror-selection-${ownerId}-${index}`}
-          data-mirror-copy-selection={ownerId}
-          points={points.map(point => `${point.x},${point.y}`).join(" ")}
-          className="overlay-selected-line"
-          style={normalLineSelectionStyle(widthPx)}
-          aria-hidden="true"
-        />
+        <CanvasSelectionStroke key={`mirror-selection-${ownerId}-${index}`} mirrorOwner={ownerId}
+          shape={{points:points.map(point => `${point.x},${point.y}`).join(" ")}} width={widthPx}/>
       ) : null
     ))}
     {moduleInstanceSelectionFrames.map((frame) => (
@@ -380,22 +361,8 @@ export const CanvasOverlay = ({
           {draggable && !ringOccludedByFixedSelection ? <CanvasDraggableTargetRing elementId={point.elementId} screen={screen} highlighted={highlighted}/> : null}
           {shouldShowPoint ? (
             <>
-              {isSelected ? (
-                <circle
-                  cx={screen.x}
-                  cy={screen.y}
-                  r={isPrimarySelected ? 9 : 7.5}
-                  className="overlay-selected-point-glow"
-                />
-              ) : null}
-              <circle
-                cx={screen.x}
-                cy={screen.y}
-                r={isPrimarySelected ? 3.5 : isSelected ? 3.25 : 6}
-                className={`overlay-draggable-point ${
-                  isSelected ? "overlay-selected-point" : ""
-                }${draggablePointIds && !draggable ? " overlay-fixed-point" : ""}`}
-              />
+              <CanvasPointMarker screen={screen} selected={isSelected} primary={isPrimarySelected}
+                fixed={draggablePointIds && !draggable}/>
               {isSelected && isPickSelected ? (
                 <circle
                   cx={screen.x}

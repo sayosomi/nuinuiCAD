@@ -7,3 +7,5 @@ canvas{display:block;flex:1;min-height:0;width:100%;touch-action:none;outline:no
  * viewport listener, TS owns pointer capture on the actual canvas. Do not
  * let a visible dashed Bezier control stroke intercept a handle gesture. */
 .drawing-overlay .overlay-bezier-handle *{pointer-events:none}
+canvas[data-point-cursor="grab"]{cursor:grab}
+canvas[data-point-cursor="default"]{cursor:default}
