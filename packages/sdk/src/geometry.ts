@@ -2234,6 +2234,15 @@ export const demand=createDemand({
   layer:value=>layerHandles.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
+  reversePolylineSeam(fn,values,value){
+    if(fn!==reverse||!value||typeof value!=='object'||!paths.has(value)||(value as Path).kind!=='polyline')return
+    const supplied=values[0]
+    if(!supplied||typeof supplied!=='object')throw Error('Missing reverse source')
+    const path=paths.has(supplied)?supplied:Object.getOwnPropertyDescriptor(supplied,'path')?.value
+    if(!path||!paths.has(path)||path.kind!=='polyline')throw Error('Missing reverse polyline source')
+    const result=value as Polyline
+    return {closed:result.closed,sourceEnd:inspectionPoint(polylineEvidence.get(path as Polyline)!.at(-1)!.end),resultEnd:inspectionPoint(polylineEvidence.get(result)!.at(-1)!.end)}
+  },
   extractionStations(fn,value){
     if(fn===extract&&value&&typeof value==='object'&&paths.has(value))return (value as ExtractedPath).extractionStations
   },

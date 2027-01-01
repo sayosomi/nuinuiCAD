@@ -1,4 +1,4 @@
-import {canvasValueAtPath,polylineClosureLower} from './canvas-geometry.ts'
+import {canvasValueAtPath,polylineClosureLower,polylineClosureUpper} from './canvas-geometry.ts'
 import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
@@ -156,6 +156,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     }else if(Object.hasOwn(row,'extractionStations'))return false
     const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
     if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
+    if(plan.sourceObservationSites&&operation==='reverse'&&origin.pathKind==='polyline'){
+      const seam=row.reversePolylineSeam
+      const data=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype&&Object.keys(value).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(value,key);return !!d&&'value' in d&&d.enumerable})
+      if(!data(seam,['closed','sourceEnd','resultEnd'])||!seam||typeof seam.closed!=='boolean'||![seam.sourceEnd,seam.resultEnd].every(point=>data(point,['x','y'])&&Number.isFinite(point.x)&&Number.isFinite(point.y)))return false
+    }else if(Object.hasOwn(row,'reversePolylineSeam'))return false
+
     if(observesScalar&&operation==='lineAngle'){
       const selectors=row.scalarSelectors
       if(!selectors||Object.keys(selectors).length!==2||!Object.hasOwn(selectors,'endpoint1')||!Object.hasOwn(selectors,'endpoint2')||!['start','end'].includes(selectors.endpoint1)||!['start','end'].includes(selectors.endpoint2))return false
@@ -492,6 +498,9 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     // and closure; no second geometry computation or coordinate searching.
     const polylines=new Map<string,{points:readonly {x:number;y:number}[];closed:boolean}>()
     const beziers=new Map<string,readonly {x:number;y:number}[]>()
+    const reverseSources=new Map<string,SourceOccurrence>()
+    for(const use of receipt.inputs)if(calls.get(use.target.site)?.operation==='reverse'&&use.role==='path'&&use.input)reverseSources.set(originKey(use.target),use.input)
+    const reversedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['reversePolylineSeam']>>()
     for(const row of receipt.work){
       const roles=inspected.get(originKey(row.origin))
       const operation=calls.get(row.site)?.operation
@@ -534,7 +543,24 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         if(result?.kind!=='point')return false
       }else if(operation==='reverse'){
         const input=roles.get('path')
-        if(input?.kind!=='path'||result?.kind!=='path'||input.pathKind!==result.pathKind||!samePoint(input.start,result.end)||!samePoint(input.end,result.start)||!Object.is(input.length,result.length))return false
+        if(input?.kind!=='path'||result?.kind!=='path'||input.pathKind!==result.pathKind||!Object.is(input.length,result.length))return false
+        if(result.pathKind==='polyline'){
+          const seam=row.reversePolylineSeam,source=reverseSources.get(originKey(row.origin))
+          if(!seam||!source)return false
+          const previous=reversedPolylines.get(originKey(source)),direct=polylines.get(originKey(source))
+          // Native closed polylines use the first physical vertex for both
+          // nominal endpoints. A near-coincident or signed-zero last vertex
+          // is not the same occurrence/value. Preserve the actual native end
+          // rather than forcing a nominal swap or doing a second evaluation.
+          if(previous){
+            if(seam.closed!==previous.closed||!samePoint(seam.sourceEnd,previous.resultEnd))return false
+          }else if(direct){
+            const first=direct.points[0]!,last=direct.points.at(-1)!,distance=Math.hypot(last.x-first.x,last.y-first.y)
+            if(seam.closed!==direct.closed||!(direct.closed&&distance>=polylineClosureLower&&samePoint(seam.sourceEnd,first)||(!direct.closed||distance<=polylineClosureUpper)&&samePoint(seam.sourceEnd,last)))return false
+          }else return false
+          if(!samePoint(seam.resultEnd,input.start)||!samePoint(result.start,seam.sourceEnd)||!samePoint(result.end,seam.closed?result.start:seam.resultEnd))return false
+          reversedPolylines.set(originKey(row.origin),seam)
+        }else if(!samePoint(input.start,result.end)||!samePoint(input.end,result.start))return false
       }else if(operation==='join'||operation==='extract'){
         if(result?.kind!=='path'||result.pathKind!=='joinedPath'||operation==='join'&&roles.get('closed')?.kind!=='boolean')return false
       }else if(operation==='commonTangent'){
@@ -631,7 +657,11 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         if(path?.kind!=='path'||path.pathKind!=='polyline'||!reversed&&(!witness||item.closed!==witness.closed||item.reverseSum)||
           !samePoint(item.start,path.start)||!samePoint(item.end,path.end)||!Object.is(item.length,path.length)||
           !Object.is(item.startTangentAngleDeg,path.startAngleDeg??null)||!Object.is(item.endTangentAngleDeg,path.endAngleDeg??null))return false
-        if(reversed)continue
+        if(reversed){
+          const seam=reversedPolylines.get(id)
+          if(!seam||item.closed!==seam.closed||!item.segments.length||!samePoint(item.segments.at(-1)!.end,seam.resultEnd))return false
+          continue
+        }
         if(!witness)return false
         const {points,closed}=witness,base=points.length-1
         if(item.segments.length!==base&&(!closed||item.segments.length!==base+1))return false

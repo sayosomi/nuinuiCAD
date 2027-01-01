@@ -542,3 +542,12 @@ Part field bindings and an actual same-coordinate reference Pick. The real
 Host `NUI_TS_SELECTIVE_COMPLEX=reverse` covers Copy, F12/Reveal, complete
 Pick, UndoRedo and stale held-proof refusal. Switching to a different Path
 also skips the now-unused original line (eight to seven native calls).
+
+Native closed polylines can have distinct last physical and nominal vertices:
+near-closure uses a tolerance and signed zero is preserved. Reverse now carries
+a constant-size private seam witness read from the existing native source and
+result primitives, with no new native call or primitive materialization. It
+binds the physical end to the exact prior constructor/reverse occurrence;
+closed results use the reversed physical start for both nominal endpoints.
+Actual Chromium covers hidden near-closed and signed-zero double reversals,
+ordinary equality, and altered or omitted seam witnesses.

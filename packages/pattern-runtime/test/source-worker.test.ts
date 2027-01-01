@@ -6332,3 +6332,28 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,consumer,'end',firstCenter),false)
   assert.deepEqual(result.canvasGeometry,next.canvasGeometry)
 }))
+
+test('private reverse preserves actual near-closed and signed-zero physical polyline seams through hidden double reversal',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polyline,reverse} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(-0,0),b=point(5,0),c=point(0,5),near=point(5e-10,0),signed=point(0,0)
+  const original=polyline([a,b,c,near],true),signedOriginal=polyline([a,b,c,signed],true)
+  const r=reverse(original),rr=reverse({path:r}),s=reverse(signedOriginal),ss=reverse(s)
+  return {drawing:{rr,s,ss}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-reverse-polyline-seam',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,row=receipt.work.find(w=>w.reversePolylineSeam&&w.reversePolylineSeam.sourceEnd.x===5e-10)!
+  assert.ok(row?.reversePolylineSeam?.closed&&Object.is(row.reversePolylineSeam.resultEnd.x,-0))
+  const rejected=(mutate:(row:typeof row)=>void)=>{const altered=structuredClone(receipt),selected=altered.work.find(w=>w.site===row.site&&w.instance===row.instance)!;mutate(selected);assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)}
+  rejected(w=>{delete w.reversePolylineSeam})
+  rejected(w=>{w.reversePolylineSeam={...w.reversePolylineSeam!,sourceEnd:{x:-0,y:0}}})
+  rejected(w=>{w.reversePolylineSeam={...w.reversePolylineSeam!,resultEnd:{x:0,y:0}}})
+  rejected(w=>{w.reversePolylineSeam={...w.reversePolylineSeam!,closed:false}})
+}))
