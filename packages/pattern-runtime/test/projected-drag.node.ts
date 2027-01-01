@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Worker } from 'node:worker_threads'
-import { inspectPatternIdentity, inspectNumericDragRoster, planNumericDragEdits, preparePattern, verifyNumericDragProposal } from '../src/compiler.ts'
+import { selectedExpressionStep, inspectPatternIdentity, inspectNumericDragRoster, planNumericDragEdits, preparePattern, verifyNumericDragProposal } from '../src/compiler.ts'
 import { PatternSession } from '../src/session.ts'
 import type { PreparedPattern, WorkerReply } from '../src/contracts.ts'
 
@@ -10,7 +10,7 @@ const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
 const entry={file:'entry.ts',exportName:'view'}
 // Run only these fixed fixtures in a Node Worker with the browser message
 // interface. Exercise the compiler's actual bundled bootstrap and native SDK.
-async function evaluate(bundle:string,input:object={},motion?:object){
+async function evaluate(bundle:string,input:object={},motion?:object,intermediate:readonly object[]=[]){
   const worker=new Worker(`
     const {parentPort,workerData}=require('node:worker_threads')
     globalThis.self={origin:'null',addEventListener(_,receive){
@@ -20,14 +20,20 @@ async function evaluate(bundle:string,input:object={},motion?:object){
   const deadline=setTimeout(()=>void worker.terminate(),10000)
   try{
     const receive=()=>new Promise<WorkerReply & {json:string}>((resolve,reject)=>{
-      worker.once('message',resolve)
+      const exit=(code:number)=>reject(Error('Worker exited before reply '+code))
+      worker.once('message',reply=>{
+        worker.off('error',reject)
+        worker.off('exit',exit)
+        resolve(reply)
+      })
       worker.once('error',reject)
-      worker.once('exit',code=>reject(Error('Worker exited before reply '+code)))
+      worker.once('exit',exit)
     })
     let reply=await receive()
-    if(motion&&reply.status==='success'){
+    for(const values of motion?[...intermediate,motion]:[]){
+      if(reply.status!=='success')break
       const moved=receive()
-      worker.postMessage({input:motion,maxResultChars:1000000})
+      worker.postMessage({input:values,maxResultChars:1000000})
       reply=await moved
     }
     if(reply.status!=='success')assert.fail(reply.diagnostic)
@@ -240,4 +246,107 @@ export const view=canvas({draw:()=>Root({})})`
   assert.ok(after.sourceInspections&&after.sourceOutputs&&fresh.sourceSites)
   assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
   assert.ok(verifyNumericDragProposal(sites,fresh.sourceSites,target,selected,edits,changed,motion,after.sourceOutputs,after.sourceInspections))
+})
+
+const expressionSource=(formula:string,offset=false)=>`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const tip=${offset?'offset(point(5,0),'+formula+',0)':'point({x:'+formula+',y:0})'}
+  return {tip}
+})
+export const view=canvas({draw:()=>Root({})})`
+function expressionSnapshot(text:string,revision='1'){
+  const snapshot={projectId:'3634',revision,dependencies:[],files:[{path:entry.file,text}]}
+  return {snapshot,authority:{...inspectPatternIdentity(snapshot,entry),trusted:true}}
+}
+
+for(const [formula,leaf,replacement,dx,expected,offset=false] of [
+  ['1 + 2','2','3',3,4],
+  ['3 * (/*keep*/ 2)','2','3',3,9,true],
+  ['10 - 2','2','3',3,7],
+  ['2 * -1','-1','0',0,0],
+  ['1-0','0','(-1)',-1,2],
+  ['(-0) + 2','-0','-1',-1,1],
+  ['-1 * 1','1','0',0,-0],
+  ['2 * 2','2','66',66,132],
+] as const)test('expression Step '+formula,async()=>{
+  const text=expressionSource(formula,offset),{snapshot,authority}=expressionSnapshot(text)
+  const normal=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+  const before=await admit(normal,await evaluate(normal.bundle))
+  const sites=normal.sourceSites,selected=before.sourceOutputs?.[0]
+  assert.ok(sites&&selected)
+  const start=text.indexOf(formula)+formula.lastIndexOf(leaf),end=start+leaf.length
+  const step=selectedExpressionStep(sites,entry.file,text,{start,end})
+  assert.ok(step)
+  for(const caret of [start,end])assert.deepEqual(selectedExpressionStep(sites,entry.file,text,{start:caret,end:caret}),step)
+  assert.equal(selectedExpressionStep(sites,entry.file,text+' ',{start,end}),undefined)
+  assert.equal(selectedExpressionStep(sites,entry.file,text,step.argument),undefined)
+  const numericDrag={sites,selected,expressionStep:step}
+  if(formula==='1 + 2'){
+    await assert.rejects(preparePattern(snapshot,entry,authority,{numericDrag:{...numericDrag,expressionStep:{...step,fileHash:'stale'}}}))
+    const pointer=await preparePattern(snapshot,entry,authority,{numericDrag:{sites,selected}})
+    assert.deepEqual(pointer.dragTarget?.writable,['dy'])
+  }
+  const prepared=await preparePattern(snapshot,entry,authority,{numericDrag})
+  const target=prepared.dragTarget
+  assert.ok(target?.expressionStep)
+  assert.ok(Object.is(target.original.dx,Number(leaf)))
+  const motion={dx,dy:0},moved=await evaluate(prepared.bundle,target.original,motion,dx===66?Array.from({length:63},(_,i)=>({dx:i+3,dy:0})):[])
+  assert.ok(Object.is(moved.consumed,expected))
+  const tip=moved.canvasGeometry?.[0]
+  assert.ok(tip?.kind==='point'&&tip.point.x===expected+(offset?5:0))
+  assert.deepEqual(planNumericDragEdits(target,text,target.original),[])
+  const edits=planNumericDragEdits(target,text,motion)
+  assert.ok(edits)
+  assert.deepEqual(edits,[{file:entry.file,range:{start,end},oldText:leaf,newText:replacement}])
+  const changed=text.slice(0,start)+replacement+text.slice(end)
+  const proposal=expressionSnapshot(changed,'2')
+  const fresh=await preparePattern(proposal.snapshot,entry,proposal.authority,{canvasPreview:true})
+  const after=await admit(fresh,await evaluate(fresh.bundle))
+  const {sourceOutputs:outputs,sourceInspections:rows,canvasGeometry:geometry}=after
+  assert.ok(outputs&&rows&&geometry&&moved.canvasGeometry&&fresh.sourceSites)
+  assert.deepEqual(geometry,moved.canvasGeometry)
+  const verify=(consumed:number,inputs=rows,results=outputs,frame=geometry)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,changed,motion,results,inputs,{consumed,geometry:frame,motion:moved.canvasGeometry!})
+  assert.ok(verify(expected))
+  assert.ok(!verify(expected+1))
+  assert.ok(!verify(expected,rows.map(row=>({...row,target:{...row.target,instance:'other'}}))))
+  assert.ok(!verify(expected,rows.map(row=>row.role===step.literal.sourceRole?{...row,value:{kind:'number',value:expected+1}}:row)))
+  assert.ok(!verify(expected,rows,outputs.map(output=>({...output,instance:'wrong'}))))
+  assert.ok(!verify(expected,[]))
+  assert.ok(!verify(expected,[...rows,...rows]))
+  assert.ok(!verify(expected,rows,[...outputs,...outputs]))
+  assert.ok(!verify(expected,rows,outputs,[]))
+})
+
+test('expression Step holds dynamic arguments and invalidates nonfinite motion',async()=>{
+  const formula='10 / 1',text=expressionSource(formula),{snapshot,authority}=expressionSnapshot(text)
+  const normal=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+  const sites=normal.sourceSites,selected=(await evaluate(normal.bundle)).sourceOutputs?.[0]
+  assert.ok(sites&&selected)
+  const start=text.indexOf(formula)+5
+  const expressionStep=selectedExpressionStep(sites,entry.file,text,{start,end:start+1})
+  assert.ok(expressionStep)
+  const drag=await preparePattern(snapshot,entry,authority,{numericDrag:{sites,selected,expressionStep}})
+  await assert.rejects(evaluate(drag.bundle,drag.dragTarget!.original,{dx:0,dy:0}),/finite|number/i)
+  for(const operand of ['mutable + 2','getValue() + 2','obj.x + 2','i++ + 2','flag ? 1 : 2','1 ** 2','1 + 12']){
+    const source=expressionSource(operand).replace('const tip=', 'let mutable=1,i=1; const getValue=()=>1,obj={x:1},flag=true; const tip='),pos=source.indexOf(operand)+operand.length-1
+    const next=expressionSnapshot(source)
+    const pattern=await preparePattern(next.snapshot,entry,next.authority,{canvasPreview:true})
+    assert.equal(selectedExpressionStep(pattern.sourceSites!,entry.file,source,{start:pos,end:pos+1}),undefined,operand)
+  }
+})
+
+test('expression Step rejects a shared result and invalid dependent geometry',async()=>{
+  for(const shared of [true,false]){
+    const text=expressionSource('1 - 2').replace('point,offset','point,offset,arc')
+      .replace('return {tip}',shared?'return {tip,also:tip}':'return {tip,line:arc(point(0,0),-tip.x)}')
+    const {snapshot,authority}=expressionSnapshot(text)
+    const normal=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+    const sites=normal.sourceSites,selected=(await evaluate(normal.bundle)).sourceOutputs?.find(o=>o.path[0]==='tip')
+    assert.ok(sites&&selected)
+    const start=text.indexOf('1 - 2')+4
+    const expressionStep=selectedExpressionStep(sites,entry.file,text,{start,end:start+1})
+    assert.ok(expressionStep)
+    const drag=await preparePattern(snapshot,entry,authority,{numericDrag:{sites,selected,expressionStep}})
+    await assert.rejects(evaluate(drag.bundle,drag.dragTarget!.original,{dx:0,dy:0}),shared?/Ambiguous numeric drag output/:/radius|positive/i)
+  }
 })

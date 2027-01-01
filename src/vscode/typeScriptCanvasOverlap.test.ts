@@ -699,3 +699,25 @@ it('does not edit a nearby point after an explicit overlapping non-point body ch
   expect(messages.filter(m=>m.type==='numericDragStart')).toHaveLength(before)
   command('toggleCanvasDraggableTargets')
 })
+
+it('previews cumulative expression Step values and releases only the last consumed argument',async()=>{
+  const request=88
+  host({type:'startNumericStep',epoch,request,site:first.join('.'),role:'dx',delta:1})
+  const start=messages.find(m=>m.type==='numericDragStart')!
+  const pattern={dragTarget:{original:{dx:2,dy:0},writable:['dx'],expressionStep:{literal:{role:'dx'}}}}
+  const prepare={type:'prepareNumericDrag',request:start.request,pattern,authority:{},wasm:[]}
+  const count=run.mock.calls.length
+  host({...prepare,epoch:epoch-1})
+  expect(run.mock.calls).toHaveLength(count)
+  const result=(x:number)=>({status:'success',trace:[],consumed:x,
+    canvasGeometry:geometry.map((g,i)=>i?g:{...g,point:{x:x-6,y:0}})})
+  run.mockResolvedValueOnce(result(6)).mockResolvedValueOnce(result(9)).mockResolvedValueOnce(result(12)).mockResolvedValueOnce(result(198))
+  await act(async()=>{host({...prepare,epoch})})
+  expect(messages.filter(m=>m.type==='numericDragFrame')).toMatchObject([{values:{dx:3},geometry:result(9).canvasGeometry}])
+  await act(async()=>{
+    for(let delta=2;delta<=64;delta++)host({type:'updateNumericStep',epoch,request,delta})
+    host({type:'releaseNumericStep',epoch,request,delta:64})
+  })
+  expect(run.mock.calls.slice(count).map(call=>call[2])).toEqual([{dx:2,dy:0},{dx:3,dy:0},{dx:4,dy:0},{dx:66,dy:0}])
+  expect(messages.filter(m=>m.type==='numericDragCommit')).toMatchObject([{epoch,values:{dx:66},consumed:198,geometry:result(198).canvasGeometry}])
+})

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as vscode from 'vscode'
-import { createTypeScriptCanvasFeature, isTypeScriptCanvasSource } from './typeScriptCanvasFeature'
+import { expressionStepSelection, createTypeScriptCanvasFeature, isTypeScriptCanvasSource } from './typeScriptCanvasFeature'
 const mock=vi.hoisted(()=>({error:vi.fn(),create:vi.fn(),trusted:false,context:vi.fn(),dispose:vi.fn(),read:vi.fn()}))
 vi.mock('vscode',()=>({
   workspace:{get isTrusted(){return mock.trusted},fs:{isWritableFileSystem:mock.read},onDidChangeTextDocument:()=>({dispose:mock.dispose}),onDidSaveTextDocument:()=>({dispose:mock.dispose}),onDidCloseTextDocument:()=>({dispose:mock.dispose})},
@@ -29,4 +29,12 @@ describe('explicit TypeScript Canvas host admission',()=>{
     expect(mock.context).toHaveBeenCalledWith('setContext','nuinuiCAD.tsCanvasEntryAvailable',false)
     expect(mock.dispose).toHaveBeenCalledTimes(3)
   })
+})
+
+it('keeps the signed Step leaf selected across digit growth and operator separation',()=>{
+  const edit={file:'entry.ts',range:{start:10,end:11},oldText:'0',newText:'(-1)'}
+  expect(expressionStepSelection(edit,10,11)).toEqual({anchor:11,active:13})
+  expect(expressionStepSelection(edit,11,10)).toEqual({anchor:13,active:11})
+  expect(expressionStepSelection(edit,11,11)).toEqual({anchor:13,active:13})
+  expect(expressionStepSelection({...edit,oldText:'9',newText:'10'},10,11)).toEqual({anchor:10,active:12})
 })

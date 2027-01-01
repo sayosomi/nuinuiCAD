@@ -85,8 +85,12 @@ export function rememberStationGeometry(geometry:StationGeometry):void{
 }
 const ownedStationGeometryKey=(geometry:StationGeometry)=>ownedStationKeys.get(geometry)??stationGeometryKey(geometry)
 type PathTransaction<T>=Omit<T,'geometry'|'origins'> & {geometryKey:string;producerSites:readonly string[]}
-type DragTarget = PathTransaction<CurveSideStepTarget> | PathTransaction<StationDragTarget> | PathTransaction<TangentDragTarget> | NumericDragTarget | PolarDragTarget | BezierDragTarget
+type DragTarget = PathTransaction<CurveSideStepTarget> | PathTransaction<StationDragTarget> | PathTransaction<TangentDragTarget> | (NumericDragTarget & {expressionRole?:string}) | PolarDragTarget | BezierDragTarget
 type Role = 'curveSide' | keyof StationDragValues | keyof NumericDragValues | keyof PolarDragValues | keyof BezierDragValues
+export function expressionStepActive(){
+  const target=transaction?.drag?.target
+  return !!target&&'expressionRole' in target
+}
 export function polarDragActive(){return transaction?.drag?.target.operation==='polar'}
 export type NumericDragValues = Readonly<{dx:number;dy:number}>
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
@@ -96,7 +100,7 @@ type Frame = { returnedCall?:ReturnedCall; dragFrame?:Readonly<{site:string;ordi
 const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
 let saved = new Map<string, CacheEntry>()
-type DragTransaction = {target:DragTarget;values:Partial<Record<Exclude<Role,'curveSide'>,number>> & {curveSide?:NonNullable<CurveSideStepValues['curveSide']>};hits:Set<Role>;result?:object;polar?:PolarEvidence;bezier?:BezierEvidence}
+type DragTransaction = {target:DragTarget;values:Partial<Record<Exclude<Role,'curveSide'>,number>> & {curveSide?:NonNullable<CurveSideStepValues['curveSide']>};hits:Set<Role>;result?:object;consumed?:number;polar?:PolarEvidence;bezier?:BezierEvidence}
 let transaction: { drag?:DragTransaction; next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording } | undefined
 let definitionCounter = 0
 let receiptCounter = 0
@@ -329,6 +333,13 @@ export function readNumericDragLiteral(site:string,role:Role,original:number|str
 export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvidence,inputs?:readonly {role:string;value:unknown}[],geometry?:StationGeometry,tangentAngleDeg?:number):void{
   const drag=transaction?.drag
   if(!drag||drag.result||site!==drag.target.site||drag.hits.size!==drag.target.writable.length)throw Error('Numeric drag result could not be proved')
+  if('expressionRole' in drag.target){
+    const role=drag.target.expressionRole
+    const actual=inputs?.filter(input=>input.role===role)
+    const consumed=actual?.[0]?.value
+    if(actual?.length!==1||typeof consumed!=='number'||!Number.isFinite(consumed))throw Error('Missing Step argument')
+    drag.consumed=consumed
+  }
   if(drag.target.operation==='tangentOffset'){
     const target=drag.target
     const get=(role:string)=>inputs?.find(input=>input.role===role)?.value
@@ -402,7 +413,7 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
     const result=draw()
     freezeData(result)
     if(drag.hits.size!==drag.target.writable.length||!drag.result)throw Error('Numeric drag target was not uniquely consumed')
-    return {value:result,trace:finishPartEvaluation(true),fallback:false as const,targetObject:drag.result,polar:drag.polar,bezier:drag.bezier}
+    return {value:result,trace:finishPartEvaluation(true),fallback:false as const,targetObject:drag.result,consumed:drag.consumed,polar:drag.polar,bezier:drag.bezier}
   }catch(error){
     // Unlike ordinary reuse, a transient drag must NEVER fall back to
     // a second/full evaluation. The caller retires the session.

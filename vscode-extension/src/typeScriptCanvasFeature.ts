@@ -37,6 +37,18 @@ export function isTypeScriptCanvasSource(document:vscode.TextDocument):boolean {
 function inside(root:string,path:string):boolean {
   const r=relative(root,path);return r!==''&&r!=='..'&&!r.startsWith('..'+sep)&&!isAbsolute(r)
 }
+// A separating pair of parentheses belongs to the expression, outside the
+// next signed leaf. Preserve selection direction and the trailing caret.
+export function expressionStepSelection(edit:ArgumentEdit,anchor:number,active:number){
+  const pad=edit.newText.startsWith('(')?1:0
+  const start=edit.range.start+pad,end=edit.range.start+edit.newText.length-pad
+  if(anchor===active){
+    const caret=anchor===edit.range.start?start:end
+    return {anchor:caret,active:caret}
+  }
+  return anchor>active?{anchor:end,active:start}:{anchor:start,active:end}
+}
+
 function regular(path:string,root:string):string {
   const real=realpathSync(path)
   if(!inside(root,real)||real!==path||!statSync(real).isFile())throw Error('Canvas module must be a regular file within the selected trusted root')
@@ -493,11 +505,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         state:'choosing'|'planning'|'verifying'|'claimed';
         proposal?:{before:SourceSites;after:SourceSites;fingerprint:string;target:CallSite;role:string;edit:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];expression:string}}
       let pendingCopy:CopyRequest|undefined
-      type StepRequest={epoch:number;id:number;generation:number;editor:vscode.TextEditor;version:number;anchor:number;active:number;site:string;file:string;role:DragRole;handle?:BezierHandle;curveSideStep?:true;delta:number;tail:number;lastInput:number;released:boolean;timer?:ReturnType<typeof setTimeout>;watchdog?:ReturnType<typeof setTimeout>}
+      type StepRequest={epoch:number;id:number;generation:number;editor:vscode.TextEditor;version:number;anchor:number;active:number;site:string;file:string;role:DragRole;handle?:BezierHandle;expressionStep?:import('../../packages/pattern-runtime/src/expression-step').ExpressionStep;curveSideStep?:true;delta:number;tail:number;lastInput:number;released:boolean;timer?:ReturnType<typeof setTimeout>;watchdog?:ReturnType<typeof setTimeout>}
       let pendingStep:StepRequest|undefined
       type DragRequest={epoch:number;id:number;generation:number;snapshot:PatternSnapshot;sites:SourceSites;selected:SourceOutput;
         step?:StepRequest;target?:CertifiedDragTarget|CertifiedPolarDragTarget|CertifiedBezierDragTarget|CertifiedStationDragTarget|CertifiedTangentDragTarget|CertifiedCurveSideStepTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
-        proposal?:{sites:SourceSites;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
+        proposal?:{consumed?:number;sites:SourceSites;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
       let pendingDrag:DragRequest|undefined
       const editable=focus?.attach(panel.webview)
       // Panel activation is not editable focus. The shared attachment is
@@ -519,7 +531,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       let pendingDraggableRoster:{raw:Extract<PreviewViewMessage,{type:'draggableRosterRequest'}>;paths?:readonly (readonly string[])[];sending?:boolean;retryOnVisible?:boolean}|undefined
       let draggableRosterWatermark=0
-      type StepContinuation={step:StepRequest;document:vscode.TextDocument;version:number;sites:SourceSites;text:string;fingerprint:string;changed:boolean;timer?:ReturnType<typeof setTimeout>}
+      type StepContinuation={expressionEdit?:ArgumentEdit;selectionRestored?:true;step:StepRequest;document:vscode.TextDocument;version:number;sites:SourceSites;text:string;fingerprint:string;changed:boolean;timer?:ReturnType<typeof setTimeout>}
       let stepContinuation:StepContinuation|undefined
       const retireStepContinuation=()=>{clearTimeout(stepContinuation?.timer);stepContinuation=undefined}
       const clearStepWatchdog=(step:StepRequest|undefined)=>{if(step?.watchdog!==undefined){clearTimeout(step.watchdog);delete step.watchdog}}
@@ -1146,6 +1158,19 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const doc=editor.document
         if(!panel.visible||!vscode.workspace.isTrusted||!vscode.window.state.focused||editor!==continuation.step.editor||editor!==vscode.window.activeTextEditor
           ||doc!==continuation.document||doc.isClosed||doc.version!==continuation.version||editor.selections.length!==1||doc.getText()!==continuation.text)return false
+        const edit=continuation.expressionEdit
+        if(edit){
+          const expected=expressionStepSelection(edit,continuation.step.anchor,continuation.step.active)
+          const anchor=doc.offsetAt(editor.selection.anchor),active=doc.offsetAt(editor.selection.active)
+          if(expected.anchor===anchor&&expected.active===active)return true
+          // The native editor may select the entire replacement or put
+          // the caret just after it before editor.edit resolves.
+          const end=edit.range.start+edit.newText.length
+          if(continuation.selectionRestored)return false
+          if(anchor===active&&anchor===edit.range.start)return true
+          return Math.max(anchor,active)===end
+            &&(anchor===active||Math.min(anchor,active)===edit.range.start)
+        }
         const select=continuation.step.curveSideStep?compiler.selectedCurveSideStepLiteral:compiler.selectedNumericDragLiteral
         const target=select(continuation.sites,continuation.step.file,continuation.text,{
           start:doc.offsetAt(editor.selection.start),end:doc.offsetAt(editor.selection.end)})
@@ -1213,12 +1238,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(published.snapshot.files.find(source=>source.path===file)?.text!==text)return
         const selection={start:editor.document.offsetAt(editor.selection.start),end:editor.document.offsetAt(editor.selection.end)}
         const curveSide=compiler.selectedCurveSideStepLiteral(published.sites,file,text,selection)
-        const target=curveSide??compiler.selectedNumericDragLiteral(published.sites,file,text,selection)
+        const direct=curveSide??compiler.selectedNumericDragLiteral(published.sites,file,text,selection)
+        const expressionStep=direct?undefined:compiler.selectedExpressionStep(published.sites,file,text,selection)
+        const target=direct??expressionStep
           ??compiler.selectedPolarDragLiteral(published.sites,file,text,selection)
           ??compiler.selectedBezierDragLiteral(published.sites,file,text,selection)
           ??compiler.selectedStationDragLiteral(published.sites,file,text,selection)
           ??compiler.selectedTangentDragLiteral(published.sites,file,text,selection)
-        return target&&{target,curveSide}
+        return target&&{target,curveSide,expressionStep}
       }
       // A context offer is static: no snapshot walk, Worker, or geometry
       // recomputation while the caret moves. The actual Step still rechecks
@@ -1248,7 +1275,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           ||vscode.workspace.fs.isWritableFileSystem(editor.document.uri.scheme)===false)return
         const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
         const selection={start:editor.document.offsetAt(editor.selection.start),end:editor.document.offsetAt(editor.selection.end)}
-        const {target,curveSide}=stepTarget(editor)??{}
+        const {target,curveSide,expressionStep}=stepTarget(editor)??{}
         if(!target){
           const selected=compiler.selectedNumericDragArgument(published!.sites!,file,editor.document.getText(),selection,true,true,true,true)
           if(selected&&(selected.argument.kind==='reference'||selected.argument.kind==='expression')){
@@ -1274,7 +1301,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }
         const request:StepRequest={epoch:numericEpoch,id:++sequence,generation,editor,version:editor.document.version,
           anchor:editor.document.offsetAt(editor.selection.anchor),active:editor.document.offsetAt(editor.selection.active),
-          site:target.site,file,role:target.literal.role,...('handle' in target?{handle:target.handle}:{}),...(curveSide?{curveSideStep:true as const}:{}),delta:direction,tail:0,lastInput:Date.now(),released:false}
+          site:target.site,file,role:target.literal.role,...(expressionStep?{expressionStep}:{}),...('handle' in target?{handle:target.handle}:{}),...(curveSide?{curveSideStep:true as const}:{}),delta:direction,tail:0,lastInput:Date.now(),released:false}
         pendingNavigation=undefined;pendingStep=request;stepObservation(request.id,'requested')
         armStepWatchdog(request)
         postStep(request,{type:'startNumericStep',generation,epoch:request.epoch,request:request.id,site:request.site,role:request.role,delta:request.delta,...(request.handle?{handle:request.handle}:{})})
@@ -1314,7 +1341,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(step)armStepWatchdog(step)
         try{
           const identity=compiler.inspectPatternIdentity(request.snapshot,entry),authority={...identity,trusted:true}
-          const pattern=await compiler.preparePattern(request.snapshot,entry,authority,{numericDrag:{sites:request.sites,selected:request.selected,inspections:decodePolarInspections(raw.polarInspections),...(raw.bezier?{bezier:raw.bezier}:{}),...(step?.curveSideStep?{curveSideStep:step.role==='curveSide'?'choice':true}:{})}})
+          const pattern=await compiler.preparePattern(request.snapshot,entry,authority,{numericDrag:{sites:request.sites,selected:request.selected,inspections:decodePolarInspections(raw.polarInspections),...(raw.bezier?{bezier:raw.bezier}:{}),...(step?.expressionStep?{expressionStep:step.expressionStep}:{}),...(step?.curveSideStep?{curveSideStep:step.role==='curveSide'?'choice':true}:{})}})
           if(!dragCurrent(request)||(!pattern.dragTarget&&!pattern.polarDragTarget&&!pattern.bezierDragTarget&&!pattern.stationDragTarget&&!pattern.tangentDragTarget&&!pattern.curveSideStepTarget)){if(step)stepObservation(step.id,'stale after prepare');finishDrag(request);return}
           const target=pattern.dragTarget??pattern.polarDragTarget??pattern.bezierDragTarget??pattern.stationDragTarget??pattern.tangentDragTarget??pattern.curveSideStepTarget!
           if('curveSide' in target&&!request.step?.curveSideStep||request.step?.curveSideStep&&!('curveSide' in target)){finishDrag(request);return}
@@ -1351,11 +1378,16 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const receiveDragCommit=async(raw:Extract<PreviewViewMessage,{type:'numericDragCommit'}>)=>{
         const request=pendingDrag,target=request?.target,doc=request?.document
         if(!request||!target||!doc||request.state!=='moving'||!matchesNumericDrag(raw,request)||!dragCurrent(request))return
-        const values='curveSide' in target?'distance' in raw.values&&!('angle' in raw.values)?restoreCurveSideStepMotion(raw.values,raw.curveSideNegativeZero):undefined:target.operation==='bezier'?'length' in raw.values?restoreBezierMotionZeros(raw.values,raw.bezierZeros):undefined:(target.operation==='polar'||target.operation==='tangentOffset')?'angle' in raw.values&&'distance' in raw.values?restoreMotionZeros(raw.values,raw.polarZeros):undefined:target.operation==='onLine'||target.operation==='between'?'station' in raw.values?restoreStationMotion(raw.values,raw.stationNegativeZero):undefined:raw.values
+        let values='curveSide' in target?'distance' in raw.values&&!('angle' in raw.values)?restoreCurveSideStepMotion(raw.values,raw.curveSideNegativeZero):undefined:target.operation==='bezier'?'length' in raw.values?restoreBezierMotionZeros(raw.values,raw.bezierZeros):undefined:(target.operation==='polar'||target.operation==='tangentOffset')?'angle' in raw.values&&'distance' in raw.values?restoreMotionZeros(raw.values,raw.polarZeros):undefined:target.operation==='onLine'||target.operation==='between'?'station' in raw.values?restoreStationMotion(raw.values,raw.stationNegativeZero):undefined:raw.values
         if(!values){finishDrag(request);return}
         request.state='verifying'
         if(request.step)armStepWatchdog(request.step)
         try{
+          if('expressionStep' in target&&target.expressionStep){
+            if(!request.step?.expressionStep||!('dx' in values)||raw.consumed!=='-0'&&!Number.isFinite(raw.consumed)){finishDrag(request);return}
+            const role=target.expressionStep.literal.role
+            if(request.step.delta===0&&values[role]===0&&Object.is(target.original[role],-0))values={...values,[role]:-0}
+          }
           if(request.step){
             const {role,delta,released}=request.step
             if(!released){finishDrag(request);return}
@@ -1392,7 +1424,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const authority={...compiler.inspectPatternIdentity(proposed,entry),trusted:true}
           const pattern=await compiler.preparePattern(proposed,entry,authority,{canvasPreview:true})
           if(!dragCurrent(request)||!pattern.sourceSites){finishDrag(request);return}
-          request.proposal={sites:pattern.sourceSites,fingerprint:pattern.sourceFingerprint,edits,text,values,geometry:raw.geometry}
+          request.proposal={...(raw.consumed===undefined?{}:{consumed:raw.consumed==='-0'?-0:raw.consumed}),sites:pattern.sourceSites,fingerprint:pattern.sourceFingerprint,edits,text,values,geometry:raw.geometry}
           if(request.step)postStep(request.step,{type:'verifyNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,wasm})
           else post({type:'verifyNumericDrag',generation,epoch:request.epoch,request:request.id,pattern,authority,wasm})
         }catch(error){finishDrag(request,'Numeric drag: '+message(error))}
@@ -1404,7 +1436,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         clearStepWatchdog(request.step)
         const verified=raw.sourceFingerprint===proposal.fingerprint&&raw.outputs&&raw.geometry
           &&sameCanvasGeometry(raw.geometry,proposal.geometry)
-          &&compiler.verifyNumericDragProposal(request.sites,proposal.sites,target,request.selected,proposal.edits,proposal.text,proposal.values,raw.outputs,decodePolarInspections(raw.polarInspections),target.operation==='bezier'?{geometry:raw.geometry!,motion:proposal.geometry}:undefined)
+          &&compiler.verifyNumericDragProposal(request.sites,proposal.sites,target,request.selected,proposal.edits,proposal.text,proposal.values,raw.outputs,decodePolarInspections(raw.polarInspections),target.operation==='bezier'||'expressionStep' in target?{geometry:raw.geometry!,motion:proposal.geometry,consumed:proposal.consumed}:undefined)
         if(!verified){finishDrag(request,'Numeric drag proposal does not match the selected geometry.');return}
         if(!dragCurrent(request)||proposal.edits.some(edit=>doc.getText().slice(edit.range.start,edit.range.end)!==edit.oldText)){finishDrag(request);return}
         // A verified toggle already represents every odd burst. Fold keys
@@ -1420,7 +1452,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         expectedDragCommit={request:request.id,document:doc,version:doc.version+1,edits:proposal.edits,fingerprint:proposal.fingerprint}
         if(request.step){
           retireStepContinuation()
-          const continuation:StepContinuation={step:request.step,document:doc,version:doc.version+1,sites:proposal.sites,text:proposal.text,fingerprint:proposal.fingerprint,changed:false}
+          const continuation:StepContinuation={...(request.step.expressionStep?{expressionEdit:proposal.edits[0]}:{}),step:request.step,document:doc,version:doc.version+1,sites:proposal.sites,text:proposal.text,fingerprint:proposal.fingerprint,changed:false}
           stepContinuation=continuation
           // Failed/unavailable normal publication must not leave a queue
           // accepting input forever. Existing Worker limits are unchanged.
@@ -1438,6 +1470,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           for(const edit of proposal.edits)builder.replace(new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end)),edit.newText)
         },{undoStopBefore:true,undoStopAfter:true}):vscode.workspace.applyEdit(change))
         if(!applied||(request.step&&doc.version===request.version&&doc.getText()!==proposal.text)){if(pendingDrag!==request)return;expectedDragCommit=undefined;retireStepContinuation();finishDrag(request,'Numeric drag could not be written.');return}
+        if(request.step?.expressionStep&&stepContinuation?.step===request.step&&stepContinuation.changed){
+          const {editor,anchor,active}=request.step,edit=proposal.edits[0]!
+          if(sameContinuationSelection(stepContinuation,editor)){
+            const next=expressionStepSelection(edit,anchor,active)
+            stepContinuation.selectionRestored=true
+            editor.selection=new vscode.Selection(doc.positionAt(next.anchor),doc.positionAt(next.active))
+          }
+        }
         if(request.step?.role==='curveSide'&&stepContinuation?.step===request.step&&stepContinuation.changed
           &&sameContinuationSelection(stepContinuation,request.step.editor)){
           const edit=proposal.edits[0]!,start=doc.positionAt(edit.range.start),end=doc.positionAt(edit.range.start+edit.newText.length)
