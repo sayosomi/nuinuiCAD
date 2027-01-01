@@ -46,6 +46,10 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
   selected:SourceOutput,uses:readonly SourceUse[]):readonly BindingReference[]{
   const argument=target.arguments.find(a=>a.role===role)
   if(!argument?.referenceKind||referenceKind(table,selected)!==argument.referenceKind)return []
+  if(table.pendingPicks?.some(p=>p.site===target.id)){
+    const valid=directConstructionBindingValidator(table,uses,true)
+    return (selected.bindings??[]).filter(b=>!b.members.length&&b.count===1&&b.totalCount===1&&valid(selected,b))
+  }
   if(isTransform(target.operation)){
     if(!transformReferenceReady(table,target,uses))return []
     if(role==='source'&&argument.referenceKind==='path'){
@@ -169,6 +173,23 @@ export function verifyReferenceProposal(before:SourceSites,after:SourceSites,edi
   if(before.identity.projectId!==after.identity.projectId||before.identity.entry.file!==after.identity.entry.file
     ||before.identity.entry.exportName!==after.identity.entry.exportName
     ||JSON.stringify(before.identity.dependencies)!==JSON.stringify(after.identity.dependencies))return false
+  if(before.pendingPicks?.some(p=>p.site===target.id)){
+    const old=target.arguments.find(a=>a.role===role),id=siteAfterEdits(before,after,[edit],target.id)
+    const next=after.calls.find(c=>c.id===id),slot=next?.arguments.find(a=>a.role===role)
+    if(!old?.referenceKind||old.referenceKind!==referenceKind(before,selected)||edit.file!==target.file
+      ||edit.range.start!==old.value.start||edit.range.end!==old.value.end||!next||!slot||slot.marker
+      ||slot.kind!=='reference'||slot.referenceKind!==old.referenceKind)return false
+    const pending=after.pendingPicks?.find(p=>p.site===next.id)
+    if(pending){
+      const matching=newOutputs.filter(o=>equalPath(o.path,selected.path)&&correspondsEdits(before,after,[edit],selected,o))
+      if(matching.length!==1)return false
+      // The operation still cannot run. Require the actual value observed
+      // at this exact operand by the proposed Worker's binding trace.
+      const binding=pending.operands.find(o=>o.role===role)?.binding
+      return !!binding&&matching[0]!.bindings?.filter(b=>b.binding===binding&&!b.members.length&&b.totalCount===1&&b.count===1).length===1
+    }
+    return verifyNewConsumption(before,after,edit,next,[{role,selected}],newOutputs,newUses)
+  }
   return verifyExistingRole(before,after,[edit],target,role,selected,oldUses,newOutputs,newUses)
 }
 
@@ -214,7 +235,14 @@ export function verifyFreshReferenceProposal(before:SourceSites,after:SourceSite
     ||new Set(choices.map(c=>c.role)).size!==choices.length)return false
   const targets=after.calls.filter(c=>c.file===insertion.file&&c.operation===operation&&c.call.start===call.start&&c.call.end===call.end)
   if(targets.length!==1)return false
-  const target=targets[0]!
+  return verifyNewConsumption(before,after,insertion,targets[0]!,choices,newOutputs,newUses)
+}
+
+// A completed marker and a freshly inserted call both execute for the first
+// time. Require the same complete operation receipts in either case.
+function verifyNewConsumption(before:SourceSites,after:SourceSites,insertion:ArgumentEdit,target:CallSite,
+  choices:readonly FreshReferenceChoice[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[]):boolean{
+  const operation=target.operation
   if(sourceProducesScalar(target.operation)&&!completeScalarRosters(after,newUses,false)||(target.operation==='split'||isEndpointOperation(target.operation))&&!completeConstructionUseRosters(after,newUses)||target.operation==='offsetLine'&&!completeOffsetRosters(after,newUses,false)||target.operation==='between'&&!completeBetweenUses(after,newUses)||target.operation==='polarLine'&&!completeFixedConstructionUses(after,newUses,'polarLine'))return false
   if(isTransform(operation)&&!transformReferenceReady(after,target,newUses))return false
   if(isEndpointOperation(operation)&&newUses.some(u=>u.target.site===target.id&&!u.input))return false

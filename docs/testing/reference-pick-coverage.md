@@ -1,5 +1,64 @@
 # Reference Pick coverage and boundaries
 
+## TypeScript Canvas marker acceptance for #3544
+
+Use the [unassigned references in `.nui`](../dsl/en/declarations.md#unassigned-geometry-references)
+as the interaction baseline. The [command contract](../development/COMMANDS.md)
+covers ordinary blanks separately. Use the [SDK example](../../packages/sdk/examples/pickMarkers.ts)
+and `node scripts/vscode/runTypeScriptCanvasHostTest.mjs --pick-markers` for
+the automated Host path. The source-sites and source-worker tests cover
+compiler identity, multiple pending branches and proposed geometry edits.
+The full checklist below includes manual interaction checks.
+
+Start with visible points A, B, C, a path through A, C and B, and a
+separate editable construction. Add a distance with the path and last
+point unassigned, for example `pathDistance(pick.path(), a, pick.point())`.
+Include a marker point whose position depends on this distance.
+
+1. Open the incomplete source directly in a fresh Host. With no earlier
+   Canvas, the independent points and path render. Change C while the
+   distance is incomplete. The path moves with it. The distance and its
+   dependent point stay unavailable. No placeholder or stale geometry
+   becomes a pick target, a measured value or an export.
+2. Start on either marker using a caret or a snippet selection and the
+   first Option/Alt+Enter. Verify both orders. Show the target, compatible
+   candidates, pointer cursor, hover and provisional selection on Canvas.
+   Resolve overlaps at the click location. Confirm only the chosen slot
+   with Enter or the Canvas button. Preserve all other source text.
+3. After the first confirmation, preview the second choice and cancel.
+   The first edit survives. Return to the remaining marker using Tab or
+   the mouse and start again. Save, close and reopen with one marker left.
+   Repeat after Undo and Redo, including Undo back to both original markers.
+   Each restart uses the current source without requiring a previous
+   successful draw, a delay or a surviving in-memory selection record.
+4. Pan and zoom while picking. Check the drawing, labels, candidate and
+   selected highlights in the same frame and hit-test at the new location.
+   Verify both light and dark themes. A pan cannot replace a selection.
+5. Change a dependency or remove a candidate during preview. Reject the
+   stale confirmation and allow a fresh pick against current geometry.
+   Reject an off-path endpoint without losing the first edit. A valid
+   final confirmation restores the measured distance and its dependents.
+   Verify one Undo per confirmed slot and zero edits on cancellation.
+6. Leave two independent segments incomplete and use the first in a
+   third incomplete distance. Complete the second segment first and use
+   it immediately. Pick the distance endpoint before the first segment
+   exists. Only the unavailable segment, the measurement and their
+   dependents wait. Once the segment is available, verify the endpoint
+   on that path. A conflicting choice must identify the affected argument
+   and leave the independent construction and earlier choices intact.
+7. Switch between light, dark and both high-contrast themes with the
+   same editor open. Check only the SDK markers are framed, the current
+   marker has a stronger outline and the hint stays out of source text.
+   After confirmation the resolved expression loses its frame. Comments,
+   strings, unrelated objects and conventional SDK calls stay unchanged.
+
+Keep incomplete ordinary TypeScript, unresolved dependencies and genuine
+errors distinguishable from intentional markers. Test independent errors,
+shadowed names and distinct instances at identical coordinates. Check
+actual Host source edits separately from Human PICK-1 interaction acceptance.
+
+## Existing nui 1 coverage
+
 The canonical registry is the source of typed operands, not the snippet
 catalog. The independent role ledger in
 `packages/nui-language/src/dsl/dslGeometryReferenceCoverage.test.ts`

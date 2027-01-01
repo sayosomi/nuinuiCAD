@@ -843,3 +843,40 @@ export const view=canvas({draw})`
     'group([{get unrelated(){return other},inside:cutting}])',
   ])assert.equal(check(use),undefined,use)
 })
+
+test('Pick markers require the resolved SDK receiver, exact argument kind and independent uses',()=>{
+  const text=`import {canvas,definePart,point,segment,pick as slot} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
+  const a=point(0,0)
+  const pick={point:()=>a}
+  const fake=segment(a,pick.point())
+  const note='slot.point()' // slot.point()
+  const waiting=segment({start:a,end:slot.point()})
+  const linked=segment(waiting.end,a)
+  return {a,fake,waiting,linked}
+})
+export const view=canvas({draw:()=>Piece({})})`
+  const snapshot=(source:string)=>({projectId:'markers',revision:'1',files:[{path:'entry.ts',text:source}],dependencies:[]})
+  const inspect=(source:string)=>{
+    const identity=inspectPatternIdentity(snapshot(source),{file:'entry.ts',exportName:'view'})
+    return analyzeCanvasSourceSites(identity,new Map([['entry.ts',source]]),sdk)
+  }
+  const ranges=(source:string)=>{
+    const spans:Span[]=[]
+    inspectCanvasEntries(snapshot(source),'entry.ts',args=>spans.push(...args.map(a=>a.value)))
+    return spans
+  }
+  const start=text.lastIndexOf('slot.point()')
+  assert.deepEqual(ranges(text),[{start,end:start+'slot.point()'.length}])
+  const table=inspect(text)
+  assert.equal(table.hasAuthorDiagnostics,undefined)
+  assert.deepEqual(table.pendingPicks?.map(p=>text.slice(p.range.start,p.range.end)),
+    ['segment({start:a,end:slot.point()})','segment(waiting.end,a)','waiting','linked'])
+  assert.deepEqual(ranges(text.replace('end:slot.point()', 'end:slot.path()')),[])
+  assert.deepEqual(ranges(text.replace('end:slot.point()', 'end:slot.point(/* keep */)')),[])
+  assert.equal(inspect(text.replace('end:slot.point()', 'end:pick.point()')).pendingPicks,undefined)
+  for(const escape of ['if(waiting) throw Error()', 'const read=()=>waiting.end', 'const value=String(waiting)']){
+    assert.throws(()=>inspect(text.replace('return {a',escape+'\n  return {a')),/Pick marker/)
+  }
+  assert.ok(inspect(text.replace('const note=', 'const note:number=')).hasAuthorDiagnostics)
+})
