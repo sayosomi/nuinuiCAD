@@ -1428,3 +1428,22 @@ export const view=canvas({draw:()=>Drawing({})})`)
   assert.equal(tree?.layers?.applications[0]?.layer,'source-layer:builtin:default')
   assert.equal(validDemand(plan.selective!,result.demand!,'test',result.canvasGeometry,value),true)
 })
+
+test('nested selective presentation calls retain inner-before-outer authored application order',async()=>{
+  const files=hand(`
+import {layer,inLayer,style} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const first=layer('first'),second=layer('second')
+ return {drawing:{a:inLayer(inLayer(style(style(point(1,2),{color:'#111111'}),{color:'#222222'}),first),second)}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`)
+  const plan=await fixture('Hand.ts',true,files),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  const value=JSON.parse(result.json),packet=result.demand!.presentation!
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const tree=acceptReturnedParts(packet.returned,'test',plan.selective!.presentationSites!,value,result.canvasGeometry)
+  assert.ok(tree?.layers&&tree.styles)
+  assert.deepEqual(tree.layers.applications.map(row=>[row.order,tree.layers!.definitions.find(d=>d.id===row.layer)?.name]),[[0,'first'],[1,'second']])
+  assert.deepEqual(tree.styles.map(row=>[row.order,row.properties.color]),[[0,'#111111'],[1,'#222222']])
+  assert.equal(validDemand(plan.selective!,result.demand!,'test',result.canvasGeometry,value),true)
+})

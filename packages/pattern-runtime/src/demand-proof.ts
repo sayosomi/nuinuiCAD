@@ -175,6 +175,9 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         return helper+'.layer('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+node.arguments[0]!.getText(file)+')'
       }
       if(site.operation==='style'||site.operation==='inLayer'){
+        // For checked, properly nested or disjoint calls, end offsets are
+        // JavaScript's argument-before-callee evaluation order. A nested
+        // transparent application executes before its outer application.
         const proof=site.presentation
         admit(ts.isFunctionDeclaration(target)&&proof&&proof.kind!=='group'&&node.arguments.length===2,node)
         const [value,properties]=node.arguments as readonly ts.Expression[]
@@ -187,7 +190,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
             operand=properties!.getText(file)
           }else operand=emit(properties!)
         }else operand=emit(properties!)
-        return helper+'.'+site.operation+'('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(value!,emit(value!))+','+memo(properties!,operand)+','+JSON.stringify({path:proof.path,kind:proof.kind,order:site.call.start,standalone:proof.mode==='statement'})+')'
+        return helper+'.'+site.operation+'('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+memo(value!,emit(value!))+','+memo(properties!,operand)+','+JSON.stringify({path:proof.path,kind:proof.kind,order:site.call.end,standalone:proof.mode==='statement'})+')'
       }
       admit(ts.isFunctionDeclaration(target)&&(isTransform(site.operation)?demandTransformRoles(site):demandOperands(site.operation)),node)
       if(isTransform(site.operation)){
