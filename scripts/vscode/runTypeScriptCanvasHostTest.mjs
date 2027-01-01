@@ -203,8 +203,9 @@ const Drawing=CAD.definePart(()=>{
   const d=CAD.offset(base, 0, 4)
   const e=CAD.polar({from:base, angle:0, distance:-4})
   const f=CAD.polar(base, 0, 4)
+  const hiddenOrigin=CAD.point(20,26), visibleOrigin=CAD.point(20,26)
   const absolute=CAD.point(20,30)
-  return {a,b,c,d,e,f,absolute}
+  return {a,b,c,d,e,f,visibleOrigin,absolute}
 })
 export const drawing=CAD.canvas({draw:()=>Drawing({})})
 `)
@@ -848,6 +849,22 @@ try{
     await window.keyboard.press(process.platform==='darwin'?'Control+Shift+y':'Control+Shift+Alt+y')
     await waitCommandStep('TS conversion c key')
     await window.keyboard.press(process.platform==='darwin'?'Control+Shift+p':'Control+Shift+Alt+p')
+    for(const action of ['cancel','stale','hidden','decline','visible']){
+      await waitCommandStep('TS base '+action)
+      const polar=action==='decline'||action==='visible'
+      await window.keyboard.press((process.platform==='darwin'?'Control+Shift+':'Control+Shift+Alt+')+(polar?'p':'y'))
+      const input=palette.locator('.quick-input-box input').first()
+      await input.waitFor({state:'visible',timeout:5000})
+      const name=polar?'visibleOrigin':'hiddenOrigin'
+      const other=palette.getByText('base',{exact:true}).first()
+      await other.waitFor({state:'visible',timeout:5000})
+      await input.fill(name)
+      await other.waitFor({state:'hidden',timeout:5000})
+      await palette.getByText(name,{exact:true}).first().waitFor({state:'visible',timeout:5000})
+      if(action==='stale')writeFileSync(join(workspace,'ts-base-open'),'ok')
+      else await input.press(action==='cancel'?'Escape':'Enter')
+      await palette.waitFor({state:'hidden',timeout:5000})
+    }
   }
   if(testScenario==='pointCreate'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

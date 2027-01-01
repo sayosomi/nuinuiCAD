@@ -1977,6 +1977,33 @@ const testSourceConvert=async()=>{
   assert.equal(doc.getText(),oldText);assert.equal(doc.version,oldVersion)
   write({step:'TS pending conversion caret departure and return refuses late actual proof'})
   write({step:'TS direct point conversion six source routes, test-host approximation decision cancel/accept, exact geometry and Undo/Redo PASS'})
+  for(const action of ['cancel','stale','hidden','decline','visible']){
+    const source=await select('absolute'),startVersion=doc.version
+    const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    const polar=action==='decline'||action==='visible'
+    if(polar)await cmd('nuinuiCAD.testTsPointConversionDecision',action==='visible')
+    write({step:'TS base '+action})
+    if(action==='stale'){
+      await until(()=>fs.existsSync(path.join(root,'ts-base-open')),'base picker open')
+      source.selection=new vscode.Selection(0,0,0,0)
+    }
+    if(polar)await waitConfirmation(history,'base approximation '+action)
+    if(action==='cancel'||action==='stale'||action==='decline'){
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state==='finished'&&!o.diagnostic),'base cancelled '+action)
+      assert.equal(doc.version,startVersion);assert.equal(doc.getText(),expected)
+      continue
+    }
+    const converted=expected.replace('CAD.point(20,30)',polar?'CAD.polar(visibleOrigin, 90,4)':'CAD.offset(hiddenOrigin, 0,4)')
+    await until(()=>doc.getText()===converted,'exact chosen base '+action)
+    assert.equal(doc.version,startVersion+1)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===converted)
+    if(!polar){
+      await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+      await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'reopened base Canvas')
+    }
+  }
+  write({step:'TS absolute point base search, cancel, stale caret, hidden XY, visible polar decline/accept and Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
 

@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
-import type { PatternSnapshot, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, CertifiedStationDragTarget, CertifiedTangentDragTarget, CertifiedCurveSideStepTarget, CoordinatePointPlan, PointConversionPlan, PointOperation } from '../../packages/pattern-runtime/src/compiler'
+import type { PatternSnapshot, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, CertifiedStationDragTarget, CertifiedTangentDragTarget, CertifiedCurveSideStepTarget, CoordinatePointPlan, PointConversionPlan, BaseConversionPlan, PointOperation } from '../../packages/pattern-runtime/src/compiler'
 import type { InspectionQuery, InspectionRow } from '../../packages/pattern-runtime/src/source-inspection'
 import type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, FreshReferenceDraft, ExistingDraftChange } from '../../packages/pattern-runtime/src/source-sites'
 import { canvasSourceLocation } from '../../packages/pattern-runtime/src/canvas-navigation'
@@ -456,7 +456,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       type CreationRequest={id:number;generation:number;point:CanvasPosition;state:'frame'|'preparing'|'verifying'|'claimed';prior:NonNullable<typeof published>;
         proposal?:{plan:CoordinatePointPlan;sites:SourceSites;fingerprint:string;file:string;document:vscode.TextDocument;version:number;text:string}}
       type CreationRun={run:number;started:boolean;displayGeneration:number;queue:CanvasPosition[];inFlight?:CreationRequest;waiting?:{fingerprint:string;path:readonly string[]}}
-      type PointConversionRequest={id:number;generation:number;editor:vscode.TextEditor;version:number;anchor:number;active:number;to:PointOperation;prior:NonNullable<typeof published>;state:'frame'|'planning'|'verifying'|'confirming'|'claimed';proposal?:{plan:PointConversionPlan;sites:SourceSites;fingerprint:string}}
+      type PointConversionRequest={id:number;generation:number;editor:vscode.TextEditor;version:number;anchor:number;active:number;to:PointOperation;prior:NonNullable<typeof published>;picker?:vscode.CancellationTokenSource;state:'frame'|'planning'|'picking'|'verifying'|'confirming'|'claimed';proposal?:{plan:PointConversionPlan|BaseConversionPlan;sites:SourceSites;fingerprint:string}}
       let pendingPointConversion:PointConversionRequest|undefined
       let pointConversionModule:WebAssembly.Module|undefined
       let pointCreation:CreationRun|undefined
@@ -475,7 +475,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       const finishPointConversion=(request:PointConversionRequest|undefined=pendingPointConversion,diagnostic?:string)=>{
         if(!request||pendingPointConversion!==request)return
-        pendingPointConversion=undefined;post({type:'finishPointConversion',generation,request:request.id})
+        pendingPointConversion=undefined;request.picker?.cancel();post({type:'finishPointConversion',generation,request:request.id})
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'finished',...(diagnostic?{diagnostic}:{})})
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
       }
@@ -674,8 +674,34 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const authority={...compiler.inspectPatternIdentity(prior.snapshot,entry),trusted:true}
           // Only conversions involving polar values need the native isolated displacement witness.
           pointConversionModule??=new WebAssembly.Module(Uint8Array.from(wasm))
-          const plan=compiler.planPointConversion(prior.sites!,prior.snapshot,entry,authority,{outputs:raw.outputs,uses:raw.uses,geometry,inspections},file,selection,request.to,pointConversionModule)
-          if(!plan){finishPointConversion(request,'Select a point with a directly provable base and supported conversion. Source was not changed.');return}
+          const evidence={outputs:raw.outputs,uses:raw.uses,geometry,inspections}
+          let plan:PointConversionPlan|BaseConversionPlan|undefined=compiler.planPointConversion(prior.sites!,prior.snapshot,entry,authority,evidence,file,selection,request.to,pointConversionModule)
+          if(!plan&&request.to!=='point'){
+            const roster=compiler.pointConversionBaseCandidates(prior.sites!,prior.snapshot,entry,authority,evidence,{file,selection},request.to,pointConversionModule)
+            if(roster?.candidates.length){
+              const ja=vscode.env.language.toLowerCase().startsWith('ja')
+              // Keep the planner's original receipt on the row, even for coincident points.
+              const rows=roster.candidates.map(candidate=>({candidate,label:candidate.label,
+                description:candidate.path?.join('.')??(ja?'非表示':'Hidden')}))
+              const picker=new vscode.CancellationTokenSource()
+              request.state='picking';request.picker=picker
+              const tabs=vscode.window.tabGroups,group=tabs.activeTabGroup,tab=group.activeTab
+              const observe=()=>{
+                if(tabs.activeTabGroup!==group||group.activeTab!==tab)finishPointConversion(request)
+              }
+              const tabChanges=tabs.onDidChangeTabs(observe),groupChanges=tabs.onDidChangeTabGroups(observe)
+              try{
+                const picked=await nativeShowQuickPick(rows,{matchOnDescription:true,
+                  placeHolder:ja?'基準点を選択':'Select a base point'},picker.token)
+                if(!picked||!pointConversionCurrent(request)){finishPointConversion(request);return}
+                request.state='planning'
+                plan=compiler.planBaseConversion(picked.candidate)
+              }finally{
+                groupChanges.dispose();tabChanges.dispose();request.picker=undefined;picker.dispose()
+              }
+            }
+          }
+          if(!plan){finishPointConversion(request,'Select a point with a provable base and supported conversion. Source was not changed.');return}
           const old=prior.snapshot.files.find(f=>f.path===file),next=plan.snapshot.files.find(f=>f.path===file)
           if(!old||!next||doc.getText()!==old.text||plan.edits.some(e=>e.file!==file||e.range.start<0||e.range.end>old.text.length||old.text.slice(e.range.start,e.range.end)!==e.oldText)){finishPointConversion(request);return}
           const authorityAfter={...compiler.inspectPatternIdentity(plan.snapshot,entry),trusted:true}
@@ -693,22 +719,29 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const geometry=decodePointConversionGeometry(raw.geometry),inspections=decodePolarInspections(raw.inspections),plan=proposal.plan
           if(raw.sourceFingerprint!==proposal.fingerprint||!geometry||!inspections||!raw.outputs||!raw.uses){finishPointConversion(request,'Converted point could not be verified.');return}
           const evidence={outputs:raw.outputs,uses:raw.uses,geometry,inspections},doc=request.editor.document
+          const verify=(confirmed:boolean)=>'witnesses' in plan
+            ?plan.selected.length>0&&compiler.verifyBaseConversion(plan,proposal.sites,evidence,confirmed)?.length===plan.selected.length
+            :compiler.verifyPointConversion(plan,proposal.sites,evidence,confirmed)
           // Prove the exact candidate before asking about numerical approximation.
-          if(!compiler.verifyPointConversion(plan,proposal.sites,evidence,plan.requiresConfirmation)){finishPointConversion(request,'Conversion would change other geometry or its source references.');return}
+          if(!verify(plan.requiresConfirmation)){finishPointConversion(request,'Conversion would change other geometry or its source references.');return}
           let confirmed=false
           if(plan.requiresConfirmation){
-            const p=plan.polar
-            if(!p){finishPointConversion(request);return}
-            const pair=(v:readonly number[])=>({x:v[0]!,y:v[1]!})
-            request.state='confirming'
-            if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'confirming'})
-            const testDecision=context.extensionMode===vscode.ExtensionMode.Test?testPointConversionDecision:undefined
-            testPointConversionDecision=undefined
-            confirmed=testDecision===undefined?await confirmApproximatePointSource({status:'approximate',original:pair(p.original),rust:pair(p.proposed),reference:pair(p.reference)},
-              vscode.env.language.toLowerCase().startsWith('ja'),request.editor,()=>pointConversionCurrent(request))==='confirmed':testDecision&&pointConversionCurrent(request)
-            if(!confirmed){if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'cancelled'});finishPointConversion(request);return}
+            const proofs='witnesses' in plan?plan.witnesses:[plan.polar]
+            const approximate=proofs.filter(p=>p?.requiresConfirmation)
+            if(!approximate.length){finishPointConversion(request);return}
+            for(const p of approximate){
+              if(!p||!pointConversionCurrent(request)){finishPointConversion(request);return}
+              const pair=(v:readonly number[])=>({x:v[0]!,y:v[1]!})
+              request.state='confirming'
+              if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'confirming'})
+              const testDecision=context.extensionMode===vscode.ExtensionMode.Test?testPointConversionDecision:undefined
+              testPointConversionDecision=undefined
+              confirmed=testDecision===undefined?await confirmApproximatePointSource({status:'approximate',baseIntroduced:'witnesses' in plan?true:undefined,original:pair(p.original),rust:pair(p.proposed),reference:pair(p.reference)},
+                vscode.env.language.toLowerCase().startsWith('ja'),request.editor,()=>pointConversionCurrent(request))==='confirmed':testDecision&&pointConversionCurrent(request)
+              if(!confirmed){if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'cancelled'});finishPointConversion(request);return}
+            }
           }
-          if(!pointConversionCurrent(request)||!compiler.verifyPointConversion(plan,proposal.sites,evidence,confirmed)||
+          if(!pointConversionCurrent(request)||!verify(confirmed)||
             plan.edits.some(edit=>doc.getText().slice(edit.range.start,edit.range.end)!==edit.oldText)){finishPointConversion(request);return}
           request.state='claimed'
           const change=new vscode.WorkspaceEdit()
