@@ -174,6 +174,7 @@ export const webviewPresentationTranslationCatalog = {
   "canvas.referencePick.candidateLabel": { en: "Candidate", ja: "候補" },
   "canvas.referencePick.selectionLabel": { en: "Selected reference", ja: "選択した参照" },
   "canvas.referencePick.stage": { en: "Press Space to select the candidate", ja: "Space で候補を仮選択" },
+  "canvas.referencePick.verifying": { en: "Checking reference…", ja: "参照を確認中…" },
   "canvas.referencePick.confirm": { en: "Confirm", ja: "確定" },
   "canvas.referencePick.confirmHint": { en: "Press Enter to confirm", ja: "Enter で確定" },
   "canvas.referencePick.cancel": { en: "Cancel", ja: "キャンセル" },
