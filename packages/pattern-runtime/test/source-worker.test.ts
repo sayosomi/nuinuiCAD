@@ -3673,3 +3673,25 @@ test('selective Canvas binds actual cold work to the private Worker reply and de
     assert.deepEqual(selected.canvasGeometry,eager.canvasGeometry)
   }
 }))
+
+test('ordinary nested literal can copy exact source reference without listing the geometry twice',()=>withSourceWorker(async page=>{
+ const text=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const a=point(0,0),b=point(5,0),c=point(0,5)
+ const cutting={outline:{top:segment(a,b),left:segment(a,c)},notches:{guide:point(2,1)}}
+ const consumer=segment(c,a)
+ return {cutting,consumer}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+ const snapshot:PatternSnapshot={projectId:'direct-nested-reference',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+ const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+ await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+ const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+ if(result.status!=='success')assert.fail(JSON.stringify(result))
+ const selected=result.sourceOutputs!.find(o=>o.path.join('.')==='cutting.outline.top.end')!
+ assert.ok(selected)
+ const consumer=pattern.sourceSites!.calls.filter(c=>c.operation==='segment').at(-1)!
+ const end=consumer.arguments.find(a=>a.role==='end')!.value
+ const choices=referenceCopyCandidates(pattern.sourceSites!,snapshot,entry,auth(snapshot),'entry.ts',end,selected,result.sourceUses!)
+ assert.ok(choices.choices.some(c=>c.expression==='cutting.outline.top.end'),'missing nested direct reference');
+}))
