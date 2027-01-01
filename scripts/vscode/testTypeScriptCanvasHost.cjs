@@ -4887,7 +4887,13 @@ exports.run=async()=>{try{
   const current=await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.generation>old.generation?o:undefined},'new result held');
   await cmd('nuinuiCAD.testTsCanvasHold',false);
   const resumed=await renderedAfter(recovered.generation);assert.equal(resumed.generation,current.generation);assert.deepEqual(handTip(resumed),{x:10,y:10});
-  const history=await cmd('nuinuiCAD.testTsCanvasHistory');assert.ok(!history.some(o=>o.generation===old.generation));write({step:'stale result rejected',old,current,resumed});
+  const history=await cmd('nuinuiCAD.testTsCanvasHistory');
+  // The obsolete Worker really finished, so its transport observability
+  // remains in history. Neither a display nor artifact confirmation may
+  // escape the Host's generation gate.
+  assert.ok(history.some(o=>o.generation===old.generation&&o.type==='previewArtifactObserved'&&o.phase==='worker'))
+  assert.ok(!history.some(o=>o.generation===old.generation&&(o.type==='rendered'||o.type==='referenceDraftDisplay'||(o.type==='previewArtifactObserved'&&o.phase==='confirmed'))))
+  write({step:'stale result rejected',old,current,resumed});
 
   await param.save();await source.save();await cmd('workbench.action.closeAllEditors');
   await open('plain.ts');const noPreview=panels('nuinuiCAD.tsCanvas');await cmd('nuinuiCAD.openCanvas');assert.equal(panels('nuinuiCAD.tsCanvas'),noPreview);
