@@ -249,7 +249,7 @@ let initialEntry:string|undefined
 // the result. They cannot be reconstructed from public source outputs.
 function displayCandidate(owner:PatternSession,result:ExecutionResult,pattern:PreparedPattern,artifact:Uint8Array){
   return {result,artifact,entry:pattern.entry.file+':'+pattern.entry.exportName,name:pattern.entry.exportName,
-    sites:pattern.sourceSites,readOnly:owner.selectiveReadContext(result),tree:owner.returnedParts(result),computed:owner.computedReveals(result)}
+    sites:pattern.sourceSites,readOnly:pattern.selective?.sourceObservationSites?owner.selectiveReadContext(result):undefined,tree:owner.returnedParts(result),computed:owner.computedReveals(result)}
 }
 let pending:ReturnType<typeof displayCandidate>|undefined
 let stagedPreviewArtifact:{display:ReturnType<typeof displayCandidate>;artifact:ResolvedPreviewArtifact}|undefined
