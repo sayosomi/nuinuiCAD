@@ -353,3 +353,28 @@ test('expression Step rejects a shared result and invalid dependent geometry',as
     await assert.rejects(evaluate(drag.bundle,drag.dragTarget!.original,{dx:0,dy:0}),shared?/Ambiguous numeric drag output/:/radius|positive/i)
   }
 })
+
+for(const [call,formula,token,role] of [
+  ['polar(A,10 + 5,20)','10 + 5','5','angle'],
+  ['polar(A,15,2 + 3)','2 + 3','3','distance'],
+  ['onLine(L,{distance:2 + 3})','2 + 3','3','distance'],
+  ['between(A,B,{ratio:(1 + 1) / 10})','1 + 1','1','ratio'],
+] as const)test('non-Cartesian expression Step selects exact leaf '+call,async()=>{
+  const text=`import {canvas,definePart,point,segment,polar,onLine,between} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(0,0), B=point(20,0), L=segment(A,B)
+  const tip=${call}
+  return {tip}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const {snapshot,authority}=expressionSnapshot(text)
+  const normal=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+  const accepted=await admit(normal,await evaluate(normal.bundle))
+  const sites=normal.sourceSites,selected=accepted.sourceOutputs?.find(o=>o.path[0]==='tip')
+  assert.ok(sites&&selected)
+  const start=text.indexOf(formula)+formula.lastIndexOf(token),end=start+token.length
+  const step=selectedExpressionStep(sites,entry.file,text,{start,end})
+  assert.ok(step)
+  assert.equal(step.literal.sourceRole,role)
+  assert.deepEqual(step.literal.range,{start,end})
+})
