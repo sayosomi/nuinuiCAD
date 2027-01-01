@@ -11,7 +11,7 @@ function validCornerArguments(value:SourceUse['cornerArguments']):boolean{
 }
 
 // Split shares one anchor. Edge and corner have independently typed path roles.
-export function completeConstructionUseRosters(sites:SourceSites,uses:readonly SourceUse[]):boolean{
+export function completeConstructionUseRosters(sites:{calls:readonly Pick<SourceSites['calls'][number],'id'|'operation'>[]},uses:readonly SourceUse[]):boolean{
   const calls=new Map(sites.calls.map(c=>[c.id,c.operation]))
   const totals=new Map<string,number>()
   const lanes=new Map<string,Map<number,string>>()
