@@ -7,7 +7,7 @@ import { candidateWheelDeltaFor, canvasCandidatePopupCanScroll, canvasCandidateP
 import { createPortal, flushSync } from 'react-dom'
 import { CanvasHoverIdentityMenu } from '../components/CanvasHoverIdentityMenu'
 import { CanvasModeStatus } from '../components/CanvasModeStatus'
-import { createCanvasHover } from './typeScriptCanvasHover'
+import { createCanvasHover, obscuredNamesAtSelection, pointCursor } from './typeScriptCanvasHover'
 import { canvasSelection, clickSelection, rectangleBodyPaths, rectangleSelection } from './typeScriptCanvasSelection'
 import { canvasRectangleMemberIds, RECTANGLE_DRAG_THRESHOLD_PX, rectangleUpdateMode, screenSelectionRectangleBetween } from '../components/canvasRectangleSelection'
 import { CanvasSelectionRectangle } from '../components/CanvasSelectionRectangle'
@@ -34,7 +34,7 @@ import {acceptTypeScriptLayerView,changeTypeScriptLayerView,type TypeScriptLayer
 import {ImmutableGeometryRevealOverlay} from './ImmutableGeometryRevealOverlay'
 import type {TemporaryRevealPresentation} from './canvasTemporaryRevealGeometry'
 import {projectResolvedCanvasFills,type CanvasFillPresentation} from '../components/canvasFillPresentation'
-import { POINT_HIT_RADIUS_PX, hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
+import { type CanvasGeometryHitCandidate, POINT_HIT_RADIUS_PX, hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
 import { DEFAULT_CANVAS_VIEWPORT, MAX_CANVAS_ZOOM, VIEWPORT_ZOOM_STEP, normalizeCanvasZoom, screenToWorld, worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport, type ViewportSize } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
 import { logicalRangeChoiceLabels } from './typeScriptCanvasBelonging'
@@ -358,6 +358,7 @@ function cancelCreationPointer(){
 function resetNumericDrag(restore:boolean,notify=false,diagnostic?:string){
   const drag=activeDrag
   if(!drag)return
+  clearDragCursor()
   activeDrag=undefined;drag.runner?.cancel();drag.proof?.stop();dragFeedbackRoot.render(null)
   if(restore){geometry=drag.originalGeometry;navigationData=drag.normal;navigation=undefined;selection=canvasSelection([drag.selected.path]);status.textContent=drag.selected.path.join('.');paint()}
   if(notify)send({type:'numericDragCancelled',generation,epoch:drag.epoch,request:drag.request,...(diagnostic?{diagnostic}:{})})
@@ -748,20 +749,21 @@ function refreshBezierRoster(){
   const inspections=navigationData.inspections?.filter(row=>sites.has(row.target.site))
   if(inspections)send({type:'bezierRosterRequest',generation,request,...(!showDraggableTargets&&selected?{selected}:{}),outputs,geometry:curves,polarInspections:encodePolarInspections(inspections)})
 }
-function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme){
+function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme,shown:typeof selection){
   refreshBezierRoster()
-  const themeKey=JSON.stringify(theme),preview=previewSelection(),selected=preview?preview.primary:selection.primary
+  const themeKey=JSON.stringify(theme)
   const draggable=showDraggableTargets&&display.showCanvasPoints&&navigationData&&!pointCreation&&!activePick&&!activeDrag&&!provisionalDisplay&&!commitDisplay?draggableRoster:undefined
-  if(displayFrame&&displayFrame.current()&&displayFrame.draggable===draggable&&displayFrame.selected===selected&&displayFrame.previewing===!!overlap.preview&&displayFrame.bezierRoster===bezierRoster&&displayFrame.highlighted===highlightedBezierHandle()&&displayFrame.showHandles===showDraggableTargets&&displayFrame.creationActive===!!pointCreation&&displayFrame.referencePick===(!!activePick&&!activePick.baseCandidates)&&displayFrame.themeKey===themeKey){
+  if(displayFrame&&displayFrame.current()&&displayFrame.draggable===draggable&&displayFrame.selected===shown.primary&&displayFrame.previewing===overlap.preview&&displayFrame.picking===!!activePick&&displayFrame.bezierRoster===bezierRoster&&displayFrame.highlighted===highlightedBezierHandle()&&displayFrame.showHandles===showDraggableTargets&&displayFrame.creationActive===!!pointCreation&&displayFrame.referencePick===(!!activePick&&!activePick.baseCandidates)&&displayFrame.themeKey===themeKey){
     displayFrame.labels(new Set())
     return
   }
   if(displayFrame?.themeKey!==themeKey){
     for(const [key,value] of Object.entries(canvasThemeCssVariables(theme)))viewportElement.style.setProperty(key,value)
   }
-  displayFrame=createDisplayFrame(d,s,theme,themeKey,selected,draggable)
+  displayFrame=createDisplayFrame(d,s,theme,themeKey,shown,draggable)
 }
-function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme,themeKey:string,selected:string|null,draggable:ReadonlySet<string>|undefined){
+function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme,themeKey:string,shown:typeof selection,draggable:ReadonlySet<string>|undefined){
+  const selected=shown.primary,selectionIds=activePick?undefined:shown.ids
   const frame=committedInputs()
   const toScreen=(p:CanvasPosition)=>worldToScreen(p,s,frame.viewport)
   // Ordinary hits share the displayed samples, including disconnected runs.
@@ -769,10 +771,13 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
   let projection:ReturnType<typeof hitProjection>|undefined
   const ordinary=()=>projection??=hitProjection(d,null)
   const allPaths=display.showCanvasGeometryNames||display.showCanvasDirectionArrows
-  const paths=allPaths?displayPaths(ordinary()):selected?displayPaths(screenPaths(d,toScreen,selected)):[]
+  const pathIds=selectionIds??(selected?new Set([selected]):undefined)
+  const paths=allPaths?displayPaths(ordinary()):pathIds?.size?displayPaths(screenPaths(d,toScreen,pathIds)):[]
   const referencePick=!!activePick&&!activePick.baseCandidates
-  const pointLabels=d.points.filter(p=>display.showCanvasPointNames||p.elementId===selected).map(p=>({id:p.elementId,name:p.name,screen:toScreen(p)}))
+  const pointLabels=d.points.filter(p=>display.showCanvasPointNames||p.elementId===selected||selectionIds?.has(p.elementId)).map(p=>({id:p.elementId,name:p.name,screen:toScreen(p)}))
   const points=referencePick?pickPointLabels(pointLabels,selected):pointLabels
+  const obscuredPointNames=display.showCanvasPointNames&&selectionIds?.size
+    ?obscuredNamesAtSelection(points,selectionIds,selected):undefined
   const resolver=draggable&&navigationData?createNumericDragCandidates(d,s,navigationData,true):undefined
   const draggablePoints=resolver&&draggable?d.points.flatMap(p=>{
     if(!draggable.has(p.elementId))return []
@@ -781,12 +786,13 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
     // coincident fixed/other point and selected alias. No new drag model.
     return candidate&&JSON.stringify(candidate.output.path)===p.elementId?[{id:p.elementId,name:p.name,screen}]:[]
   }):[]
+  const draggablePointIds=showDraggableTargets?new Set(draggablePoints.map(p=>p.id)):undefined
   const range=overlap.preview?undefined:selection.range
   const path=range?.path
   const rangeFrame=range&&path?{id:JSON.stringify(path),frame:{name:path.join('.'),...containerScreenFrame(range.bounds,s,viewport)}}:undefined
   const highlighted=highlightedBezierHandle()
   const bezierHandles=pointCreation?[]:typeScriptBezierHandles(visibleGeometry(),selection.primary?new Set([selection.primary]):new Set(),s,viewport,bezierRoster,highlighted,showDraggableTargets&&!activePick&&!activeDrag&&!provisionalDisplay&&!commitDisplay)
-  const props={size:s,theme,display,paths,points,selected,rangeFrame,draggablePoints,bezierHandles,testBezierRosterGeneration:observe?bezierRosterGeneration:undefined,testRosterGeneration:observe&&draggable!==undefined?generation:undefined}
+  const props={size:s,theme,display,paths,points,selected,selectionIds,obscuredPointNames,rangeFrame,draggablePoints,bezierHandles,testBezierRosterGeneration:observe?bezierRosterGeneration:undefined,testRosterGeneration:observe&&draggable!==undefined?generation:undefined}
   let byId:Map<string,TypeScriptDisplayPath|TypeScriptDisplayPoint>|undefined
   function transient(id:string){
     if(!byId){
@@ -805,7 +811,7 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
     displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,{...props,hovered,transient:id&&id!==selected?transient(id):undefined}))
   }
   displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,props))
-  return {current:()=>isCommitted(frame,s),selected,previewing:!!overlap.preview,draggable,bezierRoster,highlighted,showHandles:showDraggableTargets,creationActive:!!pointCreation,referencePick,themeKey,labels,paths:d.paths,
+  return {current:()=>isCommitted(frame,s),selected,previewing:overlap.preview,picking:!!activePick,draggable,bezierRoster,highlighted,showHandles:showDraggableTargets,creationActive:!!pointCreation,referencePick,themeKey,labels,paths:d.paths,draggablePointIds,obscuredPointNames,
     hits:(pointer:CanvasPosition)=>hitTestAt(d,pointer,ordinary()).all()}
 }
 const displayCommandSetting:Record<PreviewDisplayCommand,keyof CanvasDisplayDefaults>={
@@ -851,7 +857,7 @@ function paint(){
     visibleElementIds:new Set(d.ids),selectedElementIdSet:shown.ids,selectedElementId:shown.primary,
     ...(presentation?{effectiveDrawingModifierStrokes:presentation.strokes,effectiveDrawingModifierResolutions:presentation.resolutions,canvasFills:fillProjection!.fills}:{}),
     canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,showCanvasFills:display.showCanvasFills,isPointPickActive:!!activePick?.baseCandidates,isNumericReferencePickActive:false,isLinePickActive:false})
-  paintDisplay(d,s,theme)
+  paintDisplay(d,s,theme,shown)
   temporaryRevealRoot.render(temporaryReveal?createElement(ImmutableGeometryRevealOverlay,{shape:temporaryReveal,size:s,viewport,theme,showPointNames:true,showGeometryNames:true}):null)
   paintRibbon(s)
   paintLayerPanel()
@@ -1509,7 +1515,11 @@ function movePoint(pointer:NonNullable<typeof drag>,position:CanvasPosition){
   updateNumericDrag(active,{x:dx,y:dy},raw)
   if(activeDrag===active)renderPointDragFeedback(active)
 }
+function clearDragCursor(){
+  viewportElement.classList.remove('is-point-dragging','is-bezier-handle-dragging')
+}
 function clearPendingPointer(publish=true){
+  clearDragCursor()
   const pointer=drag
   if(pointer?.rectangle)rectangleRoot.render(null)
   dragFeedbackRoot.render(null)
@@ -1521,8 +1531,8 @@ function clearPendingPointer(publish=true){
 
 // The same geometry and paint-order hit test serves clicks and the actual
 // blank context menu. Context probing never changes a selection or source.
-function screenPaths(d:ReturnType<typeof data>,toScreen:(p:CanvasPosition)=>CanvasPosition,only?:string|null){
-  const included=<T extends {elementId:string}>(items:T[])=>only===null?[]:only===undefined?items:items.filter(p=>p.elementId===only)
+function screenPaths(d:ReturnType<typeof data>,toScreen:(p:CanvasPosition)=>CanvasPosition,only?:ReadonlySet<string>|null){
+  const included=<T extends {elementId:string}>(items:T[])=>only===null?[]:only===undefined?items:items.filter(p=>only.has(p.elementId))
   const lines=included(d.lines).map(line=>({line,start:toScreen(line.start),end:toScreen(line.end)}))
   const curves=included(d.curves).map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)}))
   const arcs=included(d.arcs).map(arc=>({arc,points:sampleArcLineScreenPoints(arc,toScreen)}))
@@ -1534,12 +1544,13 @@ function screenPaths(d:ReturnType<typeof data>,toScreen:(p:CanvasPosition)=>Canv
 }
 function displayPaths(samples:ReturnType<typeof screenPaths>){
   const paths:TypeScriptDisplayPath[]=[]
-  const add=(path:{elementId:string;name:string},points:readonly CanvasPosition[])=>paths.push({id:path.elementId,name:path.name,points})
+  const add=(path:{elementId:string;name:string},points:readonly CanvasPosition[],runs?:TypeScriptDisplayPath['runs'])=>
+    paths.push({id:path.elementId,name:path.name,points,runs,width:presentation?.strokes.get(path.elementId)?.widthPx})
   for(const {line,start,end} of samples.lines)add(line,[start,end])
   for(const {arc,points} of samples.arcs)add(arc,points)
   for(const {curve,points} of samples.curves)add(curve,points)
-  for(const {line,runs} of samples.offsetLines)add(line,representativeCanvasScreenRun(runs,runs[0]??[]))
-  for(const path of samples.joinedPaths)add(path.line,path.runs?representativeCanvasScreenRun(path.runs,path.runs[0]??[]):path.points)
+  for(const {line,runs} of samples.offsetLines)add(line,representativeCanvasScreenRun(runs,runs[0]??[]),runs)
+  for(const path of samples.joinedPaths)add(path.line,path.runs?representativeCanvasScreenRun(path.runs,path.runs[0]??[]):path.points,path.runs)
   for(const {polyline,points} of samples.polylines)add(polyline,points)
   return paths
 }
@@ -1565,18 +1576,24 @@ function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition,projection=
 const hoverRoot=createRoot(document.createDocumentFragment())
 const ordinaryHover=()=>geometry.length>0&&!pointCreation&&!overlap.preview&&!activePick&&!activeDrag&&!activeCopy&&!drag&&
   !commitDisplay&&!provisionalDisplay&&!spaceInput.held&&document.visibilityState!=='hidden'
+function updatePointCursor(hits:readonly CanvasGeometryHitCandidate[]){
+  const next=pointCursor(hits,displayFrame?.draggablePointIds)
+  if(canvas.dataset.pointCursor===next)return
+  if(next)canvas.dataset.pointCursor=next
+  else delete canvas.dataset.pointCursor
+}
 const hover=createCanvasHover(()=>{
   const frame=displayFrame
   return {
     current:()=>ordinaryHover()&&frame===displayFrame&&!!frame?.current(),
-    paths:frame?.paths??new Map(),display,primary:selection.primary,
+    paths:frame?.paths??new Map(),display,primary:selection.primary,obscuredPointNames:frame?.obscuredPointNames,
     hits:pointer=>frame?.hits(pointer)??[]
   }
 },(ids,repainting)=>{
   if(!repainting)displayFrame?.labels(ids)
 },popup=>hoverRoot.render(popup?createPortal(createElement(CanvasHoverIdentityMenu,{
   popup,viewportSize:size(),presentation:webviewCanvasChromePresentationFor(ribbonPresentation)
-}),viewportElement):null))
+}),viewportElement):null),updatePointCursor)
 
 const hasContextSelection=()=>selection.paths.length>0
 const canClearSelection=()=>!pointCreation&&!overlap.preview&&hasContextSelection()&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!provisionalDisplay&&!commitDisplay
@@ -1793,7 +1810,9 @@ canvas.addEventListener('pointermove',event=>{
   let replayedStation=false
   if(Math.hypot(delta.x,delta.y)>3&&!drag.moved){
     drag.moved=true
-    if(drag.candidate)beginNumericDrag(drag.candidate.output,undefined,drag.candidate.handle)
+    if(drag.candidate&&beginNumericDrag(drag.candidate.output,undefined,drag.candidate.handle)){
+      viewportElement.classList.add(drag.candidate.handle?'is-bezier-handle-dragging':'is-point-dragging')
+    }
     if(activeDrag?.stationGesture&&drag.stationSamples){
       for(const sample of drag.stationSamples)movePoint(drag,sample)
       replayedStation=true
@@ -1855,6 +1874,7 @@ canvas.addEventListener('pointerup',event=>{
   }
   if(mode!=='ordinary'){clearPendingPointer();reportInteraction();return}
   if(moved&&activeDrag){drag.shiftKey=event.shiftKey;if(activeDrag.stationGesture)for(const sample of event.getCoalescedEvents?.()??[])movePoint(drag,screen(sample));movePoint(drag,screen(event));if(activeDrag)releaseNumericDrag(activeDrag)}
+  clearDragCursor()
   dragFeedbackRoot.render(null)
   drag=undefined
   if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick){publishCurrentContext();return}
@@ -1882,7 +1902,11 @@ canvas.addEventListener('pointerup',event=>{
     // An incomplete/ambiguous accepted output ledger cannot authorize a
     // specific overlapping body. Keep the committed selection unchanged.
     if(hits.length>1||(!hits.length&&(dismissedOverlap||clickMode!=='replace'))){publishCurrentContext();return}
-    id=hits[0]?.elementId??null
+    const target=hits[0]
+    commitSelection(target?d.paths.get(target.elementId)??null:null,clickMode)
+    // Selection repaints the overlay while the pointer stays on the same point.
+    updatePointCursor(hits)
+    return
   }else if(activePick&&!activePick.baseCandidates){
     if(!activePick.claimed)showReferenceHits(activePick,anchor,[...new Set(hit.all().map(h=>h.elementId))])
     return
