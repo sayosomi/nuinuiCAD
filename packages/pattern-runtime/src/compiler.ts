@@ -17,7 +17,7 @@ import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal} from './reference-pick.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import type { BezierSelection } from './bezier-drag.ts'
-import { certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, instrumentDragTarget } from './drag-target.ts'
+import { certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, producerKey, instrumentDragTarget } from './drag-target.ts'
 export type { CurveSideStepValues, StationDragValues, PolarDragValues, PolarEvidence, BezierDragValues, BezierEvidence, BezierHandle } from '@nuinuicad/sdk/development'
 export type { CertifiedCurveSideStepTarget, CertifiedTangentDragTarget, CertifiedStationDragTarget, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
 export {planNumericDragEdits,verifyNumericDragProposal,selectedNumericDragLiteral,selectedPolarDragLiteral,selectedBezierDragLiteral,selectedStationDragLiteral,selectedCurveSideStepLiteral,selectedTangentDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
@@ -257,10 +257,10 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
     +',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',writable:'+JSON.stringify(dragTarget.writable)
     +('station' in dragTarget
       ?',mode:'+JSON.stringify(dragTarget.mode)+',from:'+JSON.stringify(dragTarget.from)+',length:'+numberLiteral(dragTarget.length)
-        +',producerSites:'+JSON.stringify(dragTarget.origins.map(o=>o.site))+',geometryKey:'+JSON.stringify(stationGeometryKey(dragTarget.geometry))
+        +',producerSites:'+JSON.stringify(dragTarget.origins.map(producerKey))+',geometryKey:'+JSON.stringify(stationGeometryKey(dragTarget.geometry))
         +',original:{station:'+numberLiteral(dragTarget.original.station)
       :dragTarget.operation==='tangentOffset'
-      ?',producerSites:'+JSON.stringify(dragTarget.origins.map(o=>o.site))+',geometryKey:'+JSON.stringify(stationGeometryKey(dragTarget.geometry))
+      ?',producerSites:'+JSON.stringify(dragTarget.origins.map(producerKey))+',geometryKey:'+JSON.stringify(stationGeometryKey(dragTarget.geometry))
         +',base:{x:'+numberLiteral(dragTarget.base.x)+',y:'+numberLiteral(dragTarget.base.y)+'}'
         +('curveSide' in dragTarget
           ?',curveSide:'+JSON.stringify(dragTarget.curveSide)+',original:{distance:'+numberLiteral(dragTarget.original.distance)

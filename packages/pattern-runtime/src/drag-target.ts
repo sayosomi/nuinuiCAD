@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { sourceFingerprint } from './dependencies.ts'
 import type { ArgumentEdit, ArgumentSite, SourceSites, Span } from './source-sites.ts'
 import type { ReusableCanvasProof } from './reuse-proof.ts'
+import { sourceReferenceKind } from './source-operation.ts'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
 import type { SourceInspection, SourceOccurrence, PolarDragTarget, PolarDragValues, SourceOutput } from '@nuinuicad/sdk/development'
 import type { NumericDragTarget, NumericDragValues } from '@nuinuicad/sdk/development'
@@ -164,15 +165,14 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
   const hashes=new Map<string,string>()
   const checkedPaths=new WeakSet<object>()
   function proveProducers(origins:readonly SourceOccurrence[]){
-    const producers=[]
+    const producers=new Map<string,StaticStationTarget['producers'][number]>()
     for(const origin of origins){
       const producer=calls.get(origin.site),chain=proof.uniqueGeometryPaths.get(origin.site)
-      if(!bySite.get(origin.site)?.some(row=>row.role==='result'&&sameReferenceOccurrence(row.target,origin))
-        ||!producer||!chain||origin.projection!=='result'||origin.ordinal!==0||origin.frames.length!==chain.length
+      if(!producer||!chain||!sourceReferenceKind(producer.operation,origin)||origin.frames.length!==chain.length
         ||origin.frames.some((f,i)=>f.site!==chain[i]||f.ordinal!==0))return undefined
-      producers.push({file:producer.file,id:producer.id,call:producer.call})
+      producers.set(origin.site,{file:producer.file,id:producer.id,call:producer.call})
     }
-    return producers
+    return [...producers.values()]
   }
   return table.calls.flatMap<StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget|StaticCurveSideTarget>(call=>{
     const path=proof.uniqueGeometryPaths.get(call.id),text=sources.get(call.file)
@@ -195,7 +195,7 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
       const args=call.arguments.filter(a=>a.role==='distance'||a.role==='ratio')
       const station=args.length===1&&numericLiteral(text,args[0]!,'station')
       if(!station||station.role!=='station')return []
-      const actual=consumedStation(bySite.get(call.id)??[],operation,station.sourceRole,checkedPaths)
+      const actual=consumedStation(bySite.get(call.id)??[],operation,station.sourceRole,site=>bySite.get(site)??[],checkedPaths)
       if(!actual||!Object.is(station.value,actual.original.station))return []
       const producers=proveProducers(actual.origins)
       if(!producers)return []
@@ -274,6 +274,8 @@ export function certifiedBezierTargets(table:SourceSites,sources:ReadonlyMap<str
   return targets
 }
 
+export const producerKey=(origin:SourceOccurrence)=>JSON.stringify([origin.site,origin.projection])
+
 // The static part call instrumentation and the exact numeric wrappers are
 // applied together in original coordinates, preserving the normal argument
 // evaluation order. The trusted helper import is inaccessible to authors.
@@ -303,8 +305,12 @@ export function instrumentDragTarget(sources:ReadonlyMap<string,string>,proof:Re
       const source=sources.get(producer.file)!
       let name='__nuiStationProducer'+producer.call.start
       while(source.includes(name))name+='_'
+      // Capture each distinct fixed object, evaluating the authored call once.
+      const origins=new Map(target.origins.filter(o=>o.site===producer.id).map(o=>[producerKey(o),o.projection]))
+      const captures=[...origins].map(([key,projection])=>
+        name+'('+JSON.stringify(key)+',value'+(projection==='result'?'':'.'+projection)+');').join('')
       edits.set(producer.file,[...(edits.get(producer.file)??[]),
-        {at:producer.call.start,text:name+'('+JSON.stringify(producer.id)+','},
+        {at:producer.call.start,text:'((value)=>{'+captures+'return value})('},
         {at:producer.call.end,text:')'},
         {at:source.length,text:'\n;import {captureStationProducer as '+name+'} from "nui:source-trace";\n'}])
     }
@@ -382,13 +388,14 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
   if(matches.length!==1||!output||!correspondsEdits(before,after,edits,selected,output))return false
   if(!('occurrence' in target))return true
   if(!sameReferenceOccurrence(selected,target.occurrence)||call.fileHash!==createHash('sha256').update(newText).digest('hex'))return false
+  const sameProducer=(old:SourceOccurrence,next:SourceOccurrence)=>old.splitId===next.splitId&&old.pathKind===next.pathKind
+    &&old.resultKind===next.resultKind&&correspondsEdits(before,after,edits,old,next)
   if('station' in target){
-    const actual=consumedStation((inspections??[]).filter(r=>r.target.site===call.id),target.operation,target.mode)
+    const actual=consumedStation((inspections??[]).filter(r=>r.target.site===call.id),target.operation,target.mode,()=>inspections??[])
     if(!actual||!('station' in values)||!sameReferenceOccurrence(actual.occurrence,output)||outputs.some(o=>o!==output&&o.site===output.site)
       ||!Object.is(actual.original.station,values.station)||actual.from!==target.from||actual.length!==target.length
       ||stationGeometryKey(actual.geometry)!==stationGeometryKey(target.geometry)
-      ||actual.origins.some((origin,i)=>!inspections?.some(row=>row.role==='result'&&sameReferenceOccurrence(row.target,origin))
-        ||!correspondsEdits(before,after,edits,target.origins[i]!,origin)))return false
+      ||actual.origins.some((origin,i)=>!sameProducer(target.origins[i]!,origin)))return false
   }else if(target.operation==='tangentOffset'){
     const rows=(inspections??[]).filter(row=>row.target.site===call.id)
     const actual=('curveSide' in target?consumedCurveSide:consumedTangent)(rows,()=>inspections??[])
@@ -399,7 +406,7 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
         :!('tangentAngleDeg' in actual)||!('angle' in values)||!Object.is(actual.original.angle,values.angle)||!Object.is(actual.tangentAngleDeg,target.tangentAngleDeg))
       ||!Object.is(actual.base.x,target.base.x)||!Object.is(actual.base.y,target.base.y)
       ||stationGeometryKey(actual.geometry)!==stationGeometryKey(target.geometry)
-      ||actual.origins.some((origin,i)=>!correspondsEdits(before,after,edits,target.origins[i]!,origin)))return false
+      ||actual.origins.some((origin,i)=>!sameProducer(target.origins[i]!,origin)))return false
   }else if(target.operation==='bezier'){
     if(!frames?.motion||!frames.geometry||!('length' in values)||!sameBezierFrame(target,values,frames.geometry,frames.motion))return false
     const actual=consumedBezier(inspections??[],output,{outputs,geometry:frames.geometry})?.find(data=>data.handle===target.handle)
