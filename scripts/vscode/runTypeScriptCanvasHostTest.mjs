@@ -690,8 +690,9 @@ const Drawing=definePart(()=>{
  const baseline=style(segment(point(0,40),point(20,40)),{color:'#0055aa',widthPx:4})
  const thirdLayer=layer("cut")
  const third=segment(point(0,60),point(20,60))
+ const hiddenPoint=point(5,65)
  const square=polyline([point(0,70),point(20,70),point(20,90),point(0,90)],true)
- return {left,right,baseline,third:inLayer(style(third,{color:'#cc3311',widthPx:4}),thirdLayer),square:inLayer(style(square,{fill:'#44aa66',fillOpacity:1}),thirdLayer)}
+ return {left,right,baseline,third:inLayer(style(third,{color:'#cc3311',widthPx:4}),thirdLayer),hiddenPoint:inLayer(hiddenPoint,thirdLayer),square:inLayer(style(square,{fill:'#44aa66',fillOpacity:1}),thirdLayer)}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
@@ -2133,6 +2134,14 @@ try{
       await revealOverlay.waitFor({state:'detached'})
       assert.equal(await group.isChecked(),false,'temporary Reveal never unhides a Layer')
       marker('reveal-cleared')
+      await waitCommandStep('layer hidden point reveal visible')
+      await revealOverlay.waitFor({state:'visible'})
+      await frame.locator('text[data-immutable-geometry-reveal-name]').getByText('hiddenPoint',{exact:true}).waitFor()
+      await canvas.focus()
+      await window.keyboard.press('Escape')
+      await revealOverlay.waitFor({state:'detached'})
+      assert.equal(await group.isChecked(),false,'temporary Point Reveal never unhides a Layer')
+      marker('reveal-point-cleared')
     }
   }
   if(testScenario==='fillInterior'){
@@ -3721,7 +3730,14 @@ try{
       const submenu=menu.getByText('nuinuiCAD',{exact:true}).first()
       await submenu.waitFor({state:'visible',timeout:15000})
       process.stdout.write('Source menu: '+JSON.stringify(await menu.locator('.action-label').allTextContents())+'\n')
-      await submenu.hover()
+      const subRow=submenu.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      // A programmatically opened context menu does not guarantee a new
+      // mouse-enter event on the submenu at the previous pointer position.
+      // Navigate the real contributed submenu with its native keyboard
+      // route, and require the observable expansion before selecting a row.
+      await subRow.focus()
+      await window.keyboard.press('ArrowRight')
+      await subRow.locator('xpath=self::*[@aria-expanded="true"]').waitFor({state:'visible',timeout:15000})
       const names=label==='Open Canvas'?/^(Open Canvas|Canvasを開く)$/:/^(Reveal in Canvas|Canvasで表示)$/
       const item=menu.getByText(names,{exact:true}).first()
       await item.waitFor({state:'visible',timeout:15000})
