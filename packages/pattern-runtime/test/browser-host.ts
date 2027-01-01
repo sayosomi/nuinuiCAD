@@ -76,7 +76,28 @@ const host = {
       return {values,traffic:transport.traffic}
     }finally{transport.dispose()}
   },
+  selectiveCustodyProbe: async(pattern:PreparedPattern,wasm:FixtureArtifact,clone:boolean)=>{
+    const actual=new BrowserWorkerTransport(document)
+    let blocked=0,frozen=false
+    const independent=new PatternSession(()=>authority,()=>({
+      async run(...args:Parameters<BrowserWorkerTransport['run']>){
+        const reply=await actual.run(...args)
+        if(reply.status!=='success'||!reply.demand)throw Error('Expected actual private reply')
+        const point=reply.canvasGeometry?.find(row=>row.kind==='point')
+        if(point?.kind!=='point')throw Error('Expected actual point')
+        if(!Object.is(point.point.y,0))throw Error('Expected positive zero witness')
+        frozen=Object.isFrozen(reply)&&Object.isFrozen(point.point)&&Object.isFrozen(reply.value)
+        for(const mutate of [()=>Object.defineProperty(point.point,'y',{value:-0}),()=>Object.defineProperty(reply,'hidden',{value:1}),()=>Object.defineProperty(reply,'canvasGeometry',{value:undefined})]){
+          try{mutate()}catch{blocked++}
+        }
+        return clone?{...reply}:reply
+      },dispose:()=>actual.dispose()
+    }),10000)
+    try{return {result:await independent.run(pattern,decodeFixtureArtifact(wasm),{}),blocked,frozen}}
+    finally{independent.stop()}
+  },
   occurrence: (path:readonly string[],evaluation?:number) => session.sourceOccurrence(path,evaluation),
+  selectiveNavigation: (query:Parameters<PatternSession['selectiveSourceNavigation']>[1])=>session.result&&session.selectiveSourceNavigation(session.result,query),
   selectivePresentation:()=>session.result&&session.selectivePresentation(session.result),
   selectiveLayerPresentation:()=>session.result&&session.selectiveLayerPresentation(session.result),
   membership:()=>session.result&&session.returnedParts(session.result),

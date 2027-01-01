@@ -1,13 +1,14 @@
+import {observedSourceOutputs} from '../src/demand-source-observation.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Worker } from 'node:worker_threads'
 import { validDemand } from '../src/demand-receipt.ts'
 import { PatternSession } from '../src/session.ts'
-import { beginSourceEvaluation, demand, endSourceEvaluation } from '@nuinuicad/sdk/development'
+import { beginSourceEvaluation, demand, endSourceEvaluation, encodeDemandReceipt, decodeDemandReceipt, DEMAND_WIRE_BYTES, DEMAND_WIRE_MAX_UNIQUE_NODES } from '@nuinuicad/sdk/development'
 import type { CanvasGeometry, DemandReceipt } from '@nuinuicad/sdk/development'
 import type { WorkerReply } from '../src/contracts.ts'
-import { allowanceModules, fixture, fixtureHeader, modules, stationModules } from './demand-fixture.ts'
+import { allowanceModules, fixture, fixtureHeader, modules, stationModules, scaleDemandModules, scaleIndependentDemandModules } from './demand-fixture.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
 async function run(pattern:Awaited<ReturnType<typeof fixture>>){
@@ -33,8 +34,11 @@ async function run(pattern:Awaited<ReturnType<typeof fixture>>){
     ${bundle}`,{eval:true,execArgv:[]})
   const timer=setTimeout(()=>void worker.terminate(),10000)
   try{
-    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
-      worker.once('error',reject).once('message',resolve).once('exit',()=>reject(Error('Worker exited')))
+    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;wireBytes?:number;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
+      worker.once('error',reject).once('message',message=>{
+        const {demandWire,...reply}=message
+        try{resolve(demandWire===undefined?reply:{...reply,demand:decodeDemandReceipt(demandWire),wireBytes:Buffer.byteLength(demandWire)})}catch(error){reject(error)}
+      }).once('exit',()=>reject(Error('Worker exited')))
       worker.postMessage({wasm,exportName:'view',requestId:1,publication:'test',maxResultChars:1000000})
     })
   }finally{clearTimeout(timer);await worker.terminate()}
@@ -105,6 +109,159 @@ async function compare(file:File,files=modules,comparison?:'renumberPairs'|'gene
   else assert.deepEqual(r.canvasGeometry,eager.canvasGeometry)
   return {...r,demand:r.demand,plan:pattern.selective,eagerCalls:eager.calls}
 }
+test('resolved public binding observations do not force unused drawing, refs or arguments',async()=>{
+  const pattern=await fixture('Hand.ts')
+  const baseline=await run(pattern),prepared=await fixture('Hand.ts',true,modules,true),observed=await run(prepared)
+  assert.equal(baseline.status,'success',baseline.diagnostic)
+  assert.equal(observed.status,'success',observed.diagnostic)
+  assert.deepEqual(observed.calls,baseline.calls)
+  checkHand(observed.calls)
+  assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
+  assert.ok(observed.demand?.sourceObservation&&prepared.selective)
+  const {sourceObservation,...baseReceipt}=observed.demand
+  assert.deepEqual(baseReceipt,baseline.demand)
+  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry))
+  const rows=sourceObservation.bindings.map(row=>row.binding)
+  const bodyMembers=rows.filter(row=>row.members.length&&row.binding.startsWith('Hand.ts:')).map(row=>row.members.join('.'))
+  assert.ok(bodyMembers.includes('seam.joint'),JSON.stringify(rows))
+  assert.ok(bodyMembers.includes('alias.joint'),JSON.stringify(rows))
+  assert.ok(!rows.some(row=>row.members.includes('bad')||row.members.includes('eye')||row.members.includes('allowance')))
+  const aliases=sourceObservation.bindings.filter(({binding})=>binding.binding.startsWith('Hand.ts:')&&['seam.joint','alias.joint'].includes(binding.members.join('.')))
+  assert.equal(aliases.length,2)
+  assert.deepEqual(aliases[0]!.origin,aliases[1]!.origin)
+  assert.ok(observed.demand!.inputs.some(use=>JSON.stringify(use.input)===JSON.stringify(aliases[0]!.origin)), 'public observation must name an actually consumed geometry origin')
+  const receipt=observed.demand,plan=prepared.selective
+  const argument=sourceObservation.inspections.find(row=>row.role==='from'&&row.value.kind==='point')!
+  const invalid=sourceObservation.inspections.map(row=>row===argument?{...row,value:{kind:'point' as const,point:{x:999,y:999}}}:row)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:invalid}},'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:sourceObservation.inspections.slice(1)}},'test',observed.canvasGeometry),false)
+  const numeric=sourceObservation.inspections.find(row=>row.role==='dx'&&row.value.kind==='number')!
+  const forgedNumeric=sourceObservation.inspections.map(row=>row===numeric?{...row,value:{kind:'number' as const,value:999}}:row)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:forgedNumeric}},'test',observed.canvasGeometry),false)
+  assert.ok(sourceObservation.bindingInspections.length)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:[]}},'test',observed.canvasGeometry),false)
+  const scalar=sourceObservation.bindingInspections.find(row=>row.value.kind==='number')!
+  assert.ok(scalar)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:sourceObservation.bindingInspections.map(row=>row===scalar?{...row,geometry:aliases[0]!.origin}:row)}},'test',observed.canvasGeometry),false)
+})
+
+test('static write census excludes a second potential Part execution even if demand leaves it unread',async()=>{
+  const baseline=await fixture('Hand.ts',true,undefined,true)
+  const text=modules['Hand.ts'].replace('return Hand({start:body.seam.joint,again:body.alias.joint,extra:point(91,0)})','const unread=Hand({start:body.seam.joint,again:body.alias.joint,extra:point(92,0)})\n  return Hand({start:body.seam.joint,again:body.alias.joint,extra:point(91,0)})')
+  const alternative=await fixture('Hand.ts',true,{...modules,'Hand.ts':text},true)
+  const first=await run(baseline),second=await run(alternative)
+  assert.equal(first.status,'success',first.diagnostic)
+  assert.equal(second.status,'success',second.diagnostic)
+  checkHand(first.calls);checkHand(second.calls)
+  assert.deepEqual(first.canvasGeometry,second.canvasGeometry)
+  assert.ok(baseline.selective&&first.demand&&alternative.selective&&second.demand)
+  assert.ok(validDemand(baseline.selective,first.demand,'test',first.canvasGeometry))
+  assert.ok(validDemand(alternative.selective,second.demand,'test',second.canvasGeometry))
+  const site=first.calls.at(-1)!.site
+  assert.equal(site,second.calls.at(-1)!.site)
+  assert.ok(baseline.selective.sourceUniquePaths?.some(row=>row.site===site))
+  assert.ok(!alternative.selective.sourceUniquePaths?.some(row=>row.site===site))
+})
+
+test('compact demanded proof fits the 1024-call scale without changing geometry or native work',async()=>{
+
+  for(const count of [64,128,192,256]){
+    const files=scaleDemandModules(count),pattern=await fixture('Hand.ts',true,files,true)
+    const baseline=await run(await fixture('Hand.ts',true,files)),observed=await run(pattern)
+    assert.equal(baseline.status,'success',baseline.diagnostic);assert.equal(observed.status,'success',observed.diagnostic)
+    assert.deepEqual(observed.calls,baseline.calls);assert.equal(observed.calls.length,count*4)
+    assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry);assert.equal(observed.canvasGeometry.length,count*6)
+    assert.ok(pattern.selective&&observed.demand?.sourceObservation&&observed.wireBytes)
+    assert.ok(observed.wireBytes<=DEMAND_WIRE_BYTES)
+    console.log('Compact demanded proof evidence:',JSON.stringify({parts:count,nativeCalls:observed.calls.length,renderRows:observed.canvasGeometry.length,baseWireBytes:baseline.wireBytes,observedWireBytes:observed.wireBytes,observedExpandedChars:JSON.stringify(observed.demand).length}))
+    assert.ok(validDemand(pattern.selective,observed.demand,'test',observed.canvasGeometry))
+    if(count===256){assert.ok(JSON.stringify(observed.demand).length>DEMAND_WIRE_BYTES);assert.ok(JSON.stringify(baseline.demand).length>DEMAND_WIRE_BYTES)}
+  }
+})
+
+test('independent Hand leaves 1024 unrelated Body native constructions cold with current Source proof',async()=>{
+  const files=scaleIndependentDemandModules(256),pattern=await fixture('Hand.ts',true,files,true)
+  const selected=await run(pattern),eager=await run(await fixture('Hand.ts',false,files))
+  assert.equal(selected.status,'success',selected.diagnostic);assert.equal(eager.status,'success',eager.diagnostic)
+  assert.equal(selected.calls.length,3);assert.equal(eager.calls.length,1027)
+  assert.deepEqual(selected.canvasGeometry,eager.canvasGeometry)
+  assert.equal(selected.canvasGeometry.length,3)
+  assert.ok(pattern.selective&&selected.demand?.sourceObservation&&validDemand(pattern.selective,selected.demand,'test',selected.canvasGeometry))
+})
+
+test('bounded observation preserves signed-zero operands and refuses unproved direct alias binding admission',async()=>{
+  const text=`const Drawing=definePart({draw:()=>{const a=point(-0,0);const b=offset(a,-0,2);return {drawing:{a,b,line:segment(a,b)}}}})\nexport const view=canvas({draw:()=>Drawing({})})`
+  const files={'Hand.ts':text},plan=await fixture('Hand.ts',true,files,true),result=await run(plan)
+  assert.equal(result.status,'success',result.diagnostic)
+  assert.ok(plan.selective&&result.demand?.sourceObservation)
+  assert.ok(result.demand.sourceObservation.inspections.some(row=>row.value.kind==='number'&&Object.is(row.value.value,-0)))
+  assert.ok(validDemand(plan.selective,result.demand,'test',result.canvasGeometry),JSON.stringify({inspections:result.demand.sourceObservation.inspections,geometry:result.canvasGeometry},(_key,value)=>Object.is(value,-0)?'NEGZERO':value))
+  const alias={'Hand.ts':text.replace('return {drawing:{a,b,line:segment(a,b)}}','const another=a;return {drawing:{a,b,another,line:segment(a,b)}}')}
+  const unproved=await fixture('Hand.ts',true,alias,true),reply=await run(unproved)
+  assert.equal(reply.status,'success',reply.diagnostic)
+  assert.ok(unproved.selective&&reply.demand)
+  assert.equal(validDemand(unproved.selective,reply.demand,'test',reply.canvasGeometry),false)
+})
+
+test('rendered direct line retains exact binding and endpoint projections in the private packet',async()=>{
+  const text=modules['Hand.ts'].replace('return {drawing:{line:segment(again,end)}}','const line=segment(again,end)\n  return {drawing:{line}}')
+  const files={...modules,'Hand.ts':text},prepared=await fixture('Hand.ts',true,files,true),baseline=await run(await fixture('Hand.ts',true,files)),observed=await run(prepared)
+  assert.equal(observed.status,'success',observed.diagnostic)
+  assert.deepEqual(observed.calls,baseline.calls)
+  assert.ok(observed.demand?.sourceObservation&&prepared.selective)
+  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry))
+  const output=observedSourceOutputs(observed.demand)!
+  for(const [path,member] of [[['line'],[]],[['line','start'],['start']],[['line','end'],['end']]] as const){
+    const row=output.find(row=>JSON.stringify(row.path)===JSON.stringify(path))
+    assert.ok(row?.bindings?.some(binding=>JSON.stringify(binding.members)===JSON.stringify(member)))
+  }
+  assert.equal(validDemand(prepared.selective,{...observed.demand,sourceObservation:{...observed.demand.sourceObservation,bindings:observed.demand.sourceObservation.bindings.slice(1)}},'test',observed.canvasGeometry),false)
+})
+
+test('same-coordinate public references remain separate observed origins and unread aliases stay cold',async()=>{
+  const text=modules['Hand.ts'].replace('const body=Body({size,show:false})','const body=Body({size,show:false})\n  const second=Body({size,show:false})')
+    .replace('again:body.alias.joint','again:second.alias.joint')
+  const pattern=await fixture('Hand.ts',true,{...modules,'Hand.ts':text})
+  const baseline=await run(pattern),prepared=await fixture('Hand.ts',true,{...modules,'Hand.ts':text},true),observed=await run(prepared)
+  assert.equal(baseline.status,'success',baseline.diagnostic)
+  assert.equal(observed.status,'success',observed.diagnostic)
+  assert.deepEqual(observed.calls,baseline.calls)
+  assert.ok(observed.demand?.sourceObservation&&prepared.selective)
+  const {sourceObservation,...baseReceipt}=observed.demand
+  assert.deepEqual(baseReceipt,baseline.demand)
+  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry))
+  assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
+  const publicRows=sourceObservation.bindings.filter(({binding})=>binding.binding.startsWith('Hand.ts:')&&binding.members.length)
+  assert.equal(publicRows.length,2,JSON.stringify(publicRows))
+  const seam=publicRows.find(({binding})=>binding.members.join('.')==='seam.joint')!,alias=publicRows.find(({binding})=>binding.members.join('.')==='alias.joint')!
+  assert.ok(seam&&alias)
+  assert.equal(seam.origin.site,alias.origin.site)
+  assert.notEqual(seam.origin.instance,alias.origin.instance)
+  assert.notEqual(seam.binding.binding,alias.binding.binding)
+  for(const {origin} of [seam,alias])assert.ok(observed.demand!.inputs.some(use=>JSON.stringify(use.input)===JSON.stringify(origin)))
+  const receipt=observed.demand,plan=prepared.selective
+  const refuse=(bindings:typeof sourceObservation.bindings)=>assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindings}},'test',observed.canvasGeometry),false)
+  // Same-coordinate sibling origin, static public but not read alias,
+  // unused ref and private drawing name, and duplicate execution row.
+  const replace=(binding:typeof seam)=>sourceObservation.bindings.map(row=>row===seam?binding:row)
+  refuse(replace({...seam,origin:alias.origin}))
+  refuse(replace({...seam,binding:{...seam.binding,members:['alias','joint']}}))
+  refuse(replace({...seam,binding:{...seam.binding,members:['seam','bad']}}))
+  refuse(replace({...seam,binding:{...seam.binding,members:['outline']}}))
+  refuse(replace({...seam,binding:{...seam.binding,binding:'unknown'}}))
+  refuse([...sourceObservation.bindings,seam])
+  refuse(sourceObservation.bindings.filter(row=>row!==seam))
+  const bindingSite=plan.sourceObservationSites!.bindings!.find(site=>site.id===seam.binding.binding)!
+  const bindingSlot=bindingSite.file+':'+bindingSite.initializer.start+'-'+bindingSite.initializer.end
+  const read=receipt.reads.find(row=>row.slot===bindingSlot&&row.instance===seam.binding.instance)!
+  assert.ok(read)
+  const fabricated={...receipt,reads:[...receipt.reads,{...read,cell:Math.max(...receipt.reads.map(row=>row.cell))+1}],sourceObservation:{...sourceObservation,bindings:replace({...seam,binding:{...seam.binding,totalCount:2}})}}
+  assert.equal(validDemand(plan,fabricated,'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,baseReceipt,'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(pattern.selective!,receipt,'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,{...receipt,outputs:receipt.outputs.slice(1)},'test',observed.canvasGeometry),false)
+})
+
 const hand=(text:string)=>({...modules,'Hand.ts':text})
 const body=(text:string)=>({...modules,'BodyFront.ts':text})
 
@@ -271,6 +428,49 @@ test('failed native dispatch and attempted SDK validation are counted independen
   assert.equal(result.calls.at(-1)?.op,'offset')
   assert.deepEqual(result.calls.at(-1)?.native,['offset'])
   assert.equal(result.demand,undefined)
+})
+
+test('private compact receipt decoder rejects noncanonical, malformed, cyclic and expanding graphs',async()=>{
+  const reply=await run(await fixture('Hand.ts',true,undefined,true))
+  assert.equal(reply.status,'success',reply.diagnostic)
+  const receipt=reply.demand!
+  const wire=encodeDemandReceipt(receipt),decoded=decodeDemandReceipt(wire)
+  assert.deepEqual(decoded,receipt)
+  assert.equal(encodeDemandReceipt(decoded),wire)
+  assert.ok(Object.isFrozen(decoded)&&Object.isFrozen(decoded.outputs)&&Object.isFrozen(decoded.outputs[0]!.frames))
+  assert.throws(()=>{(decoded.outputs as unknown[]).push({})},TypeError)
+  const raw=JSON.parse(wire)
+  const reject=(value:unknown)=>assert.throws(()=>decodeDemandReceipt(JSON.stringify(value)),/Invalid selective wire evidence/)
+  reject({...raw,version:2});reject({...raw,root:0});reject({...raw,extra:true})
+  reject({...raw,nodes:[...raw.nodes,['s','unused']],root:raw.nodes.length})
+  reject({...raw,nodes:[...raw.nodes,raw.nodes[0]],root:raw.nodes.length})
+  reject({version:1,nodes:[['a',[0]]],root:0})
+  reject({version:1,nodes:[['a',[1]],['0']],root:1})
+  reject({version:1,nodes:[['s','key'],['n',1],['o',[[0,1],[0,1]]]],root:2})
+  reject({version:1,nodes:[['s','x'],['a',[0]],['a',[0]],['a',[1,2]]],root:3})
+  reject({version:1,nodes:[['s','x'],['n',1],['a',[1,0]]],root:2})
+  reject({version:1,nodes:[['n','NaN']],root:0})
+  assert.throws(()=>decodeDemandReceipt(wire+' '),/noncanonical/)
+  assert.throws(()=>decodeDemandReceipt('x'.repeat(DEMAND_WIRE_BYTES+1)),/wire limit/)
+  const tooMany=Array.from({length:DEMAND_WIRE_MAX_UNIQUE_NODES},(_,i)=>['n',i]) as unknown[]
+  tooMany.push(['a',Array.from({length:DEMAND_WIRE_MAX_UNIQUE_NODES},(_,i)=>i)])
+  const oversizedNodes=JSON.stringify({version:1,nodes:tooMany,root:tooMany.length-1})
+  assert.ok(Buffer.byteLength(oversizedNodes)<DEMAND_WIRE_BYTES)
+  assert.throws(()=>decodeDemandReceipt(oversizedNodes),/unique node limit/)
+  assert.throws(()=>decodeDemandReceipt('"'+'é'.repeat(DEMAND_WIRE_BYTES/2)+'"'),/wire limit/)
+  const doubling:unknown[]=[['s','a']]
+  for(let i=0;i<24;i++)doubling.push(['a',[i,i]])
+  reject({version:1,nodes:doubling,root:doubling.length-1})
+  const repeated:unknown[]=[['s','x'.repeat(100000)]]
+  for(let i=0;i<8;i++)repeated.push(['a',[i,i]])
+  reject({version:1,nodes:repeated,root:repeated.length-1})
+  const cycle={...receipt};Object.assign(cycle,{sourceObservation:cycle})
+  assert.throws(()=>encodeDemandReceipt(cycle),/cyclic/)
+  const accessor={...receipt};Object.defineProperty(accessor,'id',{get(){throw Error('accessor executed')},enumerable:true})
+  assert.throws(()=>encodeDemandReceipt(accessor),/non-data property/)
+  assert.throws(()=>encodeDemandReceipt({...receipt,counts:{...receipt.counts,parts:Infinity}}),/nonfinite/)
+  const signed={...receipt,counts:{...receipt.counts,parts:-0}}
+  assert.ok(Object.is(decodeDemandReceipt(encodeDemandReceipt(signed)).counts.parts,-0))
 })
 
 test('cells fail closed on re-entry, failed forcing and a different source transaction',()=>{

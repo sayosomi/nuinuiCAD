@@ -1,13 +1,13 @@
 import type { CanvasGeometry, DemandReceipt, SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
-import { validSpreadAngleCensus, validTarget } from './source-inspection.ts'
+import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import { demandOperands } from './demand-operands.ts'
 import { nativeSequence } from './demand-native.ts'
 import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
 import { validScalarUse } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, sourcePathKind, sourceProducesScalar, sourceReferenceKind, validResultKind } from './source-operation.ts'
-import { sameReferenceOccurrence, sameSourceFrame } from './source-occurrence.ts'
+import { sameReferenceOccurrence, sameSourceFrame, exactOccurrenceKey } from './source-occurrence.ts'
 import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, exactSelectiveLayerPublications, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
 
 const halves=['near','near.start','near.end','far','far.start','far.end']
@@ -29,6 +29,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
+  if((plan.sourceObservationSites!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourcePublicPaths!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourceUniquePaths!==undefined)!==(receipt.sourceObservation!==undefined))return false
   const layerSites=plan.presentationSites
   const certifiedLayers=!!layerSites?.layerPublications?.length||layerSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
   if((certifiedLayers&&!plan.layerPresentation)||plan.layerPresentation&&!layerSites)return false
@@ -306,7 +307,197 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       &&(item.kind==='point'||item.kind===(output.pathKind??sourcePathKind(calls.get(output.site)!.operation)))
       &&JSON.stringify(path)===JSON.stringify(item.path)
   })
-  const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length
+  // The private packet is only a collection of already-observed bindings,
+  // not a complete static or lexical custody proof. Never expose it through
+  // PatternSession.sourceContext or treat it as an ordinary Source receipt.
+  function validObservationStructure(){
+    const sites=plan.sourceObservationSites,packet=receipt.sourceObservation
+    if(!sites||!packet)return !sites&&!packet
+    if(JSON.stringify(sites.identity)!==JSON.stringify(plan.identity)||sites.calls.length!==plan.calls.length
+      ||sites.calls.some(site=>!['part','point','offset','segment'].includes(site.operation)||calls.get(site.id)?.operation!==site.operation)
+      ||!Array.isArray(packet.bindings)||packet.bindings.length>10000)return false
+    const uniqueSites=new Set<string>()
+    const workBySite=new Map<string,DemandReceipt['work'][number][]>()
+    for(const row of receipt.work){const group=workBySite.get(row.site)??[];group.push(row);workBySite.set(row.site,group)}
+    for(const row of plan.sourceUniquePaths??[]){
+      if(!row||!calls.has(row.site)||uniqueSites.has(row.site)||!Array.isArray(row.frames)||row.frames.length>128
+        ||row.frames.some(site=>calls.get(site)?.operation!=='part'))return false
+      uniqueSites.add(row.site)
+      const actual=workBySite.get(row.site)??[]
+      if(actual.length>1||actual.some(work=>JSON.stringify(work.origin.frames.map(frame=>frame.site))!==JSON.stringify(row.frames)))return false
+    }
+    const declared=new Map(sites.bindings?.map(binding=>[binding.id,binding])??[])
+    const span=(file:string,start:number,end:number)=>JSON.stringify([file,start,end])
+    const definitions=new Map(sites.calls.map(call=>[span(call.file,call.call.start,call.call.end),call]))
+    const readSlots=new Map<string,{cells:Set<number>;instances:Map<string,number>}>()
+    for(const read of receipt.reads){
+      const group=readSlots.get(read.slot)??{cells:new Set<number>(),instances:new Map<string,number>()}
+      // This static observation lane has one lexical memo cell per slot and
+      // concrete Part frame. A second ID cannot inflate binding counts.
+      const previous=group.instances.get(read.instance)
+      if(previous!==undefined&&previous!==read.cell)return false
+      group.cells.add(read.cell);group.instances.set(read.instance,read.cell);readSlots.set(read.slot,group)
+    }
+    const originKey=exactOccurrenceKey
+    const byOrigin=new Map<string,import('@nuinuicad/sdk/development').BindingReference[]>()
+    const exactFrames=(instance:string,observed:SourceOccurrence['frames'])=>Array.isArray(observed)&&observed.length<=128
+      &&instance===(observed.at(-1)?.instance??'entry')&&observed.every((frame,i)=>{
+        const exact=frame&&frames.get(frame.instance)
+        return !!exact&&sameSourceFrame(exact,frame)&&parents.get(frame.instance)===(observed[i-1]?.instance??'entry')
+      })
+    const definitionKey=(definition:import('./source-sites.ts').Definition)=>JSON.stringify([definition.file,definition.range.start,definition.range.end])
+    const publicKey=(definition:import('./source-sites.ts').Definition,members:readonly string[])=>JSON.stringify([definitionKey(definition),members])
+    const publicPaths=new Map<string,import('./contracts.ts').SelectiveSourcePublicPath>()
+    const pathsByDefinition=new Map<string,import('./contracts.ts').SelectiveSourcePublicPath[]>()
+    for(const row of plan.sourcePublicPaths??[]){
+      const key=publicKey(row.definition,row.members)
+      if(publicPaths.has(key))return false
+      publicPaths.set(key,row)
+      const def=definitionKey(row.definition),group=pathsByDefinition.get(def)??[]
+      group.push(row);pathsByDefinition.set(def,group)
+    }
+    const children=new Map<string,SourceOccurrence['frames'][number]>()
+    for(const frame of frames.values()){
+      const key=JSON.stringify([parents.get(frame.instance),frame.site])
+      if(children.has(key))return false
+      children.set(key,frame)
+    }
+    const rowKey=(id:string,instance:string,members:readonly string[])=>JSON.stringify([id,instance,0,members])
+    const expectedKeys=new Set<string>()
+    // Require the complete applicable *demanded* set for this narrow proof;
+    // do not interpret counts over this set as all static invocation owners.
+    for(const binding of declared.values()){
+      const call=definitions.get(span(binding.file,binding.initializer.start,binding.initializer.end))
+      const readGroup=readSlots.get(binding.file+':'+binding.initializer.start+'-'+binding.initializer.end)
+      if(!call||!readGroup)continue
+      for(const instance of readGroup.instances.keys()){
+        if(call.operation==='part'){
+          const child=children.get(JSON.stringify([instance,call.id]))
+          if(!child||!call.definition)return false
+          for(const path of pathsByDefinition.get(definitionKey(call.definition))??[]){
+            if(!path.fieldSlots.every(slot=>readSlots.get(slot)?.instances.has(child.instance)))continue
+            if(expectedKeys.size>=10000)return false
+            expectedKeys.add(rowKey(binding.id,instance,path.members))
+          }
+        }else{
+          if(!work.has(JSON.stringify([instance,call.id]))||expectedKeys.size>=9997)return false
+          expectedKeys.add(rowKey(binding.id,instance,[]))
+          if(call.operation==='segment')for(const endpoint of ['start','end'])expectedKeys.add(rowKey(binding.id,instance,[endpoint]))
+        }
+      }
+    }
+    const seen=new Set<string>()
+    for(const row of packet.bindings){
+      if(!row||!row.binding||!validOccurrence(row.origin)||!kind(row.origin))return false
+      const binding=row.binding,site=declared.get(binding.binding)
+      if(!site||binding.ordinal!==0||binding.count!==1||!Number.isSafeInteger(binding.totalCount)||binding.totalCount<1
+        ||!Array.isArray(binding.members)||binding.members.length>16||binding.members.some((key:unknown)=>typeof key!=='string'||!key||key.length>1024)
+        ||!exactFrames(binding.instance,binding.frames))return false
+      const slot=site.file+':'+site.initializer.start+'-'+site.initializer.end
+      const reads=readSlots.get(slot)
+      if(!reads?.instances.has(binding.instance)||reads.cells.size!==binding.totalCount)return false
+      const definition=definitions.get(span(site.file,site.initializer.start,site.initializer.end))
+      if(!definition)return false
+      const origin=row.origin
+      if(definition.operation==='part'){
+        // First bounded case: public references must originate in that actual
+        // called Part or its descendants. Externally supplied refs need a
+        // distinct operand witness before admission.
+        // The compiler has resolved only direct local public paths in the
+        // exact declared Part. A valid coordinate is insufficient, including
+        // an unrelated or private producer from that same instance.
+        const proof=definition.definition&&publicPaths.get(publicKey(definition.definition,binding.members))
+        if(!proof||!proof.fieldSlots.length||proof.fieldSlots.some(slot=>!readSlots.get(slot)?.instances.has(origin.instance))||origin.site!==proof.site||origin.projection!==proof.projection||origin.frames.length!==binding.frames.length+1||origin.frames[binding.frames.length]?.site!==definition.id
+          ||!binding.frames.every((frame:SourceOccurrence['frames'][number],i:number)=>sameSourceFrame(frame,origin.frames[i]!)))return false
+      }else if(origin.site!==definition.id||origin.instance!==binding.instance||origin.projection!==(binding.members.join('.')||'result'))return false
+      const key=rowKey(binding.binding,binding.instance,binding.members)
+      if(seen.has(key)||!expectedKeys.delete(key))return false
+      seen.add(key)
+      const originId=originKey(origin),references=byOrigin.get(originId)??[]
+      references.push(binding);byOrigin.set(originId,references)
+    }
+    if(expectedKeys.size)return false
+    // Actual argument/result values of the positively proved demanded work.
+    // Keep inspection separate from write authorization and account for the
+    // consumed origin, not an arbitrary equal-coordinate object.
+    if(!Array.isArray(packet.inspections)||!Array.isArray(packet.bindingInspections)
+      ||!validInspectionSites(sites,packet.inspections)||!validBindingInspectionSites(sites,packet.bindingInspections))return false
+    const inspected=new Map<string,Map<string,import('@nuinuicad/sdk/development').InspectionValue>>()
+    for(const row of packet.inspections){
+      if(row.target.projection==='scalar'||!kind(row.target)||row.target.projection!=='result')return false
+      const id=originKey(row.target),roles=inspected.get(id)??new Map()
+      if(roles.has(row.role))return false
+      roles.set(row.role,row.value);inspected.set(id,roles)
+    }
+    for(const row of receipt.work){
+      if(row.origin.projection==='scalar')return false
+      const roles=inspected.get(originKey(row.origin))
+      const operation=calls.get(row.site)?.operation
+      const expected=operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:[]
+      if(!roles||roles.size!==expected.length||!expected.every(role=>roles.has(role)))return false
+      // The coordinate/offset/segment kernels preserve signed-zero operands
+      // (actual WASM witness). Reconcile the actual results with those exact
+      // consumed numbers, never a display value or inferred expression.
+      const result=roles.get('result')
+      if(operation==='point'){
+        const x=roles.get('x'),y=roles.get('y')
+        if(x?.kind!=='number'||y?.kind!=='number'||result?.kind!=='point'||!Object.is(result.point.x,x.value)||!Object.is(result.point.y,y.value))return false
+      }else if(operation==='offset'){
+        const from=roles.get('from'),dx=roles.get('dx'),dy=roles.get('dy')
+        if(from?.kind!=='point'||dx?.kind!=='number'||dy?.kind!=='number'||result?.kind!=='point'
+          ||!Object.is(result.point.x,from.point.x+dx.value)||!Object.is(result.point.y,from.point.y+dy.value))return false
+      }else if(operation==='segment'){
+        const start=roles.get('start'),end=roles.get('end')
+        if(start?.kind!=='point'||end?.kind!=='point'||result?.kind!=='path'||result.pathKind!=='segment'
+          ||!Object.is(result.start.x,start.point.x)||!Object.is(result.start.y,start.point.y)
+          ||!Object.is(result.end.x,end.point.x)||!Object.is(result.end.y,end.point.y))return false
+      }
+    }
+    const samePoint=(a:{x:number;y:number},b:{x:number;y:number})=>Object.is(a.x,b.x)&&Object.is(a.y,b.y)
+    const actualPoint=(origin:SourceOccurrence)=>{
+      const source=inspected.get(originKey({...origin,projection:'result'}))?.get('result')
+      return origin.projection==='result'&&source?.kind==='point'?source.point:source?.kind==='path'&&(origin.projection==='start'||origin.projection==='end')?source[origin.projection]:undefined
+    }
+    for(const use of receipt.inputs){
+      if(use.target.projection==='scalar'||!use.input)return false
+      const input=actualPoint(use.input),observed=inspected.get(originKey(use.target))?.get(use.role)
+      if(!input||observed?.kind!=='point'||!samePoint(input,observed.point))return false
+    }
+    for(const [index,output] of receipt.outputs.entries()){
+      const item=geometry[index]!
+      if(item.kind==='point'){
+        const point=actualPoint(output)
+        if(!point||!samePoint(point,item.point))return false
+      }else if(item.kind==='segment'){
+        const inspectedPath=inspected.get(originKey(output))?.get('result')
+        if(inspectedPath?.kind!=='path'||inspectedPath.pathKind!=='segment'||!samePoint(inspectedPath.start,item.start)||!samePoint(inspectedPath.end,item.end))return false
+      }else return false
+    }
+    const expectedInspections=new Set<string>()
+    for(const site of declared.values())if(site.inspection){
+      const readGroup=readSlots.get(site.file+':'+site.initializer.start+'-'+site.initializer.end)
+      for(const instance of readGroup?.instances.keys()??[])expectedInspections.add(rowKey(site.id,instance,[]))
+    }
+    for(const binding of packet.bindingInspections){
+      const site=declared.get(binding.binding)
+      if(!site||binding.ordinal!==0||!exactFrames(binding.instance,binding.frames)||!expectedInspections.delete(rowKey(binding.binding,binding.instance,[])))return false
+      if(site.inspection==='point'||site.inspection==='path'){
+        const geometry=binding.geometry
+        if(!geometry||!kind(geometry)||!byOrigin.get(originKey(geometry))?.some(reference=>reference.binding===binding.binding&&reference.instance===binding.instance&&reference.ordinal===binding.ordinal&&!reference.members.length))return false
+        if(site.inspection==='point'){
+          const actual=actualPoint(geometry)
+          if(!actual||binding.value.kind!=='point'||!samePoint(actual,binding.value.point))return false
+        }else{
+          const actual=inspected.get(originKey(geometry))?.get('result'),value=binding.value
+          if(actual?.kind!=='path'||value.kind!=='path'||actual.pathKind!==value.pathKind||!samePoint(actual.start,value.start)||!samePoint(actual.end,value.end)
+            ||!Object.is(actual.length,value.length)||!Object.is(actual.startAngleDeg,value.startAngleDeg)||!Object.is(actual.endAngleDeg,value.endAngleDeg))return false
+        }
+      }else if(binding.geometry)return false
+    }
+    if(expectedInspections.size)return false
+    return true
+  }
+  const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length&&validObservationStructure()
   if(complete&&validatedPresentation)onPresentation?.(validatedPresentation)
   if(complete&&validatedLayers)onLayers?.(validatedLayers)
   return complete

@@ -1,6 +1,6 @@
 import { finite, observeNativeDispatch } from './binding.ts'
 import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive } from './part-reuse.ts'
-import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SpreadAngleInvocation } from './part-reuse.ts'
+import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SourceBindingObservation, SourceInspection, BindingInspection, SpreadAngleInvocation } from './part-reuse.ts'
 
 const MAX_EVIDENCE=2*1024*1024
 type Cell = {read:()=>unknown}
@@ -16,6 +16,8 @@ type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';trans
 type PendingPresentation={order:number;apply:()=>void}
 type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
+// Private observed evidence is not a complete ordinary Source receipt.
+export type DemandSourceObservation=Readonly<{bindings:readonly SourceBindingObservation[];inspections:readonly SourceInspection[];bindingInspections:readonly BindingInspection[]}>
 export type DemandReceipt = {
   counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number;layerDeclarations?:number;collectionExtra?:number}
   angles:readonly SpreadAngleInvocation[]
@@ -25,6 +27,7 @@ export type DemandReceipt = {
   pairPaths:readonly string[]
   aggregateOutputs?:readonly Readonly<{path:readonly string[];output:SourceOccurrence}>[]
   outputs:readonly SourceOutput[];inputs:readonly SourceUse[]
+  sourceObservation?:DemandSourceObservation
 }
 type Read = {slot:string;instance:string;consumer:number;cell:number}
 
@@ -48,9 +51,11 @@ export function createDemand(context:{
   const records=new WeakMap<object,Fields>()
   const parts=new WeakMap<object,Fields>()
   const publicRecords=new WeakSet<object>()
+  // Inspection may observe a completed cell, but never creates a read.
+  const observedCells=new WeakMap<Cell,()=>{value:unknown}|undefined>()
   let state:{
     work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[]
-    next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number
+    next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number;observeSource:boolean
     attempts:number;dispatches:number;disposals:number;native:string[]|undefined
     presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>
   }|undefined
@@ -65,7 +70,7 @@ export function createDemand(context:{
     const owner=current(),cell=++owner.next,instance=selectiveInstance()
     const producer=captureSourceProducer(),invoke=context.capture()
     let status:'new'|'active'|'done'|'failed'='new',value:unknown
-    return {read(){
+    const result:Cell={read(){
       if(current(slot.length+instance.length+48)!==owner)throw Error('Stale selective value')
       const consumer=owner.consumer
       owner.reads.push({slot,instance,consumer,cell})
@@ -80,6 +85,11 @@ export function createDemand(context:{
       }catch(error){status='failed';throw error}
       finally{owner.consumer=consumer}
     }}
+    if(owner.observeSource)observedCells.set(result,()=>{
+      if(state!==owner||!sourceRecordingActive())throw Error('Stale selective binding observation')
+      return status==='done'?{value}:undefined
+    })
+    return result
   }
   function record(fields:Fields){
     const value=Object.freeze({})
@@ -159,8 +169,47 @@ export function createDemand(context:{
     rows.push({order:proof.order,apply});owner.presentations.set(instance,rows)
     if(!proof.standalone)return target.read()
   }
+  // Private, optional Source observation passes are intentionally separate
+  // from demand execution. Only values already resolved in this transaction
+  // are observed. A Part is traversed through declared refs, never drawing.
+  function resolvedBindingLeaves(value:object,visit:(object:object,members:readonly string[])=>void):boolean{
+    // The first private observation scope is an actual branded Part. Plain
+    // record bindings need their own compiler shape proof before admission.
+    if(!parts.has(value))return false
+    if(!state?.observeSource||!sourceRecordingActive())throw Error('Selective binding observation outside current evaluation')
+    const seen=new Set<object>()
+    let count=0
+    const peek=(cell:Cell|undefined)=>{
+      if(!cell)return
+      const observe=observedCells.get(cell)
+      if(!observe)throw Error('Unproven selective binding cell')
+      return observe()
+    }
+    function walk(object:object,members:readonly string[]){
+      if(++count>1024||members.length>16||seen.has(object))throw Error('Selective binding observation limit')
+      if(context.geometry(object)){
+        visit(object,members)
+        for(const [name,part] of context.pathParts(object)??[])visit(part,[...members,name])
+        return
+      }
+      const part=parts.get(object)
+      const refs=part?peek(part.refs)?.value:object
+      if(!refs||typeof refs!=='object')return
+      const fields=records.get(refs)
+      if(!fields||part&&!publicRecords.has(refs))return
+      seen.add(object)
+      try{
+        for(const [key,cell] of Object.entries(fields)){
+          const observed=peek(cell)?.value
+          if(observed&&typeof observed==='object')walk(observed,[...members,key])
+        }
+      }finally{seen.delete(object)}
+    }
+    walk(value,[])
+    return true
+  }
   return {
-    memo,record,field,
+    memo,record,field,resolvedBindingLeaves,
     index(value:object,index:number){
       current()
       if(!Number.isSafeInteger(index)||index<0||index>=256)throw Error('Invalid selective array index')
@@ -174,9 +223,9 @@ export function createDemand(context:{
       arrays.set(value,Object.freeze(elements))
       return value
     },
-    begin(){
+    begin(observeSource=false){
       if(state||!sourceRecordingActive())throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map()}
+      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map()}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
@@ -367,7 +416,7 @@ export function createDemand(context:{
         return result
       }finally{owner.native=undefined}
     },
-    receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown):DemandReceipt{
+    receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown,sourceObservation?:DemandSourceObservation):DemandReceipt{
       const {root,work,reads,frames,branches,attempts,dispatches,disposals,declaredLayers}=current()
       if(!root||!id||!partDrawings.has(root))throw Error('Missing selective root')
       const {angles,parts:partCount,constructions,layerDeclarations,collectionExtra}=selectiveCensus()
@@ -402,8 +451,7 @@ export function createDemand(context:{
         for(const [key,item] of Object.entries(value as object))collect(item,[...path,key],depth+1)
       }
       if(returned!==undefined||aggregateCalls.size)collect(root,[])
-      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths,...(aggregateCalls.size?{aggregateOutputs}:{}),...(returned!==undefined?{presentation:{returned,parts:emitted}}:{})}
-      if(JSON.stringify(receipt).length>MAX_EVIDENCE)throw Error('Selective evidence exceeds limit')
+      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths,...(aggregateCalls.size?{aggregateOutputs}:{}),...(returned!==undefined?{presentation:{returned,parts:emitted}}:{}),...(sourceObservation?{sourceObservation}:{})}
       return receipt
     },
   }

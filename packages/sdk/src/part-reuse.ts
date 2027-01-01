@@ -861,7 +861,11 @@ export function recordSourceBinding(binding:string,value:object):void {
   source.bindings.push({binding,instance,ordinal,frames,value})
 }
 type BindingLeaves=(value:object,visit:(object:object,members:readonly string[])=>void)=>void
-function bindingIndex(source:SourceRecording,leaves:BindingLeaves|undefined){
+// Observed counts are actual completed binding executions, not a static
+// census of all possible invocation owners. This packet alone grants no edit.
+export type SourceBindingObservation=Readonly<{origin:SourceOccurrence;binding:BindingReference}>
+type BindingObservationCapture={rows:SourceBindingObservation[];chars:number;overflow:boolean}
+function bindingIndex(source:SourceRecording,leaves:BindingLeaves|undefined,observations?:BindingObservationCapture){
   if(!leaves||source.bindingOverflow)return undefined
   const index=new WeakMap<object,BindingReference[]>()
   const totals=new Map<string,number>()
@@ -873,7 +877,19 @@ function bindingIndex(source:SourceRecording,leaves:BindingLeaves|undefined){
       chars+=binding.binding.length+binding.instance.length+binding.frames.reduce((n,f)=>n+f.instance.length+f.site.length,0)+members.reduce((n,m)=>n+m.length,0)
       if(++count>10000||chars>2*1024*1024){source.bindingOverflow=true;return}
       const list=index.get(object)??[]
-      list.push({...binding,count:source.bindingCalls.get(binding.instance.length+':'+binding.instance+binding.binding)!,totalCount:totals.get(binding.binding)!,members});index.set(object,list)
+      const reference={...binding,count:source.bindingCalls.get(binding.instance.length+':'+binding.instance+binding.binding)!,totalCount:totals.get(binding.binding)!,members}
+      list.push(reference);index.set(object,list)
+      if(observations&&!observations.overflow){
+        const origin=source.receipts.get(object)
+        if(origin){
+          // Charge each copied reference and occurrence separately of drawing
+          // output aliases. In particular, non-rendered consumed inputs count.
+          observations.chars+=reference.binding.length+reference.instance.length+reference.frames.reduce((n,f)=>n+f.instance.length+f.site.length+64,0)
+            +reference.members.reduce((n,key)=>n+key.length+16,0)+origin.site.length+origin.instance.length+origin.frames.reduce((n,f)=>n+f.instance.length+f.site.length+64,0)+256
+          if(observations.rows.length>=10000||observations.chars>2*1024*1024){observations.overflow=true;observations.rows=[]}
+          else observations.rows.push({origin, binding:reference})
+        }
+      }
     })
     if(source.bindingOverflow)return undefined
   }
@@ -1095,11 +1111,12 @@ function computedBindingReveals(source:SourceRecording,emitted:WeakSet<object>,c
   return rows
 }
 
-export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>string|void,leaves?:BindingLeaves,publication?:string,canvasProjection=publication!==undefined,computed?:ComputedBindingCapture): {returned?:unknown;computedBindings?:readonly ComputedBindingReveal[];json:string|undefined;pairPaths:readonly string[];outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];spreadAngleInvocations?:readonly SpreadAngleInvocation[];polarLineInvocations?:readonly SourceOccurrence[]} {
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>string|void,leaves?:BindingLeaves,publication?:string,canvasProjection=publication!==undefined,computed?:ComputedBindingCapture,captureObservedBindings=false): {observedBindings?:readonly SourceBindingObservation[];returned?:unknown;computedBindings?:readonly ComputedBindingReveal[];json:string|undefined;pairPaths:readonly string[];outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];spreadAngleInvocations?:readonly SpreadAngleInvocation[];polarLineInvocations?:readonly SourceOccurrence[]} {
   const source=transaction?.source
   if(!source)throw new Error('Source evaluation is not active')
   const traversal=canvasProjection&&source.bindingMode&&observe&&publication?returnedTraversal(source,stringify,value,publication):undefined
-  const indexed=bindingIndex(source,leaves)
+  const observations:BindingObservationCapture|undefined=captureObservedBindings?{rows:[],chars:0,overflow:false}:undefined
+  const indexed=bindingIndex(source,leaves,observations)
   const outputs:SourceOutput[]=[]
   const emitted=computed?new WeakSet<object>():undefined
   const pairPaths:string[]=[]
@@ -1118,7 +1135,7 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
         chars+=receipt.instance.length+receipt.site.length+receipt.frames.reduce((n,frame)=>n+frame.instance.length+frame.site.length,0)+path.reduce((n,k)=>n+k.length,0)
         if(outputs.length>=10000||chars>2*1024*1024)source.disabled=true
         else {
-          const bindings=indexed?.get(current)
+          const bindings=captureObservedBindings?undefined:indexed?.get(current)
           // Count copied receipt bytes for each rendered alias independently.
           if(bindings)outputBindingChars+=bindings.reduce((n,b)=>n+b.binding.length+b.instance.length+b.frames.reduce((m,f)=>m+f.instance.length+f.site.length,0)+b.members.reduce((m,k)=>m+k.length,0),0)
           if(outputBindingChars>2*1024*1024)source.bindingOverflow=true
@@ -1142,7 +1159,7 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
   const uses=totals.size?source.uses.map(use=>totals.has(use.target.site)?{...use,invocationCount:totals.get(use.target.site)!}:use):source.uses
   if((source.presentation||source.layer)&&(!traversal||source.disabled))throw new Error('Presentation occurrence proof unavailable')
   const computedBindings=publication&&computed&&emitted?computedBindingReveals(source,emitted,computed,stringify):undefined
-  return {json,...(computedBindings?.length?{computedBindings}:{}),returned:source.disabled?undefined:traversal?.finish(),...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
+  return {json,...(observations&&indexed&&!source.disabled&&!source.bindingOverflow&&!observations.overflow?{observedBindings:observations.rows}:{}),...(computedBindings?.length?{computedBindings}:{}),returned:source.disabled?undefined:traversal?.finish(),...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }
 
 // A deferred initializer belongs to the lexical producer, even after draw

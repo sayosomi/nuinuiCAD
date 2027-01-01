@@ -16,12 +16,18 @@ import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
 import type { SourceSites } from './source-sites.ts'
+import {canvasSourceLocation,createCanvasNavigation} from './canvas-navigation.ts'
+import {observedSourceOutputs} from './demand-source-observation.ts'
+import type { CanvasNavigationSelection } from './canvas-navigation.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import {compatibleStyleProjection,reviseStyleGeometry,reviseStyleProjection,reviseStyleLayerProjection,sameStyleScope,verifyStyleRevision} from './style-revision-cache.ts'
 import type {StyleRevisionCertificate} from './style-revision.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
+
+type SelectiveReadNavigation={sites:SourceSites;outputs:readonly SourceOutput[];inspections:readonly BindingInspection[];index?:ReturnType<typeof createCanvasNavigation>}
+type SelectiveNavigationQuery=Readonly<{path:readonly string[]}|{file:string;offset:number;previous?:Readonly<{evaluation:number;selection:CanvasNavigationSelection}>}>
 
 // Host-owned lifecycle. The transport is replaceable; this development
 // browser adapter starts a fresh isolation session for each requested run.
@@ -32,7 +38,7 @@ export class PatternSession {
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean}|undefined
   private runningIdentity: ExecutionIdentity | undefined
   private paintCache:{identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection;layerPlan:boolean;layers?:DrawingLayerProjection}|undefined
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; sourceSites?: SourceSites; computed?:readonly ComputedReveal[] } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; computed?:readonly ComputedReveal[] } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number) {
@@ -67,6 +73,19 @@ export class PatternSession {
   selectiveLayerPresentation(expected:ExecutionResult){
     this.authorityChanged()
     return this.latest?.result===expected?this.latest.selectiveLayers:undefined
+  }
+
+  // This adapter returns only a navigation destination/selection. It cannot
+  // expose ordinary Source sites, author edits or Pick proposal authority.
+  // The index is built once, lazily, for the current admitted private result.
+  selectiveSourceNavigation(expected:ExecutionResult,query:SelectiveNavigationQuery){
+    this.authorityChanged()
+    const latest=this.latest,read=latest?.result===expected?latest.selectiveReadNavigation:undefined
+    if(!read)return undefined
+    const index=read.index??=createCanvasNavigation(read.sites,read.outputs,read.outputs.map(output=>output.path),read.inspections)
+    const selection='path' in query?index.fromCanvas(query.path):index.fromSource(query.file,query.offset,query.previous?.evaluation===this.sequence?query.previous.selection:undefined)
+    const location=selection&&canvasSourceLocation(read.sites,selection.target)
+    return selection&&location?structuredClone({selection,location,evaluation:this.sequence}):undefined
   }
 
   // The selection resolves only against the admitted current evaluation.
@@ -243,7 +262,9 @@ export class PatternSession {
           this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),frames:structuredClone(result.demand.frames),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation),layerPlan,...(layers?{layers:structuredClone(layers)}:{})}
         }
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
-        this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{}),...(layers?{selectiveLayers:layers}:{})}
+        const observation=result.demand.sourceObservation
+        const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:structuredClone(observedSourceOutputs(result.demand)!),inspections:structuredClone(observation.bindingInspections)}:undefined
+        this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{}),...(layers?{selectiveLayers:layers}:{}),...(navigation?{selectiveReadNavigation:navigation}:{})}
         return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){

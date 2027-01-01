@@ -4,7 +4,8 @@ import type { ExecutionTransport, PartPublication, WorkerReply } from './contrac
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import { validSourceInspections, validBindingInspections, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
-import type { PartTrace, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
+import type { PartTrace, SourceOutput, SourceUse, DemandReceipt } from '@nuinuicad/sdk/development'
+import {decodeDemandReceipt} from '@nuinuicad/sdk/development'
 
 const MAX_RESULT_CHARS = 2 * 1024 * 1024
 const MAX_INPUT_CHARS = 512 * 1024
@@ -117,11 +118,31 @@ function validSourceUses(value:unknown):value is readonly SourceUse[]{
 // travel to the transport. The actual private Worker response alone can
 // publish membership for that exact request and original reply object.
 const partRequests=new WeakMap<PartPublication,{bundle:string;wasm:Uint8Array;exportName:string;inputJson:string}>()
-const demandReceipts=new WeakMap<WorkerReply,{publication:PartPublication;original:string}>()
+const demandReceipts=new WeakMap<WorkerReply,{publication:PartPublication;demand:DemandReceipt}>()
+function freezeDemandReply(reply:WorkerReply,demand:DemandReceipt){
+  // The codec already froze the shared demand graph. Seal the exact remaining
+  // actual reply too, without JSON equality (which loses signed zero and own
+  // undefined fields). No caller may alter the object after private custody.
+  const open:object[]=[reply],seen=new WeakSet<object>([demand])
+  while(open.length){
+    const value=open.pop()!
+    if(seen.has(value))continue
+    seen.add(value)
+    if(!Array.isArray(value)&&Object.getPrototypeOf(value)!==Object.prototype&&Object.getPrototypeOf(value)!==null)throw Error('Invalid selective reply record')
+    for(const key of Reflect.ownKeys(value)){
+      if(Array.isArray(value)&&key==='length')continue
+      const slot=Object.getOwnPropertyDescriptor(value,key)
+      if(typeof key!=='string'||!slot?.enumerable||!('value' in slot))throw Error('Invalid selective reply data')
+      if(slot.value&&typeof slot.value==='object'&&!seen.has(slot.value))open.push(slot.value)
+    }
+    Object.freeze(value)
+  }
+}
 export function consumeDemandReceipt(reply:WorkerReply,publication:PartPublication){
   const pinned=demandReceipts.get(reply)
   demandReceipts.delete(reply)
-  return pinned?.publication===publication&&pinned.original===JSON.stringify(reply)
+  if(!pinned||pinned.publication!==publication||reply.status!=='success')return false
+  return Object.isFrozen(reply)&&reply.demand===pinned.demand
 }
 const returnedPartReceipts=new WeakMap<WorkerReply,{publication:PartPublication;receipt:string}>()
 const computedBindingReceipts=new WeakMap<WorkerReply,{publication:PartPublication;receipt:string}>()
@@ -303,10 +324,13 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
                 if(this.persistent&&!this.transientCanvas||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
                 reply={...reply,canvasGeometry:message.canvasGeometry}
-                if('demand' in message&&message.demand!==undefined){
-                  if(!publication||this.persistent||JSON.stringify(message.demand).length>MAX_RESULT_CHARS)throw Error('Invalid selective publication')
-                  reply={...reply,demand:message.demand as import('@nuinuicad/sdk/development').DemandReceipt}
-                  demandReceipts.set(reply,{publication,original:JSON.stringify(reply)})
+                if('demand' in message&&message.demand!==undefined)throw Error('Expected compact selective publication')
+                if('demandWire' in message&&message.demandWire!==undefined){
+                  if(!publication||this.persistent)throw Error('Invalid selective publication')
+                  const demand=decodeDemandReceipt(message.demandWire)
+                  reply={...reply,demand}
+                  freezeDemandReply(reply,demand)
+                  demandReceipts.set(reply,{publication,demand})
                 }
                 if(publication&&!this.persistent&&'computedBindings' in message){
                   try{

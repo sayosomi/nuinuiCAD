@@ -1,3 +1,4 @@
+import {observedSourceOutputs} from './demand-source-observation.ts'
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { completeConstructionUseRosters, directConstructionBindingValidator } from './split-invocation.ts'
@@ -191,6 +192,28 @@ export function verifyReferenceProposal(before:SourceSites,after:SourceSites,edi
     return verifyNewConsumption(before,after,edit,next,[{role,selected}],newOutputs,newUses)
   }
   return verifyExistingRole(before,after,[edit],target,role,selected,oldUses,newOutputs,newUses)
+}
+
+// The actual private Worker receipt proves only demanded invocations. A
+// separately compiler-proved upper bound is mandatory on *both* revisions
+// before a selective Pick proposal can even be considered. The caller must
+// supply current, admitted private publications, never generic replies.
+export function verifySelectiveReferenceProposal(before:import('./contracts.ts').SelectivePlan,after:import('./contracts.ts').SelectivePlan,
+  oldReceipt:import('@nuinuicad/sdk/development').DemandReceipt,newReceipt:import('@nuinuicad/sdk/development').DemandReceipt,
+  edit:ArgumentEdit,target:CallSite,role:string,selected:SourceOutput):boolean{
+  const beforeSites=before.sourceObservationSites,afterSites=after.sourceObservationSites
+  if(!beforeSites||!afterSites||!oldReceipt.sourceObservation||!newReceipt.sourceObservation
+    ||oldReceipt.identity!==JSON.stringify(before.identity)||newReceipt.identity!==JSON.stringify(after.identity))return false
+  const nextSite=siteAfterEdits(beforeSites,afterSites,[edit],target.id)
+  const owned=(plan:import('./contracts.ts').SelectivePlan,receipt:import('@nuinuicad/sdk/development').DemandReceipt,site:string)=>{
+    const path=plan.sourceUniquePaths?.find(row=>row.site===site)
+    const slots=receipt.inputs.filter(use=>use.target.site===site&&use.role===role)
+    return !!path&&slots.length===1&&JSON.stringify(slots[0]!.target.frames.map(frame=>frame.site))===JSON.stringify(path.frames)
+  }
+  if(!nextSite||!owned(before,oldReceipt,target.id)||!owned(after,newReceipt,nextSite))return false
+  const oldOutputs=observedSourceOutputs(oldReceipt),newOutputs=observedSourceOutputs(newReceipt)
+  if(!oldOutputs||!newOutputs||oldOutputs.filter(output=>equalPath(output.path,selected.path)&&sameReferenceOccurrence(output,selected)).length!==1)return false
+  return verifyReferenceProposal(beforeSites,afterSites,edit,target,role,selected,oldReceipt.inputs,newOutputs,newReceipt.inputs)
 }
 
 export type ReferenceDraftHole=Readonly<{target:CallSite;argument:ArgumentSite;cursor:number;whitespace:string}>

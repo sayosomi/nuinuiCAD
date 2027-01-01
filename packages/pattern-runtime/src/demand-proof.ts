@@ -6,7 +6,8 @@ import ts from 'typescript'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer } from './source-sites.ts'
 import {isTransform} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
-import type { ExecutionIdentity } from './contracts.ts'
+import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
+import type { ExecutionIdentity, SelectiveSourcePublicPath } from './contracts.ts'
 
 function admit(condition:unknown,node:ts.Node):asserts condition{
   if(!condition)throw Error('Unsupported selective Canvas expression at '+node.getSourceFile().fileName+':'+node.getStart())
@@ -14,7 +15,7 @@ function admit(condition:unknown,node:ts.Node):asserts condition{
 
 // Emit only from the checked original tree. No second parse of instrumented
 // text, invented call IDs, or type-based substitution for a runtime callee.
-export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>){
+export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,observeSource=false){
   const program=createProgram(sources,sdk,identity.entry.file)
   const checker=program.getTypeChecker()
   const sites=analyzeProgramSites(identity,program,true)
@@ -26,6 +27,9 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const slots=new Set<string>()
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
   const aggregateTransforms=new Map<string,readonly AggregateSourceLeaf[]>()
+  const publicSourcePaths:SelectiveSourcePublicPath[]=[]
+  const possibleEdges:PartEdge[]=[],geometryOwners=new Map<string,string>()
+  let staticRoot:string|undefined,activeOwner:string|undefined
   let usesBuiltinLayer=false
   for(const file of program.getSourceFiles()){
     const path=authorPath(file.fileName)
@@ -110,6 +114,54 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         return
       }
     }
+    // First optional public Source observation admits only a local immutable
+    // geometry producer, proven from the declared refs path in this Program.
+    // No parameter, import, dynamic branch or opaque alias gets such a proof.
+    function publicPaths(definition:ts.VariableDeclaration,callback:ts.ArrowFunction,result:ts.ObjectLiteralExpression){
+      const refs=result.properties.find(property=>property.name&&key(property.name)==='"refs"')
+      if(!refs||!ts.isPropertyAssignment(refs)&&!ts.isShorthandPropertyAssignment(refs))return
+      const definitionSite={file:path!,range:{start:definition.name.getStart(file),end:definition.name.end}}
+      function lexical(node:ts.Node){while(!ts.isArrowFunction(node)&&!ts.isSourceFile(node))node=node.parent;return node}
+      let visited=0
+      function unwrap(value:ts.Expression,ancestry:ReadonlySet<ts.Node>):ts.Expression|undefined{
+        if(++visited>4096||ancestry.has(value)||lexical(value)!==callback)return
+        const seen=new Set(ancestry);seen.add(value)
+        if(ts.isParenthesizedExpression(value))return unwrap(value.expression,seen)
+        if(ts.isIdentifier(value)){
+          const target=declaration(value)
+          if(!target||!ts.isVariableDeclaration(target)||target.getSourceFile()!==file||lexical(target)!==callback
+            ||!ts.isVariableDeclarationList(target.parent)||!(target.parent.flags&ts.NodeFlags.Const)||!target.initializer)return
+          return unwrap(target.initializer,seen)
+        }
+        return value
+      }
+      const fieldSlot=(node:ts.Node)=>path+':'+node.getStart(file)+'-'+node.end
+      function emit(value:ts.Expression,members:readonly string[],fieldSlots:readonly string[],ancestry:ReadonlySet<ts.Node>){
+        if(members.length>16||visited>4096||ancestry.has(value))return
+        const expression=unwrap(value,ancestry)
+        if(!expression)return
+        const seen=new Set(ancestry);seen.add(value);seen.add(expression)
+        if(ts.isObjectLiteralExpression(expression)){
+          for(const prop of expression.properties)if(ts.isPropertyAssignment(prop)||ts.isShorthandPropertyAssignment(prop))
+            emit(ts.isPropertyAssignment(prop)?prop.initializer:prop.name,[...members,JSON.parse(key(prop.name))],[...fieldSlots,fieldSlot(prop)],seen)
+          return
+        }
+        if(!members.length)return
+        let call:ts.Expression=expression,projection:'result'|'start'|'end'='result'
+        if(ts.isPropertyAccessExpression(expression)&&!expression.questionDotToken&&['start','end'].includes(expression.name.text)){
+          const parent=unwrap(expression.expression,seen)
+          if(!parent)return
+          call=parent;projection=expression.name.text as 'start'|'end'
+        }
+        if(!ts.isCallExpression(call))return
+        const source=calls.get(call.getStart(file))
+        if(!source||source.call.end!==call.end||!['point','offset','segment'].includes(source.operation)||projection!=='result'&&source.operation!=='segment')return
+        publicSourcePaths.push({definition:definitionSite,members,fieldSlots,site:source.id,projection})
+        if(source.operation==='segment'&&projection==='result')for(const endpoint of ['start','end'] as const)
+          publicSourcePaths.push({definition:definitionSite,members:[...members,endpoint],fieldSlots,site:source.id,projection:endpoint})
+      }
+      emit(ts.isPropertyAssignment(refs)?refs.initializer:refs.name,[],[fieldSlot(refs)],new Set())
+    }
     function expression(node:ts.Expression,owner:ts.VariableDeclaration):string{
       const emit=(child:ts.Expression)=>expression(child,owner)
       admit(!(checker.getTypeAtLocation(node).flags&ts.TypeFlags.Any),node)
@@ -171,6 +223,13 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       const site=calls.get(node.getStart(file)),target=declaration(node.expression)
       admit(site&&target&&site.call.end===node.end,node)
       const prefix=JSON.stringify(site.id)+','+node.expression.getText(file)+',['
+      if(observeSource&&activeOwner){
+        if(site.operation==='part'){
+          const definition=site.definition
+          admit(definition&&site.explicitPart,node)
+          possibleEdges.push({from:activeOwner,to:definition.file+':part:'+definition.range.start,site:site.id})
+        }else geometryOwners.set(site.id,activeOwner)
+      }
       if(site.operation==='part'){
         // A top-level Part call can execute its callback before a later
         // captured module binding is initialized. Deferring it would repair
@@ -259,6 +318,11 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           }
         }
       }
+      const priorOwner=activeOwner
+      if(observeSource){
+        activeOwner=path+':'+(part?'part':'canvas')+':'+node.name.getStart(file)
+        if(!part&&path===identity.entry.file&&node.name.text===identity.entry.exportName)staticRoot=activeOwner
+      }
       const body=callback.body,locals:string[]=[]
       let result:ts.Expression
       if(ts.isBlock(body)){
@@ -281,8 +345,11 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       if(part){
         admit(ts.isObjectLiteralExpression(result)&&result.properties.some(p=>p.name&&key(p.name)==='"drawing"')
           &&result.properties.every(p=>p.name&&['"drawing"','"refs"'].includes(key(p.name))),result)
+        if(observeSource)publicPaths(node,callback,result)
       }
-      return prefix+init.expression.getText(file)+'({draw:('+input+')=>{'+locals.join('\n')+'return '+expression(result,node)+';}});'
+      const emitted=prefix+init.expression.getText(file)+'({draw:('+input+')=>{'+locals.join('\n')+'return '+expression(result,node)+';}});'
+      activeOwner=priorOwner
+      return emitted
     }
     for(const stmt of file.statements){
       if(ts.isImportDeclaration(stmt)){
@@ -317,5 +384,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   }
   for(const node of graph.keys())visit(node)
   const hasLayer=usesBuiltinLayer||!!sites.layerPublications?.length||sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
-  return {files,sites,slots:[...slots],transformLocalSources,aggregateTransforms,hasLayer,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
+  if(observeSource&&!staticRoot)throw Error('Missing static selective Canvas topology')
+  const uniqueSourceGeometryPaths=staticRoot?uniqueStaticGeometryPaths(staticRoot,possibleEdges,geometryOwners):new Map<string,readonly string[]>()
+  return {files,sites,slots:[...slots],publicSourcePaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
 }
