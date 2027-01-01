@@ -11,9 +11,10 @@ import type { ArgumentEdit, SourceSites } from './source-sites.ts'
 export type CoordinatePointEvidence = Readonly<{
   outputs:readonly SourceOutput[]; uses:readonly SourceUse[]; geometry:readonly CanvasGeometry[]
 }>
+export type CoordinatePointInsertionAnchor=Readonly<{file:string;offset:number}>
 export type CoordinatePointPlan = Readonly<{
   name:string; x:number; y:number; edits:readonly ArgumentEdit[]; snapshot:PatternSnapshot
-  before:SourceSites; accepted:CoordinatePointEvidence
+  before:SourceSites; accepted:CoordinatePointEvidence; nextAnchor?:CoordinatePointInsertionAnchor
 }>
 const receipts=new WeakMap<CoordinatePointPlan,{root:string;start:number;end:number;fingerprint:string}>()
 const key=(item:{path:readonly string[]})=>JSON.stringify(item.path)
@@ -67,10 +68,39 @@ function complete(evidence:CoordinatePointEvidence){
     &&evidence.geometry.every(g=>outputs.has(key(g)))
 }
 
+// The optional native Source caret can select a safe statement boundary
+// inside the same eligible root block. Never split an expression, insert in
+// a nested scope, or separate a comment from its adjoining statement.
+function statementInsertion(source:ts.SourceFile,body:ts.Block,statement:ts.Statement,offset:number|undefined){
+  const text=source.text,eol=text.includes('\r\n')?'\r\n':'\n'
+  const prefix=(at:number)=>text.slice(text.lastIndexOf('\n',at-1)+1,at)
+  const fallback=()=>{
+    const at=statement.getStart(source),before=prefix(at),previous=body.statements.at(-2)
+    return {at,leading:'',trailing:/^[\t ]*$/u.test(before)?eol+before:' ',semi:text[(previous??statement).end-1]===';'?';':'',advance:at}
+  }
+  if(offset===undefined||offset<=body.getStart(source)||offset>statement.getStart(source))return fallback()
+  for(const [index,next] of body.statements.entries()){
+    const at=next.getStart(source),previous=body.statements[index-1],lower=previous?.end??body.getStart(source)+1
+    if(offset<lower||offset>at||!/^\s*$/u.test(text.slice(lower,at)))continue
+    const indent=prefix(at)
+    if(!/^[\t ]*$/u.test(indent))return fallback()
+    const semi=text[(previous??next).end-1]===';'?';':''
+    const lineStart=text.lastIndexOf('\n',offset-1)+1,lineEnd=text.indexOf('\n',offset)
+    if(lineStart>=lower&&lineEnd>=offset&&lineEnd<at&&/^[\t ]*\r?$/u.test(text.slice(lineStart,lineEnd))){
+      return {at:lineStart,leading:indent,trailing:eol,semi,advance:offset}
+    }
+    if(offset===at||offset===previous?.end||lineStart===at-indent.length&&offset<=at){
+      return {at,leading:'',trailing:eol+indent,semi,advance:at}
+    }
+    return fallback()
+  }
+  return fallback()
+}
+
 export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,
-  sdk:ReadonlyMap<string,string>,accepted:CoordinatePointEvidence,x:number,y:number):CoordinatePointPlan|undefined{
+  sdk:ReadonlyMap<string,string>,accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor):CoordinatePointPlan|undefined{
   const file=before.identity.entry.file
-  if(before.entryDefinition?.file!==file||!complete(accepted))return
+  if(before.entryDefinition?.file!==file||!complete(accepted)||anchor&&(anchor.file!==file||!Number.isSafeInteger(anchor.offset)||anchor.offset<0||anchor.offset>(sources.get(file)?.length??-1)))return
   const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file)
   if(!source||program.getSyntacticDiagnostics(source).length||program.getSemanticDiagnostics(source).length)return
   const checker=program.getTypeChecker(),root=rootCall(source,before,checker)
@@ -116,13 +146,14 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
   const edits=returnMemberEdits(source,object,file,[statement?name:name+': '+call])
   if(!edits)return
   const text=source.text
+  let nextAnchor:CoordinatePointInsertionAnchor|undefined
   if(statement){
     if(!ts.isBlock(callback.body)||callback.body.statements.at(-1)!==statement)return
-    const previous=callback.body.statements.at(-2)
-    const at=statement.getStart(source),prefix=text.slice(text.lastIndexOf('\n',at-1)+1,at)
-    const separator=/^[\t ]*$/u.test(prefix)?(text.includes('\r\n')?'\r\n':'\n')+prefix:' '
-    const semi=text[(previous??statement).end-1]===';'?';':''
-    edits.unshift({file,range:{start:at,end:at},oldText:'',newText:'const '+name+' = '+call+semi+separator})
+    const location=statementInsertion(source,callback.body,statement,anchor?.offset)
+    const {at,leading,trailing,semi,advance}=location
+    const newText=leading+'const '+name+' = '+call+semi+trailing
+    edits.unshift({file,range:{start:at,end:at},oldText:'',newText})
+    nextAnchor=Object.freeze({file,offset:advance+newText.length})
   }
   const insertion=edits.find(e=>e.newText.includes(call))
   if(!insertion)return
@@ -137,7 +168,7 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
   for(const edit of edits){Object.freeze(edit.range);Object.freeze(edit)}
   Object.freeze(edits)
   const candidate={...snapshot,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
-  const plan=Object.freeze({name,x,y,edits,snapshot:candidate,before,accepted})
+  const plan=Object.freeze({name,x,y,edits,snapshot:candidate,before,accepted,...(nextAnchor?{nextAnchor}:{})})
   receipts.set(plan,{root:root.site.id,start,end:start+call.length,fingerprint:sourceFingerprint(sources)})
   return plan
 }

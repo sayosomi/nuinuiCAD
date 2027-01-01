@@ -3512,3 +3512,40 @@ export const view=cad.canvas({draw:()=>Root({})})`}]}
   assert.ok(actual.evidence.uses.length)
   assert.equal(verifyCoordinatePointCreation(proposal,actual.sites,{...actual.evidence,uses:[]}),undefined)
 }))
+
+
+test('C53 anchored root coordinate creation advances without changing subsequent dependency in the real Worker',()=>withSourceWorker(async page=>{
+  const {planCoordinatePointCreation,verifyCoordinatePointCreation}=await import('../src/compiler.ts')
+  async function evaluate(snapshot:PatternSnapshot){
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern,wasm})
+    if(result.status!=='success')throw Error(JSON.stringify(result))
+    return {sites:pattern.sourceSites!,evidence:{geometry:result.canvasGeometry!,outputs:result.sourceOutputs!,uses:result.sourceUses!}}
+  }
+  const text=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const a=point(1,2)
+
+  const b=point(a.x+2,a.y+3)
+  const line=segment(a,b)
+  return {a,b,line}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot={projectId:'anchored-creation',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const old=await evaluate(snapshot)
+  const anchor={file:'entry.ts',offset:text.indexOf('\n\n  const b')+1}
+  const first=planCoordinatePointCreation(old.sites,snapshot,entry,auth(snapshot),old.evidence,10,20,anchor)
+  assert.ok(first?.nextAnchor)
+  assert.ok(first.snapshot.files[0]!.text.includes('const P1 = point(10, 20)\n\n  const b'))
+  const next=await evaluate(first.snapshot)
+  assert.deepEqual(verifyCoordinatePointCreation(first,next.sites,next.evidence)?.path,['P1'])
+  assert.deepEqual(next.evidence.geometry.filter(g=>g.path[0]!=='P1'),old.evidence.geometry)
+  const second=planCoordinatePointCreation(next.sites,first.snapshot,entry,auth(first.snapshot),next.evidence,30,40,first.nextAnchor)
+  assert.ok(second?.nextAnchor)
+  assert.ok(second.snapshot.files[0]!.text.includes('const P1 = point(10, 20)\n  const P2 = point(30, 40)\n\n  const b'))
+  const final=await evaluate(second.snapshot)
+  assert.deepEqual(verifyCoordinatePointCreation(second,final.sites,final.evidence)?.path,['P2'])
+  assert.deepEqual(final.evidence.geometry.filter(g=>g.path[0]!=='P2'),next.evidence.geometry)
+  assert.equal(verifyCoordinatePointCreation(first,final.sites,final.evidence),undefined)
+}))

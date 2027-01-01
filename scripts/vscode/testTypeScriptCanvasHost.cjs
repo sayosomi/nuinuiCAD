@@ -2132,6 +2132,52 @@ const testSourceConvert=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 
+const testPointCreateAnchor=async()=>{
+  const doc=await open('point-create-anchor.ts'),initial=doc.getText()
+  const editor=vscode.window.activeTextEditor
+  assert.ok(editor?.document===doc)
+  const caret=doc.positionAt(initial.indexOf('\n\n  const b')+1)
+  editor.selection=new vscode.Selection(caret,caret)
+  await until(()=>vscode.window.activeTextEditor===editor&&editor.selection.active.isEqual(caret),'native Source insertion caret')
+  const start=async()=>{
+    await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0);await until(canvasActive,'anchor Canvas active')
+    await cmd('nuinuiCAD.createFreePointAtPointer')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===true,'anchor creation mode')
+    return view
+  }
+  let view=await start()
+  const originalGeometry=view.geometry
+  const create=async(stage,name,afterNames)=>{
+    const version=doc.version,renderCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+    write({step:'TS anchor click '+stage})
+    await until(()=>doc.version===version+1,'one native anchored creation '+stage)
+    view=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').slice(renderCount).findLast(o=>o.generation>view.generation&&o.geometry?.some(g=>g.path.join('.')===name)),'actual anchored creation publication '+stage)
+    const body=doc.getText()
+    const order=body.slice(body.indexOf('const a='),body.indexOf('const b='))
+    let at=0
+    for(const expected of afterNames){const found=order.indexOf('const '+expected+' = point(',at);assert.ok(found>=at,body);at=found+1}
+    assert.ok(body.indexOf('const '+name+' = point(')<body.indexOf('const b='))
+    assert.deepEqual(view.geometry.filter(g=>!/^P[0-9]+$/.test(g.path[0])),originalGeometry)
+    assert.equal(view.geometry.filter(g=>/^P[0-9]+$/.test(g.path[0])).length,afterNames.length)
+    write({step:'TS anchor accepted '+stage})
+    if(stage!=='first')await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'anchor mode finished')
+    return body
+  }
+  const one=await create('first','P1',['P1'])
+  const two=await create('second','P2',['P1','P2'])
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===one)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===two)
+  view=await start()
+  const three=await create('redo','P3',['P1','P2','P3'])
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===two)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===one)
+  view=await start()
+  await create('undo','P2',['P1','P2'])
+  assert.notEqual(doc.getText(),three)
+  write({step:'TS native Source insertion boundary, rapid advance, Undo/Redo anchor restoration and one edit per click PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testPointCreate=async()=>{
   const doc=await open('point-create.ts'),initialVersion=doc.version,initialText=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);await until(canvasActive,'creation Canvas active')
@@ -3262,6 +3308,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceConvert'){await testSourceConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateMenu'){await testPointCreateMenu();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateAnchor'){await testPointCreateAnchor();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreate'){await testPointCreate();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideStep'){await testCurveSideStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='tangentDrag'){await testTangentDrag();write({pass:true});return}
