@@ -902,6 +902,60 @@ const testNumericDrag=async()=>{
   await overlapDoc.save();await cmd('workbench.action.closeAllEditors');
 };
 
+const testExpressionStep=async()=>{
+  const doc=await open('expression-step.ts');await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0);assert.ok(!view.diagnostic)
+  const stepKey=dir=>cmd(dir>0?'nuinuiCAD.stepSourceValueForward.keybinding':'nuinuiCAD.stepSourceValueBackward.keybinding')
+  const select=async(formula,leaf,caret=false)=>{
+    const ed=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const text=doc.getText(),at=text.indexOf(formula)+formula.lastIndexOf(leaf)
+    assert.ok(text.includes(formula)&&formula.includes(leaf))
+    ed.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(caret?at:at+leaf.length))
+    await until(()=>vscode.window.activeTextEditor===ed&&doc.offsetAt(ed.selection.start)===at,'exact expression leaf selection')
+    return ed
+  }
+  const point=(name)=>view.geometry.find(item=>item.path.join('.')===name).point
+  const check=async(formula,leaf,replacement,dir,name,expected,caret=false,count=1)=>{
+    await select(formula,leaf,caret)
+    const source=doc.getText(),at=source.indexOf(formula)+formula.lastIndexOf(leaf)
+    const expectedText=source.slice(0,at)+replacement+source.slice(at+leaf.length)
+    const version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    for(let i=0;i<count;i++){await stepKey(dir);if(count>1)await new Promise(resolve=>setTimeout(resolve,40))}
+    await until(()=>doc.getText()===expectedText,'one native expression Step '+name)
+    assert.equal(doc.version,version+1)
+    view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+    assert.deepEqual(point(name),expected)
+    const events=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
+    assert.equal(events.filter(o=>o.type==='numericDragPrepared').length,1)
+    assert.equal(events.filter(o=>o.type==='numericDragVerified'&&o.outputs).length,1)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===source)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expectedText)
+    await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic)
+    assert.deepEqual(point(name),expected)
+  }
+  await check('1 + 2','2','3',1,'a',{x:4,y:0},true)
+  await check('3 * (/*keep*/ 2)','2','14',1,'b',{x:42,y:10},false,12)
+  await check('10 - 2','2','3',1,'c',{x:7,y:20})
+  await check('2 * -1','-1','0',1,'d',{x:4,y:30})
+  await check('1-0','0','(-1)',-1,'e',{x:2,y:40})
+  await select('10 / 1','1')
+  const before=doc.getText(),version=doc.version,start=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await stepKey(-1)
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(start).some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'nonfinite expression motion refused')
+  assert.equal(doc.getText(),before);assert.equal(doc.version,version)
+  await select('variable + 2','2');await stepKey(1)
+  await select('3 * (/*keep*/ 14)','4');await stepKey(1)
+  await select('10 - 3','10 - 3');await stepKey(1)
+  await new Promise(resolve=>setTimeout(resolve,400))
+  assert.equal(doc.getText(),before);assert.equal(doc.version,version)
+  await select('10 - 3','3');const zeroStart=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await stepKey(1);await stepKey(-1)
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(zeroStart).some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'expression net zero')
+  assert.equal(doc.getText(),before);assert.equal(doc.version,version)
+  write({step:'TS expression Step exact leaf, precedence, one burst/undo/redo, invalid and net zero refusal'})
+  await doc.save();await cmd('workbench.action.closeAllEditors')
+}
+ 
 const testNumericStep=async()=>{
   const doc=await open('drag-named.ts');await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0);assert.ok(!view.diagnostic)
@@ -3727,6 +3781,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='arc'){await testArcs();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='inspection'){await testInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='expressionStep'){await testExpressionStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericEpoch'){await testNumericEpoch();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
