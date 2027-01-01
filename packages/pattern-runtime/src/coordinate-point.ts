@@ -2,10 +2,10 @@ import { isDeepStrictEqual } from 'node:util'
 import ts from 'typescript'
 import type { CanvasGeometry, SourceOutput, SourceUse, SourceInvocation } from '@nuinuicad/sdk/development'
 import type { PatternSnapshot } from './compiler.ts'
-import { authorized } from './contracts.ts'
+import { authorized,type ExecutionIdentity } from './contracts.ts'
 import { sourceFingerprint } from './dependencies.ts'
 import { correspondsEdits, siteAfterEdits } from './reference-pick.ts'
-import { AUTHOR, collectReturnGeometryTargets, createProgram, returnMemberEdits, sdkValue, unwrapReturnExpression } from './source-sites.ts'
+import { AUTHOR, analyzeProgramSites, canvasEntriesFromProgram, collectReturnGeometryTargets, createProgram, programInputsCurrent, returnMemberEdits, sdkValue, unwrapReturnExpression } from './source-sites.ts'
 import type { ArgumentEdit, SourceSites } from './source-sites.ts'
 
 export type CoordinatePointEvidence = Readonly<{
@@ -16,7 +16,7 @@ export type CoordinatePointPlan = Readonly<{
   name:string; x:number; y:number; edits:readonly ArgumentEdit[]; snapshot:PatternSnapshot
   before:SourceSites; accepted:CoordinatePointEvidence; nextAnchor?:CoordinatePointInsertionAnchor
 }>
-const receipts=new WeakMap<CoordinatePointPlan,{root:string;start:number;end:number;fingerprint:string;revision:string}>()
+const receipts=new WeakMap<CoordinatePointPlan,{root:string;start:number;end:number;fingerprint:string;revision:string;program?:ts.Program;sdk:ReadonlyMap<string,string>}>()
 const key=(item:{path:readonly string[]})=>JSON.stringify(item.path)
 
 function pointImport(source:ts.SourceFile,checker:ts.TypeChecker,location:ts.Node){
@@ -98,10 +98,12 @@ function statementInsertion(source:ts.SourceFile,body:ts.Block,statement:ts.Stat
 }
 
 export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,
-  sdk:ReadonlyMap<string,string>,accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor,nextRevision=snapshot.revision):CoordinatePointPlan|undefined{
+  sdk:ReadonlyMap<string,string>,accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor,nextRevision=snapshot.revision,previousPlan?:CoordinatePointPlan):CoordinatePointPlan|undefined{
   const file=before.identity.entry.file
   if(before.entryDefinition?.file!==file||!complete(accepted)||anchor&&(anchor.file!==file||!Number.isSafeInteger(anchor.offset)||anchor.offset<0||anchor.offset>(sources.get(file)?.length??-1)))return
-  const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file)
+  const previousProgram=previousPlan&&coordinatePointProgram(previousPlan,before.identity,sources,sdk)
+  const program=previousProgram??createProgram(sources,sdk,file)
+  const source=program.getSourceFile(AUTHOR+file)
   if(!source||program.getSyntacticDiagnostics(source).length||program.getSemanticDiagnostics(source).length)return
   const checker=program.getTypeChecker(),root=rootCall(source,before,checker)
   if(!root||!before.bindings)return
@@ -163,14 +165,37 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
   sources.set(file,next)
   // preparePattern instruments valid calls even in a partially invalid file.
   // Reject a newly invalid return type before handing a candidate to the host.
-  const patched=createProgram(sources,sdk,file),updated=patched.getSourceFile(AUTHOR+file)
+  // TypeScript's incremental Program may share compiler-owned SourceFiles
+  // with its predecessor. Retire that predecessor's preparation custody; it
+  // still carries the immutable occurrence-verification receipt.
+  if(previousProgram&&previousPlan)delete receipts.get(previousPlan)!.program
+  const patched=createProgram(sources,sdk,file,program),updated=patched.getSourceFile(AUTHOR+file)
   if(!updated||patched.getSyntacticDiagnostics(updated).length||patched.getSemanticDiagnostics(updated).length)return
   for(const edit of edits){Object.freeze(edit.range);Object.freeze(edit)}
   Object.freeze(edits)
   const candidate={...snapshot,revision:nextRevision,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
   const plan=Object.freeze({name,x,y,edits,snapshot:candidate,before,accepted,...(nextAnchor?{nextAnchor}:{})})
-  receipts.set(plan,{root:root.site.id,start,end:start+call.length,fingerprint:sourceFingerprint(sources),revision:nextRevision})
+  receipts.set(plan,{root:root.site.id,start,end:start+call.length,fingerprint:sourceFingerprint(sources),revision:nextRevision,program:patched,sdk:new Map(sdk)})
   return plan
+}
+
+// The exact patched Program has just passed the ordinary author diagnostics.
+// Reuse that compiler-owned Program for canonical source-site analysis rather
+// than parsing and type-checking the identical candidate again. A copied plan,
+// mutated source/revision, or changed installed SDK cannot claim this custody.
+function coordinatePointProgram(plan:CoordinatePointPlan,identity:ExecutionIdentity,
+  sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>):ts.Program|undefined{
+  const receipt=receipts.get(plan)
+  if(!receipt||!authorized({...plan.before.identity,trusted:true,revision:receipt.revision,sourceFingerprint:receipt.fingerprint},identity)
+    ||sourceFingerprint(sources)!==receipt.fingerprint||sdk.size!==receipt.sdk.size||
+    [...sdk].some(([file,text])=>receipt.sdk.get(file)!==text))return
+  return receipt.program&&programInputsCurrent(receipt.program,sources,sdk)?receipt.program:undefined
+}
+export function coordinatePointSourceSites(plan:CoordinatePointPlan,identity:ExecutionIdentity,
+  sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>):SourceSites|undefined{
+  const program=coordinatePointProgram(plan,identity,sources,sdk)
+  if(!program||!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName))return
+  return analyzeProgramSites(identity,program,true)
 }
 
 // A Part instance embeds the source site, which moves when we insert

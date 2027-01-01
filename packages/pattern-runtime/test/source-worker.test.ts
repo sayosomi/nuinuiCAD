@@ -3500,9 +3500,9 @@ export const view=canvas({draw:()=>Drawing({})})
 }))
 
 test('C53 explicit root coordinate creation in the real Worker',()=>withSourceWorker(async page=>{
-  const {planCoordinatePointCreation,verifyCoordinatePointCreation}=await import('../src/compiler.ts')
-  async function evaluate(snapshot:PatternSnapshot){
-    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {planCoordinatePointCreation,prepareCoordinatePointCreation,verifyCoordinatePointCreation}=await import('../src/compiler.ts')
+  async function evaluate(snapshot:PatternSnapshot,plan?:ReturnType<typeof planCoordinatePointCreation>){
+    const pattern=plan?await prepareCoordinatePointCreation(plan,entry,auth(snapshot)):await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
     const result=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern,wasm})
     if(result.status!=='success')throw Error(JSON.stringify(result))
@@ -3519,7 +3519,7 @@ export const view=canvas({draw:()=>Root({})})`
   const plan=planCoordinatePointCreation(old.sites,snapshot,entry,auth(snapshot),old.evidence,3,-2.75,undefined,'2')
   assert.ok(plan)
   assert.equal(plan.snapshot.revision,'2')
-  const next=await evaluate(plan.snapshot)
+  const next=await evaluate(plan.snapshot,plan)
   const {geometry,outputs}=next.evidence
   assert.deepEqual(verifyCoordinatePointCreation(plan,next.sites,next.evidence)?.path,['P2'])
   assert.equal(verifyCoordinatePointCreation(plan,{...next.sites,identity:{...next.sites.identity,revision:'1'}},next.evidence),undefined)
@@ -3534,9 +3534,9 @@ export const view=canvas({draw:()=>Root({})})`
   assert.equal(verifyCoordinatePointCreation(plan,next.sites,{...next.evidence,outputs:outputs.slice(1)}),undefined)
   const wrongOwner=outputs.map(o=>o.path[0]==='P2'?{...o,frames:[],instance:'entry'}:o)
   assert.equal(verifyCoordinatePointCreation(plan,next.sites,{...next.evidence,outputs:wrongOwner}),undefined)
-  const again=planCoordinatePointCreation(next.sites,plan.snapshot,entry,auth(plan.snapshot),next.evidence,3,-2.75)
+  const again=planCoordinatePointCreation(next.sites,plan.snapshot,entry,auth(plan.snapshot),next.evidence,3,-2.75,undefined,'3',plan)
   assert.ok(again)
-  const repeated=await evaluate(again.snapshot)
+  const repeated=await evaluate(again.snapshot,again)
   assert.deepEqual(verifyCoordinatePointCreation(again,repeated.sites,repeated.evidence)?.path,['P3'])
   assert.equal(verifyCoordinatePointCreation(plan,repeated.sites,repeated.evidence),undefined)
   const direct={...snapshot,files:[{path:'entry.ts',text:`import * as cad from '@nuinuicad/sdk'
@@ -3545,7 +3545,7 @@ export const view=cad.canvas({draw:()=>Root({})})`}]}
   const initial=await evaluate(direct)
   const proposal=planCoordinatePointCreation(initial.sites,direct,entry,auth(direct),initial.evidence,1,2)
   assert.ok(proposal)
-  const actual=await evaluate(proposal.snapshot)
+  const actual=await evaluate(proposal.snapshot,proposal)
   assert.deepEqual(verifyCoordinatePointCreation(proposal,actual.sites,actual.evidence)?.path,['P1'])
   assert.ok(actual.evidence.uses.length)
   assert.equal(verifyCoordinatePointCreation(proposal,actual.sites,{...actual.evidence,uses:[]}),undefined)
@@ -3553,9 +3553,9 @@ export const view=cad.canvas({draw:()=>Root({})})`}]}
 
 
 test('C53 anchored root coordinate creation advances without changing subsequent dependency in the real Worker',()=>withSourceWorker(async page=>{
-  const {planCoordinatePointCreation,verifyCoordinatePointCreation}=await import('../src/compiler.ts')
-  async function evaluate(snapshot:PatternSnapshot){
-    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {planCoordinatePointCreation,prepareCoordinatePointCreation,verifyCoordinatePointCreation}=await import('../src/compiler.ts')
+  async function evaluate(snapshot:PatternSnapshot,plan?:ReturnType<typeof planCoordinatePointCreation>){
+    const pattern=plan?await prepareCoordinatePointCreation(plan,entry,auth(snapshot)):await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
     const result=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern,wasm})
     if(result.status!=='success')throw Error(JSON.stringify(result))
@@ -3576,13 +3576,13 @@ export const view=canvas({draw:()=>Root({})})`
   const first=planCoordinatePointCreation(old.sites,snapshot,entry,auth(snapshot),old.evidence,10,20,anchor)
   assert.ok(first?.nextAnchor)
   assert.ok(first.snapshot.files[0]!.text.includes('const P1 = point(10, 20)\n\n  const b'))
-  const next=await evaluate(first.snapshot)
+  const next=await evaluate(first.snapshot,first)
   assert.deepEqual(verifyCoordinatePointCreation(first,next.sites,next.evidence)?.path,['P1'])
   assert.deepEqual(next.evidence.geometry.filter(g=>g.path[0]!=='P1'),old.evidence.geometry)
-  const second=planCoordinatePointCreation(next.sites,first.snapshot,entry,auth(first.snapshot),next.evidence,30,40,first.nextAnchor)
+  const second=planCoordinatePointCreation(next.sites,first.snapshot,entry,auth(first.snapshot),next.evidence,30,40,first.nextAnchor,'2',first)
   assert.ok(second?.nextAnchor)
   assert.ok(second.snapshot.files[0]!.text.includes('const P1 = point(10, 20)\n  const P2 = point(30, 40)\n\n  const b'))
-  const final=await evaluate(second.snapshot)
+  const final=await evaluate(second.snapshot,second)
   assert.deepEqual(verifyCoordinatePointCreation(second,final.sites,final.evidence)?.path,['P2'])
   assert.deepEqual(final.evidence.geometry.filter(g=>g.path[0]!=='P2'),next.evidence.geometry)
   assert.equal(verifyCoordinatePointCreation(first,final.sites,final.evidence),undefined)

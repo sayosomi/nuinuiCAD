@@ -230,8 +230,13 @@ export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMar
   return discoverCanvasEntries(fileMap(snapshot.files),readSdk(),file,onMarkers)
 }
 
+type PrepareOptions = Readonly<{ selective?:boolean; forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }>
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options: Readonly<{ selective?:boolean; forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
+  options: PrepareOptions = {}): Promise<PreparedPattern> {
+  return preparePatternOwned(snapshot,entry,authority,options)
+}
+async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
+  options:PrepareOptions,pointCreation?:CoordinatePointPlan):Promise<PreparedPattern>{
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -272,7 +277,9 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   const certified=dragTarget&&dragProof?applyReuseEdits(sources,instrumentDragTarget(sources,dragProof,dragTarget))
     :!options.forceFresh&&!options.sourceIdentity&&!options.canvasPreview&&deps.size===0?proveReusableParts(sources,entry):undefined
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
-  const sites = (demandPlan||deps.size!==0)?undefined:options.canvasPreview?analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
+  const creationSites=pointCreation&&coordinatePointSourceSites(pointCreation,identity,sources,sdk)
+  if(pointCreation&&!creationSites)throw Error('Coordinate point compiler proof is stale')
+  const sites = (demandPlan||deps.size!==0)?undefined:options.canvasPreview?creationSites??analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
   const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
   const step=dragTarget&&stepOf(dragTarget)
   const proof=dragTarget&&'stepProof' in dragTarget?dragTarget.stepProof:undefined
@@ -698,17 +705,21 @@ export function proposeReturnGeometry(snapshot:PatternSnapshot,file:string,offse
   return planReturnGeometryAddition(fileMap(snapshot.files),readSdk(),file,offset,selected)
 }
 
-import { coordinatePointPlan } from './coordinate-point.ts'
+import { coordinatePointPlan,coordinatePointSourceSites } from './coordinate-point.ts'
 import type { CoordinatePointEvidence, CoordinatePointInsertionAnchor, CoordinatePointPlan } from './coordinate-point.ts'
 export type { CoordinatePointEvidence, CoordinatePointInsertionAnchor, CoordinatePointPlan } from './coordinate-point.ts'
 export { verifyCoordinatePointCreation } from './coordinate-point.ts'
 
 export function planCoordinatePointCreation(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
-  accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor,nextRevision=snapshot.revision):CoordinatePointPlan|undefined{
+  accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor,nextRevision=snapshot.revision,previousPlan?:CoordinatePointPlan):CoordinatePointPlan|undefined{
   if(snapshot.dependencies.length||!Number.isFinite(x)||!Number.isFinite(y)||!authorized(authority,table.identity))return undefined
   const sources=fileMap(snapshot.files)
   if(!authorized(authority,identityFor(snapshot,entry,sources)))return undefined
-  return coordinatePointPlan(table,snapshot,sources,readSdk(),accepted,x,y,anchor,nextRevision)
+  return coordinatePointPlan(table,snapshot,sources,readSdk(),accepted,x,y,anchor,nextRevision,previousPlan)
+}
+
+export function prepareCoordinatePointCreation(plan:CoordinatePointPlan,entry:Entry,authority:ExecutionAuthority):Promise<PreparedPattern>{
+  return preparePatternOwned(plan.snapshot,entry,authority,{canvasPreview:true},plan)
 }
 
 import { conversionPlan } from './point-conversion.ts'
