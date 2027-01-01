@@ -403,6 +403,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const heldCandidates:Array<()=>void>=[]
   let holdPickVerification=false
   const heldPickVerifications:Array<()=>void>=[]
+  let holdNumericStart=false
+  const heldNumericStarts:Array<()=>Promise<void>>=[]
   let holdKeyboardRoster=false
   const heldKeyboardRosters:Array<()=>void>=[]
   let holdDraggableRoster=false
@@ -1278,7 +1280,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         postStep(request,{type:'startNumericStep',generation,epoch:request.epoch,request:request.id,site:request.site,role:request.role,delta:request.delta,...(request.handle?{handle:request.handle}:{})})
       }
       const dragCurrent=(request:DragRequest)=>request.epoch===numericEpoch&&pendingDrag===request&&request.generation===generation&&vscode.window.state.focused
-        &&(request.step?stepCurrent(request.step):panel.active&&current())
+        &&(request.step?stepCurrent(request.step):panel.active&&numericActive&&current())
         &&(!request.document||!request.document.isClosed&&request.document.version===request.version)
       const finishDrag=(request:DragRequest,diagnostic?:string,committed=false)=>{
         if(pendingDrag!==request)return
@@ -1298,7 +1300,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }
         const step=pendingStep
         if(!vscode.window.state.focused||pointCreation||expectedDragCommit||pendingPick
-          ||(step?(!stepCurrent(step)||raw.selected.site!==step.site):!panel.active||activeCanvas()!==sessions.get(key)||!current())){
+          ||(step?(!stepCurrent(step)||raw.selected.site!==step.site):!panel.active||!numericActive||activeCanvas()!==sessions.get(key)||!current())){
           post({type:'finishNumericDrag',generation,epoch:raw.epoch,request:raw.request});return
         }
         finishPointConversion()
@@ -1687,14 +1689,15 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           published=admitted;admitted=undefined;post({type:'accept',generation,restorePaths});refreshContext()
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
-      let numericVisible=panel.visible,numericFocused=vscode.window.state.focused
-      const syncNumericInteraction=(focused:boolean,recreated=false)=>{
+      let numericVisible=panel.visible,numericActive=panel.active,numericFocused=vscode.window.state.focused
+      const syncNumericInteraction=(focused:boolean,retireUnclaimed=false)=>{
         numericVisible=panel.visible
+        numericActive=panel.active
         numericFocused=focused
         const interaction=nextNumericInteraction(numericEpoch,focused,numericVisible)
         numericEpoch=interaction.epoch
         const step=pendingStep??pendingDrag?.step,pointer=pendingDrag&&!pendingDrag.step?pendingDrag:undefined
-        const actions=typeScriptCanvasWindowBlurActions(interaction.enabled&&!recreated,{stepPending:!!step,stepContinuation:!!stepContinuation,pointer:pointer?.state})
+        const actions=typeScriptCanvasWindowBlurActions(interaction.enabled&&!retireUnclaimed,{stepPending:!!step,stepContinuation:!!stepContinuation,pointer:pointer?.state})
         if(actions.recoverStep&&step)recoverStep(step)
         if(actions.retireContinuation)retireStepContinuation()
         if(actions.finishPointer&&pointer)finishDrag(pointer)
@@ -1706,6 +1709,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(pointCreation&&(!panel.visible||!panel.active&&(pointCreation.inFlight||pointCreation.waiting)))finishPointCreation()
         refreshContext()
         if(numericVisible!==panel.visible)syncNumericInteraction(vscode.window.state.focused)
+        // A visible Canvas can lose activation to the Source editor and
+        // regain it before an old pointer start is delivered. Synchronize on
+        // reactivation; no geometry evaluation is required for that gesture.
+        else if(!numericActive&&panel.active)syncNumericInteraction(vscode.window.state.focused,true)
+        else numericActive=panel.active
         if(panel.visible&&stepResyncOnShow){stepResyncOnShow=false;schedule()}
         if(gridPending&&ready&&panel.visible)grid(getGrid())
         ribbon()
@@ -1836,7 +1844,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             activeCanvas()===sessions.get(key)&&panel.active)reportBusy('capture')
         }else if(!disposed&&raw?.type==='numericDragStart'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
-          void requestDrag(raw).catch(error=>{if(pendingDrag&&matchesNumericDrag(raw,pendingDrag)&&pendingDrag.state!=='claimed')finishDrag(pendingDrag,message(error))})
+          const deliver=async()=>{
+            if(disposed)return
+            await requestDrag(raw).catch(error=>{if(pendingDrag&&matchesNumericDrag(raw,pendingDrag)&&pendingDrag.state!=='claimed')finishDrag(pendingDrag,message(error))})
+          }
+          if(context.extensionMode===vscode.ExtensionMode.Test&&holdNumericStart)heldNumericStarts.push(deliver)
+          else void deliver()
         }else if(!disposed&&raw?.type==='numericDragCommit'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
           void receiveDragCommit(raw)
@@ -1999,6 +2012,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     setPointConversionDecision:(decision:boolean|readonly boolean[])=>{if(context.extensionMode===vscode.ExtensionMode.Test){const values=typeof decision==='boolean'?[decision]:Array.isArray(decision)?[...decision]:[];testPointConversionDecisions=values.every(value=>typeof value==='boolean')?values:[]}},
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
     setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}},
+    testNumericStart:async(action:'hold'|'count'|'release-one'|'release-all')=>{
+      if(context.extensionMode!==vscode.ExtensionMode.Test)return 0
+      if(action==='hold')holdNumericStart=true
+      else if(action==='release-one')await heldNumericStarts.shift()?.()
+      else if(action==='release-all'){holdNumericStart=false;for(const deliver of heldNumericStarts.splice(0))await deliver()}
+      return heldNumericStarts.length
+    },
     testDraggableRoster:(action:'hold'|'count'|'release-all')=>{
       if(context.extensionMode!==vscode.ExtensionMode.Test)return 0
       if(action==='hold')holdDraggableRoster=true

@@ -621,6 +621,53 @@ const testViewportGrid=async()=>{
 
 }
 
+const testNumericEpoch=async()=>{
+  const doc=await open('drag-positional.ts'),initial=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0)
+  await until(canvasActive,'actual epoch Canvas active')
+  const startCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length
+  const renderCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+  const tip=view.geometry.find(g=>g.path.join('.')==='hand.tip').point
+  const start={x:view.size.width/2+view.viewport.panX+tip.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-tip.y*view.viewport.zoom}
+  const at={x:start.x+3*view.viewport.zoom,y:start.y-2*view.viewport.zoom}
+  const hold=action=>cmd('nuinuiCAD.testTsCanvasNumericStart',action)
+  const gesture=async count=>{
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...start})
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...at})
+    await until(async()=>await hold('count')===count,'real queued start '+count)
+    const rows=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').slice(startCount)
+    return rows.at(-1)
+  }
+  await hold('hold')
+  try{
+    const old=await gesture(1)
+    assert.ok(old&&Number.isSafeInteger(old.epoch));assert.equal(old.generation,view.generation)
+    assert.equal(doc.getText(),initial);assert.equal(doc.version,version)
+    await cmd('workbench.action.focusFirstEditorGroup')
+    await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&panels('nuinuiCAD.tsCanvas')===1,'Source temporarily active while Canvas remains open')
+    await cmd('workbench.action.focusSecondEditorGroup')
+    await until(canvasActive,'native Canvas reactivation')
+    const fresh=await gesture(2)
+    assert.ok(fresh.epoch>old.epoch);assert.equal(fresh.generation,old.generation)
+    // Both messages came from the actual renderer. Release the earlier one
+    // after reactivation; it must neither prepare nor cancel the newer drag.
+    assert.equal(await hold('release-one'),1)
+    assert.equal(doc.getText(),initial);assert.equal(doc.version,version)
+    assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).some(o=>o.type==='numericDragPrepared'&&o.request===old.request&&o.generation===old.generation))
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,renderCount)
+    assert.equal(await hold('release-one'),0)
+    const frame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'&&o.request===fresh.request&&o.generation===fresh.generation&&o},'new actual pointer preparation survives obsolete start')
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...at})
+    await until(()=>doc.version===version+1,'fresh exact native edit')
+    const text=doc.getText();assert.equal(text,initial.replace('offset(base, -18, /* dy */ 2)','offset(base, -15, /* dy */ 4)'))
+    const rendered=await renderedAfter(view.generation);assert.deepEqual(rendered.geometry,frame.geometry)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
+    write({step:'TS actual visible Canvas deactivation/reactivation retired queued start, no reevaluation or stale edit, newer real pointer and native Undo/Redo PASS'})
+  }finally{await hold('release-all')}
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testNumericDrag=async()=>{
   const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
   const exerciseFence=async(phase,doc)=>{
@@ -3612,6 +3659,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='inspection'){await testInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericEpoch'){await testNumericEpoch();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
   const source=await open('hand.ts');await cmd('nuinuiCAD.openCanvas');
   const first=await renderedAfter(0);write({step:'actual Worker and shared Canvas',first});assert.ok(!first.diagnostic,first.diagnostic);
