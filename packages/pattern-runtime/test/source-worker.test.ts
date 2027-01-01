@@ -3643,3 +3643,33 @@ test('ordinary Worker source recording preserves explicit public result instead 
  assert.deepEqual(result.value,{piece:{joint:{x:3,y:4}},empty:{}})
  assert.deepEqual(await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm}),{status:'success',value:result.value})
 }))
+
+test('selective Canvas binds actual cold work to the private Worker reply and denies source authority',()=>withSourceWorker(async page=>{
+  const {fixture}=await import('./demand-fixture.ts')
+  let initial=true
+  for(const file of ['Hand.ts','Assembly.ts','Hand.ts'] as const){
+    const pattern=await fixture(file),ordinary=await fixture(file,false)
+    const authority={...pattern.selective!.identity,trusted:true}
+    if(initial)await page.evaluate(auth=>window.patternTest.reset(auth,5000),authority)
+    else await page.evaluate(auth=>window.patternTest.notifyAuthority(auth),authority)
+    initial=false
+    const selected=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    if(selected.status!=='success')assert.fail(JSON.stringify(selected))
+    assert.equal(selected.sourceOutputs,undefined)
+    assert.equal(selected.sourceUses,undefined)
+    assert.ok(selected.demand)
+    const work=selected.demand.work
+    if(file==='Hand.ts'){
+      assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['line'])),undefined)
+      assert.deepEqual(work.map(row=>[row.site.split(':')[0],row.native]),[
+        ['BodyFront.ts',['point']],['Face.ts',['offset']],['BodyFront.ts',['offset']],['Hand.ts',['offset']],['Hand.ts',['segment']],
+      ])
+      assert.equal(work[0]!.instance,work[2]!.instance)
+      assert.equal(work[1]!.origin.frames[0]!.instance,work[0]!.instance)
+    }else assert.equal(work.length,8)
+    const eager=await page.evaluate(({ordinary,wasm})=>window.patternTest.fresh(ordinary,wasm,{}),{ordinary,wasm})
+    if(eager.status!=='success')assert.fail(JSON.stringify(eager))
+    assert.deepEqual(selected.value,eager.value)
+    assert.deepEqual(selected.canvasGeometry,eager.canvasGeometry)
+  }
+}))

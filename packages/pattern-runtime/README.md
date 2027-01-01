@@ -41,6 +41,36 @@ This private workspace package provides the #3539 execution foundation and the #
   If the isolation transport is unavailable it fails; there is no permissive
   fallback. This development host does not save files.
 
+## Internal selective Canvas evaluation
+
+A trusted caller can use `preparePattern(snapshot, entry, authority,
+{canvasPreview:true, selective:true})` for an explicit named preview. Run the
+result through `PatternSession` with the browser transport and a JSON input
+such as `{}`. The preview still owns its inputs in source. No author syntax
+or Host selection behavior changes.
+
+The initial subset covers acyclic local `.ts` modules with direct named
+imports, immutable identifier declarations, explicit `definePart({draw})`
+and `canvas({draw})` arrow callbacks, named or flat destructured parameters,
+literal records, static fields, scalar expressions and conditional or
+short-circuit branches. Supported geometry calls are `point`, `offset`,
+`polar` and `segment`, positional or named. A Part's callback returns a
+literal containing `drawing` and optional `refs`. Drawing a child demands
+its private drawing. Reading a public field demands that field alone.
+A shared initializer runs at most once per lexical invocation. Unused
+initializers, including unused invalid geometry, are never validated by
+executing them. Unsupported syntax, effects, dynamic access, cycles and
+unproven calls fail preparation. Demanded errors abort the generation.
+
+The successful `demand` receipt relates actual source frames, read slots,
+branches and consumed Point occurrences to native work and emitted paths.
+Each supported constructor currently dispatches once. A new constructor
+needs explicit proof and native-count coverage. Receipts are limited to
+one current request. Selective execution has no cross-generation reuse,
+Source/Pick or drag authority, returned-Part membership or Style/Layer
+update contract. Ordinary Canvas and reusable sessions keep their existing
+contracts.
+
 ## Verification
 
 With locked project dependencies installed, a task-owned Cargo target and a
@@ -144,6 +174,7 @@ With the same actual WASM and Chromium setup, run:
 
 ```sh
 TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/source-sites.test.ts packages/pattern-runtime/test/source-worker.test.ts
+TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/demand-worker.node.ts
 TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/point-conversion.node.ts
 ```
 
