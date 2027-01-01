@@ -1,3 +1,5 @@
+import {nativeWrites} from './typeScriptNativeWrites'
+import type {WebviewEditableFocusContext} from './webviewEditableFocusContext'
 import * as vscode from 'vscode'
 import type {PointConversionOffer} from './typeScriptPointConversionRefactor'
 import { registerVscodeSourceAuthoringPositionFeature, type VscodeSourceAuthoringPositionFeature, type VscodeSourceAuthoringPosition } from './sourceAuthoringPositionFeature'
@@ -97,10 +99,11 @@ function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel,d
 
 type RibbonPresentation = {positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
 type RibbonHost = {get:()=>RibbonPresentation;commit:(ribbonId:string,x:number,y:number)=>Promise<void>}
-export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,getGrid:()=>CanvasGridSettings=()=>DEFAULT_CANVAS_GRID_SETTINGS,ribbonHost?:RibbonHost) {
+export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,getGrid:()=>CanvasGridSettings=()=>DEFAULT_CANVAS_GRID_SETTINGS,ribbonHost?:RibbonHost,focus?:WebviewEditableFocusContext,busy?:()=>void) {
   let runtime:Promise<{compiler:Compiler;wasm:number[]}>|undefined
   const viewType='nuinuiCAD.tsCanvas'
   type PreviewSession={
+    nativeEditPending:()=>boolean
     live:()=>boolean
     command:(commandId:PreviewCanvasCommand)=>void
     canClearSelection:()=>boolean
@@ -138,7 +141,31 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     const canStep=!!editor&&candidates.length===1&&candidates[0]!.canStep(editor)
     if(stepContextAvailable!==canStep){stepContextAvailable=canStep;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepTarget',canStep)}
   }
+  let projectedPending=false
+  const refreshPending=()=>{
+    const pending=activeCanvas()?.nativeEditPending()??false
+    if(projectedPending===pending)return
+    projectedPending=pending
+    void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasNativeEditPending',pending)
+  }
+  let busyCount=0,writeSequence=0
+  const reportBusy=(route:'capture'|'binding')=>{
+    if(!activeCanvas()?.nativeEditPending())return false
+    noteCommand('nativeBusy:'+route)
+    if(context.extensionMode!==undefined&&context.extensionMode===vscode.ExtensionMode.Test)busyCount++
+    busy?.()
+    return true
+  }
+  let barrier:{owner:PreviewSession;claimed:boolean;release?:()=>void}|undefined
+  let heldResult:{session:number;id:number;operation:string;before:number;after:number;result:boolean}|undefined
+  const setHoldNativeResult=(hold:boolean)=>{
+    barrier?.release?.()
+    heldResult=undefined
+    const owner=hold&&context.extensionMode===vscode.ExtensionMode.Test?activeCanvas():undefined
+    barrier=owner?{owner,claimed:false}:undefined
+  }
   const refreshContext=()=>{
+    refreshPending()
     const active=activeCanvas(),canCreate=active?.canCreatePoint()??false,creating=active?.creatingPoint()??false
     if(creationContextAvailable!==canCreate){creationContextAvailable=canCreate;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',canCreate)}
     if(creationContextActive!==creating){creationContextActive=creating;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationActive',creating)}
@@ -294,6 +321,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     doc.uri.scheme==='file'&&entryContextPaths.has(entryContextCanonicalPath?.(doc.uri)??resolve(doc.uri.fsPath))
   const entryListeners=[vscode.window.onDidChangeActiveTextEditor(refreshEntryContext)]
   if(typeof vscode.window.tabGroups?.onDidChangeTabs==='function')entryListeners.push(vscode.window.tabGroups.onDidChangeTabs(refreshEntryContext))
+  if(typeof vscode.window.tabGroups?.onDidChangeTabs==='function')entryListeners.push(vscode.window.tabGroups.onDidChangeTabs(refreshPending))
+  if(typeof vscode.window.tabGroups?.onDidChangeTabGroups==='function')entryListeners.push(vscode.window.tabGroups.onDidChangeTabGroups(refreshPending))
   if(typeof vscode.workspace.onDidGrantWorkspaceTrust==='function')entryListeners.push(vscode.workspace.onDidGrantWorkspaceTrust(refreshEntryContext))
   refreshEntryContext()
   const refreshReturnContext=async()=>{
@@ -386,7 +415,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   let testPointConversionDecisions:boolean[]=[]
   let holdPointConversionProof=false
   const heldPointConversions:(()=>Promise<void>)[]=[]
-  const dispose=()=>{opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasPointConversionTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectInstance',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectBelongingRange',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationActive',false);editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear();sourceAuthoringPositions?.dispose();sourceAuthoringPositions=undefined}
+  const dispose=()=>{setHoldNativeResult(false);opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasPointConversionTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectInstance',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectBelongingRange',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationActive',false);editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear();sourceAuthoringPositions?.dispose();sourceAuthoringPositions=undefined}
   const open=async(document:vscode.TextDocument):Promise<void>=>{
     noteCommand('open:feature')
     const token=++opening
@@ -467,6 +496,22 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         step?:StepRequest;target?:CertifiedDragTarget|CertifiedPolarDragTarget|CertifiedBezierDragTarget|CertifiedStationDragTarget|CertifiedTangentDragTarget|CertifiedCurveSideStepTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
         proposal?:{sites:SourceSites;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
       let pendingDrag:DragRequest|undefined
+      const editable=focus?.attach(panel.webview)
+      if(editable){subscriptions.push(editable);editable.setHostFocused(panel.active)}
+      const writes=nativeWrites(()=>{if(!disposed)refreshPending()})
+      const nativeEditPending=()=>writes.pending()||!!pendingDrag&&!pendingDrag.step
+      const submit=(operation:string,doc:vscode.TextDocument,write:()=>Thenable<boolean>)=>{
+        const gate=barrier
+        if(!gate||gate.claimed||gate.owner!==sessions.get(key)||disposed)return writes.submit(write)
+        gate.claimed=true
+        const before=doc.version,id=++writeSequence
+        // Test only. Delay delivery of the real result after VS Code has applied the edit.
+        return writes.submit(write,async result=>{
+          if(disposed||gate!==barrier)return
+          heldResult={session:token,id,operation,before,after:doc.version,result}
+          await new Promise<void>(resolve=>{gate.release=resolve})
+        })
+      }
       let pendingDraggableRoster:{raw:Extract<PreviewViewMessage,{type:'draggableRosterRequest'}>;paths?:readonly (readonly string[])[];sending?:boolean;retryOnVisible?:boolean}|undefined
       let draggableRosterWatermark=0
       type StepContinuation={step:StepRequest;document:vscode.TextDocument;version:number;sites:SourceSites;text:string;fingerprint:string;changed:boolean;timer?:ReturnType<typeof setTimeout>}
@@ -514,7 +559,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'finished',...(diagnostic?{diagnostic}:{})})
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
       }
-      const invalidate=(retainNumericDrag?:number,retainPointCreation?:number)=>{finishPointConversion();if(pointCreation?.run!==retainPointCreation)finishPointCreation();clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;cachedDraft=undefined;admitted=undefined;published=undefined;selectedTargets=[];selectionAvailable=false;instanceSelectionAvailable=false;rangeSelectionAvailable=false;refreshContext();pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag}),...(retainPointCreation===undefined?{}:{retainPointCreation})});clearTimeout(timer);timer=undefined}
+      const invalidate=(retainNumericDrag?:number,retainPointCreation?:number)=>{finishPointConversion();if(pointCreation?.run!==retainPointCreation)finishPointCreation();clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;cachedDraft=undefined;admitted=undefined;published=undefined;selectedTargets=[];selectionAvailable=false;instanceSelectionAvailable=false;rangeSelectionAvailable=false;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;refreshContext();pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag}),...(retainPointCreation===undefined?{}:{retainPointCreation})});clearTimeout(timer);timer=undefined}
       // One compiler-issued proof for the current revision and selected slot.
       // This is display-only custody; ordinary navigation still needs published.
       const inspectDraft=(editor:vscode.TextEditor,fresh:PatternSnapshot,identity:ReturnType<Compiler['inspectPatternIdentity']>,file:string,start:number,end:number):DraftProof=>{
@@ -710,7 +755,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             sourcePositions.markCommandOwnedEdit(id)
           }else mode.anchor=undefined
           expectedPointCommit={run:mode.run,request:request.id,document:doc,version:doc.version+1,edits:proposal.plan.edits,fingerprint:proposal.fingerprint,path:selected.path,...(authoring?{authoring}:{})}
-          creationObservation(mode.run,'applying edit');const applied=await vscode.workspace.applyEdit(change)
+          creationObservation(mode.run,'applying edit');const applied=await submit('creation',doc,()=>vscode.workspace.applyEdit(change))
           if(!applied&&pointCreation===mode)finishPointCreation('Coordinate point could not be written.')
         }catch(error){if(pointCreation===mode)finishPointCreation('Coordinate point creation: '+message(error))}
       }
@@ -892,7 +937,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           for(const edit of plan.edits)change.replace(doc.uri,new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end)),edit.newText)
           const restore={fingerprint:proposal.fingerprint,paths:selectedTargets.map(t=>t.path)}
           restoreConversion=restore
-          const applied=await Promise.resolve(vscode.workspace.applyEdit(change)).catch(error=>{
+          const applied=await submit('conversion',doc,()=>vscode.workspace.applyEdit(change)).catch(error=>{
             if(restoreConversion===restore)restoreConversion=undefined
             throw error
           })
@@ -1234,7 +1279,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         &&(!request.document||!request.document.isClosed&&request.document.version===request.version)
       const finishDrag=(request:DragRequest,diagnostic?:string,committed=false)=>{
         if(pendingDrag!==request)return
-        pendingDrag=undefined
+        pendingDrag=undefined;refreshPending()
         clearStepTimer(request.step)
         if(!committed)retireStepContinuation()
         if(request.step)stepObservation(request.step.id,committed?'committed':'finished without write')
@@ -1250,14 +1295,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(step){pendingStep=undefined;clearStepWatchdog(step)}
         if(raw.stepRequest!==undefined)stepObservation(raw.stepRequest,step?'matched':'unmatched')
         if(pointCreation||expectedDragCommit||pendingPick||pendingDrag||pendingStep
-          ||(raw.stepRequest!==undefined?(!step||!stepCurrent(step)||raw.selected.site!==step.site):!panel.active||!current())){
+          ||(raw.stepRequest!==undefined?(!step||!stepCurrent(step)||raw.selected.site!==step.site):!panel.active||activeCanvas()!==sessions.get(key)||!current())){
           if(raw.stepRequest!==undefined)stepObservation(raw.stepRequest,'rejected at dispatch')
           post({type:'finishNumericDrag',generation,request:raw.request});return
         }
         if(pendingCopy)finishCopy(pendingCopy)
         pendingNavigation=undefined
         const prior=published!,request:DragRequest={id:raw.request,generation,snapshot:prior.snapshot,sites:prior.sites!,selected:raw.selected,...(step?{step}:{}),state:'preparing'}
-        pendingDrag=request
+        pendingDrag=request;refreshPending()
         if(step)armStepWatchdog(step)
         try{
           const identity=compiler.inspectPatternIdentity(request.snapshot,entry),authority={...identity,trusted:true}
@@ -1380,9 +1425,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         // Source keyboard operations use the active native editor's own
         // edit API, not a file WorkspaceEdit which bypasses editor read-only
         // state. Pointer edits may target a separate, non-focused document.
-        const applied=request.step?await request.step.editor.edit(builder=>{
+        const step=request.step
+        const applied=await submit(step?'step':'pointer',doc,()=>step?step.editor.edit(builder=>{
           for(const edit of proposal.edits)builder.replace(new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end)),edit.newText)
-        },{undoStopBefore:true,undoStopAfter:true}):await vscode.workspace.applyEdit(change)
+        },{undoStopBefore:true,undoStopAfter:true}):vscode.workspace.applyEdit(change))
         if(!applied||(request.step&&doc.version===request.version&&doc.getText()!==proposal.text)){expectedDragCommit=undefined;retireStepContinuation();finishDrag(request,'Numeric drag could not be written.');return}
         if(request.step?.role==='curveSide'&&stepContinuation?.step===request.step&&stepContinuation.changed
           &&sameContinuationSelection(stepContinuation,request.step.editor)){
@@ -1503,7 +1549,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
                 predecessor:request.draft!.predecessor,file:write.file,callStart:plan.call.start,operation:request.fresh.operation,choices:all,...(plan.changes?{changes:plan.changes}:{})}
               expectedFreshWrite={ledger,write};finishPick(request,undefined,true)
               const range=new vscode.Range(doc.positionAt(write.range.start),doc.positionAt(write.range.end))
-              if(!await request.editor.edit(builder=>builder.replace(range,write.newText),{undoStopBefore:true,undoStopAfter:true})
+              if(!await submit('pick',doc,()=>request.editor.edit(builder=>builder.replace(range,write.newText),{undoStopBefore:true,undoStopAfter:true}))
                 ||freshLedger!==ledger||!ledgerCurrent(ledger)){
                 retireFresh(ledger.predecessor);void vscode.window.showErrorMessage('The draft reference could not be kept current.');return
               }
@@ -1571,7 +1617,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         finishPick(request,undefined,true)
         if(edit.newText!==edit.oldText){
           const range=new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end))
-          if(!await editor.edit(builder=>builder.replace(range,edit.newText),{undoStopBefore:true,undoStopAfter:true})){
+          if(!await submit('pick',doc,()=>editor.edit(builder=>builder.replace(range,edit.newText),{undoStopBefore:true,undoStopAfter:true}))){
             void vscode.window.showErrorMessage('The reference could not be written.');return
           }
         }
@@ -1599,7 +1645,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           await vscode.window.showTextDocument(document,{viewColumn:column,selection:range,preview:false})
         }catch(error){if(requestCurrent(request))void vscode.window.showErrorMessage('Canvas definition: '+message(error))}
       }
-      const sessionDispose=()=>{if(disposed)return;finishPointConversion();disposed=true;finishPointCreation();sourcePositions.disposeSession(creationAnchorSession,document);generation++;clearTimeout(timer);clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);retireStepContinuation();if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose();refreshContext()}
+      const sessionDispose=()=>{if(disposed)return;finishPointConversion();disposed=true;if(barrier?.owner.dispose===sessionDispose)setHoldNativeResult(false);finishPointCreation();sourcePositions.disposeSession(creationAnchorSession,document);generation++;clearTimeout(timer);clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);retireStepContinuation();if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose();refreshContext()}
       let gridPending=false
       const grid=(settings:CanvasGridSettings)=>{
         gridPending=!ready||!panel.visible
@@ -1614,7 +1660,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         lastRibbonKey=key
         post({type:'canvasRibbonPresentation',generation,...data})
       }
-      sessions.set(key,{
+      sessions.set(key,{nativeEditPending,
         live:()=>ready&&!retired&&panel.visible&&vscode.workspace.isTrusted,
         command:commandId=>post({type:'canvasCommand',generation,commandId}),
         canClearSelection:()=>selectionAvailable&&!!published&&published.generation===generation,canConvertPoints,canStep,
@@ -1636,6 +1682,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
       subscriptions.push(panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{
+        editable?.setHostFocused(panel.active)
         if(pendingPointConversion&&(!panel.visible||pendingPointConversion.canvasFocus&&!panel.active&&!pendingPointConversion.transition))finishPointConversion()
         if(pointCreation&&(!panel.visible||!panel.active&&(pointCreation.inFlight||pointCreation.waiting)))finishPointCreation()
         refreshContext()
@@ -1759,7 +1806,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         else if(!disposed&&raw?.type==='numericStepUnavailable'){
           if(pendingStep?.id===raw.request&&raw.generation===generation){clearStepTimer(pendingStep);pendingStep=undefined;void vscode.window.showInformationMessage('No unique current geometry for this numeric literal.')}
         }
-        else if(!disposed&&raw?.type==='numericDragStart'){
+        else if(!disposed&&raw?.type==='numericDragBusy'){
+          if(pendingDrag&&!pendingDrag.step&&raw.request===pendingDrag.id&&raw.generation===generation&&
+            activeCanvas()===sessions.get(key)&&panel.active)reportBusy('capture')
+        }else if(!disposed&&raw?.type==='numericDragStart'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
           void requestDrag(raw).catch(error=>{if(pendingDrag?.id===raw.request&&raw.generation===generation)finishDrag(pendingDrag,message(error))})
         }else if(!disposed&&raw?.type==='numericDragCommit'){
@@ -1908,7 +1958,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,step:stepContextAvailable,clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
+  return {reportBusy,setHoldNativeResult,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,reveal:revealContextAvailable,step:stepContextAvailable,clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldPointConversionProof:async(hold:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test){holdPointConversionProof=hold;if(!hold)for(const deliver of heldPointConversions.splice(0))await deliver()}},
     setPointConversionDecision:(decision:boolean|readonly boolean[])=>{if(context.extensionMode===vscode.ExtensionMode.Test){const values=typeof decision==='boolean'?[decision]:Array.isArray(decision)?[...decision]:[];testPointConversionDecisions=values.every(value=>typeof value==='boolean')?values:[]}},
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},

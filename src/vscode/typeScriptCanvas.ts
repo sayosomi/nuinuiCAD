@@ -1,3 +1,5 @@
+import {nativeDragShortcut} from './typeScriptCanvasNativeShortcut'
+import {bindVscodeWebviewEditableFocus} from './webviewEditableFocus'
 import { createPortal } from 'react-dom'
 import { CanvasHoverIdentityMenu } from '../components/CanvasHoverIdentityMenu'
 import { CanvasModeStatus } from '../components/CanvasModeStatus'
@@ -109,6 +111,7 @@ export type PreviewViewMessage =
   | {type:'draggableRosterObserved';generation:number;request:number;paths:readonly (readonly string[])[]}
   | {type:'numericDragCommit';generation:number;request:number;values:DragMotionValues;polarZeros?:readonly PolarMotionZero[];bezierZeros?:readonly BezierMotionZero[];stationNegativeZero?:boolean;curveSideNegativeZero?:boolean;geometry:readonly CanvasGeometry[]}
   | {type:'numericDragVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];polarInspections?:PolarInspectionReceipt;geometry?:readonly CanvasGeometry[]}
+  | {type:'numericDragBusy';generation:number;request:number}
   | {type:'numericDragCancelled';generation:number;request:number;diagnostic?:string}
   | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;alternatives?:readonly SourceOutput[];preferredExpression?:string;uses:readonly SourceUse[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
@@ -117,12 +120,15 @@ export type PreviewViewMessage =
   {type:'ribbonPositionCommit';generation:number;ribbonId:string;x:number;y:number} |
   {type:'selection';generation:number;paths?:CanvasNavigationSelection['paths'];path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport;grid:CanvasGridSettings;size:ViewportSize;display?:CanvasDisplayDefaults}
 
-const api=(window as Window & {acquireVsCodeApi?:()=>{postMessage(m:PreviewViewMessage):void}}).acquireVsCodeApi?.()
+const api=(window as Window & {acquireVsCodeApi?:()=>{postMessage(m:PreviewViewMessage|{type:"webviewEditableFocus";focused:boolean}):void}}).acquireVsCodeApi?.()
 if(!api)throw Error('VS Code Webview API required')
+bindVscodeWebviewEditableFocus({postMessage:message=>{
+  if(message.type==='webviewEditableFocus')api.postMessage(message)
+}})
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
 const observe=document.documentElement.dataset.previewObservation==='true'
-const send=(m:PreviewViewMessage)=>{if(m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -1547,6 +1553,13 @@ const updatePointShift=(event:KeyboardEvent)=>{
   if(event.key!=='Shift'||!drag?.candidate||!drag.moved||!activeDrag)return
   if(drag.shiftKey!==event.shiftKey){drag.shiftKey=event.shiftKey;movePoint(drag,drag.last)}
 }
+// Cover the interval before the host's per-panel context reaches the workbench.
+window.addEventListener('keydown',event=>{
+  if(!activeDrag||activeDrag.step||!nativeDragShortcut(event,navigator.platform.startsWith('Mac'),document.activeElement))return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  send({type:'numericDragBusy',generation,request:activeDrag.request})
+},{capture:true})
 window.addEventListener('keydown',updatePointShift,{capture:true})
 window.addEventListener('keyup',event=>{
   updatePointShift(event)

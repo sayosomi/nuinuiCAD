@@ -6944,6 +6944,8 @@ it("#2161 classifies every native and hidden command registration", async () => 
   expect(manifest.contributes.commands.map(item => item.command).sort()).toEqual([...manifestIds].sort());
   setup(false);
   const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));
+  expect(registered.filter(id=>id==='nuinuiCAD.canvasNativeEditBusy')).toHaveLength(1);
+  expect(registered).not.toContain('nuinuiCAD.testTsCanvasHoldNativeResult');
   expect(registered.sort()).toEqual([...manifestIds, ...hiddenIds].sort());
 });
 

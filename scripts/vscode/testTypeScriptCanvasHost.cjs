@@ -622,6 +622,20 @@ const testViewportGrid=async()=>{
 }
 
 const testNumericDrag=async()=>{
+  const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  const exerciseFence=async(phase,doc)=>{
+    const text=doc.getText(),version=doc.version,dirty=doc.isDirty
+    for(const key of ['s','z','Shift+z','y']){
+      const before=await context()
+      assert.equal(before.nativeEditPending,true)
+      write({step:'TS native fence '+phase+' '+key})
+      const after=await until(async()=>{const state=await context();return state.busyCount>before.busyCount&&state},phase+' '+key+' busy feedback')
+      assert.equal(after.busyCount,before.busyCount+1)
+      assert.equal(after.nativeEditPending,true)
+      if(phase==='submitted')assert.equal(after.commandEvents.at(-1),'nativeBusy:binding')
+      assert.equal(doc.version,version);assert.equal(doc.getText(),text);assert.equal(doc.isDirty,dirty)
+    }
+  }
   // Numeric drag uses a real retained certified Worker. The renderer
   // receives actual pointer events through the test-only registered input
   // seam, and the Host performs only one two-literal source transaction.
@@ -637,6 +651,7 @@ const testNumericDrag=async()=>{
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...start});
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...at(2,-1)});
     const first=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'?o:undefined},'real first transient Worker frame');
+    assert.equal((await context()).nativeEditPending,true)
     assert.deepEqual(first.trace.filter(t=>t.status==='evaluated').length,2);assert.deepEqual(first.trace.filter(t=>t.status==='reused').length,2);
     assert.equal(doc.getText(),initial);assert.equal(doc.version,version);
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...at(3.75,-3.5)});
@@ -648,7 +663,33 @@ const testNumericDrag=async()=>{
     assert.ok(during.filter(o=>o.type==='numericDragFrame').length>=2);
     assert.ok(!during.some(o=>o.type==='numericDragCommit'||o.type==='numericDragVerified'));
     const actualCall=expectedCall.replace('-14.25',String(final.values.dx)).replace('-1.5)',String(final.values.dy)+')').replace('-1.5 }',String(final.values.dy)+' }');
-    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...at(3.75,-3.5)});
+    if(file==='drag-positional.ts'){
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+      try{
+        await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...at(3.75,-3.5)})
+        await until(async()=>{const o=await observation();return o?.type==='numericDragVerified'&&o.outputs&&o.generation===view.generation&&o.request===final.request},'matching fresh verified release')
+        assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+        await exerciseFence('provisional',doc)
+        await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+        await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+        const receipt=await until(async()=>(await context()).heldResult,'real applyEdit result held before continuation')
+        assert.equal(receipt.operation,'pointer');assert.equal(receipt.result,true)
+        assert.equal(receipt.before,version);assert.equal(receipt.after,version+1)
+        assert.equal(doc.getText(),initial.replace(originalCall,actualCall));assert.ok(doc.isDirty)
+        await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(priorDragEvents).some(o=>
+          o.type==='numericDragCommitDisplay'&&o.request===final.request&&o.generation>view.generation),'matching document change invalidated provisional drag')
+        await exerciseFence('submitted',doc)
+        await cmd('workbench.action.focusFirstEditorGroup')
+        await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await context()).nativeEditPending,'Source excludes held Canvas')
+        assert.equal((await context()).heldResult.id,receipt.id)
+        await cmd('workbench.action.focusSecondEditorGroup')
+        await until(async()=>await canvasActive()&&(await context()).nativeEditPending,'same pending owner reactivated')
+      }finally{
+        await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)
+        await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+      }
+      await until(async()=>!(await context()).nativeEditPending,'native delivery releases pending')
+    }else await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...at(3.75,-3.5)});
     await until(()=>doc.getText()===initial.replace(originalCall,actualCall),'exact one source edit from numeric drag');
     assert.equal(doc.version,version+1);
     await doc.save(); // Same-fingerprint notification must not discard verified handoff.
@@ -690,6 +731,7 @@ const testNumericDrag=async()=>{
   const cancelFrame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'?o:undefined},'real movement before cancel');
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'cancel',x:0,y:0});
   await until(async()=>{const o=await observation();return o?.type==='numericDragCancelled'&&o.request===cancelFrame.request?o:undefined},'actual transient cancel');
+  assert.equal((await context()).nativeEditPending,false)
   assert.equal(cancelDragDoc.getText(),cancelText);assert.equal(cancelDragDoc.version,cancelVersion);
   // Holding genuine ordinary verification makes the stale write race
   // deterministic; an intervening source edit never receives drag edits.
@@ -701,6 +743,7 @@ const testNumericDrag=async()=>{
   const changedDrag=cancelText+'// intervening edit\n';
   await replace(cancelDragDoc,changedDrag);await cmd('nuinuiCAD.testTsCanvasHoldPick',false);
   const staleDragResult=await renderedAfter(heldDrag.generation);assert.ok(!staleDragResult.diagnostic);assert.equal(cancelDragDoc.getText(),changedDrag);
+  assert.equal((await context()).nativeEditPending,false)
   assert.deepEqual(staleDragResult.geometry,cancelView.geometry);
   write({step:'actual numeric drag expression navigation, cancel and stale proposal rejection',staleDragResult});
   // Escape before any threshold motion must retire the pending pointer
