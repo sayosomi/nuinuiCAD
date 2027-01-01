@@ -577,7 +577,9 @@ export const view=canvas({draw:()=>Root({})})`)
   const old=await publication(snapshot),start=text.indexOf(call)
   const plan=(to:PointOperation,evidence=old.evidence,observed?:typeof evidence.outputs[number])=>
     planPointConversion(old.sites,snapshot,entry,old.authority,evidence,entry.file,{start,end:start+call.length},to,wasm,observed)
-  return {old,text,plan}
+  const search=(to:'offset'|'polar',selection:import('../src/compiler.ts').BaseSelection,evidence=old.evidence)=>
+    pointConversionBaseCandidates(old.sites,snapshot,entry,old.authority,evidence,selection,to,wasm)
+  return {old,text,plan,search,source:{file:entry.file,selection:{start,end:start+call.length}}}
 }
 
 for(const [call,to,expected] of [
@@ -745,4 +747,113 @@ test('shared conversion preserves downstream station and tangent receipt identit
     const changed={...evidence,inspections:evidence.inspections.map(r=>r===row?{...r,...patch}:r)}
     assert.equal(verifyPointConversion(proposal,sites,changed),undefined)
   }
+})
+
+const sameBase=(s:string)=>s.replace('x:30,y:40','x:10,y:20')
+const threeChildren=(s:string)=>sameBase(s).replace('return {first,second}',
+  'const third=Child({x:10,y:20,dx:9})\n  return {third,second,first}')
+
+for(const to of ['offset','polar'] as const)test('shared absolute '+to+' uses the selected frame and one exact literal rewrite',async()=>{
+  const call='point(13, 20)'
+  const {old,text,source,search}=await shared(call,to==='offset'?sameBase:threeChildren)
+  const b=old.evidence.outputs.filter(o=>o.path[1]==='B')
+  const second=b.find(o=>o.path[0]==='second')!
+  assert.deepEqual(search(to,source)?.selected[0]?.path,['first','B'])
+  assert.equal(search(to,{outputs:b}),undefined)
+  assert.equal(search(to,{...source,observed:{...second,path:['first','B']}}),undefined)
+  for(const selection of [{outputs:[second]},{...source,observed:second}]){
+    const result=search(to,selection)
+    assert.deepEqual(result?.selected,[second])
+    assert.deepEqual(result?.candidates.map(c=>c.path),[['second','A'],['second','twin']])
+    const candidate=result!.candidates[1]!
+    assert.deepEqual(candidate.occurrence.frames,second.frames)
+    const plan=planBaseConversion(candidate)
+    assert.ok(plan&&!plan.requiresConfirmation)
+    assert.equal(plan.snapshot.files[0]!.text,text.replace(call,to==='offset'?'offset(twin, 3, 0)':'polar(twin, 0, 3)'))
+    const {sites,evidence}=await publication(plan.snapshot)
+    assert.deepEqual(evidence.geometry,old.evidence.geometry)
+    assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.map(o=>o.path),[second.path])
+    assert.equal(verifyBaseConversion(plan,old.sites,evidence),undefined)
+    const uses=evidence.uses.filter(u=>u.target.site===evidence.outputs.find(o=>o.path[1]==='B')!.site)
+    assert.equal(uses.length,to==='offset'?2:3)
+    for(const u of uses){
+      assert.equal(u.input?.site,candidate.occurrence.site)
+      assert.equal(u.input?.instance,u.target.instance)
+    }
+  }
+})
+
+test('shared absolute requires unanimous exact displacement and a direct literal target',async()=>{
+  for(const modify of [(s:string)=>s,(s:string)=>threeChildren(s).replace('x:10,y:20,dx:9','x:11,y:20,dx:9'),
+    (s:string)=>sameBase(s).replace('const Child','export const Child'),
+    (s:string)=>sameBase(s).replace('return {A,B,twin,','return {B,')]){
+    const {search,source}=await shared('point(13,20)',modify)
+    for(const to of ['offset','polar'] as const)assert.ok(!search(to,source)?.candidates.length)
+  }
+  for(const call of ['point(10+3,20)','point(dx,20)','point(1e-20,20)']){
+    const {search,source,old,text}=await shared(call,sameBase)
+    assert.ok(!search('offset',source)?.candidates.length)
+    if(call!=='point(1e-20,20)'){
+      const site=old.sites.calls.find(c=>c.call.start===source.selection.start)!
+      assert.equal(absolutePointBaseTargetOffer(old.sites,{projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]},site.id),false)
+    }
+  }
+  const {search,source}=await shared('point(10,24)',sameBase)
+  assert.ok(search('offset',source)?.candidates.length)
+  assert.ok(!search('polar',source)?.candidates.length)
+})
+
+test('shared absolute rejects truncated static coverage, forged bindings and incomplete target evidence',async()=>{
+  const {old,search,source}=await shared('point(13,20)',threeChildren)
+  const e=structuredClone(old.evidence)
+  const third=e.outputs.find(o=>o.path.join('.')==='third.B')!
+  const reject=(evidence:typeof e)=>assert.ok(!search('offset',source,evidence)?.candidates.length)
+  reject({...e,outputs:[...e.outputs,third]})
+  reject({...e,geometry:e.geometry.filter(g=>g.path.join('.')!=='third.B')})
+  reject({...e,inspections:e.inspections.filter(r=>r.target.instance!==third.instance||r.target.site!==third.site)})
+  reject({...e,uses:[...e.uses,{...e.uses[0]!,target:third}]})
+  Object.assign(third.bindings![0]!,{totalCount:2})
+  reject(e)
+  const outputs=e.outputs.filter(o=>o.instance!==third.instance)
+  for(const output of outputs)Object.assign(output.bindings![0]!,{totalCount:2})
+  reject({outputs,geometry:e.geometry.filter(g=>g.path[0]!=='third'),
+    inspections:e.inspections.filter(r=>r.target.instance!==third.instance),uses:e.uses.filter(u=>u.target.instance!==third.instance)})
+})
+
+test('shared absolute verifies unselected uses, exact operands, nested downstream metadata and stale proposals',async()=>{
+  const {old,search,source}=await shared('point(13,20)',s=>threeChildren(s)
+    .replace('offset,polar}','offset,polar,between}')
+    .replace('return {A,B,twin,other:', 'const copy=point(13,20), station=between(B,twin,{ratio:0.5})\n  return {A,B,twin,copy,station,other:'))
+  const candidate=search('offset',source)!.candidates.find(c=>c.label==='A')!
+  const plan=planBaseConversion(candidate)
+  assert.ok(plan)
+  const {sites,evidence:e}=await publication(plan.snapshot)
+  assert.deepEqual(e.geometry,old.evidence.geometry)
+  assert.deepEqual(verifyBaseConversion(plan,sites,e)?.[0]?.path,['first','B'])
+  const output=(path:string)=>e.outputs.find(o=>o.path.join('.')===path)!
+  const third=output('third.B')
+  const use=e.uses.find(u=>u.target.instance===third.instance&&u.target.site===third.site)!
+  assert.ok(use.input)
+  const reject=(patch:Partial<typeof e>)=>assert.equal(verifyBaseConversion(plan,sites,{...e,...patch},true),undefined)
+  reject({uses:e.uses.filter(u=>u!==use)})
+  reject({uses:[...e.uses,use]})
+  for(const path of ['third.twin','second.A','third.B']){
+    const {site,frames,instance}=output(path)
+    reject({uses:e.uses.map(u=>u===use?{...u,input:{...use.input!,site,frames,instance}}:u)})
+  }
+  const station=e.inspections.find(r=>r.target.instance===third.instance&&r.betweenSources)!
+  assert.ok(station.betweenSources)
+  const forged=structuredClone(station)
+  Object.assign(forged.betweenSources![0]!,{site:output('third.copy').site})
+  reject({inspections:e.inspections.map(r=>r===station?forged:r)})
+  const dy=e.inspections.find(r=>r.target.instance===third.instance&&r.target.site===third.site&&r.role==='dy')!
+  assert.deepEqual(dy.value,{kind:'number',value:0})
+  reject({inspections:e.inspections.map(r=>r===dy?{...r,value:{kind:'number',value:-0}}:r)})
+  const changed=structuredClone(e)
+  Object.assign(changed.outputs.find(o=>o.path.join('.')==='third.A')!.bindings![0]!,{count:2})
+  reject(changed)
+  Object.assign(candidate,{path:['second','A']})
+  assert.equal(planBaseConversion(candidate),undefined)
+  Object.assign(plan.snapshot,{revision:'stale'})
+  reject({})
 })

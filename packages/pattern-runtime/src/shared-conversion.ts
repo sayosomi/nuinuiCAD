@@ -124,8 +124,8 @@ function frame(parent:string,definition:number,site:string){
   return {site,definition,ordinal:0,instance:parent+'/'+component.length+':'+component+'#0'}
 }
 
-export function sharedRoster(owners:Owners,table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite,
-  polar:PointConversionPlan['polar'],observed?:SourceOutput){
+export function sharedOccurrences(owners:Owners,table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite,
+  polar:PointConversionPlan['polar']){
   if(polar?.requiresConfirmation||!Array.isArray(e.outputs)||!Array.isArray(e.uses)||!Array.isArray(e.geometry)
     ||!validInspectionSites(table,e.inspections))return
   const n=owners.children.length,root=frame('entry',owners.parent,owners.root)
@@ -141,7 +141,7 @@ export function sharedRoster(owners:Owners,table:SourceSites,e:PointConversionEv
   const byPath=new Map(outputs.map(o=>[JSON.stringify(o.path),o]))
   const inspections=new Map(rows.map(r=>[JSON.stringify([r.target.site,r.target.instance,r.role]),r]))
   const from=new Map(uses.map(u=>[u.target.instance,u]))
-  const selected:SourceOutput[]=[]
+  const pairs=[]
   const directBindings=new Set([owners.target.binding,owners.origin.binding])
   if(e.outputs.some((o:SourceOutput)=>!participating(o)&&o.bindings?.some(b=>directBindings.has(b.binding))))return
   for(const child of owners.children){
@@ -174,7 +174,13 @@ export function sharedRoster(owners:Owners,table:SourceSites,e:PointConversionEv
       ||site.operation==='offset'&&!equal(b.operands,polar.original)))return
     const delta=polar?.original??(site.operation==='offset'?b.operands:undefined)
     if(delta&&!equal(b.point,{x:a.point.x+delta[0]!,y:a.point.y+delta[1]!}))return
-    selected.push(b.output)
+    pairs.push({base:a,target:b})
   }
-  return observed?selected.find(o=>equal(o,observed)):selected[0]
+  return pairs
+}
+
+export function sharedRoster(owners:Owners,table:SourceSites,e:PointConversionEvidence,site:CallSite,base:CallSite,
+  polar:PointConversionPlan['polar'],observed?:SourceOutput){
+  const pairs=sharedOccurrences(owners,table,e,site,base,polar)
+  return (observed?pairs?.find(p=>equal(p.target.output,observed)):pairs?.[0])?.target.output
 }
