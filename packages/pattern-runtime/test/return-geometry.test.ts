@@ -140,3 +140,25 @@ const Demo=definePart(({base}:{base:Point})=>{
   assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'good',kind:'path'}])
   for(const name of ['line','line2','line3','p'])assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,[name]),undefined)
 })
+
+test('return context includes same-line indentation and trailing whitespace without claiming neighboring statements or comments',()=>{
+  const text=`import {definePart,point} from '@nuinuicad/sdk'
+const Part=definePart(()=>{
+  const a=point(0,0), b=point(1,1)
+
+  return {a}   // comment
+})`
+  const {snapshot}=setup(text)
+  const line=text.indexOf('  return'),end=text.indexOf('// comment')
+  for(const offset of [line,line+1,line+2,text.indexOf('return {a}')+7,end]){
+    assert.equal(mayAddReturnGeometry(text,offset),true)
+    assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
+    const edits=proposeReturnGeometry(snapshot,'part.ts',offset,['b'])
+    assert.ok(edits)
+    assert.equal(apply(text,edits),text.replace('return {a}','return {a, b}'))
+  }
+  for(const offset of [line-1,line-2,end+1,text.indexOf('const a')]){
+    assert.equal(mayAddReturnGeometry(text,offset),false)
+    assert.equal(inspectReturnGeometry(snapshot,'part.ts',offset),undefined)
+  }
+})
