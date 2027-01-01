@@ -7,7 +7,7 @@ import { PatternSession } from '../src/session.ts'
 import { beginSourceEvaluation, demand, endSourceEvaluation } from '@nuinuicad/sdk/development'
 import type { CanvasGeometry, DemandReceipt } from '@nuinuicad/sdk/development'
 import type { WorkerReply } from '../src/contracts.ts'
-import { fixture, modules } from './demand-fixture.ts'
+import { fixture, fixtureHeader, modules } from './demand-fixture.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
 async function run(pattern:Awaited<ReturnType<typeof fixture>>){
@@ -129,6 +129,55 @@ test('public path and endpoint aliases share the same real Segment without proje
   const endpoints=result.demand.inputs.filter(use=>use.input?.projection==='end')
   assert.equal(endpoints.length,2)
   assert.deepEqual(endpoints[0]!.input,endpoints[1]!.input)
+})
+
+// Synthetic topology rather than real-pattern geometry: the upper outline is
+// independently required by the attachment point, even though Hand does not
+// read its upper-path formal. The other seam/corner/notch must remain cold.
+test('required upper path executes once while unrelated Face seam and Body corner/notch remain cold',async()=>{
+  const files={...modules,
+    'Face.ts':modules['Face.ts'].replace('return {drawing:{eye,neck},refs:{neck}}',
+      'const otherSeam=segment(eye,neck)\n  return {drawing:{eye,neck,otherSeam},refs:{neck,otherSeam}}'),
+    'BodyFront.ts':`
+import {Face} from './Face.ts'
+export const Body=definePart({draw:({neck,seamPath}:{neck:Point,seamPath:Path})=>{
+  const outline=segment(neck,offset(neck,3,0))
+  const joint=offset(outline.end,1,0)
+  const corner=segment(seamPath.start,outline.end)
+  const drawnNotch=segment(joint,offset(joint,0,1))
+  const allowance=offset(joint,0,5)
+  const seam={joint,bad:point(88,0)}
+  return {drawing:{outline,allowance,corner,drawnNotch},refs:{outline,seam,alias:seam}}
+}})
+export const view=canvas({draw:()=>{
+  const face=Face({base:point(1,0),expression:point(90,0)})
+  return Body({neck:face.neck,seamPath:face.otherSeam})
+}})`,
+    'Hand.ts':modules['Hand.ts'].replace("import {Body} from './BodyFront.ts'", "import {Body} from './BodyFront.ts'\nimport {Face} from './Face.ts'")
+      .replace('extra}:{start:Point,again:Point,extra:Point}', 'extra,upper}:{start:Point,again:Point,extra:Point,upper:Path}')
+      .replace('const body=Body({size,show:false})', 'const face=Face({base:point(size,0),expression:point(90,0)})\n  const body=Body({neck:face.neck,seamPath:face.otherSeam})')
+      .replace('extra:point(91,0)', 'extra:point(91,0),upper:body.outline'),
+    'Assembly.ts':modules['Assembly.ts'].replace("import {Body} from './BodyFront.ts'", "import {Body} from './BodyFront.ts'\nimport {Face} from './Face.ts'")
+      .replace('const body=Body({size:1,show:true})','const face=Face({base:point(1,0),expression:point(90,0)})\n  const body=Body({neck:face.neck,seamPath:face.otherSeam})')
+      .replace('extra:point(91,0)','extra:point(91,0),upper:body.outline')
+      .replace('drawing:{body,hand}','drawing:{face,body,hand}'),
+  }
+  const cold=await compare('Hand.ts',files),whole=await compare('Assembly.ts',files)
+  // Independent site oracle: inspect the original common prefix + source
+  // positions rather than treating counts of emitted shapes as execution.
+  const headerLength=fixtureHeader.length
+  const siteFor=(file:keyof typeof files,fragment:string)=>{
+    const start=files[file].indexOf(fragment)
+    assert.ok(start>=0,fragment)
+    const id=file+':'+(headerLength+start)
+    return id
+  }
+  const required=[siteFor('BodyFront.ts','segment(neck,offset'),siteFor('BodyFront.ts','offset(outline.end,1,0)')]
+  const unrelated=[siteFor('Face.ts','segment(eye,neck)'),siteFor('BodyFront.ts','segment(seamPath.start,outline.end)'),siteFor('BodyFront.ts','segment(joint,offset')]
+  for(const id of required){assert.equal(cold.calls.filter(c=>c.site===id).length,1);assert.equal(whole.calls.filter(c=>c.site===id).length,1)}
+  for(const id of unrelated){assert.equal(cold.calls.filter(c=>c.site===id).length,0);assert.equal(whole.calls.filter(c=>c.site===id).length,1)}
+  assert.deepEqual(Object.keys(JSON.parse(cold.json)),['line'])
+  assert.equal(JSON.parse(cold.json).line.start.x,7)
 })
 
 test('module const and escaped helper names keep exact original source sites',async()=>{

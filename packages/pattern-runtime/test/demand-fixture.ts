@@ -1,6 +1,6 @@
 import { inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
 
-const header = "import {canvas,definePart,point,offset,segment,type Point} from '@nuinuicad/sdk'\n"
+export const fixtureHeader = "import {canvas,definePart,point,offset,segment,type Point,type Path} from '@nuinuicad/sdk'\n"
 export const modules = {
   'Face.ts': `
 export const Face=definePart({draw:({base,expression}:{base:Point,expression:Point})=>{
@@ -43,7 +43,7 @@ export const view=canvas({draw:()=>Assembly({})})`,
 }
 
 export function fixture(file:keyof typeof modules, selective=true, files=modules) {
-  const snapshot={projectId:'demand',revision:'1',dependencies:[],files:Object.entries(files).map(([path,text])=>({path,text:header+text}))}
+  const snapshot={projectId:'demand',revision:'1',dependencies:[],files:Object.entries(files).map(([path,text])=>({path,text:fixtureHeader+text}))}
   const entry={file,exportName:'view'}
   const options={canvasPreview:true,selective}
   return preparePattern(snapshot,entry,{...inspectPatternIdentity(snapshot,entry),trusted:true},options)
