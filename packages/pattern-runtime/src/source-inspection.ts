@@ -34,7 +34,7 @@ function validFrames(value:unknown):value is SourceOccurrence['frames']{
   return Array.isArray(value)&&value.length<=128&&Array.from(value).every(frame=>record(frame)&&only(frame,['site','instance','definition','ordinal'])
     &&boundedText(frame.site)&&boundedText(frame.instance)&&ordinal(frame.definition)&&ordinal(frame.ordinal))
 }
-function validTarget(value:unknown,scalarAllowed=false):value is SourceInvocation{
+export function validTarget(value:unknown,scalarAllowed=false):value is SourceInvocation{
   return record(value)&&only(value,['site','instance','ordinal','projection','frames','pathKind','splitId','resultKind','member'])&&(value.member===undefined||ordinal(value.member))&&(value.resultKind===undefined||value.resultKind==='point'&&value.projection==='result'&&value.pathKind===undefined)&&(value.pathKind===undefined||sourceMatchesPathKind('reverse',value.pathKind))&&boundedText(value.site)&&boundedText(value.instance)
     &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center'||isPairProjection(value.projection)||scalarAllowed&&value.projection==='scalar'&&value.pathKind===undefined)&&validFrames(value.frames)&&(isPairProjection(value.projection)?ordinal(value.splitId):value.splitId===undefined)
 }

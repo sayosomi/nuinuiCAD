@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { stationGeometryKey } from '@nuinuicad/sdk/development'
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
@@ -17,7 +18,7 @@ import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal} from './reference-pick.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import type { BezierSelection } from './bezier-drag.ts'
-import { certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, producerKey, instrumentDragTarget } from './drag-target.ts'
+import { stepOf, certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, producerKey, instrumentDragTarget } from './drag-target.ts'
 export type { CurveSideStepValues, StationDragValues, PolarDragValues, PolarEvidence, BezierDragValues, BezierEvidence, BezierHandle } from '@nuinuicad/sdk/development'
 export type { CertifiedCurveSideStepTarget, CertifiedTangentDragTarget, CertifiedStationDragTarget, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
 export {planNumericDragEdits,verifyNumericDragProposal,selectedExpressionStep,selectedNumericDragLiteral,selectedPolarDragLiteral,selectedBezierDragLiteral,selectedStationDragLiteral,selectedCurveSideStepLiteral,selectedTangentDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
@@ -217,7 +218,7 @@ export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string):read
 }
 
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
+  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -242,20 +243,27 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   // The drag variant never exports that table or authorizes source actions.
   const dragSites=dragProof?analyzeCanvasSourceSites(identity,sources,sdk):undefined
   const request=options.numericDrag,bezier=request?.bezier
+  if(request?.expressionStep&&(!isDeepStrictEqual(request.sites,dragSites)
+    ||request.stepFrame&&!request.stepFrame.outputs.some(output=>isDeepStrictEqual(output,request.selected))))
+    throw Error('Expression Step snapshot changed')
   const dragTarget=dragSites&&dragProof&&request
     ?bezier
       ?certifiedBezierTargets(dragSites,sources,dragProof,request.selected,request.inspections??[],bezier,bezier.handle).find(t=>t.handle===bezier.handle)
-      :selectedDragTarget(certifiedDragTargets(dragSites,sources,dragProof,request.inspections,request.curveSideStep,request.expressionStep),request.selected)
+      :selectedDragTarget(certifiedDragTargets(dragSites,sources,dragProof,request.inspections,request.curveSideStep,request.expressionStep,request.stepFrame),request.selected)
     :undefined
-  if(options.numericDrag&&(!dragTarget||request?.expressionStep&&!('expressionStep' in dragTarget)||request?.curveSideStep&&!('curveSide' in dragTarget)))throw Error('Numeric drag target is not certified')
+  if(options.numericDrag&&(!dragTarget||request?.expressionStep&&!stepOf(dragTarget)||request?.curveSideStep&&!('curveSide' in dragTarget)))throw Error('Numeric drag target is not certified')
   const certified=dragTarget&&dragProof?applyReuseEdits(sources,instrumentDragTarget(sources,dragProof,dragTarget))
     :!options.forceFresh&&!options.sourceIdentity&&!options.canvasPreview&&deps.size===0?proveReusableParts(sources,entry):undefined
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
   const sites = deps.size!==0?undefined:options.canvasPreview?analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
   const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
+  const step=dragTarget&&stepOf(dragTarget)
+  const proof=dragTarget&&'stepProof' in dragTarget?dragTarget.stepProof:undefined
   const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',operation:'+JSON.stringify(dragTarget.operation)
     +',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',writable:'+JSON.stringify(dragTarget.writable)
-    +('expressionStep' in dragTarget&&dragTarget.expressionStep?',expressionRole:'+JSON.stringify(dragTarget.expressionStep.literal.sourceRole):'')
+    +(step?',expressionRole:'+JSON.stringify(step.literal.sourceRole):'')
+    +(proof?',baseline:'+numberLiteral(proof.baseline)+',resultX:'+numberLiteral(proof.result.x)+',resultY:'+numberLiteral(proof.result.y)
+      +(dragTarget.operation==='polar'&&dragTarget.stepProof?',origin:'+JSON.stringify(producerKey(dragTarget.stepProof.origins[0]!)):''):'')
     +('station' in dragTarget
       ?',mode:'+JSON.stringify(dragTarget.mode)+',from:'+JSON.stringify(dragTarget.from)+',length:'+numberLiteral(dragTarget.length)
         +',producerSites:'+JSON.stringify(dragTarget.origins.map(producerKey))+',geometryKey:'+JSON.stringify(stationGeometryKey(dragTarget.geometry))

@@ -102,6 +102,17 @@ export const view=canvas({draw:()=>Root({})})
     .replace('Points[i].x','Points[i + 1]!.x').replace('Points[(i)].y','Points[(i + 1)]!.y'))
 }
 if(testScenario==='expressionStep'){
+  writeFileSync(join(workspace,'noncart-expression-step.ts'),`import {canvas,definePart,point,segment,polar,onLine,between} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const A=point(0,0), B=point(20,0), L=segment(A,B)
+  const anglePoint=polar(A,88 + 1,10)
+  const distancePoint=polar(A,0,2 + 3)
+  const stationPoint=onLine(L,{distance:4 + 3})
+  const ratioPoint=between(A,B,{ratio:(1 + 1) / 10})
+  return {anglePoint,distancePoint,stationPoint,ratioPoint}
+})
+export const drawing=canvas({draw:()=>Root({})})
+`)
   writeFileSync(join(workspace,'expression-step.ts'),`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
 const Root=definePart(()=>{
   const variable=3

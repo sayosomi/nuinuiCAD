@@ -258,7 +258,7 @@ export function polar(from: Point, angle: number, distance: number): Point
 export function polar(input: PolarInput): Point
 export function polar(input: unknown, ...rest: unknown[]): Point {
   const o = namedOrPositional(input, rest, ['from', 'angle', 'distance'])
-  const inputs=captureInputs()
+  const inputs=expressionStepActive()?[]:captureInputs()
   const from=tuple(o.from,inputs,'from'),angle=measuredNumber(o.angle,'angle',inputs),distance=measuredNumber(o.distance,'distance',inputs)
   const result=pointResult(construct('polar',{from,angle,distance}))
   if(polarDragActive())polarInputs.set(result,{from:{x:from[0],y:from[1]},angle,distance})

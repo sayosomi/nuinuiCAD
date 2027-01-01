@@ -305,9 +305,10 @@ and concrete published path may differ; the candidate binds both, and the
 proposed relative call re-enters the same exact caller/owner proof. One
 chooser request reuses the closed owner roster and accepted census across
 those candidates; no cross-request cache or shortcut to the fresh proof.
-Ordinary multi-target intersection remains unchanged; introducing a qualified base for
-a multi-target batch, hidden qualified outputs, direct imported top-level
-absolute bases, arbitrary nested/split or indirect members are held.
+Ordinary multi-target intersection remains unchanged; the bounded qualified
+multi-target counterpart is described below. Hidden qualified outputs,
+direct imported top-level absolute bases, arbitrary nested/split or indirect
+members remain held.
 The actual `--qualified-absolute` registered Host exercises Source search
 and Canvas endpoint selection, distinct second caller, exact one edit,
 unchanged downstream geometry/provider and native Undo/Redo.
@@ -325,8 +326,20 @@ both verified publication and native edit result before dispatching late
 keys, restoring the leaf selection without generated parentheses. The
 `--expression-step` registered Host verifies arithmetic, sign fusion,
 one-edit burst/Undo/Redo, held native receipt/late key, and no write for
-nonfinite or cancelling input. Other operation inner-expression leaves
-remain outside this scoped route.
+nonfinite or cancelling input.
+
+Non-Cartesian arithmetic leaf Step additionally covers certified polar point
+angle/distance and ordinary onLine/between distance or ratio. The retained
+Worker substitutes only the selected numeric token, checks every authored
+arithmetic result and consumes the full final argument, fixed reference
+producer and native point/path geometry. The fresh ordinary proposal must
+agree with the exact changed leaf, complete evaluated operands and native
+geometry. No formula pointer drag or inverse solving, no arbitrary dynamic
+formula or shared occurrence, no offset-derived station geometry or
+undefined polar angle at a zero-length base. Tangent and Bezier arithmetic
+leaves remain held. The registered `--expression-step` Host additionally
+checks angle, distance, line station and ratio via actual Source key
+commands, unchanged other geometry, one edit and Undo/Redo.
 
 Existing indexed relative Source conversion is additionally supported for
 a prior immutable readonly tuple of directly authored distinct Point values
