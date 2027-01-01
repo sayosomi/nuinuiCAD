@@ -298,5 +298,5 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   }
   for(const node of graph.keys())visit(node)
   const hasLayer=usesBuiltinLayer||!!sites.layerPublications?.length||sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
-  return {files,sites,slots:[...slots],transformLocalSources,hasLayer,styleRevision:hasLayer?undefined:proveStyleRevision(program,sites,sdk,identity)}
+  return {files,sites,slots:[...slots],transformLocalSources,hasLayer,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
 }

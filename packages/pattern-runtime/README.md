@@ -135,9 +135,9 @@ native construction counts. The current session publishes only a read-only
 concrete Layer projection for the same checked drawing, resolved by the
 ordinary occurrence membership adapter, never ordinary returned-Part/Source
 edit authority. Dynamic unproved handles/publications, Group or aggregate
-transforms remain outside this bound; Layer-bearing drawings do not use the
-literal-only Style revision cache until its Layer metadata can be remapped
-safely.
+transforms remain outside this bound. A literal-only Style revision can
+retain an already validated Layer projection only with its current checked
+compiler proof sealed to the bundle.
 
 A private selective session may reuse its last verified geometry for a
 strictly literal-only Style revision. The type-checked compiler masks only
@@ -151,14 +151,19 @@ The next trusted revision receives a newly mapped presentation-only
 publication (`presentationReuse.nativeDispatches === 0`), not the previous
 demand receipt or any old Source authority. Exact compiler call ordinals
 and independently verified Part frame chains remap paired-path carrier
-site/instance metadata to the current source offsets. Geometry and Style values
-match the fresh ordinary oracle; changing a geometry expression, opaque
+site/instance metadata to the current source offsets. Layer-bearing revisions
+add the exact checked presentation-site proof to the seal, remap Layer
+declarations, applications and published handles from the admitted frame
+chain, and keep the builtin default identity stable. Geometry, Style and Layer
+projection match the fresh ordinary oracle; changing a geometry expression or
+Layer declaration/assignment, opaque
 or shared style value, artifact, input, WASM, dependency, trust or entry
 cannot take this lane. Explicit stop clears its single bounded snapshot.
 Full effective paint still goes through the shared canonical adapter.
 Other selective executions remain fresh and receipts limited to one
 current request; no general cross-generation reuse, Source/Pick or drag
-authority, ordinary returned-Part membership or cross-revision Layer update contract. Ordinary Canvas and reusable sessions keep their existing
+authority, ordinary returned-Part membership or general cross-revision
+Layer editing contract. Ordinary Canvas and reusable sessions keep their existing
 contracts.
 
 ## Verification

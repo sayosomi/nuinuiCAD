@@ -2,14 +2,16 @@ import {createHash} from 'node:crypto'
 import ts from 'typescript'
 import {authorPath,type SourceSites} from './source-sites.ts'
 import type {ExecutionIdentity} from './contracts.ts'
+import type {ReturnedPartSites} from './returned-parts.ts'
 
 type Properties=Readonly<Record<string,string|number|boolean>>
 export type StyleRevisionPlan=Readonly<{geometryKey:string;sites:readonly Readonly<{site:string;key:string;operation:string}>[];styles:readonly Readonly<{site:string;key:string;properties:Properties}>[]}>
-export type StyleRevisionCertificate=StyleRevisionPlan&Readonly<{artifactHash:string;seal:string}>
-export function sealStyleRevision(plan:StyleRevisionPlan,identity:ExecutionIdentity,bundle:string):StyleRevisionCertificate{
+export type StyleRevisionCertificate=StyleRevisionPlan&Readonly<{artifactHash:string;seal:string;layerProof?:string}>
+export function sealStyleRevision(plan:StyleRevisionPlan,identity:ExecutionIdentity,bundle:string,layerSites?:ReturnedPartSites):StyleRevisionCertificate{
   const artifactHash=createHash('sha256').update(bundle).digest('hex')
-  const seal=createHash('sha256').update(JSON.stringify([identity,plan.geometryKey,plan.sites,plan.styles,artifactHash])).digest('hex')
-  return Object.freeze({...plan,artifactHash,seal})
+  const layerProof=layerSites?createHash('sha256').update(JSON.stringify(layerSites)).digest('hex'):undefined
+  const seal=createHash('sha256').update(JSON.stringify([identity,plan.geometryKey,plan.sites,plan.styles,artifactHash,layerProof])).digest('hex')
+  return Object.freeze({...plan,artifactHash,seal,...(layerProof?{layerProof}:{})})
 }
 const names=new Set(['visible','widthPx','lineType','color','fill','fillOpacity','background'])
 function unwrap(node:ts.Expression):ts.Expression{

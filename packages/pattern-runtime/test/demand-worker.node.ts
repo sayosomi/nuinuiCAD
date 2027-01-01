@@ -1526,7 +1526,15 @@ export const view=canvas({draw:()=>Drawing({})})`)
     const plan=await fixture('Hand.ts',true,files),result=await run(plan)
     assert.equal(result.status,'success',result.diagnostic)
     assert.ok(result.demand?.presentation)
-    assert.equal(plan.selective!.styleRevision,undefined)
+    assert.equal(!!plan.selective!.styleRevision?.layerProof,drawing.includes('style('))
+    const certificate=plan.selective!.styleRevision
+    if(certificate){
+      const {verifyStyleRevision}=await import('../src/style-revision-cache.ts')
+      assert.equal(await verifyStyleRevision(certificate,plan.selective!.identity,plan.bundle,plan.selective!.presentationSites),true)
+      assert.equal(await verifyStyleRevision(certificate,plan.selective!.identity,plan.bundle),false)
+      assert.equal(await verifyStyleRevision(certificate,plan.selective!.identity,plan.bundle,{...plan.selective!.presentationSites!,layerPublications:[]}),false)
+      assert.equal(await verifyStyleRevision({...certificate,layerProof:'unproved'},plan.selective!.identity,plan.bundle,plan.selective!.presentationSites),false)
+    }
     const value=JSON.parse(result.json)
     assert.equal(validDemand(plan.selective!,result.demand,'test',result.canvasGeometry,value),true)
     const {acceptReturnedParts}=await import('../src/returned-parts.ts')

@@ -4756,7 +4756,7 @@ const Drawing=definePart({draw:()=>{
 }})
 export const view=canvas({draw:()=>Drawing({})})`}
   const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
-  assert.equal(selective.selective!.styleRevision,undefined,'Layer-bearing result has no unproved Style-only cache certificate')
+  assert.ok(selective.selective!.styleRevision?.layerProof,'Layer-bearing certificate seals the exact presentation proof')
   await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
   const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
@@ -4834,7 +4834,7 @@ export const view=canvas({draw:()=>Drawing({})})`}
   assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
 }))
 
-test('builtin-only published Layer has current read-only Worker projection and cannot inherit Style-only cache',()=>withSourceWorker(async page=>{
+test('builtin-only published Layer has exact current read-only Worker projection and a sealed Style certificate when needed',()=>withSourceWorker(async page=>{
   const {fixture,modules}=await import('./demand-fixture.ts')
   for(const drawing of ["a:point(1,2),published:defaultLayer","a:style(point(1,2),{color:'#111111'}),published:defaultLayer"]){
     const files={...modules,'Hand.ts':`
@@ -4843,7 +4843,7 @@ const Drawing=definePart({draw:()=>({drawing:{${drawing}}})})
 export const view=canvas({draw:()=>Drawing({})})`}
     const plan=await fixture('Hand.ts',true,files)
     assert.equal(plan.selective?.layerPresentation,true)
-    assert.equal(plan.selective?.styleRevision,undefined)
+    assert.equal(!!plan.selective?.styleRevision?.layerProof,drawing.includes('style('))
     await page.evaluate(a=>window.patternTest.reset(a,5000),{...plan.selective!.identity,trusted:true})
     const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
     if(result.status!=='success')assert.fail(JSON.stringify(result))
@@ -4860,5 +4860,65 @@ export const view=canvas({draw:()=>Drawing({})})`}
   await page.evaluate(a=>window.patternTest.reset(a,5000),{...plan.selective!.identity,trusted:true})
   const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
   assert.equal(result.status,'error')
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
+}))
+
+test('literal Style revision retains exact current Layer identities and does not recalculate geometry',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,layer,defaultLayer,inLayer,style} from '@nuinuicad/sdk'
+const paint={widthPx:1,color:'#110000'}
+const rootLayer=layer('outer')
+const Piece=definePart({draw:({n}:{n:number})=>{
+ const cut=layer('cut')
+ const edge=style(segment(point(n,0),point(n+4,0)),paint)
+ return {drawing:{edge:inLayer(edge,rootLayer),local:inLayer(point(n,4),cut),layers:{cut,base:defaultLayer}}}
+}})
+const Drawing=definePart({draw:()=>({drawing:{left:Piece({n:0}),right:Piece({n:10}),rootLayer}})})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'style-layer-revision',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const prepare=(s:PatternSnapshot)=>preparePattern(s,entry,auth(s),{canvasPreview:true,selective:true})
+  const first=await prepare(snapshot)
+  assert.ok(first.selective?.styleRevision,'Layer-bearing literal Style requires a sealed current Layer proof')
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const initial=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:first,wasm})
+  if(initial.status!=='success')assert.fail(JSON.stringify(initial))
+  const before=await page.evaluate(()=>window.patternTest.selectiveLayerPresentation())
+  assert.ok(before?.layers)
+  assert.equal(before.layers.definitions.filter(row=>row.name==='cut').length,2)
+  const changed:PatternSnapshot={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('widthPx:1','widthPx:25').replace('#110000','#123456')} ]}
+  const plan=await prepare(changed)
+  assert.equal(plan.selective!.styleRevision!.geometryKey,first.selective!.styleRevision!.geometryKey)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(changed))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.presentationReuse?.nativeDispatches,0)
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.membership()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['left','edge'])),undefined)
+  const current=await page.evaluate(()=>({layer:window.patternTest.selectiveLayerPresentation(),style:window.patternTest.selectivePresentation(),traffic:window.patternTest.stats().traffic}))
+  assert.equal(current.traffic.length,1)
+  assert.notDeepEqual(current.layer?.layers?.definitions,before.layers.definitions,'offset-shifted Layer ids must be current')
+  assert.equal(current.layer?.layers?.published.filter(row=>row.id==='source-layer:builtin:default').length,2)
+  const ordinary=await preparePattern(changed,entry,auth(changed),{canvasPreview:true})
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+  if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+  const {drawingLayerProjection,drawingStyleProjection}=await import('../src/returned-parts.ts')
+  assert.deepEqual(current.layer,drawingLayerProjection(actual.tree!))
+  assert.deepEqual(current.style,drawingStyleProjection(actual.tree!))
+  assert.deepEqual(result.canvasGeometry,actual.result.canvasGeometry)
+  // An actual Layer change cannot inherit the prior geometry receipt.
+  const layerEdit:PatternSnapshot={...changed,revision:'3',files:[{path:'entry.ts',text:changed.files[0]!.text.replace("layer('outer')","layer('outerChanged')")} ]}
+  const changedLayer=await prepare(layerEdit)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(layerEdit))
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:changedLayer,wasm})
+  if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
+  assert.equal(fresh.presentationReuse,undefined)
+  assert.ok(fresh.demand?.counts.constructions)
+  const fourth:PatternSnapshot={...layerEdit,revision:'4',files:[{path:'entry.ts',text:layerEdit.files[0]!.text.replace('widthPx:25','widthPx:30')}]}
+  const correct=await prepare(fourth),tampered=structuredClone(correct)
+  const forged={...tampered,selective:{...tampered.selective!,presentationSites:{...tampered.selective!.presentationSites!,rootLayerSites:[]}}}
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(fourth))
+  const rejected=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:forged,wasm})
+  assert.equal(rejected.status,'error','missing source-certified root Layer cannot be admitted by Style cache')
   assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
 }))
