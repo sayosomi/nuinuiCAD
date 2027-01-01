@@ -1382,13 +1382,23 @@ function syntacticPartCallee(source:ts.SourceFile,callback:ReturnGeometryTarget[
       &&ts.isIdentifier(expression.expression)&&bindings.name.text===expression.expression.text&&expression.name.text==='definePart'
   })
 }
+// A native Source context click in the indentation or trailing horizontal
+// whitespace of the same return line still belongs to that statement. Do
+// not consume a neighboring statement, comment, or adjacent empty line.
+function returnStatementContextRange(source:ts.SourceFile,node:ts.ReturnStatement):Span{
+  const span=range(node),line=source.getLineAndCharacterOfPosition(span.start).line
+  const start=source.getLineStarts()[line]!
+  let end=span.end
+  while(source.text[end]===' '||source.text[end]==='\t')end++
+  return {start:/^[ \t]*$/.test(source.text.slice(start,span.start))?start:span.start,end}
+}
 function collectReturnGeometryTargets(source:ts.SourceFile):readonly {target:ReturnGeometryTarget;range:Span}[]{
   const matches:{target:ReturnGeometryTarget;range:Span}[]=[]
   function visit(node:ts.Node){
     if(ts.isReturnStatement(node)&&node.expression&&ts.isBlock(node.parent)){
       const callback=node.parent.parent,object=unwrapReturnExpression(node.expression)
       if((ts.isArrowFunction(callback)||ts.isFunctionExpression(callback))&&ts.isObjectLiteralExpression(object)&&singleCallbackReturn(callback,node))
-        matches.push({target:{callback,object,statement:node},range:range(node)})
+        matches.push({target:{callback,object,statement:node},range:returnStatementContextRange(source,node)})
     }else if(ts.isArrowFunction(node)&&!ts.isBlock(node.body)){
       const object=unwrapReturnExpression(node.body)
       if(ts.isObjectLiteralExpression(object))matches.push({target:{callback:node,object},range:range(node.body)})

@@ -28,6 +28,7 @@ type CommandPaletteMenu = {
 };
 
 type ExtensionManifest = {
+  activationEvents?: string[];
   contributes?: {
     snippets?: Array<{ language: string; path: string }>;
     configuration?: {
@@ -303,6 +304,13 @@ const resolveNlsToken = (value: string, locale: Record<string, unknown>): string
 );
 
 describe("VS Code extension manifest command contributions", () => {
+  it("activates on TypeScript before contextual Source commands need to publish eligibility", async () => {
+    const manifest = await readManifest();
+    expect(manifest.activationEvents).toContain("onLanguage:typescript");
+    expect(manifest.activationEvents).not.toContain("*");
+    expect(manifest.activationEvents).not.toContain("onStartupFinished");
+  });
+
   it("#2305 / #2404 contribute five window-scope display booleans with initial-only English and Japanese descriptions", async () => {
     const props = (await readManifest()).contributes?.configuration?.properties ?? {};
     const en = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, unknown>;
