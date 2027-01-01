@@ -16,7 +16,13 @@ export type CoordinatePointPlan = Readonly<{
   name:string; x:number; y:number; edits:readonly ArgumentEdit[]; snapshot:PatternSnapshot
   before:SourceSites; accepted:CoordinatePointEvidence; nextAnchor?:CoordinatePointInsertionAnchor
 }>
-const receipts=new WeakMap<CoordinatePointPlan,{root:string;start:number;end:number;fingerprint:string;revision:string;program?:ts.Program;sdk:ReadonlyMap<string,string>}>()
+const receipts=new WeakMap<CoordinatePointPlan,{root:string;start:number;end:number;original:ExecutionIdentity;proposed:ExecutionIdentity;program?:ts.Program;sdk:ReadonlyMap<string,string>}>()
+// These identities are receipt-owned, not aliases of the caller's mutable
+// SourceSites wrapper (or the proposal snapshot).
+function pointIdentity(identity:ExecutionIdentity):ExecutionIdentity{
+  return Object.freeze({projectId:identity.projectId,revision:identity.revision,sourceFingerprint:identity.sourceFingerprint,
+    entry:Object.freeze({...identity.entry}),dependencies:Object.freeze(identity.dependencies.map(dep=>Object.freeze({...dep})))})
+}
 const key=(item:{path:readonly string[]})=>JSON.stringify(item.path)
 
 function pointImport(source:ts.SourceFile,checker:ts.TypeChecker,location:ts.Node){
@@ -175,7 +181,9 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
   Object.freeze(edits)
   const candidate={...snapshot,revision:nextRevision,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
   const plan=Object.freeze({name,x,y,edits,snapshot:candidate,before,accepted,...(nextAnchor?{nextAnchor}:{})})
-  receipts.set(plan,{root:root.site.id,start,end:start+call.length,fingerprint:sourceFingerprint(sources),revision:nextRevision,program:patched,sdk:new Map(sdk)})
+  const original=pointIdentity(before.identity)
+  const proposed=pointIdentity({...original,revision:nextRevision,sourceFingerprint:sourceFingerprint(sources)})
+  receipts.set(plan,{root:root.site.id,start,end:start+call.length,original,proposed,program:patched,sdk:new Map(sdk)})
   return plan
 }
 
@@ -186,8 +194,9 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
 function coordinatePointProgram(plan:CoordinatePointPlan,identity:ExecutionIdentity,
   sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>):ts.Program|undefined{
   const receipt=receipts.get(plan)
-  if(!receipt||!authorized({...plan.before.identity,trusted:true,revision:receipt.revision,sourceFingerprint:receipt.fingerprint},identity)
-    ||sourceFingerprint(sources)!==receipt.fingerprint||sdk.size!==receipt.sdk.size||
+  if(!receipt||!authorized({...receipt.original,trusted:true},plan.before.identity)
+    ||!authorized({...receipt.proposed,trusted:true},identity)
+    ||sourceFingerprint(sources)!==receipt.proposed.sourceFingerprint||sdk.size!==receipt.sdk.size||
     [...sdk].some(([file,text])=>receipt.sdk.get(file)!==text))return
   return receipt.program&&programInputsCurrent(receipt.program,sources,sdk)?receipt.program:undefined
 }
@@ -214,11 +223,12 @@ function validOwner(invocation:SourceInvocation,root:string){
 export function verifyCoordinatePointCreation(plan:CoordinatePointPlan,after:SourceSites,actual:CoordinatePointEvidence):SourceOutput|undefined{
   const receipt=receipts.get(plan)
   const {before,edits,accepted,name,x,y}=plan
-  if(!receipt||!after.bindings||!authorized({...before.identity,trusted:true,revision:receipt.revision,sourceFingerprint:receipt.fingerprint},after.identity)
+  if(!receipt||!after.bindings||!authorized({...receipt.original,trusted:true},before.identity)
+    ||!authorized({...receipt.proposed,trusted:true},after.identity)
     ||!complete(actual)||actual.geometry.length!==accepted.geometry.length+1
     ||actual.outputs.length!==accepted.outputs.length+1||actual.uses.length!==accepted.uses.length)return
   const root=siteAfterEdits(before,after,edits,receipt.root)
-  const calls=after.calls.filter(c=>c.file===before.identity.entry.file&&c.operation==='point'
+  const calls=after.calls.filter(c=>c.file===receipt.original.entry.file&&c.operation==='point'
     &&c.call.start===receipt.start&&c.call.end===receipt.end)
   if(!root||calls.length!==1)return
   const outputs=new Map(actual.outputs.map(o=>[key(o),o])),geometry=new Map(actual.geometry.map(g=>[key(g),g]))

@@ -3523,6 +3523,14 @@ export const view=canvas({draw:()=>Root({})})`
   const {geometry,outputs}=next.evidence
   assert.deepEqual(verifyCoordinatePointCreation(plan,next.sites,next.evidence)?.path,['P2'])
   assert.equal(verifyCoordinatePointCreation(plan,{...next.sites,identity:{...next.sites.identity,revision:'1'}},next.evidence),undefined)
+  const mutableBefore=plan.before as {identity:typeof plan.before.identity}
+  const originalIdentity=mutableBefore.identity
+  for(const changed of [{...originalIdentity,entry:{...entry,exportName:'other'}},{...originalIdentity,projectId:'foreign'},{...originalIdentity,dependencies:[{name:'foreign',version:'1',fingerprint:'foreign'}]}]){
+    mutableBefore.identity=changed
+    assert.equal(verifyCoordinatePointCreation(plan,next.sites,next.evidence),undefined)
+  }
+  mutableBefore.identity=originalIdentity
+  assert.deepEqual(verifyCoordinatePointCreation(plan,next.sites,next.evidence)?.path,['P2'])
   assert.deepEqual(geometry.at(-1),{kind:'point',point:{x:3,y:-2.75},path:['P2']})
   for(const index of [0,1]){
     const changed=geometry.map((g,i)=>i===index?{kind:'point' as const,path:g.path,point:{x:3,y:5}}:g)

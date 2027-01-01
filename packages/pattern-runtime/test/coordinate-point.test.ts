@@ -130,7 +130,9 @@ const Root=definePart(()=>{
   const edge=segment(a,b)
   return {a,b,edge}
 })
-export const view=canvas({draw:()=>Root({})})`
+export const view=canvas({draw:()=>Root({})})
+const Other=definePart(()=>({other:point(100,100)}))
+export const other=canvas({draw:()=>Other({})})`
   const snapshot={projectId:'C53-prepare',revision:'1',files:[{path:entry.file,text},{path:'width.ts',text:'export const width=4.2'}],dependencies:[]}
   const auth=(candidate:typeof snapshot)=>({...inspectPatternIdentity(candidate,entry),trusted:true})
   const authority=auth(snapshot),initial=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
@@ -139,6 +141,19 @@ export const view=canvas({draw:()=>Root({})})`
   const nextAuthority={...inspectPatternIdentity(first.snapshot,entry),trusted:true}
   await assert.rejects(prepareCoordinatePointCreation({...first},entry,nextAuthority),/stale/)
   await assert.rejects(prepareCoordinatePointCreation(first,entry,{...nextAuthority,revision:'9'}),/not authorized/)
+  const mutableBefore=first.before as {identity:typeof first.before.identity}
+  const originalIdentity=mutableBefore.identity,other={...entry,exportName:'other'}
+  mutableBefore.identity=inspectPatternIdentity(snapshot,other)
+  await assert.rejects(prepareCoordinatePointCreation(first,other,{...inspectPatternIdentity(first.snapshot,other),trusted:true}),/stale/)
+  for(const changed of [{...originalIdentity,projectId:'foreign'},{...originalIdentity,dependencies:[{name:'foreign',version:'1',fingerprint:'foreign'}]}]){
+    mutableBefore.identity=changed
+    await assert.rejects(prepareCoordinatePointCreation(first,entry,nextAuthority),/stale/)
+  }
+  mutableBefore.identity=originalIdentity
+  const mutableSnapshot=first.snapshot as {projectId:string}
+  mutableSnapshot.projectId='foreign'
+  await assert.rejects(prepareCoordinatePointCreation(first,entry,{...inspectPatternIdentity(first.snapshot,entry),trusted:true}),/stale/)
+  mutableSnapshot.projectId=snapshot.projectId
   const firstPrepared=await prepareCoordinatePointCreation(first,entry,nextAuthority)
   const firstFresh=await preparePattern(first.snapshot,entry,nextAuthority,{canvasPreview:true})
   assert.deepEqual(firstPrepared,firstFresh)
