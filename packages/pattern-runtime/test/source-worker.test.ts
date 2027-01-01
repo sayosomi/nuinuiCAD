@@ -6351,9 +6351,13 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
   const receipt=result.demand!,row=receipt.work.find(w=>w.reversePolylineSeam&&w.reversePolylineSeam.sourceEnd.x===5e-10)!
   assert.ok(row?.reversePolylineSeam?.closed&&Object.is(row.reversePolylineSeam.resultEnd.x,-0))
-  const rejected=(mutate:(row:typeof row)=>void)=>{const altered=structuredClone(receipt),selected=altered.work.find(w=>w.site===row.site&&w.instance===row.instance)!;mutate(selected);assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)}
+  const rejected=(mutate:(workRow:typeof row)=>void)=>{const altered=structuredClone(receipt),selected=altered.work.find(w=>w.site===row.site&&w.instance===row.instance)!;mutate(selected);assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)}
   rejected(w=>{delete w.reversePolylineSeam})
   rejected(w=>{w.reversePolylineSeam={...w.reversePolylineSeam!,sourceEnd:{x:-0,y:0}}})
   rejected(w=>{w.reversePolylineSeam={...w.reversePolylineSeam!,resultEnd:{x:0,y:0}}})
   rejected(w=>{w.reversePolylineSeam={...w.reversePolylineSeam!,closed:false}})
+  rejected(w=>{Object.defineProperty(w,'reversePolylineSeam',{enumerable:true,get(){assert.fail('Do not invoke untrusted seam accessor')}})})
+  rejected(w=>{Object.defineProperty(w.reversePolylineSeam!,Symbol('extra'),{value:1})})
+  rejected(w=>{Object.defineProperty(w.reversePolylineSeam!.sourceEnd,'x',{enumerable:true,get(){assert.fail('Do not invoke untrusted physical endpoint accessor')}})})
+
 }))

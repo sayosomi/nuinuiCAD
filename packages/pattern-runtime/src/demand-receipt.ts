@@ -157,8 +157,10 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
     if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
     if(plan.sourceObservationSites&&operation==='reverse'&&origin.pathKind==='polyline'){
+      const slot=Object.getOwnPropertyDescriptor(row,'reversePolylineSeam')
+      if(!slot?.enumerable||!('value' in slot))return false
       const seam=row.reversePolylineSeam
-      const data=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype&&Object.keys(value).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(value,key);return !!d&&'value' in d&&d.enumerable})
+      const data=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null)&&Reflect.ownKeys(value).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(value,key);return !!d&&'value' in d&&d.enumerable})
       if(!data(seam,['closed','sourceEnd','resultEnd'])||!seam||typeof seam.closed!=='boolean'||![seam.sourceEnd,seam.resultEnd].every(point=>data(point,['x','y'])&&Number.isFinite(point.x)&&Number.isFinite(point.y)))return false
     }else if(Object.hasOwn(row,'reversePolylineSeam'))return false
 
