@@ -194,12 +194,13 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
-writeFileSync(join(workspace,'shared-relative.ts'),`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'shared-relative.ts'),`import {canvas,definePart,point,offset,polar,between} from '@nuinuicad/sdk'
 import type {Point} from '@nuinuicad/sdk'
 const Piece=definePart(({base}:{base:Point})=>{
   const A=point(base.x,base.y)
   const tip=point(A.x + 3, A.y + 0)
-  return {A,tip}
+  const station=between(tip,A,{ratio:0.5})
+  return {A,tip,station}
 })
 const Drawing=definePart(()=>{
   const first=Piece({base:point(10,20)})
