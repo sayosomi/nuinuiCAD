@@ -60,9 +60,10 @@ literal records, static fields, bounded literal arrays in SDK operands,
 scalar expressions and conditional or short-circuit branches. Supported
 geometry calls are `point`, `offset`, `polar`, `segment`, `polarLine`,
 `between`, `arc`, `through`, `bezier`, `polyline`, `join`, `reverse`,
-`onLine`, `tangentOffset` and `intersection`, positional or named.
-The six scalar measurements `distance`, `angle`, `lineDistance`,
-`lineAngle`, `pathDistance` and `tangentAngle` use their separate actual
+`onLine`, `tangentOffset`, `intersection`, `offsetLine`, `extract`,
+`commonTangent`, `extendTrim`, `bezierExtremePoint` and `bezierBulgePoint`,
+positional or named. The scalar measurements `distance`, `angle`, `lineDistance`,
+`lineAngle`, `pathDistance`, `tangentAngle` and `spreadAngle` use their separate actual
 invocation coordinates. A Part's callback returns a
 literal containing `drawing` and optional `refs`. Drawing a child demands
 its private drawing. Reading a public field demands that field alone.
@@ -74,10 +75,12 @@ unproven calls fail preparation. Demanded errors abort the generation.
 The successful `demand` receipt relates actual source frames, read slots,
 branches and consumed Point/Path occurrences in exact operand order to
 native work and emitted paths. Scalar results have no geometry identity.
-Each supported operation currently dispatches once. A new operation
-needs explicit proof and native-count coverage. Multi-output operations,
-aggregate transforms and retained-path `offsetLine`/`extract` (with extra
-native verification dispatches) remain unsupported. Receipts are limited to
+Each authored call has one work row. Its ordered native dispatches include
+any required initialization, path certification, verification and presentation.
+Terminal store disposal is counted separately. A raw reversed offset lacks
+the native reference needed by `extract` and `extendTrim`. These calls fail
+even if an unused eager operation would have certified the original path.
+Multi-output operations and transforms remain unsupported. Receipts are limited to
 one current request. Selective execution has no cross-generation reuse,
 Source/Pick or drag authority, returned-Part membership or Style/Layer
 update contract. Ordinary Canvas and reusable sessions keep their existing

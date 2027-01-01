@@ -7,7 +7,7 @@ import { PatternSession } from '../src/session.ts'
 import { beginSourceEvaluation, demand, endSourceEvaluation } from '@nuinuicad/sdk/development'
 import type { CanvasGeometry, DemandReceipt } from '@nuinuicad/sdk/development'
 import type { WorkerReply } from '../src/contracts.ts'
-import { fixture, fixtureHeader, modules, stationModules } from './demand-fixture.ts'
+import { allowanceModules, fixture, fixtureHeader, modules, stationModules } from './demand-fixture.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
 async function run(pattern:Awaited<ReturnType<typeof fixture>>){
@@ -58,7 +58,9 @@ async function compare(file:File,files=modules){
   assert.ok(pattern.selective&&!pattern.reusable&&!pattern.sourceSites)
   const r=await run(pattern)
   assert.equal(r.status,'success',r.diagnostic)
-  assert.deepEqual(r.outside,[])
+  assert.deepEqual(r.outside,r.calls.some(c=>c.native.includes('nativePathInit'))?['nativePathDispose']:[])
+  assert.equal(r.demand?.counts.dispatches,r.calls.flatMap(c=>c.native).length)
+  assert.equal(r.demand?.counts.disposals,r.outside.length)
   assert.ok(r.demand&&validDemand(pattern.selective,r.demand,'test',r.canvasGeometry))
   assert.deepEqual(r.demand.work.map(({site,instance,native})=>({site,instance,native})),
     r.calls.map(({site,instance,native})=>({site,instance,native})))
@@ -335,7 +337,7 @@ export const view=canvas({draw:()=>Hand({})})`)
   assert.equal(failed.demand,undefined)
 })
 
-test('retained path issuance, verification and disposal stay outside ordinary selective proof',async()=>{
+test('retained path issuance and verification are attributed separately from terminal disposal',async()=>{
   const files=hand(`
 import {offsetLine,extract} from '@nuinuicad/sdk'
 const Hand=definePart({draw:()=>{
@@ -345,9 +347,209 @@ const Hand=definePart({draw:()=>{
   return {drawing:{section}}
 }})
 export const view=canvas({draw:()=>Hand({})})`)
-  const eager=await run(await fixture('Hand.ts',false,files))
+  const cold=await compare('Hand.ts',files)
+  assert.deepEqual(cold.calls.slice(-2).map(c=>c.native),[['nativePathInit','offsetLine'],['extract','nativePathVerifyOffsetJoined']])
+  assert.deepEqual(cold.outside,['nativePathDispose'])
+})
+
+const drafting=(drawing:string,flag=true)=>hand(`
+import {offsetLine,extract,reverse,join,extendTrim,bezier,bezierExtremePoint,bezierBulgePoint,spreadAngle,arc,commonTangent,onLine,pathDistance} from '@nuinuicad/sdk'
+const Hand=definePart({draw:({flag}:{flag:boolean})=>{
+  const a=point(0,0)
+  const b=point(10,0)
+  const base=segment(a,b)
+  const seam=offsetLine([base],1,{side:'left'})
+  const alias=flag?seam:base
+  const section=extract(alias,alias.start,'end')
+  const back=reverse(section)
+  const border=join([back])
+  const span=pathDistance(border,border.start,border.end)
+  const station=onLine(border,span/2)
+  const trimmed=extendTrim(seam,'end',point(12,1))
+  const exact=reverse(extract(trimmed,'start',trimmed.end))
+  const curve=bezier(a,b,{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  const peak=bezierExtremePoint(curve,90)
+  const bulge=bezierBulgePoint(reverse(curve))
+  const first=arc(a,2)
+  const second=arc(b,2)
+  const tangent=commonTangent(first,second,'external','left')
+  const turn=spreadAngle(10,10)
+  const equal=spreadAngle({length:20,spread:20})
+  const mark=offset(peak,turn,equal)
+  return {drawing:{${drawing}}}
+}})
+export const view=canvas({draw:()=>Hand({flag:${flag}})})`)
+
+const endpoints=hand(`
+import {extendTrim,extract,reverse,offsetLine,join,bezier,onLine,pathDistance} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+  const a=point(0,0)
+  const b=point(10,0)
+  const target=point(8,0)
+  const base=segment(a,b)
+  const alias=base
+  const raw=extract(reverse(base),'start','end')
+  const cut=extendTrim(raw,'start',target)
+  const moved=extendTrim(alias,'end',target)
+  const back=reverse(base)
+  const exact=extract(moved,moved.start,moved.end)
+  const joined=join([exact])
+  const seam=offsetLine([joined],2)
+  const contour=join([seam])
+  const station=onLine(moved,pathDistance(moved,moved.start,moved.end)/2)
+  const curve=bezier(a,b,{startAngle:0,startLength:3,endAngle:0,endLength:3})
+  const longer=extendTrim(curve,'end',point(12,0))
+  const reversed=reverse(longer)
+  return {drawing:{cut,moved,back,exact,joined,seam,contour,station,longer,reversed}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+
+function checkDispatches(result:Awaited<ReturnType<typeof compare>>,expected:(string|string[])[]){
+  assert.deepEqual(result.calls.map(c=>c.native),expected.map(value=>typeof value==='string'?[value]:value))
+  const {work,counts}=result.demand
+  const reject=(change:Partial<DemandReceipt>)=>assert.equal(validDemand(result.plan,{...result.demand,...change},'test',result.canvasGeometry),false)
+  // Balance the total to isolate the per-invocation proof.
+  for(const row of work){
+    const substitute=(native:string[])=>reject({
+      work:work.map(item=>item===row?{...row,native}:item),
+      counts:{...counts,dispatches:counts.dispatches+native.length-row.native.length},
+    })
+    row.native.forEach((_,i)=>substitute(row.native.filter((_,j)=>i!==j)))
+    substitute([...row.native,'nativePathVerifyExact'])
+    if(row.native.length>1)substitute([...row.native].reverse())
+  }
+  reject({counts:{...counts,disposals:counts.disposals+1}})
+  return reject
+}
+
+test('ordinary aliases issue each prerequisite once and preserve exact derived path kinds',async()=>{
+  const result=await compare('Hand.ts',endpoints)
+  const derive=['ordinaryDerive','ordinaryVerifyDerived']
+  const curve=['bezierProcess','bezierVerify']
+  const view='ordinaryPresentation'
+  const reject=checkDispatches(result,[
+    'point','point','segment','reverse','extract','point',
+    ['nativePathInit','certifiedPrimitive','verifyCertifiedPrimitive',...derive,...derive,'ordinaryExtendTrim','ordinaryVerifyEndpoint',view],
+    [...derive,view],[...derive,view],derive,derive,['offsetLine','nativePathVerifyExact'],['join','nativePathVerifyExact'],
+    'pathDistance','onLine','bezier','point',[...curve,...curve,view],[...curve,view],
+  ])
+  const {inputs}=result.demand
+  for(const use of inputs){
+    if(use.invocationCount)reject({inputs:inputs.map(item=>item===use?{...item,invocationCount:2}:item)})
+    if(use.pathKinds)reject({inputs:inputs.map(item=>item===use?{...item,pathKinds:{input:'arc',result:'arc'}}:item)})
+  }
+})
+
+test('branch-selected seam station leaves unused retention, feature and angle calls cold',async()=>{
+  for(const flag of [false,true]){
+    const result=await compare('Hand.ts',drafting('station',flag))
+    assert.equal(result.eagerCalls.length,23)
+    const path=(op:string)=>flag?[op,'nativePathVerifyOffsetJoined']:op
+    checkDispatches(result,['point','point','segment',...(flag?[['nativePathInit','offsetLine']]:[]),
+      path('extract'),path('reverse'),path('join'),'pathDistance','onLine'])
+    assert.deepEqual(JSON.parse(result.json).station,{x:5,y:flag?1:0})
+  }
+})
+
+test('full drafting preserves retained verification, tangent, feature points and equal scalar invocations',async()=>{
+  const result=await compare('Hand.ts',drafting('station,border,trimmed,exact,bulge,tangent,mark'))
+  const verified=(op:string)=>[op,'nativePathVerifyOffsetJoined']
+  const reject=checkDispatches(result,[
+    'point','point','segment',['nativePathInit','offsetLine'],verified('extract'),verified('reverse'),verified('join'),
+    'pathDistance','onLine','point',['extendTrim','nativePathVerifyEndpoint'],verified('extract'),['reverse','nativePathVerifyExact'],
+    'bezier','reverse','bezierBulgePoint','arc','arc','commonTangent','bezierExtremePoint','spreadAngle','spreadAngle','offset',
+  ])
+  const {inputs,angles}=result.demand
+  assert.equal(angles.length,2)
+  assert.equal(angles[0]!.result,angles[1]!.result)
+  assert.notEqual(angles[0]!.target.site,angles[1]!.target.site)
+  reject({angles:[...angles].reverse()})
+  reject({angles:angles.slice(1)})
+  for(const use of inputs){
+    reject({inputs:inputs.map(item=>item===use?{...item,role:'wrong'}:item)})
+    if(use.numeric)reject({inputs:inputs.map(item=>item===use?{...item,numeric:{...use.numeric!,operand:1}}:item)})
+    if(use.role==='first')reject({inputs:inputs.map(item=>item===use?{...item,input:inputs.find(u=>u.role==='second')!.input!}:item)})
+  }
+  assert.equal(validDemand(result.plan,result.demand,'stale',result.canvasGeometry),false)
+  reject({identity:JSON.stringify({...result.plan.identity,revision:'other'})})
+  const boundary=inputs.find(use=>use.role==='left')!
+  reject({inputs:inputs.map(use=>use===boundary?{...use,role:'right'}:use)})
+})
+
+test('invalid demanded calls abort and dispose only initialized stores',async()=>{
+  for(const [drawing,original,invalid,operation,cleanup] of [
+    ['trimmed','point(12,1)','point(0,1)','extendTrim',true],
+    ['mark','spreadAngle(10,10)','spreadAngle(10,30)','spreadAngle',false],
+    ['bulge','reverse(curve)','reverse(base)','bezierBulgePoint',false],
+  ] as const){
+    const files=(output:string)=>hand(drafting(output)['Hand.ts'].replace(original,invalid))
+    const cold=await run(await fixture('Hand.ts',true,files('a')))
+    assert.equal(cold.status,'success')
+    assert.deepEqual(cold.calls.map(c=>c.op),['point'])
+    assert.deepEqual(cold.outside,[])
+    const failed=await run(await fixture('Hand.ts',true,files(drawing)))
+    assert.equal(failed.status,'error')
+    assert.equal(failed.demand,undefined)
+    assert.deepEqual(failed.calls.at(-1)?.native,[operation])
+    assert.deepEqual(failed.outside,cleanup?['nativePathDispose']:[])
+  }
+})
+
+test('cross-Part seam aliases preserve the station without eager endpoint certification',async()=>{
+  const pattern=await fixture('Hand.ts',true,allowanceModules)
+  const cold=await run(pattern)
+  const eager=await run(await fixture('Hand.ts',false,allowanceModules))
+  assert.equal(cold.status,'success',cold.diagnostic)
   assert.equal(eager.status,'success',eager.diagnostic)
-  assert.deepEqual(eager.calls.slice(-2).map(c=>c.native),[['nativePathInit','offsetLine'],['extract','nativePathVerifyOffsetJoined']])
-  assert.deepEqual(eager.outside,['nativePathDispose'])
-  await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective/)
+  assert.ok(pattern.selective&&cold.demand&&validDemand(pattern.selective,cold.demand,'test',cold.canvasGeometry))
+  assert.deepEqual(cold.calls.map(c=>c.native),[
+    ['point'],['point'],['segment'],['nativePathInit','offsetLine'],
+    ['extract','nativePathVerifyOffsetJoined'],['reverse','nativePathVerifyOffsetJoined'],['pathDistance'],['onLine'],['spreadAngle'],['offset'],
+  ])
+  assert.deepEqual(eager.calls.slice(4,8).map(c=>c.native),[
+    ['nativePathInit','certifiedPrimitive','verifyCertifiedPrimitive','ordinaryDerive','ordinaryVerifyDerived','ordinaryPresentation'],
+    ['offsetLine','nativePathVerifyExact'],['extract','nativePathVerifyOffsetJoined'],['reverse','nativePathVerifyExact'],
+  ])
+  assert.deepEqual(cold.outside,['nativePathDispose'])
+  assert.deepEqual(eager.outside,cold.outside)
+  assert.equal(cold.json,eager.json)
+  assert.deepEqual(cold.canvasGeometry,eager.canvasGeometry)
+  assert.deepEqual(JSON.parse(cold.json).station,{x:5,y:-2})
+})
+
+test('an unowned raw offset reversal cannot borrow eager-only custody for extraction',async()=>{
+  const text=allowanceModules['Hand.ts'].replace("reverse(extract(path,'start',end))","extract(reverse(path),end,'end')")
+  const graph={...allowanceModules,'Hand.ts':text}
+  const eager=await run(await fixture('Hand.ts',false,graph))
+  assert.equal(eager.status,'success',eager.diagnostic)
+  assert.deepEqual(eager.calls.find(c=>c.op==='reverse')?.native,['reverse','nativePathVerifyExact'])
+  const cold=await run(await fixture('Hand.ts',true,graph))
+  assert.equal(cold.status,'error')
+  assert.match(cold.diagnostic!,/Native offset extraction reference unavailable/)
+  assert.equal(cold.demand,undefined)
+  assert.deepEqual(cold.calls.slice(-2).map(c=>[c.op,c.native]),[['reverse',['reverse']],['extract',[]]])
+  assert.deepEqual(cold.outside,['nativePathDispose'])
+})
+
+test('two Part instances certify independent ordinary joins and retain their own endpoint inputs',async()=>{
+  const files=hand(`
+import {join,offsetLine,extendTrim} from '@nuinuicad/sdk'
+const Panel=definePart({draw:()=>{
+  const line=segment(point(0,0),point(10,0))
+  const path=join([join([line])])
+  const cut=extendTrim({source:path,endpoint:'end',target:point(8,0)})
+  const seam=offsetLine({sources:[cut],distance:1})
+  return {drawing:{seam}}
+}})
+const Both=definePart({draw:()=>({drawing:{left:Panel({}),right:Panel({})}})})
+export const view=canvas({draw:()=>Both({})})`)
+  const result=await compare('Hand.ts',files)
+  const panel=(init:string[])=>['point','point','segment','join','join','point',
+    [...init,'join','ordinaryVerifyJoin','ordinaryDerive','ordinaryVerifyDerived','ordinaryExtendTrim','ordinaryVerifyEndpoint','ordinaryPresentation'],
+    ['offsetLine','nativePathVerifyExact']]
+  const reject=checkDispatches(result,[...panel(['nativePathInit']),...panel([])])
+  const {inputs}=result.demand
+  const cuts=inputs.filter(use=>use.role==='source')
+  assert.deepEqual(cuts.map(c=>c.invocationCount),[2,2])
+  reject({inputs:inputs.map(use=>use===cuts[1]?{...use,input:cuts[0]!.input!}:use)})
 })

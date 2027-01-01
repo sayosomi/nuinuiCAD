@@ -80,3 +80,27 @@ export const view=canvas({draw:()=>{
       .replace('extra:point(91,0)','extra:point(91,0),upper:body.outline')
       .replace('drawing:{body,hand}','drawing:{face,body,hand}'),
 }
+
+export const allowanceModules={...modules,
+  'BodyFront.ts':`
+import {offsetLine,extendTrim} from '@nuinuicad/sdk'
+export const Body=definePart({draw:()=>{
+  const base=segment(point(0,0),point(10,0))
+  const unused=extendTrim(base,'end',point(8,0))
+  const seam=offsetLine([base],2)
+  return {drawing:{unused,seam},refs:{seam,alias:seam}}
+}})`,
+  'Hand.ts':`
+import {Body} from './BodyFront.ts'
+import {extract,reverse,onLine,pathDistance,spreadAngle} from '@nuinuicad/sdk'
+const Hand=definePart({draw:({path,end}:{path:Path,end:Point})=>{
+  const section=reverse(extract(path,'start',end))
+  const station=onLine(section,pathDistance(section,section.start,section.end)/2)
+  const notch=offset(station,0,spreadAngle(10,10)/60)
+  return {drawing:{section,station,notch}}
+}})
+export const view=canvas({draw:()=>{
+  const body=Body({})
+  return Hand({path:body.alias,end:body.seam.end})
+}})`,
+}
