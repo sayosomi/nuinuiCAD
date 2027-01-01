@@ -126,6 +126,13 @@ test('resolved public binding observations do not force unused drawing, refs or 
   assert.equal(aliases.length,2)
   assert.deepEqual(aliases[0]!.origin,aliases[1]!.origin)
   assert.ok(observed.demand!.inputs.some(use=>JSON.stringify(use.input)===JSON.stringify(aliases[0]!.origin)), 'public observation must name an actually consumed geometry origin')
+  const receipt=observed.demand,plan=prepared.selective
+  const argument=sourceObservation.inspections.find(row=>row.role==='from'&&row.value.kind==='point')!
+  const invalid=sourceObservation.inspections.map(row=>row===argument?{...row,value:{kind:'point' as const,point:{x:999,y:999}}}:row)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:invalid}},'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:sourceObservation.inspections.slice(1)}},'test',observed.canvasGeometry),false)
+  assert.ok(sourceObservation.bindingInspections.length)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:[]}},'test',observed.canvasGeometry),false)
 })
 
 test('rendered direct line retains exact binding and endpoint projections in the private packet',async()=>{
@@ -177,6 +184,12 @@ test('same-coordinate public references remain separate observed origins and unr
   refuse(replace({...seam,binding:{...seam.binding,binding:'unknown'}}))
   refuse([...sourceObservation.bindings,seam])
   refuse(sourceObservation.bindings.filter(row=>row!==seam))
+  const bindingSite=plan.sourceObservationSites!.bindings!.find(site=>site.id===seam.binding.binding)!
+  const bindingSlot=bindingSite.file+':'+bindingSite.initializer.start+'-'+bindingSite.initializer.end
+  const read=receipt.reads.find(row=>row.slot===bindingSlot&&row.instance===seam.binding.instance)!
+  assert.ok(read)
+  const fabricated={...receipt,reads:[...receipt.reads,{...read,cell:Math.max(...receipt.reads.map(row=>row.cell))+1}],sourceObservation:{...sourceObservation,bindings:replace({...seam,binding:{...seam.binding,totalCount:2}})}}
+  assert.equal(validDemand(plan,fabricated,'test',observed.canvasGeometry),false)
   assert.equal(validDemand(plan,baseReceipt,'test',observed.canvasGeometry),false)
   assert.equal(validDemand(pattern.selective!,receipt,'test',observed.canvasGeometry),false)
   assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,outputs:sourceObservation.outputs.slice(1)}},'test',observed.canvasGeometry),false)

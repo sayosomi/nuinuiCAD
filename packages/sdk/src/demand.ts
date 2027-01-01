@@ -1,6 +1,6 @@
 import { finite, observeNativeDispatch } from './binding.ts'
 import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive } from './part-reuse.ts'
-import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SourceBindingObservation, SpreadAngleInvocation } from './part-reuse.ts'
+import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SourceBindingObservation, SourceInspection, BindingInspection, SpreadAngleInvocation } from './part-reuse.ts'
 
 const MAX_EVIDENCE=2*1024*1024
 type Cell = {read:()=>unknown}
@@ -17,7 +17,7 @@ type PendingPresentation={order:number;apply:()=>void}
 type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 // Private observed evidence is not a complete ordinary Source receipt.
-export type DemandSourceObservation=Readonly<{bindings:readonly SourceBindingObservation[];outputs:readonly SourceOutput[]}>
+export type DemandSourceObservation=Readonly<{bindings:readonly SourceBindingObservation[];outputs:readonly SourceOutput[];inspections:readonly SourceInspection[];bindingInspections:readonly BindingInspection[]}>
 export type DemandReceipt = {
   counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number;layerDeclarations?:number;collectionExtra?:number}
   angles:readonly SpreadAngleInvocation[]
@@ -55,7 +55,7 @@ export function createDemand(context:{
   const observedCells=new WeakMap<Cell,()=>{value:unknown}|undefined>()
   let state:{
     work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[]
-    next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number
+    next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number;observeSource:boolean
     attempts:number;dispatches:number;disposals:number;native:string[]|undefined
     presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>
   }|undefined
@@ -85,7 +85,7 @@ export function createDemand(context:{
       }catch(error){status='failed';throw error}
       finally{owner.consumer=consumer}
     }}
-    observedCells.set(result,()=>{
+    if(owner.observeSource)observedCells.set(result,()=>{
       if(state!==owner||!sourceRecordingActive())throw Error('Stale selective binding observation')
       return status==='done'?{value}:undefined
     })
@@ -176,7 +176,7 @@ export function createDemand(context:{
     // The first private observation scope is an actual branded Part. Plain
     // record bindings need their own compiler shape proof before admission.
     if(!parts.has(value))return false
-    if(!state||!sourceRecordingActive())throw Error('Selective binding observation outside current evaluation')
+    if(!state?.observeSource||!sourceRecordingActive())throw Error('Selective binding observation outside current evaluation')
     const seen=new Set<object>()
     let count=0
     const peek=(cell:Cell|undefined)=>{
@@ -223,9 +223,9 @@ export function createDemand(context:{
       arrays.set(value,Object.freeze(elements))
       return value
     },
-    begin(){
+    begin(observeSource=false){
       if(state||!sourceRecordingActive())throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map()}
+      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map()}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){

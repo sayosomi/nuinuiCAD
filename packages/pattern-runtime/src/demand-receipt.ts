@@ -1,6 +1,6 @@
 import type { CanvasGeometry, DemandReceipt, SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
-import { validSpreadAngleCensus, validTarget } from './source-inspection.ts'
+import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import { demandOperands } from './demand-operands.ts'
 import { nativeSequence } from './demand-native.ts'
 import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
@@ -319,10 +319,14 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const declared=new Map(sites.bindings?.map(binding=>[binding.id,binding])??[])
     const span=(file:string,start:number,end:number)=>JSON.stringify([file,start,end])
     const definitions=new Map(sites.calls.map(call=>[span(call.file,call.call.start,call.call.end),call]))
-    const readSlots=new Map<string,{cells:Set<number>;instances:Set<string>}>()
+    const readSlots=new Map<string,{cells:Set<number>;instances:Map<string,number>}>()
     for(const read of receipt.reads){
-      const group=readSlots.get(read.slot)??{cells:new Set<number>(),instances:new Set<string>()}
-      group.cells.add(read.cell);group.instances.add(read.instance);readSlots.set(read.slot,group)
+      const group=readSlots.get(read.slot)??{cells:new Set<number>(),instances:new Map<string,number>()}
+      // This static observation lane has one lexical memo cell per slot and
+      // concrete Part frame. A second ID cannot inflate binding counts.
+      const previous=group.instances.get(read.instance)
+      if(previous!==undefined&&previous!==read.cell)return false
+      group.cells.add(read.cell);group.instances.set(read.instance,read.cell);readSlots.set(read.slot,group)
     }
     const originKey=(origin:SourceOccurrence)=>JSON.stringify([origin.site,origin.instance,origin.ordinal,origin.projection,origin.resultKind,origin.pathKind,origin.splitId,origin.member,origin.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
     const byOrigin=new Map<string,import('@nuinuicad/sdk/development').BindingReference[]>()
@@ -359,7 +363,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const call=definitions.get(span(binding.file,binding.initializer.start,binding.initializer.end))
       const readGroup=readSlots.get(binding.file+':'+binding.initializer.start+'-'+binding.initializer.end)
       if(!call||!readGroup)continue
-      for(const instance of readGroup.instances){
+      for(const instance of readGroup.instances.keys()){
         if(call.operation==='part'){
           const child=children.get(JSON.stringify([instance,call.id]))
           if(!child||!call.definition)return false
@@ -406,6 +410,56 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       references.push(binding);byOrigin.set(originId,references)
     }
     if(expectedKeys.size)return false
+    // Actual argument/result values of the positively proved demanded work.
+    // Keep inspection separate from write authorization and account for the
+    // consumed origin, not an arbitrary equal-coordinate object.
+    if(!Array.isArray(packet.inspections)||!Array.isArray(packet.bindingInspections)
+      ||!validInspectionSites(sites,packet.inspections)||!validBindingInspectionSites(sites,packet.bindingInspections))return false
+    const inspected=new Map<string,Map<string,import('@nuinuicad/sdk/development').InspectionValue>>()
+    for(const row of packet.inspections){
+      if(row.target.projection==='scalar'||!kind(row.target)||row.target.projection!=='result')return false
+      const id=originKey(row.target),roles=inspected.get(id)??new Map()
+      if(roles.has(row.role))return false
+      roles.set(row.role,row.value);inspected.set(id,roles)
+    }
+    for(const row of receipt.work){
+      if(row.origin.projection==='scalar')return false
+      const roles=inspected.get(originKey(row.origin))
+      const operation=calls.get(row.site)?.operation
+      const expected=operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:[]
+      if(!roles||roles.size!==expected.length||!expected.every(role=>roles.has(role)))return false
+    }
+    const samePoint=(a:{x:number;y:number},b:{x:number;y:number})=>Object.is(a.x,b.x)&&Object.is(a.y,b.y)
+    const actualPoint=(origin:SourceOccurrence)=>{
+      const source=inspected.get(originKey({...origin,projection:'result'}))?.get('result')
+      return origin.projection==='result'&&source?.kind==='point'?source.point:source?.kind==='path'&&(origin.projection==='start'||origin.projection==='end')?source[origin.projection]:undefined
+    }
+    for(const use of receipt.inputs){
+      if(use.target.projection==='scalar'||!use.input)return false
+      const input=actualPoint(use.input),observed=inspected.get(originKey(use.target))?.get(use.role)
+      if(!input||observed?.kind!=='point'||!samePoint(input,observed.point))return false
+    }
+    for(const [index,output] of receipt.outputs.entries()){
+      const item=geometry[index]!
+      if(item.kind==='point'){
+        const point=actualPoint(output)
+        if(!point||!samePoint(point,item.point))return false
+      }else if(item.kind==='segment'){
+        const inspectedPath=inspected.get(originKey(output))?.get('result')
+        if(inspectedPath?.kind!=='path'||inspectedPath.pathKind!=='segment'||!samePoint(inspectedPath.start,item.start)||!samePoint(inspectedPath.end,item.end))return false
+      }else return false
+    }
+    const expectedInspections=new Set<string>()
+    for(const site of declared.values())if(site.inspection){
+      const readGroup=readSlots.get(site.file+':'+site.initializer.start+'-'+site.initializer.end)
+      for(const instance of readGroup?.instances.keys()??[])expectedInspections.add(rowKey(site.id,instance,[]))
+    }
+    for(const binding of packet.bindingInspections){
+      const site=declared.get(binding.binding)
+      if(!site||binding.ordinal!==0||!exactFrames(binding.instance,binding.frames)||!expectedInspections.delete(rowKey(binding.binding,binding.instance,[])))return false
+      if(binding.geometry&&(!kind(binding.geometry)||!byOrigin.get(originKey(binding.geometry))?.some(reference=>reference.binding===binding.binding&&reference.instance===binding.instance&&reference.ordinal===binding.ordinal&&!reference.members.length)))return false
+    }
+    if(expectedInspections.size)return false
     return packet.outputs.every((selected,index)=>{
       if(!selected)return false
       const {bindings,path,...origin}=selected,base=receipt.outputs[index]!
