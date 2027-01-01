@@ -328,6 +328,22 @@ one-edit burst/Undo/Redo, held native receipt/late key, and no write for
 nonfinite or cancelling input. Other operation inner-expression leaves
 remain outside this scoped route.
 
+Existing indexed relative Source conversion is additionally supported for
+a prior immutable readonly tuple of directly authored distinct Point values
+returned under one private root. `Points[i]` and `Points[(i)]` identify the
+same immutable index binding; independent equal-valued identifiers do not.
+Finite safe integer arithmetic +/− is admitted only with exact static index
+identity and valid ordinary TypeScript. For example use `Points[i + 1]!`
+when TypeScript requires a non-null assertion; the assertion itself grants
+no authority and an out-of-bounds or unproved index is still refused.
+Both native publications verify every tuple member, concrete path/binding,
+selected input, signed operands, unchanged downstream and complete roster.
+Mutable/escaped/aliased or generated collections, dynamic index calls,
+shared owners and indexed absolute-base chooser remain held.
+The `--indexed-relative` registered Host verifies exact Source conversions,
+coincident siblings, subsequent source move of the selected member,
+standard assertion syntax, independent-index refusal and native Undo/Redo.
+
 ## Projected fixed-operand motion proof (#3634)
 
 Run the native-only explicit Node Worker fixture with the same locked geometry WASM used by the extension preview:
