@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { build } from 'esbuild'
 import type { CanvasGeometry } from '@nuinuicad/sdk/development'
-import { pointConversionBaseCandidates, planBaseConversion, verifyBaseConversion, inspectPatternIdentity, planPointConversion, preparePattern, verifyPointConversion } from '../src/compiler.ts'
+import { absolutePointBaseTargetOffer, pointConversionBaseCandidates, planBaseConversion, verifyBaseConversion, inspectPatternIdentity, planPointConversion, preparePattern, verifyPointConversion } from '../src/compiler.ts'
 import type { PatternSnapshot, PointOperation } from '../src/compiler.ts'
 import { instrumentSourceSites } from '../src/source-sites.ts'
 
@@ -278,4 +278,15 @@ test('new dependency must not change an unobserved shared Part with a dynamic ba
   assert.ok(verifyBaseConversion(plan,sites,evidence))
   const other=(s:PatternSnapshot)=>({...s,files:s.files.map(f=>({...f,text:f.text.replace('Root({x:10})','Root({x:30})')}))})
   assert.deepEqual((await evaluate(other(plan.snapshot))).evidence.geometry,(await evaluate(other(snapshot))).evidence.geometry)
+})
+
+
+test('static base-conversion offer omits nonconstant and nonpoint source sites without running a proposal',async()=>{
+  const {old,text}=await absolute('  const A=pt(10,20), B=pt(12+1,24), C=pt(A.x,24), D=xy(A,1,2)','A,B,C,D')
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const offered=(name:string)=>absolutePointBaseTargetOffer(old.sites,snapshot,old.evidence.outputs.find(o=>o.path[0]===name)!.site)
+  assert.equal(offered('A'),true)
+  assert.equal(offered('B'),true)
+  assert.equal(offered('C'),false)
+  assert.equal(offered('D'),false)
 })

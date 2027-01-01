@@ -103,6 +103,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     live:()=>boolean
     command:(commandId:PreviewCanvasCommand)=>void
     canClearSelection:()=>boolean
+    canConvertPoints:()=>boolean
     canSelectInstance:()=>boolean
     canSelectBelongingRange:()=>boolean
     canCreatePoint:()=>boolean;creatingPoint:()=>boolean;createPoint:()=>void;pointConversionOffer:(editor:vscode.TextEditor)=>PointConversionOffer|undefined;convertPoint:(editor:vscode.TextEditor|undefined,to:PointOperation)=>void
@@ -127,7 +128,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   let clearSelectionContextAvailable:boolean|undefined
   let instanceSelectionContextAvailable:boolean|undefined
   let rangeSelectionContextAvailable:boolean|undefined
-  let creationContextAvailable:boolean|undefined,creationContextActive:boolean|undefined
+  let creationContextAvailable:boolean|undefined,creationContextActive:boolean|undefined,conversionContextAvailable:boolean|undefined
   const refreshContext=()=>{
     const active=activeCanvas(),canCreate=active?.canCreatePoint()??false,creating=active?.creatingPoint()??false
     if(creationContextAvailable!==canCreate){creationContextAvailable=canCreate;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',canCreate)}
@@ -136,6 +137,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     const available=!!editor&&vscode.workspace.isTrusted&&isTypeScriptCanvasSource(editor.document)&&matching(editor.document).length===1
     revealContextAvailable=available
     void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasRevealAvailable',available)
+    const canConvert=active?.canConvertPoints()??false
+    if(conversionContextAvailable!==canConvert){conversionContextAvailable=canConvert;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasPointConversionTarget',canConvert)}
     const canClear=activeCanvas()?.canClearSelection()??false
     if(clearSelectionContextAvailable!==canClear){clearSelectionContextAvailable=canClear;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',canClear)}
     const canInstance=activeCanvas()?.canSelectInstance()??false
@@ -373,7 +376,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   let testPointConversionDecision:boolean|undefined
   let holdPointConversionProof=false
   const heldPointConversions:(()=>Promise<void>)[]=[]
-  const dispose=()=>{opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectInstance',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectBelongingRange',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationActive',false);editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
+  const dispose=()=>{opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasPointConversionTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectInstance',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectBelongingRange',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationActive',false);editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
   const open=async(document:vscode.TextDocument):Promise<void>=>{
     noteCommand('open:feature')
     const token=++opening
@@ -680,6 +683,18 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const op=site?.operation
         return op==='point'||op==='offset'||op==='polar'?{operation:op,fingerprint:published.sourceFingerprint,generation,session:key}:undefined
       }
+      const offerCache=new WeakMap<SourceSites,Map<string,boolean>>()
+      const canConvertPoints=()=>{
+        if(!panel.active||!selectionAvailable||!published?.sites||published!==lastAccepted||published.generation!==generation||pointCreation||pendingPick||pendingCopy||pendingDrag||pendingStep)return false
+        const {sites,snapshot}=published
+        let cache=offerCache.get(sites)
+        if(!cache){cache=new Map();offerCache.set(sites,cache)}
+        return selectedTargets.some(target=>{
+          if(!target.site)return false
+          if(!cache!.has(target.site))cache!.set(target.site,compiler.absolutePointBaseTargetOffer(sites,snapshot,target.site))
+          return cache!.get(target.site)===true
+        })
+      }
       const requestPointConversion=(origin:vscode.TextEditor|undefined,to:PointOperation)=>{
         finishPointConversion()
         const targets=origin?undefined:selectedTargets
@@ -687,7 +702,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const editors=origin?[origin]:vscode.window.visibleTextEditors.filter(e=>isTypeScriptCanvasSource(e.document)&&
           relative(root,canonicalPath(e.document.uri)).split(sep).join('/')===targetFile&&vscode.workspace.fs.isWritableFileSystem(e.document.uri.scheme)!==false)
         const editor=editors.find(e=>e===sourceEditor)??editors[0]
-        if(!editor||targets&&(!selectionAvailable||!targets.length||!panel.active||editor.selections.length!==1)){
+        if(!editor||targets&&(!canConvertPoints()||!targets.length||!panel.active||editor.selections.length!==1)){
           void vscode.window.showInformationMessage(vscode.env.language.toLowerCase().startsWith('ja')
             ?'対象の点を選択し、編集可能なソースを Canvas の隣に開いてください。'
             :'Select supported points and open their writable source beside Canvas.');return
@@ -1527,7 +1542,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       sessions.set(key,{
         live:()=>ready&&!retired&&panel.visible&&vscode.workspace.isTrusted,
         command:commandId=>post({type:'canvasCommand',generation,commandId}),
-        canClearSelection:()=>selectionAvailable&&!!published&&published.generation===generation,
+        canClearSelection:()=>selectionAvailable&&!!published&&published.generation===generation,canConvertPoints,
         canSelectInstance:()=>instanceSelectionAvailable&&!!published&&published.generation===generation,
         canSelectBelongingRange:()=>rangeSelectionAvailable&&!!published&&published.generation===generation,
         canCreatePoint,creatingPoint:()=>!!pointCreation,createPoint:beginPointCreation,pointConversionOffer,convertPoint:requestPointConversion,
@@ -1627,6 +1642,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(raw.selectionChanged||JSON.stringify(selectedTargets)!==JSON.stringify(raw.targets)){
             selectedTargets=raw.targets
             if(pendingPointConversion?.state!=='claimed')finishPointConversion()
+            refreshContext()
           }
           const rangeAvailable=raw.available===true&&raw.rangeAvailable===true
           if(raw.generation===generation&&typeof raw.available==='boolean'&&typeof raw.instanceAvailable==='boolean'&&(selectionAvailable!==raw.available||instanceSelectionAvailable!==raw.instanceAvailable||rangeSelectionAvailable!==rangeAvailable)){
@@ -1805,7 +1821,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,clearSelection:clearSelectionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
+  return {activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldPointConversionProof:async(hold:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test){holdPointConversionProof=hold;if(!hold)for(const deliver of heldPointConversions.splice(0))await deliver()}},
     setPointConversionDecision:(decision:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test&&typeof decision==='boolean')testPointConversionDecision=decision},
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},

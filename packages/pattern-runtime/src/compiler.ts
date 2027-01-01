@@ -647,7 +647,7 @@ export function planPointConversion(table:SourceSites,snapshot:PatternSnapshot,e
 import { baseChoices } from './base-conversion.ts'
 import type { BaseSelection } from './base-conversion.ts'
 export type { BaseSelection, BaseCandidate, BaseConversionPlan } from './base-conversion.ts'
-export { planBaseConversion, verifyBaseConversion } from './base-conversion.ts'
+export { planBaseConversion, verifyBaseConversion, absolutePointBaseTargetOffer } from './base-conversion.ts'
 
 export function pointConversionBaseCandidates(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
   accepted:PointConversionEvidence,selection:BaseSelection,to:'offset'|'polar',module?:WebAssembly.Module){

@@ -1999,6 +1999,19 @@ const testSourceConvert=async()=>{
   assert.equal(doc.getText(),oldText);assert.equal(doc.version,oldVersion)
   write({step:'TS pending conversion caret departure and return refuses late actual proof'})
   write({step:'TS direct point conversion six source routes, test-host approximation decision cancel/accept, exact geometry and Undo/Redo PASS'})
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'Canvas enabled for target eligibility witness')
+  const targetView=await renderedAfter(0)
+  const edge=targetView.geometry.find(g=>g.path.join('.')==='probeEdge')
+  assert.ok(edge&&edge.kind==='segment')
+  const x=(edge.start.x+edge.end.x)/2,y=(edge.start.y+edge.end.y)/2
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:targetView.size.width/2+targetView.viewport.panX+x*targetView.viewport.zoom,y:targetView.size.height/2+targetView.viewport.panY-y*targetView.viewport.zoom})
+  const targetState=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  await until(async()=>{const o=await observation(),s=await targetState();return o?.type==='selection'&&o.path?.join('.')==='probeEdge'&&s.clearSelection===true&&s.pointConversion===false},'line-only selection cannot convert points')
+  write({step:'TS conversion select formula point'})
+  await until(async()=>{const o=await observation(),s=await targetState();return o?.type==='selection'&&o.path?.join('.')==='computed'&&s.clearSelection===true&&s.pointConversion===false},'formula-only selection cannot introduce a new base')
+  write({step:'TS conversion mix absolute and formula'})
+  await until(async()=>{const o=await observation(),s=await targetState();return o?.type==='selection'&&o.paths?.some(p=>p.join('.')==='absolute')&&o.paths?.some(p=>p.join('.')==='computed')&&s.pointConversion===true},'mixed selection permits its absolute point')
+  write({step:'Canvas conversion target context distinguishes line, formula, and mixed valid target'})
   for(const action of ['cancel','stale','visualEscape','visual','multiStale','multi','hidden','decline','visible']){
     const multi=action.startsWith('multi')
     const source=multi?undefined:await select('absolute'),startVersion=doc.version

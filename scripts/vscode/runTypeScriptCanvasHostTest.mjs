@@ -26,7 +26,7 @@ if(testScenario==='sourceConvert'||testScenario==='curveSideStep'||testScenario=
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':false,
@@ -207,7 +207,9 @@ const Drawing=CAD.definePart(()=>{
   const twinOrigin=CAD.point(20,26)
   const absolute=CAD.point(20,30)
   const second=CAD.point(30,30)
-  return {a,b,c,d,e,f,visibleOrigin,twinOrigin,absolute,second}
+  const computed=CAD.point(36,base.y-8)
+  const probeEdge=CAD.segment(base,CAD.point(36,20))
+  return {a,b,c,d,e,f,visibleOrigin,twinOrigin,absolute,second,computed,probeEdge}
 })
 export const drawing=CAD.canvas({draw:()=>Drawing({})})
 `)
@@ -853,10 +855,14 @@ try{
     await window.keyboard.press(process.platform==='darwin'?'Control+Shift+p':'Control+Shift+Alt+p')
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas')
-    const clickPoint=async(name,modifiers=[])=>{
+    const clickPoint=async(name,modifiers=[],button='left')=>{
       const position=await frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
-      await canvas.click({position,modifiers,timeout:5000})
+      await canvas.click({position,modifiers,button,timeout:5000})
     }
+    await waitCommandStep('TS conversion select formula point')
+    await clickPoint('computed')
+    await waitCommandStep('TS conversion mix absolute and formula')
+    await clickPoint('absolute',['Shift'])
     for(const action of ['cancel','stale','visualEscape','visual','multiStale','multi','hidden','decline','visible']){
       if(action.startsWith('multi')){
         await waitCommandStep('TS select two absolute points '+action)
@@ -864,9 +870,24 @@ try{
         await clickPoint('second',['Shift'])
       }
       await waitCommandStep('TS base '+action)
-      if(!action.startsWith('multi'))await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
+      if(!action.startsWith('multi')){
+        const sourceLine=window.locator('.monaco-editor .view-lines .view-line').filter({hasText:/const\s+absolute/}).first()
+        await sourceLine.getByText('absolute',{exact:true}).click({timeout:5000})
+        await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
+      }
       const polar=action==='decline'||action==='visible'
-      await window.keyboard.press((process.platform==='darwin'?'Control+Shift+':'Control+Shift+Alt+')+(polar?'p':'y'))
+      if(action==='multi'){
+        await clickPoint('absolute',[],'right')
+        const menu=window.locator('.monaco-menu:visible')
+        const group=menu.getByText('Convert',{exact:true}).first()
+        await group.waitFor({state:'visible',timeout:10000})
+        const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]')
+        await row.hover();await row.click({delay:150})
+        const item=menu.getByText('XY Offset…',{exact:true}).first()
+        await item.waitFor({state:'visible',timeout:10000})
+        await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150})
+        await menu.first().waitFor({state:'hidden',timeout:10000})
+      }else await window.keyboard.press((process.platform==='darwin'?'Control+Shift+':'Control+Shift+Alt+')+(polar?'p':'y'))
       const input=palette.locator('.quick-input-box input').first()
       await input.waitFor({state:'visible',timeout:5000})
       if(action.startsWith('visual')){

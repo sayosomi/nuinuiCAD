@@ -64,6 +64,24 @@ function declaration(source:ts.SourceFile,site:CallSite){
   return visit(source)
 }
 
+// Static target projection for the Canvas command/menu only. It does not
+// search bases or evaluate a drawing. Actual eligibility is still proved by
+// baseChoices using the current accepted native occurrence and geometry.
+export function absolutePointBaseTargetOffer(table:SourceSites,snapshot:PatternSnapshot,siteId:string):boolean{
+  const site=table.calls.find(c=>c.id===siteId&&c.operation==='point')
+  if(!site||site.arguments.length!==2)return false
+  const text=snapshot.files.find(f=>f.path===site.file)?.text
+  if(text===undefined)return false
+  const source=ts.createSourceFile(site.file,text,ts.ScriptTarget.Latest,true)
+  const decl=declaration(source,site),call=decl?.initializer
+  if(!call||!ts.isCallExpression(call))return false
+  return ['x','y'].every(role=>{
+    const arg=site.arguments.find(a=>a.role===role&&!a.shorthand)
+    const expression=arg&&expressionAt(call,arg.value.start)
+    return !!expression&&constant(expression)!==undefined
+  })
+}
+
 // An approximate result may escape only directly through the root return.
 // A matching rounded output cannot certify other reads (including branches).
 function returnedOnly(program:ts.Program,source:ts.SourceFile,table:SourceSites,decl:ts.VariableDeclaration,selected:SourceOutput){
