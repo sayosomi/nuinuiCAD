@@ -1535,7 +1535,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
       await expect(launchDogfood(["--root", context.dogfoodRoot, ...args], launchOverrides(context, {
         platform: "darwin", spawn,
         ...macProcesses([code, "--new-window", ...flags])
-      }))).rejects.toThrow(/⌘Q.*dogfood:launch/);
+      }))).rejects.toThrow(/異なる拡張機能パス.*⌘Q.*dogfood:launch/);
     }
     expect(spawn).not.toHaveBeenCalled();
     expect(currentSelectionText(context)).toBe(selection);
@@ -1557,7 +1557,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
     const launched = launchDogfood(["--root", context.dogfoodRoot], launchOverrides(context, {
       platform: "darwin", spawn, ...macProcesses([executable, ...args])
     }));
-    if (conflict) await expect(launched).rejects.toThrow(/⌘Q/);
+    if (conflict) await expect(launched).rejects.toThrow(/異なる拡張機能パス.*⌘Q/);
     else await expect(launched).resolves.toBe(0);
     expect(spawn).toHaveBeenCalledTimes(conflict ? 0 : 1);
   });
@@ -1583,22 +1583,31 @@ describe("dogfood launcher validation and runtime boundary", () => {
     expect(capture.args).toEqual(["--new-window", `--extensionDevelopmentPath=${extension}`, "workspace with spaces"]);
   });
 
-  it.runIf(process.platform === "darwin")("reads separate macOS arguments with spaces from a non-GUI test process", async () => {
+  it.runIf(process.platform === "darwin").each([
+    ["different extension", " old", "/.", true],
+    ["same extension", "/.", "", false],
+    ["separate user directory", " old", " Test", false]
+  ] as const)("reads separate macOS arguments from a non-GUI test process: %s", async (_case, suffix, profileSuffix, conflict) => {
     const context = makeBuildContext();
     const current = buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
     const extension = join(snapshotPathFor(context, current.identity), "extension");
-    const child = spawn("/bin/sh", ["-c", "read -r line", "sh", "--extensionDevelopmentPath", extension + " old",
-      `--user-data-dir=${context.parent}/Library/Application Support/Code/.`]);
+    const child = spawn("/bin/sh", ["-c", "read -r line", "sh", "--extensionDevelopmentPath", extension + suffix,
+      `--user-data-dir=${context.parent}/Library/Application Support/Code${profileSuffix}`]);
     const closed = new Promise<void>((done) => child.once("close", () => done()));
     try {
       await new Promise<void>((ready, fail) => child.once("spawn", ready).once("error", fail));
       const spawnHost = vi.fn(failingOrSuccessfulSpawn({}));
-      await expect(launchDogfood(["--root", context.dogfoodRoot], launchOverrides(context, {
+      const launched = launchDogfood(["--root", context.dogfoodRoot], launchOverrides(context, {
         platform: "darwin", spawn: spawnHost, readMacExecutables: () => `${child.pid} ${process.pid} ${code}`
-      }))).rejects.toThrow(/⌘Q/);
-      expect(spawnHost).not.toHaveBeenCalled();
+      }));
+      if (conflict) {
+        await expect(launched).rejects.toThrow(`異なる拡張機能パスで起動した VS Code (PID ${child.pid})`);
+      } else {
+        await expect(launched).resolves.toBe(0);
+      }
+      expect(spawnHost).toHaveBeenCalledTimes(conflict ? 0 : 1);
     } finally {
-      child.stdin.end("\n");
+      child.stdin.end();
       await closed;
     }
   });
