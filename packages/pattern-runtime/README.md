@@ -254,7 +254,7 @@ Run the native-only explicit Node Worker fixture with the same locked geometry W
 NUI_GEOMETRY_WASM=/path/to/geometry.wasm TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/projected-drag.node.ts
 ```
 
-The ten fixtures exercise ordinary endpoint and split member/endpoint identities, native station/tangent/curvature-side transient geometry, both curve-side choice overloads with fixed expression distances, fresh accepted source correspondence, coincident and swapped operands, duplicate or missing receipts, and repeated invocation refusal. The native fixture is intentionally not an ordinary Vitest file. The real Chromium Worker regression in `part-reuse.test.ts` and isolated actual VS Code projected Host scenarios separately exercise normal browser/Host transport.
+The twelve fixtures exercise ordinary endpoint and split member/endpoint identities, native station/tangent/curvature-side transient geometry, both curve-side choice overloads with fixed expression distances, fresh accepted source correspondence, coincident and swapped operands, duplicate or missing receipts, repeated invocation refusal, and extracted cubic side selection in both travel directions. The native fixture is intentionally not an ordinary Vitest file. The real Chromium Worker regression in `part-reuse.test.ts` and isolated actual VS Code projected Host scenarios separately exercise normal browser/Host transport.
 
 Run the isolated actual VS Code `--curve-side-step` scenario with `NUI_TS_PROJECTED_OPERANDS_TEST=1` for projected operands; add `NUI_TS_CURVE_CHOICE_TEST=1` to exercise discrete choice bursts, otherwise it exercises the actual numeric Palette and Source menu. Run both variants in Dark and Light.
 
