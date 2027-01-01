@@ -383,6 +383,21 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+writeFileSync(join(workspace,'shared-point-parameter.ts'),`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+const Piece=definePart(({Base}:{Base:Point})=>{
+  const tip=point(Base.x + 3, Base.y + 0)
+  const D=offset(tip,1,0)
+  return {tip,D}
+})
+const Drawing=definePart(()=>{
+  const P=point(10,20), Q=point(30,40), Twin=point(30,40)
+  const first=Piece({Base:P})
+  const second=Piece({Base:Q})
+  return {P,Q,Twin,first,second}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'imported-points.ts'),`import {point as make} from '@nuinuicad/sdk'
 export const origin=make(10,20), twin=make(10,20)
 `)
@@ -1227,6 +1242,9 @@ try{
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
     const pos=JSON.parse(readFileSync(join(workspace,'ts-shared-relative-position.json'),'utf8'))
     await canvas.click({position:pos,timeout:5000})
+    await waitCommandStep('TS shared parameter select second')
+    const parameterPos=JSON.parse(readFileSync(join(workspace,'ts-shared-parameter-position.json'),'utf8'))
+    await canvas.click({position:parameterPos,timeout:5000})
   }
   if(testScenario==='sourceConvert'){
     await waitCommandStep('TS conversion a palette')
