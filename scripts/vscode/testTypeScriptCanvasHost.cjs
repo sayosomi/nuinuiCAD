@@ -645,7 +645,7 @@ const testNumericDrag=async()=>{
   ]){
     const doc=await open(file);await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);
     await until(canvasActive,'actual numeric drag Canvas active');
-    const initial=doc.getText(),version=doc.version,priorDragEvents=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('numericDrag')).length,tip=view.geometry.find(g=>g.path.join('.')==='hand.tip').point;
+    const initial=doc.getText(),version=doc.version,beforeHistory=await cmd('nuinuiCAD.testTsCanvasHistory'),priorDragEvents=beforeHistory.filter(o=>o.type.startsWith('numericDrag')).length,priorRenders=beforeHistory.filter(o=>o.type==='rendered').length,tip=view.geometry.find(g=>g.path.join('.')==='hand.tip').point;
     const start={x:view.size.width/2+view.viewport.panX+tip.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-tip.y*view.viewport.zoom};
     const at=(dx,dy)=>({x:start.x+dx*view.viewport.zoom,y:start.y-dy*view.viewport.zoom});
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...start});
@@ -682,8 +682,19 @@ const testNumericDrag=async()=>{
         await cmd('workbench.action.focusFirstEditorGroup')
         await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await context()).nativeEditPending,'Source excludes held Canvas')
         assert.equal((await context()).heldResult.id,receipt.id)
+        const other=await open('drag-named.ts')
+        assert.notEqual(other.uri.toString(),doc.uri.toString())
+        await cmd('nuinuiCAD.openCanvas');await renderedAfter(0)
+        await until(async()=>await canvasActive()&&!(await context()).nativeEditPending,'other Canvas excludes the held owner')
+        assert.equal((await context()).heldResult.id,receipt.id)
+        const otherTab=vscode.window.tabGroups.activeTabGroup.activeTab
+        assert.ok(otherTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))
+        assert.ok(await vscode.window.tabGroups.close(otherTab))
         await cmd('workbench.action.focusSecondEditorGroup')
-        await until(async()=>await canvasActive()&&(await context()).nativeEditPending,'same pending owner reactivated')
+        await until(async()=>vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')
+          &&(await context()).nativeEditPending&&(await context()).heldResult?.id===receipt.id,'same pending owner reactivated')
+        assert.equal(doc.version,version+1);assert.equal(doc.getText(),initial.replace(originalCall,actualCall))
+        write({step:'Actual held native write scoped to its original Canvas; Source and other Canvas excluded'})
       }finally{
         await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)
         await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
@@ -693,7 +704,9 @@ const testNumericDrag=async()=>{
     await until(()=>doc.getText()===initial.replace(originalCall,actualCall),'exact one source edit from numeric drag');
     assert.equal(doc.version,version+1);
     await doc.save(); // Same-fingerprint notification must not discard verified handoff.
-    view=await renderedAfter(view.generation);assert.ok(!view.diagnostic);assert.deepEqual(view.geometry,final.geometry);
+    view=await until(async()=>{const rows=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').slice(priorRenders)
+      return rows.findLast(o=>o.generation>view.generation&&JSON.stringify(o.geometry)===JSON.stringify(final.geometry))
+    },'matching verified Canvas publication after native write');assert.ok(!view.diagnostic);assert.deepEqual(view.geometry,final.geometry);
     const after=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('numericDrag')).slice(priorDragEvents);
     assert.equal(after.filter(o=>o.type==='numericDragCommit').length,1);assert.equal(after.filter(o=>o.type==='numericDragVerified').length,1);
     const applying=after.find(o=>o.type==='numericDragCommitDisplay');assert.ok(applying,'keep verified frame through the exact native source transaction');assert.deepEqual(applying.geometry,final.geometry);
