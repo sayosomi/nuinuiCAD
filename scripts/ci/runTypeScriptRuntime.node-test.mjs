@@ -10,6 +10,8 @@ test('every actual dedicated suite is registered exactly once with disjoint sour
   const census = inventory();
   assert.equal(census['source-worker-large'].length, 1);
   assert(census['source-worker-a'].length > 0 && census['source-worker-b'].length > 0);
+  assert.equal(census['reuse-large'].length, 1);
+  assert(census['reuse-a'].length > 0 && census['reuse-b'].length > 0);
   const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const registered = /lane: \[([^\]]+)\]/.exec(workflow)?.[1].split(',').map(name => name.trim());
   assert.deepEqual(registered, Object.keys(lanes));

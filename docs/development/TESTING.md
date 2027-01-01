@@ -158,7 +158,7 @@ one real WASM artifact and records its digest and tested checkout/tree. The
 required CI aggregate checks both the build and all dedicated matrix lanes.
 
 The dedicated runner discovers `node:test` suites and checks the explicit
-lane roster against that census. The source-worker suite is partitioned by
+lane roster against that census. The expensive source-worker and retained-reuse suites are partitioned by
 unique literal test names; the other files run unfiltered. Each lane must
 execute all assigned suites with nonzero passing tests, no skips, failures,
 cancellations or TODOs, and a complete matching result record. Chromium lanes
@@ -177,8 +177,8 @@ export CARGO_TARGET_DIR=/absolute/task/target
 cargo rustc --locked --manifest-path rust-evaluator/Cargo.toml --lib --release --target wasm32-unknown-unknown --crate-type cdylib
 export NUI_GEOMETRY_WASM="$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/nuinuicad_rust_evaluator.wasm"
 node scripts/ci/runTypeScriptRuntime.mjs native /absolute/task/native-results.json
-# Available lanes: native, worker, reuse, edits, demand, source-worker-large,
-# source-worker-a, source-worker-b.
+# Available lanes: native, worker, reuse-large, reuse-a, reuse-b, edits,
+# demand, source-worker-large, source-worker-a, source-worker-b.
 ```
 
 Use a new task-owned output path each time. For a browser lane, use a local

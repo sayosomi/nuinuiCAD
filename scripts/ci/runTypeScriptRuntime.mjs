@@ -10,14 +10,19 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const sdk = 'packages/sdk/test/';
 const runtime = 'packages/pattern-runtime/test/';
 const sourceWorker = runtime + 'source-worker.test.ts';
+const reuseFile = runtime + 'part-reuse.test.ts';
 const largeCase = 'real Worker binds serialized selection to exact source site and actual part or loop occurrence';
+const largeReuseCase = 'real same-revision Worker reuses independent instances, tracks branch and dependency receipts, retires on failure or authority change';
 
 // Keep each existing dedicated suite in exactly one group. Partition the
-// expensive source-worker file by actual registered names, not line ranges.
+// expensive source-worker and retained-reuse files by actual registered
+// names, not line ranges. Each especially expensive case gets its own lane.
 export const lanes = {
   native: ['rust-evaluator/tests/direct-geometry-wasm.mjs', sdk + 'hand.test.ts', sdk + 'native-tangent-motion.ts'],
   worker: ['worker.test.ts', 'source-sites.test.ts', 'external-project.node.ts'].map(name => runtime + name),
-  reuse: [runtime + 'part-reuse.test.ts'],
+  'reuse-large': [reuseFile],
+  'reuse-a': [reuseFile],
+  'reuse-b': [reuseFile],
   edits: ['point-conversion.node.ts', 'projected-drag.node.ts'].map(name => runtime + name),
   demand: [runtime + 'demand-worker.node.ts'],
   'source-worker-large': [sourceWorker],
@@ -88,20 +93,24 @@ export function inventory() {
     }
   }
   const assigned = Object.values(lanes).flat();
-  assert.equal(assigned.filter(file => file === sourceWorker).length, 3);
+  for (const file of [sourceWorker, reuseFile]) assert.equal(assigned.filter(item => item === file).length, 3);
   const unique = [...new Set(assigned)];
-  assert.equal(assigned.length - unique.length, 2, 'duplicate suite assignment');
+  assert.equal(assigned.length - unique.length, 4, 'duplicate suite assignment');
   assert.deepEqual(unique.sort(), discovered.sort(), 'unregistered or missing dedicated node:test suite');
-  const { names } = registrationCensus(sourceWorker, true);
-  assert(names.includes(largeCase), 'large source-worker case missing');
-  const rest = names.filter(name => name !== largeCase);
-  const partitions = {
-    'source-worker-large': [largeCase],
-    'source-worker-a': rest.filter((_, index) => index % 2 === 0),
-    'source-worker-b': rest.filter((_, index) => index % 2 === 1)
-  };
-  assert(Object.values(partitions).every(names => names.length > 0));
-  assert.deepEqual(Object.values(partitions).flat().sort(), [...names].sort());
+  const partitions = {};
+  for (const [file, large, prefix] of [[sourceWorker, largeCase, 'source-worker'], [reuseFile, largeReuseCase, 'reuse']]) {
+    const { names } = registrationCensus(file, true);
+    assert(names.includes(large), 'large partition case missing: ' + file);
+    const rest = names.filter(name => name !== large);
+    const groups = {
+      [prefix + '-large']: [large],
+      [prefix + '-a']: rest.filter((_, index) => index % 2 === 0),
+      [prefix + '-b']: rest.filter((_, index) => index % 2 === 1)
+    };
+    assert(Object.values(groups).every(names => names.length > 0));
+    assert.deepEqual(Object.values(groups).flat().sort(), [...names].sort());
+    Object.assign(partitions, groups);
+  }
   return partitions;
 }
 

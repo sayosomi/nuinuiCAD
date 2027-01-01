@@ -777,7 +777,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [native, worker, reuse, edits, demand, source-worker-large, source-worker-a, source-worker-b]
+        lane: [native, worker, reuse-large, reuse-a, reuse-b, edits, demand, source-worker-large, source-worker-a, source-worker-b]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -813,7 +813,7 @@ jobs:
         if: ${{ matrix.lane == 'native' }}
         run: node --test scripts/ci/runTypeScriptRuntime.node-test.mjs
       - name: Confirm installed Chromium for real browser lanes
-        if: ${{ matrix.lane == 'worker' || matrix.lane == 'reuse' || startsWith(matrix.lane, 'source-worker-') }}
+        if: ${{ matrix.lane == 'worker' || startsWith(matrix.lane, 'reuse-') || startsWith(matrix.lane, 'source-worker-') }}
         run: |
           test -x /usr/bin/google-chrome
           /usr/bin/google-chrome --version
