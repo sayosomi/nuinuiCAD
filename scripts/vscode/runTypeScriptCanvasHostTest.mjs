@@ -204,8 +204,10 @@ const Drawing=CAD.definePart(()=>{
   const e=CAD.polar({from:base, angle:0, distance:-4})
   const f=CAD.polar(base, 0, 4)
   const hiddenOrigin=CAD.point(20,26), visibleOrigin=CAD.point(20,26)
+  const twinOrigin=CAD.point(20,26)
   const absolute=CAD.point(20,30)
-  return {a,b,c,d,e,f,visibleOrigin,absolute}
+  const second=CAD.point(30,30)
+  return {a,b,c,d,e,f,visibleOrigin,twinOrigin,absolute,second}
 })
 export const drawing=CAD.canvas({draw:()=>Drawing({})})
 `)
@@ -849,12 +851,32 @@ try{
     await window.keyboard.press(process.platform==='darwin'?'Control+Shift+y':'Control+Shift+Alt+y')
     await waitCommandStep('TS conversion c key')
     await window.keyboard.press(process.platform==='darwin'?'Control+Shift+p':'Control+Shift+Alt+p')
-    for(const action of ['cancel','stale','hidden','decline','visible']){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas')
+    const clickPoint=async(name,modifiers=[])=>{
+      const position=await frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+      await canvas.click({position,modifiers,timeout:5000})
+    }
+    for(const action of ['cancel','stale','visualEscape','visual','multiStale','multi','hidden','decline','visible']){
+      if(action.startsWith('multi')){
+        await waitCommandStep('TS select two absolute points '+action)
+        if(action==='multiStale')await clickPoint('absolute')
+        await clickPoint('second',['Shift'])
+      }
       await waitCommandStep('TS base '+action)
       const polar=action==='decline'||action==='visible'
       await window.keyboard.press((process.platform==='darwin'?'Control+Shift+':'Control+Shift+Alt+')+(polar?'p':'y'))
       const input=palette.locator('.quick-input-box input').first()
       await input.waitFor({state:'visible',timeout:5000})
+      if(action.startsWith('visual')){
+        await palette.getByText('Select base point in Canvas',{exact:true}).first().click()
+        await frame.locator('[role=status]').filter({hasText:'Select conversion base point'}).waitFor({state:'attached',timeout:5000})
+        if(action==='visualEscape'){await window.keyboard.press('Escape');continue}
+        await clickPoint('visibleOrigin')
+        await palette.getByText('visibleOrigin',{exact:true}).first().waitFor({state:'visible',timeout:5000})
+        await palette.getByText('twinOrigin',{exact:true}).first().click()
+        continue
+      }
       const name=polar?'visibleOrigin':'hiddenOrigin'
       const other=palette.getByText('base',{exact:true}).first()
       await other.waitFor({state:'visible',timeout:5000})
@@ -864,6 +886,10 @@ try{
       if(action==='stale')writeFileSync(join(workspace,'ts-base-open'),'ok')
       else await input.press(action==='cancel'?'Escape':'Enter')
       await palette.waitFor({state:'hidden',timeout:5000})
+      if(action==='multiStale'){
+        await waitCommandStep('TS replace selection during actual proof')
+        await clickPoint('absolute')
+      }
     }
   }
   if(testScenario==='pointCreate'){

@@ -208,13 +208,13 @@
         "command": "nuinuiCAD.convertPointToXYOffset",
         "key": "ctrl+shift+alt+y",
         "mac": "ctrl+shift+y",
-        "when": "((editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)) || (editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
+        "when": "((editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)) || (editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasSelection && !terminalFocus && !inQuickOpen && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
       },
       {
         "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
         "key": "ctrl+shift+alt+p",
         "mac": "ctrl+shift+p",
-        "when": "((editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)) || (editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
+        "when": "((editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)) || (editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasSelection && !terminalFocus && !inQuickOpen && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
       },
       {
         "command": "nuinuiCAD.pickReferenceFromCanvas",
@@ -332,11 +332,11 @@
         },
         {
           "command": "nuinuiCAD.convertPointToXYOffset",
-          "when": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas') || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
+          "when": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas') || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas')"
         },
         {
           "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
-          "when": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas') || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
+          "when": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas') || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas')"
         },
         {
           "command": "nuinuiCAD.replaceGeometryReferences",
@@ -567,7 +567,7 @@
         },
         {
           "submenu": "nuinuiCAD.webview.convertPoint",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget",
+          "when": "(webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'element' || webviewSection == 'selection-element' || webviewSection == 'selection-blank') && nuinuiCAD.tsCanvasHasSelection)",
           "group": "1_modification@1"
         },
         {
@@ -750,11 +750,11 @@
       "nuinuiCAD.webview.convertPoint": [
         {
           "command": "nuinuiCAD.convertPointToXYOffset",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget"
+          "when": "(webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'element' || webviewSection == 'selection-element' || webviewSection == 'selection-blank') && nuinuiCAD.tsCanvasHasSelection)"
         },
         {
           "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget"
+          "when": "(webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'element' || webviewSection == 'selection-element' || webviewSection == 'selection-blank') && nuinuiCAD.tsCanvasHasSelection)"
         }
       ],
       "editor/context": [
@@ -905,14 +905,14 @@
         "title": "%command.convertPointToXYOffset.title%",
         "shortTitle": "%command.convertPointToXYOffset.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
+        "enablement": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasSelection)"
       },
       {
         "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
         "title": "%command.convertPointToAngleDistanceOffset.title%",
         "shortTitle": "%command.convertPointToAngleDistanceOffset.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly)"
+        "enablement": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasSelection)"
       },
       {
         "command": "nuinuiCAD.replaceGeometryReferences",

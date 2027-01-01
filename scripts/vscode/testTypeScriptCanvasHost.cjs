@@ -1993,8 +1993,19 @@ const testSourceConvert=async()=>{
   assert.equal(doc.getText(),oldText);assert.equal(doc.version,oldVersion)
   write({step:'TS pending conversion caret departure and return refuses late actual proof'})
   write({step:'TS direct point conversion six source routes, test-host approximation decision cancel/accept, exact geometry and Undo/Redo PASS'})
-  for(const action of ['cancel','stale','hidden','decline','visible']){
-    const source=await select('absolute'),startVersion=doc.version
+  for(const action of ['cancel','stale','visualEscape','visual','multiStale','multi','hidden','decline','visible']){
+    const multi=action.startsWith('multi')
+    const source=multi?undefined:await select('absolute'),startVersion=doc.version
+    const generation=(await observation()).generation
+    if(multi){
+      if(action==='multiStale')await cmd('nuinuiCAD.testTsPointConversionHold',true)
+      write({step:'TS select two absolute points '+action})
+      await until(async()=>{
+        const o=await observation()
+        return o?.type==='selection'&&JSON.stringify(o.paths?.map(p=>p.join('.')).sort())===JSON.stringify(['absolute','second'])&&
+          (await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection
+      },'Canvas Shift selection of both targets')
+    }
     const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
     const polar=action==='decline'||action==='visible'
     if(polar)await cmd('nuinuiCAD.testTsPointConversionDecision',action==='visible')
@@ -2003,15 +2014,31 @@ const testSourceConvert=async()=>{
       await until(()=>fs.existsSync(path.join(root,'ts-base-open')),'base picker open')
       source.selection=new vscode.Selection(0,0,0,0)
     }
+    if(action==='multiStale'){
+      const status=async state=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state===state)
+      await until(()=>status('verification held'),'verified multi-target proposal')
+      write({step:'TS replace selection during actual proof'})
+      await until(()=>status('finished'),'second selection cancels multi-target proposal')
+      await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='absolute'},'replacement Canvas selection')
+      await cmd('nuinuiCAD.testTsPointConversionHold',false)
+      assert.equal(doc.version,startVersion);assert.equal(doc.getText(),expected)
+      continue
+    }
     if(polar)await waitConfirmation(history,'base approximation '+action)
-    if(action==='cancel'||action==='stale'||action==='decline'){
+    if(action==='cancel'||action==='stale'||action==='visualEscape'||action==='decline'){
       await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state==='finished'&&!o.diagnostic),'base cancelled '+action)
       assert.equal(doc.version,startVersion);assert.equal(doc.getText(),expected)
       continue
     }
-    const converted=expected.replace('CAD.point(20,30)',polar?'CAD.polar(visibleOrigin, 90,4)':'CAD.offset(hiddenOrigin, 0,4)')
+    let converted=expected.replace('CAD.point(20,30)',polar?'CAD.polar(visibleOrigin, 90,4)':action==='visual'?'CAD.offset(twinOrigin, 0,4)':'CAD.offset(hiddenOrigin, 0,4)')
+    if(action==='multi')converted=converted.replace('CAD.point(30,30)','CAD.offset(hiddenOrigin, 10,4)')
     await until(()=>doc.getText()===converted,'exact chosen base '+action)
     assert.equal(doc.version,startVersion+1)
+    if(action==='multi'||action==='visual'){
+      const accepted=await renderedAfter(generation)
+      assert.deepEqual(accepted.geometry,originalGeometry)
+      if(action==='multi')assert.deepEqual(accepted.selectedPaths.map(p=>p.join('.')).sort(),['absolute','second'])
+    }
     await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
     await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===converted)
     if(!polar){
@@ -2019,7 +2046,7 @@ const testSourceConvert=async()=>{
       await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'reopened base Canvas')
     }
   }
-  write({step:'TS absolute point base search, cancel, stale caret, hidden XY, visible polar decline/accept and Undo/Redo PASS'})
+  write({step:'TS absolute point base search, Canvas Escape, overlapping bases, atomic multi selection, cancel, stale caret, hidden XY, visible polar decline/accept and Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
 

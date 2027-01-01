@@ -23,7 +23,7 @@ export const polarConversionTicketFrom = (value: unknown): PolarConversionTicket
     typeof n === "number" && Number.isSafeInteger(n) && n >= 0) ? ticket as PolarConversionTicket : "malformed";
 };
 
-export const confirmApproximatePolar = async (proof: ApproximatePolarProof, ja: boolean): Promise<boolean> => {
+export const confirmApproximatePolar = async (proof: ApproximatePolarProof, ja: boolean, target?: string): Promise<boolean> => {
   const number = (value: number) => Object.is(value, -0) ? "-0" : String(value);
   const pair = ({ x, y }: { x: number; y: number }) => `(${number(x)}, ${number(y)})`;
   const engineDelta=pair(proof.reference)===pair(proof.rust)&&!proof.referenceOriginal?"":ja
@@ -37,19 +37,19 @@ export const confirmApproximatePolar = async (proof: ApproximatePolarProof, ja: 
   const proceed = ja ? "近似で変換" : "Convert Approximately";
   return await vscode.window.showWarningMessage(
     ja ? "移動量が完全には一致しません。近似で変換しますか？" : "The displacements are not identical. Convert approximately?",
-    { modal: true, detail }, proceed
+    { modal: true, detail: target ? `${target}\n${detail}` : detail }, proceed
   ) === proceed;
 };
 
 /** Confirmation is exclusive to the exact still-focused Source action.
  * A temporary tab departure invalidates it even if focus later returns. */
-export const confirmApproximatePointSource=async(proof:ApproximatePolarProof,ja:boolean,editor:vscode.TextEditor,current:()=>boolean,canvasOrigin=false)=>{
+export const confirmApproximatePointSource=async(proof:ApproximatePolarProof,ja:boolean,editor:vscode.TextEditor,current:()=>boolean,canvasOrigin=false,target?:string)=>{
   const tabs=vscode.window.tabGroups,group=tabs?.activeTabGroup,tab=group?.activeTab;
   let leftSourceTab=false;
   const observe=()=>{leftSourceTab||=(!canvasOrigin&&vscode.window.activeTextEditor!==editor)||tabs?.activeTabGroup!==group||tabs?.activeTabGroup.activeTab!==tab;};
   const tabChanges=tabs?.onDidChangeTabs(observe),groupChanges=tabs?.onDidChangeTabGroups(observe);
   try{
-    if(!await confirmApproximatePolar(proof,ja))return "cancelled" as const;
+    if(!await confirmApproximatePolar(proof,ja,target))return "cancelled" as const;
     return !leftSourceTab&&current()?"confirmed" as const:"stale" as const;
   }finally{groupChanges?.dispose();tabChanges?.dispose();}
 };
