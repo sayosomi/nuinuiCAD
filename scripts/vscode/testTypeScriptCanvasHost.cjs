@@ -4086,12 +4086,16 @@ const testPathPick=async()=>{
     if(final){view=await renderedAfter(view.generation);assert.ok(!view.diagnostic,view.diagnostic)}
     return r
   }
+  const canvasFrames=async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay')
   const draft=async()=>{
     const d=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.predecessor===view.generation?o:undefined},'exact provisional Path draft display')
     assert.deepEqual(d.geometry,view.geometry)
     assert.match(d.status,/Draft.*previous Canvas.*Option\+Enter/)
-    const h=await cmd('nuinuiCAD.testTsCanvasHistory')
-    assert.ok(!h.some(o=>o.type==='rendered'&&o.generation===d.generation),'no placeholder execution')
+    const frames=await canvasFrames()
+    assert.deepEqual(frames.slice(0,closedFrames.length),closedFrames,'closed Canvas history remains intact')
+    const live=frames.slice(closedFrames.length)
+    assert.ok(live.some(o=>o.type==='referenceDraftDisplay'&&o.generation===d.generation&&o.predecessor===view.generation),'draft belongs to the reopened Canvas')
+    assert.ok(!live.some(o=>o.type==='rendered'&&o.generation===d.generation),'no placeholder execution')
     return d
   }
   // Occupied Path slot, wrong Point and cancellation, then real native Undo/Redo.
@@ -4115,6 +4119,9 @@ const testPathPick=async()=>{
   await cmd('nuinuiCAD.openCanvas');view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='named')?.point?.x===2.5?o:undefined},'actual Path Undo reevaluation')
   assert.deepEqual(shape('named').point,{x:2.5,y:0})
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText().includes('path:other,ratio:.25'))
+  // Native Undo/Redo closes the previous panels. Generations restart in
+  // each panel, while the extension test history spans all of them.
+  const closedFrames=await canvasFrames()
   await cmd('nuinuiCAD.openCanvas');view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='named')?.point?.y===namedPoint.y?o:undefined},'actual Path Redo reevaluation')
   assert.deepEqual(shape('named').point,namedPoint)
   // Actual accessible array member and a same-named line inside another
