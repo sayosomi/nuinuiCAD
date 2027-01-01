@@ -3666,6 +3666,47 @@ const testNumericMetadataSource=async()=>{
   const doc=await open('numeric-metadata.ts')
   const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
   const counts=async()=>(await context()).numericStepCounts
+  const monotonicWallNow=()=>performance.timeOrigin+performance.now()
+  const observeWrites=(times,stage)=>vscode.workspace.onDidChangeTextDocument(event=>{
+    if(event.document===doc&&event.contentChanges.length)times.push({at:monotonicWallNow(),version:doc.version,stage})
+  })
+  const timings=async(stage,n,kind,prior,after,version,times)=>{
+    const file=path.join(root,'numeric-timing-'+stage+'.json')
+    await until(()=>fs.existsSync(file),'actual workbench key timing '+stage)
+    const keys=JSON.parse(fs.readFileSync(file,'utf8'))
+    assert.equal(keys.length,n)
+    assert.ok(keys.every((key,i)=>key.trusted&&key.sourceFocus&&Number.isFinite(key.at)&&(i===0||key.at>=keys[i-1].at)))
+    // Existing test-only gateway trace records each immediate dispatch or
+    // busy refusal before any native work. Counter deltas attest exactly
+    // n decisions in this isolated burst; the final n route events retain
+    // their order even when intervening non-route observations interleave.
+    const route=phase=>phase==='sourceNumeric:native'||phase==='sourceNumeric:bounded'||phase==='sourceNumeric:busyRejected'
+    const decisions=(await context()).commandEvents.filter(route).slice(-n)
+    assert.equal(decisions.length,n)
+    const accepted=after[kind]-prior[kind],rejected=after.busyRejected-prior.busyRejected
+    assert.equal(decisions.filter(d=>d==='sourceNumeric:'+kind).length,accepted)
+    assert.equal(decisions.filter(d=>d==='sourceNumeric:busyRejected').length,rejected)
+    assert.equal(accepted+rejected,n);assert.equal(times.length,accepted)
+    let cursor=0
+    const paired=keys.map((key,i)=>{
+      if(decisions[i]==='sourceNumeric:busyRejected')return {ordinal:i+1,inputAt:key.at,repeat:key.repeat,outcome:'busy-rejected'}
+      const observed=times[cursor++]
+      assert.equal(observed.stage,stage);assert.equal(observed.version,version+cursor,'exact single Source version per accepted key')
+      const latency=observed.at-key.at
+      assert.ok(Number.isFinite(latency)&&latency>=0,'same-machine monotonic/wall clock order')
+      return {ordinal:i+1,inputAt:key.at,sourceAt:observed.at,version:observed.version,repeat:key.repeat,outcome:'accepted',latencyMs:latency}
+    })
+    assert.equal(cursor,accepted)
+    const quantile=(values,q)=>{
+      if(!values.length)return null
+      const sorted=[...values].sort((a,b)=>a-b)
+      return Math.round(sorted[Math.ceil(q*sorted.length)-1]*100)/100
+    }
+    const all=paired.flatMap(p=>p.outcome==='accepted'?[p.latencyMs]:[])
+    const continuation=paired.slice(1).flatMap(p=>p.outcome==='accepted'?[p.latencyMs]:[])
+    return {clock:'performance.timeOrigin+performance.now (same Mac renderer/Extension Host)',initialMs:paired[0]?.outcome==='accepted'?Math.round(paired[0].latencyMs*100)/100:null,
+      p50Ms:quantile(all,.5),p95Ms:quantile(all,.95),continuousP50Ms:quantile(continuation,.5),continuousP95Ms:quantile(continuation,.95),paired}
+  }
   const value=(name)=>new RegExp('const '+name+'=(?:[a-zA-Z]+\\((?:/\\*keep\\*/)?|)([+-]?[0-9.]+)').exec(doc.getText())?.[1]
   const select=async(name,token,available=true,waitContext=true,whole=false)=>{
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
@@ -3680,8 +3721,8 @@ const testNumericMetadataSource=async()=>{
   const burst=async(stage,name,token,expected,n,kind='native')=>{
     await select(name,token)
     const version=doc.version,prior=await counts(),times=[]
-    const listener=vscode.workspace.onDidChangeTextDocument(event=>{if(event.document===doc&&event.contentChanges.length){times.push(Date.now());write({step:'numeric observed source',stage,name,value:value(name),version:doc.version,changes:event.contentChanges.map(c=>({start:c.rangeOffset,length:c.rangeLength,text:c.text}))})}})
-    const start=Date.now();write({step:'numeric '+stage})
+    const listener=vscode.workspace.onDidChangeTextDocument(event=>{if(event.document===doc&&event.contentChanges.length){times.push({at:monotonicWallNow(),version:doc.version,stage});write({step:'numeric observed source',stage,name,value:value(name),version:doc.version,changes:event.contentChanges.map(c=>({start:c.rangeOffset,length:c.rangeLength,text:c.text}))})}})
+    const start=monotonicWallNow();write({step:'numeric '+stage})
     try{await until(async()=>{
       const next=await counts()
       const accepted=next[kind]-prior[kind],rejected=next.busyRejected-prior.busyRejected
@@ -3694,7 +3735,9 @@ const testNumericMetadataSource=async()=>{
     if(kind!=='native')assert.equal(rejected,0,'bounded keys must all apply')
     assert.equal(after.compile,prior.compile,'no metadata Program per step burst')
     assert.equal(after.entryPrograms,prior.entryPrograms,'no availability Program during burst')
-    write({step:'numeric '+stage+' accounted',accepted,rejected,lossless:rejected===0,elapsed:Date.now()-start,changes:times.map(t=>t-start),prior,after})
+    const elapsed=monotonicWallNow()-start
+    const latency=await timings(stage,n,kind,prior,after,version,times)
+    write({step:'numeric '+stage+' accounted',accepted,rejected,lossless:rejected===0,elapsed,changes:times.map(t=>t.at-start),prior,after,latency})
     return Number(value(name))
   }
   // Cold source only: first settle the canonical graph, then run the
@@ -3878,28 +3921,34 @@ const testNumericMetadataSource=async()=>{
   const fastEditor=vscode.window.activeTextEditor,at=fastText.lastIndexOf('0')
   fastEditor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+1))
   await until(async()=>(await context()).step,'actual fast ordinary numeric ready')
-  const fast=await counts(),fastVersion=doc.version,start=Date.now()
+  const fast=await counts(),fastVersion=doc.version,start=monotonicWallNow(),fastTimes=[]
+  const fastListener=observeWrites(fastTimes,'faster burst')
   write({step:'numeric faster burst'})
-  await until(async()=>{
+  try{await until(async()=>{
     const next=await counts()
     return next.native-fast.native+next.busyRejected-fast.busyRejected===12&&!(await context()).nativeSourcePending
-  },'12 genuine fast physical keys accounted')
+      &&doc.version===fastVersion+next.native-fast.native
+  },'12 genuine fast physical keys accounted')}finally{fastListener.dispose()}
   const end=await counts(),accepted=end.native-fast.native,rejected=end.busyRejected-fast.busyRejected
   assert.equal(doc.version-fastVersion,accepted,'each actual admitted fast command writes once')
   assert.equal(doc.getText(),fastText.replace('=0','='+String(accepted)))
-  write({step:'numeric faster burst PASS',accepted,rejected,elapsed:Date.now()-start})
+  const fastElapsed=monotonicWallNow()-start,fastLatency=await timings('faster burst',12,'native',fast,end,fastVersion,fastTimes)
+  write({step:'numeric faster burst PASS',accepted,rejected,elapsed:fastElapsed,latency:fastLatency})
   // CDP repeated keydown of one held key (autoRepeat), not an OS timer:
   // each observed genuine workbench repeat is accepted or refused once.
-  const held=await counts(),heldVersion=doc.version,heldText=doc.getText(),heldStart=Date.now()
+  const held=await counts(),heldVersion=doc.version,heldText=doc.getText(),heldStart=monotonicWallNow(),heldTimes=[]
+  const heldListener=observeWrites(heldTimes,'held-key repeat')
   write({step:'numeric held-key repeat'})
-  await until(async()=>{
+  try{await until(async()=>{
     const next=await counts()
     return next.native-held.native+next.busyRejected-held.busyRejected===12&&!(await context()).nativeSourcePending
-  },'12 actual workbench held-key repeats accounted')
+      &&doc.version===heldVersion+next.native-held.native
+  },'12 actual workbench held-key repeats accounted')}finally{heldListener.dispose()}
   const heldEnd=await counts(),heldAccepted=heldEnd.native-held.native,heldRejected=heldEnd.busyRejected-held.busyRejected
   assert.equal(doc.version-heldVersion,heldAccepted)
   assert.equal(doc.getText(),heldText.replace('='+String(accepted),'='+String(accepted+heldAccepted)))
-  write({step:'numeric held-key repeat accounted',accepted:heldAccepted,rejected:heldRejected,elapsed:Date.now()-heldStart})
+  const heldElapsed=monotonicWallNow()-heldStart,heldLatency=await timings('held-key repeat',12,'native',held,heldEnd,heldVersion,heldTimes)
+  write({step:'numeric held-key repeat accounted',accepted:heldAccepted,rejected:heldRejected,elapsed:heldElapsed,latency:heldLatency})
   write({step:'numeric metadata Source-only physical 12+12 accounted (lossless only if zero busy rejects), boundary, palette/menu, Undo/Redo, invalid/dependency rejection, option and Canvas PASS'})
   await cmd('workbench.action.closeAllEditors')
 }

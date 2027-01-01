@@ -1234,11 +1234,40 @@ try{
   }
   if(testScenario==='numericMetadataSource'){
     const chord=(direction='Forward')=>window.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+Shift+'+(direction==='Forward'?'.':','))
+    // Observe the actual trusted keydown at the workbench boundary, not
+    // the runner's press() call or polling time. Both renderer and extension
+    // host use monotonic time projected onto their same-machine wall origin.
+    const beginKeyTiming=()=>window.evaluate(()=>{
+      const events=[]
+      const listener=event=>{
+        if(event.code!=='Period'||!event.shiftKey||(!event.metaKey&&!event.ctrlKey))return
+        events.push({at:performance.timeOrigin+performance.now(),trusted:event.isTrusted,repeat:event.repeat,
+          sourceFocus:!!document.activeElement?.closest('.monaco-editor')})
+      }
+      window.addEventListener('keydown',listener,true)
+      window.__numericTestTiming={events,listener}
+    })
+    const finishKeyTiming=async(name,count,held=false)=>{
+      const events=await window.evaluate(()=>{
+        const timing=window.__numericTestTiming
+        window.removeEventListener('keydown',timing.listener,true)
+        delete window.__numericTestTiming
+        return timing.events
+      })
+      assert.equal(events.length,count,'exact observed workbench key count '+name)
+      assert.ok(events.every(e=>e.trusted&&e.sourceFocus&&Number.isFinite(e.at)),'trusted Source input timing '+name)
+      assert.deepEqual(events.map(e=>e.repeat),Array.from({length:count},(_,i)=>held&&i>0),'actual key repeat classification '+name)
+      const file=join(workspace,'numeric-timing-'+name+'.json')
+      writeFileSync(file+'.tmp',JSON.stringify(events));renameSync(file+'.tmp',file)
+    }
     const burst=async(name,count)=>{
       await waitCommandStep('numeric '+name)
       const focus=await window.evaluate(()=>({inEditor:!!document.activeElement?.closest('.monaco-editor'),className:document.activeElement?.className}))
       assert.ok(focus.inEditor,'actual Source focus '+name+': '+JSON.stringify(focus))
-      for(let i=0;i<count;i++){await chord();await new Promise(resolve=>setTimeout(resolve,70))}
+      const timed=name==='ordinary burst'||name==='bounded burst'
+      if(timed)await beginKeyTiming()
+      for(let i=0;i<count;i++){await chord();if(i+1<count)await new Promise(resolve=>setTimeout(resolve,70))}
+      if(timed)await finishKeyTiming(name,count)
     }
     await burst('ordinary burst',12)
     await burst('direction first',1)
@@ -1326,12 +1355,16 @@ try{
     await burst('unresolved physical',1)
     writeFileSync(join(workspace,'numeric-unresolved-physical'),'ready')
     await waitCommandStep('numeric faster burst')
-    for(let i=0;i<12;i++){await chord();await new Promise(resolve=>setTimeout(resolve,10))}
+    await beginKeyTiming()
+    for(let i=0;i<12;i++){await chord();if(i<11)await new Promise(resolve=>setTimeout(resolve,10))}
+    await finishKeyTiming('faster burst',12)
     await waitCommandStep('numeric held-key repeat')
+    await beginKeyTiming()
     const modifier=process.platform==='darwin'?'Meta':'Control'
     await window.keyboard.down(modifier);await window.keyboard.down('Shift')
     try{for(let i=0;i<12;i++){await window.keyboard.down('.');await new Promise(resolve=>setTimeout(resolve,25))}}
     finally{await window.keyboard.up('.');await window.keyboard.up('Shift');await window.keyboard.up(modifier)}
+    await finishKeyTiming('held-key repeat',12,true)
   }
   if(testScenario==='numericWrapperDrag'){
     await waitCommandStep('wrapped actual drag ready')
