@@ -627,8 +627,9 @@ const Drawing=definePart(()=>{
  const box={hidden,edge}
  style(box,hiddenPaint)
  const guide=segment(point(0,25),point(40,25))
- const consumer=segment(point(5,15),point(10,15))
- return {anchor,far,box,guide,consumer}
+ const a=point(5,15),b=point(10,15),target=point(24,6)
+ const consumer=segment(a,b)
+ return {anchor,far,box,guide,consumer,target}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
