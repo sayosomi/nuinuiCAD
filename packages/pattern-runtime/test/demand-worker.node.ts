@@ -631,3 +631,29 @@ export const view=canvas({draw:()=>Hand({})})`))
     assert.equal(validDemand(result.plan,{...result.demand,outputs:outputs.filter((_,i)=>i!==left)},'test',geometry.filter((_,i)=>i!==left)),false,a+' missing')
   }
 })
+
+test('displayed arc centers match actual authored, independently derived and shared reverse identities',async()=>{
+  const result=await compare('Hand.ts',hand(`
+import {arc,through,reverse} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(0,0)
+ const first=arc(a,3),second=arc(b,5)
+ const back=reverse(first)
+ const third=through(point(1,0),point(0,1),point(-1,0))
+ return {drawing:{first,second,back,third}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  const {outputs}=result.demand
+  const geometry=result.canvasGeometry
+  const at=(path:string)=>outputs.findIndex(o=>o.path.join('.')===path)
+  const first=outputs[at('first.center')]!,back=outputs[at('back.center')]!
+  assert.equal(first.site,back.site)
+  assert.equal(first.projection,back.projection)
+  for(const [a,b] of [['first.center','second.center'],['first.center','third.center'],['back.center','second.center']] as const){
+    const left=at(a),right=at(b)
+    assert.ok(left>=0&&right>=0)
+    const swapped=outputs.map((o,i)=>i===left?{...outputs[right]!,path:o.path}:i===right?{...outputs[left]!,path:o.path}:o)
+    assert.equal(validDemand(result.plan,{...result.demand,outputs:swapped},'test',geometry),false,a)
+    assert.equal(validDemand(result.plan,{...result.demand,outputs:outputs.filter((_,i)=>i!==left)},'test',geometry.filter((_,i)=>i!==left)),false,a+' missing')
+  }
+})

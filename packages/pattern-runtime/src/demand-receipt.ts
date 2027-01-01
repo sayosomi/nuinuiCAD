@@ -43,6 +43,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(!slots.has(slot)||!known(instance)||typeof taken!=='boolean'||!validConsumer(consumer))return false
   }
   const work=new Map<string,DemandReceipt['work'][number]>()
+  const centers=new Map<string,SourceOccurrence>()
   // Match actual consumed geometry objects, including Path projections,
   // to earlier construction receipts without comparing coordinates.
   function kind(input:SourceOccurrence){
@@ -73,6 +74,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const key=JSON.stringify([instance,site])
     if(parent!==instance||work.has(key))return false
     const paths:string[]=[]
+    let authoredCenter:SourceOccurrence|undefined
     const angle=operation==='spreadAngle'?receipt.angles[angleIndex++]:undefined
     let index=0
     for(const [role,expected] of roles){
@@ -91,6 +93,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       if(sourceProducesScalar(operation)&&!validScalarUse(use,operation,producer))return false
       const inputKind=input.pathKind??sourcePathKind(producer)
       if(expected==='path')paths.push(JSON.stringify([input.instance,input.site]))
+      if(operation==='arc'&&role==='center')authoredCenter=input
       if(operation==='commonTangent'&&inputKind!=='arc')return false
       if((operation==='bezierExtremePoint'||operation==='bezierBulgePoint')&&inputKind!=='bezier')return false
       if(operation==='reverse'||operation==='extendTrim'&&role==='source'){
@@ -98,6 +101,15 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(use.pathKinds!==undefined)return false
     }
     if(!sequence.check(key,operation,origin.pathKind,paths,native))return false
+    // Direct arc construction retains its authored Point; through makes a
+    // producer-owned center. Raw reversal preserves the source's Point.
+    // Other native arc rewrites may construct an as-yet unproven center.
+    if((origin.pathKind??sourcePathKind(operation))==='arc'&&origin.projection==='result'){
+      const center=operation==='arc'?authoredCenter:
+        operation==='through'?{...origin,projection:'center' as const}:
+        operation==='reverse'&&native[0]==='reverse'?centers.get(paths[0]!):undefined
+      if(center)centers.set(key,center)
+    }
     dispatches+=native.length
     work.set(key,row)
   }
@@ -124,6 +136,11 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     // The same geometry coordinates alone cannot establish endpoint identity.
     if(item.kind!=='point')for(const role of ['start','end'] as const)
       pending.set(JSON.stringify([...path,role]),{...occurrence,projection:role})
+    if(item.kind==='arc'){
+      const center=centers.get(JSON.stringify([output.instance,output.site]))
+      if(!center)return false
+      pending.set(JSON.stringify([...path,'center']),center)
+    }
     return true
   })
   return valid&&pending.size===0

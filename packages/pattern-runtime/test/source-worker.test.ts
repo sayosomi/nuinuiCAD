@@ -3795,3 +3795,32 @@ export const view=canvas({draw:()=>Drawing({})})`
  assert.equal(actual?.site.file,'piece.ts')
  assert.equal(actual?.site.operation,'segment')
 }))
+
+test('selective ordinary arc centers use their actual producer through the private Chromium transport',()=>withSourceWorker(async page=>{
+  const {fixture,modules}=await import('./demand-fixture.ts')
+  const files={...modules,'Hand.ts':`
+import {arc,through,reverse} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(0,0)
+ const first=arc(a,3),second=arc(b,5)
+ const back=reverse(first)
+ const third=through(point(1,0),point(0,1),point(-1,0))
+ return {drawing:{first,second,back,third}}
+}})
+export const view=canvas({draw:()=>Hand({})})`}
+  const selective=await fixture('Hand.ts',true,files),ordinary=await fixture('Hand.ts',false,files)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),{...selective.selective!.identity,trusted:true})
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:selective,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(result.demand)
+  assert.equal(result.sourceOutputs,undefined)
+  const outputs=result.demand.outputs
+  const first=outputs.find(o=>o.path.join('.')==='first.center')!,second=outputs.find(o=>o.path.join('.')==='second.center')!,back=outputs.find(o=>o.path.join('.')==='back.center')!
+  assert.notEqual(first.site,second.site)
+  assert.equal(first.site,back.site)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['first','center'])),undefined)
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinary,wasm})
+  if(eager.status!=='success')assert.fail(JSON.stringify(eager))
+  assert.deepEqual(result.value,eager.value)
+  assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
+}))
