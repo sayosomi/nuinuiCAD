@@ -73,7 +73,7 @@ by their separate migration Issues.
 With the real geometry WASM built for this checkout, run:
 
 ```sh
-NUI_GEOMETRY_WASM=/absolute/path/to/geometry.wasm TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/external-project.test.ts
+NUI_GEOMETRY_WASM=/absolute/path/to/geometry.wasm TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/external-project.node.ts
 ```
 
 The test creates an independent disposable project containing a copy of
