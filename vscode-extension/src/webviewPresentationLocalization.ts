@@ -181,6 +181,7 @@ export const webviewPresentationTranslationCatalog = {
   "canvas.referencePick.loading": { en: "Finding accessible references…", ja: "選択できる参照を確認中…" },
   "canvas.referencePick.empty": { en: "No accessible references", ja: "選択できる参照がありません" },
   "canvas.referencePick.target.endpoint": { en: "Endpoint", ja: "端点" },
+  "canvas.referencePick.target.conversionBase": { en: "Conversion base point", ja: "変換の基準点" },
   "canvas.referencePick.target.geometryBase": { en: "Geometry base", ja: "図形の基準" },
   "canvas.referencePick.target.point": { en: "Point", ja: "点" },
   "canvas.referencePick.target.line": { en: "Line", ja: "線" },

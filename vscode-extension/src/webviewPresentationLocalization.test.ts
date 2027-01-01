@@ -79,6 +79,7 @@ describe("Webview presentation localization", () => {
       { lastGraphRevision: 1, lastSourceRevision: 2, currentGraphRevision: 3, currentSourceRevision: 4 }
     )).toContain("古い図形");
     expect(presentation.strings["output.surface.unavailable"]).toContain("利用できません");
+    expect(presentation.strings["canvas.referencePick.target.conversionBase"]).toBe("変換の基準点");
     expect(presentation.strings["canvas.referencePick.done"]).toBe("決定");
     expect(presentation.strings["canvas.referencePick.menu.otherCandidates"]).toBe("その他の候補／詳細");
     expect(presentation.strings["canvas.referencePick.option.individualOccurrence"]).toBe("この生成図形（個別）");

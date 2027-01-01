@@ -11,6 +11,33 @@ export type ExpressionStep = Readonly<{
 
 type Leaf=Pick<DragLiteral,'range'|'text'|'value'>
 
+// Source-only native stepping must recognize authored number tokens, not
+// comments, strings, identifiers, or a whole arbitrary expression. The
+// caller caches this syntax-only inventory by exact document revision.
+export function authoredNumericSourceRanges(text:string):readonly Span[]{
+  const file=ts.createSourceFile('pattern.ts',text,ts.ScriptTarget.Latest,true)
+  const result:Span[]=[]
+  const visit=(node:ts.Node)=>{
+    if(ts.isNumericLiteral(node)){
+      const parent=node.parent
+      const signed=ts.isPrefixUnaryExpression(parent)
+        &&(parent.operator===ts.SyntaxKind.MinusToken||parent.operator===ts.SyntaxKind.PlusToken)
+        &&parent.operand===node
+        &&/^[+-]$/u.test(text.slice(parent.getStart(file),node.getStart(file)))
+      if(Number.isFinite(Number(node.text)))result.push({start:(signed?parent:node).getStart(file),end:node.end})
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(file)
+  return result
+}
+export function selectedAuthoredNumericSourceRange(ranges:readonly Span[],selection:Span):Span|undefined{
+  if(!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)||selection.start<0||selection.end<selection.start)return
+  const inside=ranges.filter(r=>selection.start===selection.end?r.start<=selection.start&&selection.start<r.end:r.start===selection.start&&r.end===selection.end)
+  const matches=inside.length||selection.start!==selection.end?inside:ranges.filter(r=>r.end===selection.start)
+  return matches.length===1?matches[0]:undefined
+}
+
 // Parse compiler-owned numeric operands only. The innermost unary sign
 // belongs to its token, unlike binary minus. Arithmetic runs in the Worker.
 function literalArithmetic(arg:ArgumentSite,text:string,selection?:Span){

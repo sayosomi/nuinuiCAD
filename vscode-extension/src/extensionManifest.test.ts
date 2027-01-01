@@ -224,6 +224,7 @@ const canvasRevealContextWhen = `(${sourcePaletteWhen} && nuinuiCAD.revealInCanv
 const returnGeometryPaletteWhen="editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)";
 const returnGeometryContextWhen=returnGeometryPaletteWhen+" && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable";
 const sourceRevealPaletteWhen = `(${sourcePaletteWhen}) || ${tsRevealContextWhen}`;
+const sourceStepPaletteWhen = sourceRevealPaletteWhen.replace("nuinuiCAD.tsCanvasRevealAvailable)", "(nuinuiCAD.tsCanvasRevealAvailable || nuinuiCAD.tsCanvasEntryAvailable || nuinuiCAD.tsSourceValueStepTarget))");
 const canvasDefinitionPaletteWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'";
 const tsCanvasEntryContextWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasEntryAvailable)";
 const canvasOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInCanvasSourceTarget || (${tsCanvasEntryContextWhen} && !nuinuiCAD.tsCanvasRevealAvailable)`;
@@ -235,7 +236,7 @@ const coordinatePointConversionSourceContextWhen = `${sourcePaletteWhen} && !edi
 const coordinatePointConversionCanvasContextWhen = "(webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'element' || webviewSection == 'selection-element' || webviewSection == 'selection-blank') && nuinuiCAD.tsCanvasHasPointConversionTarget)";
 const coordinatePointConversionEnablement = `((${coordinatePointConversionSourceContextWhen}) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)`;
 const outputPreviewRevealEnablement = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
-const sourceValueStepKeybindingWhen = `editorTextFocus && ((${sourcePaletteWhen}) || ${tsRevealContextWhen}) && !editorReadonly`;
+const sourceValueStepKeybindingWhen = `editorTextFocus && ((${sourcePaletteWhen}) || ${tsRevealContextWhen.replace("nuinuiCAD.tsCanvasRevealAvailable)", "resource in nuinuiCAD.tsCanvasPickSources && resource not in nuinuiCAD.tsSourceValueStepNativeSources)")}) && !editorReadonly`;
 const sourceValueStepContextWhen = `(${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || (${tsRevealContextWhen.replace("tsCanvasRevealAvailable","tsSourceValueStepTarget")} && !editorReadonly)`;
 const inlineModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.inlineModuleCanvasTarget";
 const extractModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.extractModuleCanvasTarget";
@@ -257,7 +258,8 @@ const canvasDefinitionKeybindingWhen = `${canvasKeybindingWhen} && ((nuinuiCAD.c
 const canvasClearWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)";
 const inlineModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.inlineModuleCanvasTarget && ${webviewEditableFocusGuard})`;
 const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.extractModuleCanvasTarget && ${webviewEditableFocusGuard})`;
-const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen}) || (editorTextFocus && ${tsCanvasEntryContextWhen} && !nuinuiCAD.tsCanvasRevealAvailable)`;
+const tsCanvasEntryKeybindingWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasEntrySources)";
+const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen}) || (editorTextFocus && ${tsCanvasEntryKeybindingWhen} && resource not in nuinuiCAD.tsCanvasPickSources)`;
 const openOutputPreviewKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (${canvasFocusKeybindingWhen})`;
 const coordinatePointConversionKeybindingWhen = `((${sourceKeybindingWhen} && !editorReadonly) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})) || (editorTextFocus && ${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget && !terminalFocus && !inQuickOpen && !inputFocus && !nuinuiCAD.webviewEditableFocus)`;
 const canvasBusySaveWhen = "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !terminalFocus && !inQuickOpen)";
@@ -786,7 +788,7 @@ describe("VS Code extension manifest command contributions", () => {
     }
   });
 
-  it("preserves concise canonical English and Japanese labels on static Webview commands", async () => {
+  it("preserves canonical Palette titles and concise static Webview menu labels", async () => {
     const manifest = await readManifest();
     const english = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, unknown>;
     const japanese = JSON.parse(await readFile(packageNlsJaPath, "utf8")) as Record<string, unknown>;
@@ -816,9 +818,11 @@ describe("VS Code extension manifest command contributions", () => {
       const japaneseTitle = resolveNlsToken(command!.title, japanese);
       const coordinatePointTitle = commandId === "nuinuiCAD.createFreePointAtPointer";
       expect(englishTitle).toBe(coordinatePointTitle ? `nuinuiCAD: ${englishShortTitle}` : englishShortTitle);
-      expect(japaneseTitle).toBe(coordinatePointTitle ? `nuinuiCAD: ${japaneseShortTitle}` : japaneseShortTitle);
+      const japanesePaletteTitle = commandId === "nuinuiCAD.convertPointToXYOffset" ? "XYオフセットに変換…"
+        : commandId === "nuinuiCAD.convertPointToAngleDistanceOffset" ? "角度と距離のオフセットに変換…" : japaneseShortTitle;
+      expect(japaneseTitle).toBe(coordinatePointTitle ? `nuinuiCAD: ${japanesePaletteTitle}` : japanesePaletteTitle);
       expect(`${command!.category}: ${englishTitle}`).toBe(coordinatePointTitle ? `nuinuiCAD: ${englishTitle}` : `nuinuiCAD: ${englishShortTitle}`);
-      expect(`${command!.category}: ${japaneseTitle}`).toBe(coordinatePointTitle ? `nuinuiCAD: ${japaneseTitle}` : `nuinuiCAD: ${japaneseShortTitle}`);
+      expect(`${command!.category}: ${japaneseTitle}`).toBe(coordinatePointTitle ? `nuinuiCAD: ${japaneseTitle}` : `nuinuiCAD: ${japanesePaletteTitle}`);
       expect(shortTitle).toBe(`%command.${commandId.replace("nuinuiCAD.", "")}.shortTitle%`);
       expect(resolveNlsToken(shortTitle!, english)).toBe(englishShortTitle);
       expect(resolveNlsToken(shortTitle!, japanese)).toBe(japaneseShortTitle);
@@ -934,8 +938,8 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.convertPointToCoordinate", when: `(${sourcePaletteWhen}) || (${tsConversionWhen})` },
       { command: "nuinuiCAD.convertGeometryToConst", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.convertConstToDrawableGeometry", when: sourcePaletteWhen },
-      { command: "nuinuiCAD.stepSourceValueForward", when: sourceRevealPaletteWhen },
-      { command: "nuinuiCAD.stepSourceValueBackward", when: sourceRevealPaletteWhen },
+      { command: "nuinuiCAD.stepSourceValueForward", when: sourceStepPaletteWhen },
+      { command: "nuinuiCAD.stepSourceValueBackward", when: sourceStepPaletteWhen },
       { command: "nuinuiCAD.clearCanvasSelection", when: viewportPaletteWhen },
       { command: "nuinuiCAD.selectParentGroup", when: viewportPaletteWhen },
       { command: "nuinuiCAD.selectInstance", when: viewportPaletteWhen },
@@ -1159,7 +1163,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(36);
+    expect(keybindings).toHaveLength(38);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1196,6 +1200,10 @@ describe("VS Code extension manifest keybindings", () => {
       command === "nuinuiCAD.toggleCanvasPointNames" || command === "nuinuiCAD.toggleCanvasGeometryNames" ||
       command === "nuinuiCAD.toggleCanvasDirectionArrows" || command === "nuinuiCAD.toggleCanvasFills" ||
       command === "nuinuiCAD.toggleCanvasDraggableTargets")).toBe(false);
+    for (const [command,key,mac] of [
+      ["editor.action.inPlaceReplace.down","ctrl+shift+.","shift+cmd+."],
+      ["editor.action.inPlaceReplace.up","ctrl+shift+,","shift+cmd+,"]
+    ]) expect(keybindings).toContainEqual({command,key,mac,when:"editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsSourceValueStepNativeSources && !editorReadonly"});
     for (const command of ["nuinuiCAD.stepSourceValueForward.keybinding", "nuinuiCAD.stepSourceValueBackward.keybinding"]) {
       const binding = keybindings.find((candidate) => candidate.command === command);
       expect(binding?.when).not.toContain("sourceValueStepTarget");
@@ -1220,7 +1228,7 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.revealInCanvas",
         key: "ctrl+shift+alt+c",
         mac: "ctrl+shift+c",
-        when: `(${sourceKeybindingWhen} && nuinuiCAD.revealInCanvasSourceTarget) || (editorTextFocus && ${tsRevealContextWhen})`
+        when: `(${sourceKeybindingWhen} && nuinuiCAD.revealInCanvasSourceTarget) || (editorTextFocus && ${tsPickWhen})`
       },
       {
         command: "nuinuiCAD.openCanvas",
@@ -1377,6 +1385,8 @@ describe("VS Code extension manifest keybindings", () => {
     const existingBindingCommands = [
       "nuinuiCAD.stepSourceValueForward.keybinding",
       "nuinuiCAD.stepSourceValueBackward.keybinding",
+      "editor.action.inPlaceReplace.down",
+      "editor.action.inPlaceReplace.up",
               "nuinuiCAD.outputPreviewUndo",
       "nuinuiCAD.outputPreviewRedo"
     ];

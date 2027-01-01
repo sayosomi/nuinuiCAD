@@ -1103,7 +1103,7 @@ const testNumericDrag=async()=>{
 const testExpressionStep=async()=>{
   const doc=await open('expression-step.ts');await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0);assert.ok(!view.diagnostic)
-  const stepKey=dir=>cmd(dir>0?'nuinuiCAD.stepSourceValueForward.keybinding':'nuinuiCAD.stepSourceValueBackward.keybinding')
+  const stepKey=dir=>cmd('nuinuiCAD.testTsCanvasCertifiedStep',dir)
   const select=async(formula,leaf,caret=false)=>{
     const ed=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
     const text=doc.getText(),at=text.indexOf(formula)+formula.lastIndexOf(leaf)
@@ -1197,7 +1197,7 @@ const testNoncartExpressionStep=async()=>{
     assert.ok(source.includes(formula));ed.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+leaf.length))
     await until(()=>vscode.window.activeTextEditor===ed&&doc.offsetAt(ed.selection.start)===at,'exact non-Cartesian leaf selection')
     const expected=source.slice(0,at)+next+source.slice(at+leaf.length),before=view
-    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
     await until(()=>doc.getText()===expected,'one native non-Cartesian expression Step '+name)
     assert.equal(doc.version,version+1)
     view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
@@ -1228,7 +1228,7 @@ const testTangentBezierExpressionStep=async()=>{
     assert.ok(source.includes(formula));ed.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+leaf.length))
     await until(()=>vscode.window.activeTextEditor===ed&&doc.offsetAt(ed.selection.start)===at,'exact tangent/Bezier leaf selection')
     const expected=source.slice(0,at)+next+source.slice(at+leaf.length),before=view
-    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
     await until(()=>doc.getText()===expected,'one native tangent/Bezier expression Step '+formula)
     assert.equal(doc.version,version+1)
     view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
@@ -1253,7 +1253,7 @@ const testNumericStep=async()=>{
   const start=source.indexOf('dx: -18')+4
   editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+3))
   await until(()=>vscode.window.activeTextEditor===editor&&editor.document.getText(editor.selection)==='-18'&&doc.offsetAt(editor.selection.start)===start,'native exact literal selection')
-  await cmd('nuinuiCAD.stepSourceValueForward')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   await until(()=>doc.getText()===source.replace('dx: -18','dx: -17'),'keyboard Step exact single axis write')
   assert.equal(doc.version,version+1)
   view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
@@ -1262,13 +1262,13 @@ const testNumericStep=async()=>{
   const backAt=later.indexOf('dx: -17')+4
   const focused=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
   focused.selection=new vscode.Selection(doc.positionAt(backAt),doc.positionAt(backAt+3))
-  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',-1)
   await until(()=>doc.getText()===source,'keyboard backward shares native atomic route')
   view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
   assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:-18,y:2})
   const events=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragVerified'&&o.outputs)
   assert.equal(events.length,2)
-  const stepKey=direction=>cmd(direction>0?'nuinuiCAD.stepSourceValueForward.keybinding':'nuinuiCAD.stepSourceValueBackward.keybinding')
+  const stepKey=direction=>cmd('nuinuiCAD.testTsCanvasCertifiedStep',direction)
   const selectDx=async()=>{
     const ed=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
     const match=/dx: (-?\d+)/.exec(doc.getText()),at=match.index+4
@@ -1288,7 +1288,7 @@ const testNumericStep=async()=>{
   assert.equal(doc.version,burstVersion+1,'rapid burst is one native edit')
   assert.equal(burstEvents.filter(o=>o.type==='numericDragPrepared').length,1,'one certified transient preparation')
   assert.equal(burstEvents.filter(o=>o.type==='numericDragVerified'&&o.outputs).length,1,'one final authorization proof')
-  write({step:'rapid 12-key burst measured',issuedMs,writeMs,elapsedMs:Date.now()-burstStart,finalValue:-6,docVersionDelta:doc.version-burstVersion,prepared:1,verified:1})
+  write({step:'certified transaction internal 12-key burst measured',issuedMs,writeMs,elapsedMs:Date.now()-burstStart,finalValue:-6,docVersionDelta:doc.version-burstVersion,prepared:1,verified:1})
   await selectDx();const zeroVersion=doc.version,zeroHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
   await stepKey(1);await stepKey(-1);await stepKey(-1);await stepKey(1)
   await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(zeroHistory);return h.some(o=>o.type==='numericStepStatus'&&o.state==='finished without write')},'opposite keys cancel without edit')
@@ -1328,7 +1328,7 @@ const testNumericStep=async()=>{
   view=await renderedAfter(view.generation)
   assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:31,y:2})
   assert.equal(doc.version,holdVersion+1)
-  write({step:'long keyboard repeat measured',count:32,issuedMs:holdIssuedMs,elapsedMs:Date.now()-holdStart,movingFrames,finalValue:31,docVersionDelta:doc.version-holdVersion})
+  write({step:'certified transaction internal repeat measured',count:32,issuedMs:holdIssuedMs,elapsedMs:Date.now()-holdStart,movingFrames,finalValue:31,docVersionDelta:doc.version-holdVersion})
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===source.replace('dx: -18','dx: -1'))
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===source.replace('dx: -18','dx: 31'))
   await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic)
@@ -1364,7 +1364,7 @@ const testNumericStep=async()=>{
   holdEditor.selection=new vscode.Selection(doc.positionAt(heldAt),doc.positionAt(heldAt+1))
   await until(()=>vscode.window.activeTextEditor===holdEditor&&doc.offsetAt(holdEditor.selection.start)===heldAt,'dy literal source selection')
   await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   const held=await until(async()=>{const o=await observation();return o?.type==='numericDragVerified'&&o.outputs?o:undefined},'actual keyboard proposal verified but held')
   const beforeCancel=doc.version
   holdEditor.selection=new vscode.Selection(doc.positionAt(0),doc.positionAt(0))
@@ -1372,7 +1372,7 @@ const testNumericStep=async()=>{
   await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
   assert.equal(doc.getText(),source);assert.equal(doc.version,beforeCancel)
   view=await renderedAfter(held.generation)
-  write({step:'native source Step forward/backward shares certified actual Worker and one source write; held proof retired after selection change',view})
+  write({step:'internal certified geometry Step shares actual Worker and one source write; held proof retired after selection change',view})
   const readonlyEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const readonlyAt=source.indexOf('dx: -18')+4
   readonlyEditor.selection=new vscode.Selection(doc.positionAt(readonlyAt),doc.positionAt(readonlyAt+3))
@@ -1381,7 +1381,7 @@ const testNumericStep=async()=>{
   await cmd('type',{text:'X'})
   assert.equal(doc.getText(),source,'stock native readonly blocks typing')
   const readonlyVersion=doc.version,historyStart=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
-  await cmd('nuinuiCAD.stepSourceValueForward')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   await until(async()=>doc.version!==readonlyVersion||(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(historyStart)
     .some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'actual native read-only Step refusal or mutation')
   assert.equal(doc.getText(),source,'direct command must respect native read-only editor')
@@ -2340,7 +2340,7 @@ const testBezierDrag=async()=>{
   const at=angle.index+angle[0].indexOf('angle:')+6
   editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+angle[1].length))
   const version=doc.version
-  for(let i=0;i<3;i++)await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  for(let i=0;i<3;i++)await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   const next=text.replace(angle[0],angle[0].replace('angle:'+angle[1],'angle:'+String(Number(angle[1])+3)))
   await until(()=>doc.getText()===next,'shared intermediate angle Step burst')
   assert.equal(doc.version,version+1)
@@ -2353,7 +2353,7 @@ const testBezierDrag=async()=>{
   fixedEditor.selection=new vscode.Selection(doc.positionAt(fixedAt),doc.positionAt(fixedAt+2))
   await until(()=>vscode.window.activeTextEditor===fixedEditor&&doc.offsetAt(fixedEditor.selection.start)===fixedAt,'signed angle-only literal selection')
   const fixedVersion=doc.version
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   const fixedStep=next.replace('startAngle:-0,startLength:5+5','startAngle:1,startLength:5+5')
   await until(()=>doc.getText()===fixedStep,'signed angle-only Step leaves fixed length expression')
   assert.equal(doc.version,fixedVersion+1)
@@ -2364,7 +2364,7 @@ const testBezierDrag=async()=>{
   endEditor.selection=new vscode.Selection(doc.positionAt(endAt),doc.positionAt(endAt+end[1].length))
   await until(()=>vscode.window.activeTextEditor===endEditor&&doc.offsetAt(endEditor.selection.start)===endAt,'exact Bezier length literal selection')
   const endVersion=doc.version
-  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',-1)
   const endStep=fixedStep.replace(end[0],end[0].replace('endLength:'+end[1],'endLength:'+String(Number(end[1])-1)))
   await until(()=>doc.getText()===endStep,'Bezier length Step backward leaves fixed angle expression')
   assert.equal(doc.version,endVersion+1)
@@ -2378,7 +2378,6 @@ const testEndpointOverlap=async()=>{
   const a=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='independent.start')
   const b=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='dependent.start')
   assert.ok(a&&b&&a.kind==='point'&&b.kind==='point');assert.deepEqual(a.point,b.point)
-  fs.writeFileSync(path.join(root,'ts-endpoint-overlap-position.json'),JSON.stringify({x:view.size.width/2+view.viewport.panX+a.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-a.point.y*view.viewport.zoom}))
   const select=async()=>{
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
     await cmd('workbench.action.focusActiveEditorGroup')
@@ -2459,7 +2458,6 @@ const testEndpointConvert=async()=>{
     if(stage==='visible pick'){
       const endpoint=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='edge.end')
       assert.ok(endpoint&&endpoint.kind==='point')
-      fs.writeFileSync(path.join(root,'ts-endpoint-convert-position.json'),JSON.stringify({x:view.size.width/2+view.viewport.panX+endpoint.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-endpoint.point.y*view.viewport.zoom}))
     }
     write({step:'TS endpoint '+stage})
     await cmd('nuinuiCAD.'+command)
@@ -2608,7 +2606,7 @@ const testQualifiedMulti=async()=>{
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);await until(canvasActive,'qualified multi Canvas active')
   const geometry=view.geometry
   const pos=name=>{const g=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(g);return {x:view.size.width/2+view.viewport.panX+g.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-g.point.y*view.viewport.zoom}}
-  fs.writeFileSync(path.join(root,'ts-qualified-multi-positions.json'),JSON.stringify({one:pos('T'),two:pos('U'),base:pos('right.edge.end')}))
+  fs.writeFileSync(path.join(root,'ts-qualified-multi-positions.json'),JSON.stringify({one:pos('T'),two:pos('U')}))
   write({step:'TS qualified multi target one'})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='T'},'actual first ordinary target')
   write({step:'TS qualified multi target two'})
@@ -2645,7 +2643,7 @@ const testQualifiedAbsolute=async()=>{
   await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic);await until(canvasActive,'imported absolute Canvas active')
   const importedGeometry=view.geometry
   const pos=name=>{const g=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(g);return {x:view.size.width/2+view.viewport.panX+g.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-g.point.y*view.viewport.zoom}}
-  fs.writeFileSync(path.join(root,'ts-qualified-absolute-position.json'),JSON.stringify({tip:pos('T'),base:pos('right.edge.end')}))
+  fs.writeFileSync(path.join(root,'ts-qualified-absolute-position.json'),JSON.stringify({tip:pos('T')}))
   write({step:'TS qualified absolute imported target'})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='T'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'actual imported absolute root selection')
   write({step:'TS qualified absolute imported Canvas base'});await cmd('nuinuiCAD.convertPointToAngleDistanceOffset')
@@ -2677,7 +2675,7 @@ const testSharedAbsolute=async()=>{
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
   await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'fresh shared Canvas active')
   const pos=name=>{const g=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(g);return {x:view.size.width/2+view.viewport.panX+g.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-g.point.y*view.viewport.zoom}}
-  fs.writeFileSync(path.join(root,'ts-shared-absolute-position.json'),JSON.stringify({tip:pos('second.tip'),base:pos('second.A')}))
+  fs.writeFileSync(path.join(root,'ts-shared-absolute-position.json'),JSON.stringify({tip:pos('second.tip')}))
   write({step:'TS shared absolute second target'})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='second.tip'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'actual second shared owner target')
   const prior=doc.version
@@ -2938,6 +2936,13 @@ const testSourceConvert=async()=>{
       await until(()=>fs.existsSync(path.join(root,'ts-base-open')),'base picker open')
       source.selection=new vscode.Selection(0,0,0,0)
     }
+    if(action.startsWith('visual')||action==='multi'){
+      const selected=action==='visualEscape'||action==='multi'?'a':'twinOrigin'
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>
+        o.type==='referencePickStatus'&&o.status==='staged'&&o.diagnostic===selected),'base staged in shared Reference Pick '+action)
+      assert.equal(doc.version,startVersion);assert.equal(doc.getText(),expected)
+      write({step:'TS base staged without a source edit '+action})
+    }
     if(action==='multiStale'){
       const status=async state=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state===state)
       await until(()=>status('verification held'),'verified multi-target proposal')
@@ -2954,8 +2959,9 @@ const testSourceConvert=async()=>{
       assert.equal(doc.version,startVersion);assert.equal(doc.getText(),expected)
       continue
     }
-    let converted=expected.replace('CAD.point(20,30)',polar?'CAD.polar(visibleOrigin, 90,4)':action==='visual'?'CAD.offset(twinOrigin, 0,4)':'CAD.offset(hiddenOrigin, 0,4)')
-    if(action==='multi')converted=converted.replace('CAD.point(30,30)','CAD.offset(hiddenOrigin, 10,4)')
+    let converted=expected.replace('CAD.point(20,30)',polar?'CAD.polar(visibleOrigin, 90,4)':
+      action==='visual'?'CAD.offset(twinOrigin, 0,4)':action==='multi'?'CAD.offset(a, 7,5)':'CAD.offset(hiddenOrigin, 0,4)')
+    if(action==='multi')converted=converted.replace('CAD.point(30,30)','CAD.offset(a, 17,5)')
     await until(()=>doc.getText()===converted,'exact chosen base '+action)
     assert.equal(doc.version,startVersion+1)
     if(action==='multi'||action==='visual'){
@@ -2970,7 +2976,7 @@ const testSourceConvert=async()=>{
       await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'reopened base Canvas')
     }
   }
-  write({step:'TS absolute point base search, Canvas Escape, overlapping bases, atomic multi selection, cancel, stale caret, hidden XY, visible polar decline/accept and Undo/Redo PASS'})
+  write({step:'TS absolute point base search, shared Canvas Pick stages click/keyboard/overlap before Enter, Escape leaves Source unchanged, atomic multi selection, stale caret, hidden XY, visible polar decline/accept and Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
   const polarDoc=await open('polar-multi.ts'),polarOriginal=polarDoc.getText()
   await cmd('nuinuiCAD.openCanvas');const polarView=await renderedAfter(0)
@@ -3012,10 +3018,22 @@ const testPointCreateAnchor=async()=>{
   }
   let view=await start()
   const originalGeometry=view.geometry
+  const creationHistory=async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='pointCreationStatus')
   const create=async(stage,name,afterNames)=>{
     const version=doc.version,renderCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
-    write({step:'TS anchor click '+stage})
-    await until(()=>doc.version===version+1,'one native anchored creation '+stage)
+    const priorHistory=(await creationHistory()).length
+    if(stage==='first')await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+    try{
+      write({step:'TS anchor click '+stage})
+      await until(()=>doc.version===version+1,'one native anchored creation '+stage)
+      if(stage==='first'){
+        const receipt=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).heldResult,'exact native creation result held')
+        assert.equal(receipt.operation,'creation');assert.equal(receipt.result,true)
+        await until(async()=>(await creationHistory()).slice(priorHistory).some(o=>o.state==='awaiting native result'),'staged candidate cannot publish before native success')
+        assert.equal((await creationHistory()).slice(priorHistory).some(o=>o.state==='verified publication'||o.state==='accepted point'),false)
+        assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').slice(renderCount).some(o=>o.geometry?.some(g=>g.path.join('.')===name)),false)
+      }
+    }finally{if(stage==='first')await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)}
     view=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').slice(renderCount).findLast(o=>o.generation>view.generation&&o.geometry?.some(g=>g.path.join('.')===name)),'actual anchored creation publication '+stage)
     const body=doc.getText()
     const order=body.slice(body.indexOf('const a='),body.indexOf('const b='))
@@ -3024,6 +3042,7 @@ const testPointCreateAnchor=async()=>{
     assert.ok(body.indexOf('const '+name+' = point(')<body.indexOf('const b='))
     assert.deepEqual(view.geometry.filter(g=>!/^P[0-9]+$/.test(g.path[0])),originalGeometry)
     assert.equal(view.geometry.filter(g=>/^P[0-9]+$/.test(g.path[0])).length,afterNames.length)
+    assert.equal((await creationHistory()).slice(priorHistory).filter(o=>o.state==='verified publication').length,1)
     write({step:'TS anchor accepted '+stage})
     if(stage!=='first')await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'anchor mode finished')
     return body
@@ -3039,7 +3058,28 @@ const testPointCreateAnchor=async()=>{
   view=await start()
   await create('undo','P2',['P1','P2'])
   assert.notEqual(doc.getText(),three)
-  write({step:'TS native Source insertion boundary, rapid advance, Undo/Redo anchor restoration and one edit per click PASS'})
+  await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  view=await start()
+  const previous=view.generation,version=doc.version,history=(await creationHistory()).length
+  await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+  try{
+    write({step:'TS anchor click stale'})
+    const receipt=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).heldResult,'stale candidate exact native result held')
+    assert.equal(receipt.operation,'creation');assert.equal(receipt.result,true)
+    assert.equal(doc.version,version+1)
+    await until(async()=>(await creationHistory()).slice(history).some(o=>o.state==='awaiting native result'),'stale creation candidate staged')
+    const changed=doc.getText().replace('const a=point(-40,-20)','const a=point(-42,-20)')
+    assert.notEqual(changed,doc.getText())
+    await replace(doc,changed)
+    await until(()=>doc.getText()===changed,'external exact text replaces pending revision')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'external revision cancels creation mode')
+    view=await renderedAfter(previous)
+    assert.deepEqual(view.geometry.find(g=>g.path[0]==='a').point,{x:-42,y:-20})
+    assert.equal((await creationHistory()).slice(history).some(o=>o.state==='verified publication'||o.state==='accepted point'),false)
+  }finally{await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)}
+  assert.deepEqual(view.geometry.find(g=>g.path[0]==='a').point,{x:-42,y:-20})
+  write({step:'TS anchor accepted stale'})
+  write({step:'TS native Source insertion boundary, rapid advance, Undo/Redo anchor restoration and one edit per click, staged native success and external-change retirement PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
 
@@ -3071,6 +3111,7 @@ const testPointCreate=async()=>{
   const text=doc.getText()
   const definitions=targetNames.map((name,i)=>{const {x,y}=world(positions[i]);return '  const '+name+' = dotPoint('+x+', '+y+')'}).join('\n')
   assert.equal(text,initialText.replace('  return {anchor,edge,P1}',definitions+'\n  return {anchor,edge,P1, P2, P3, P4}'))
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='pointCreationStatus'&&o.state==='verified publication').length,3)
   write({step:'TS creation three accepted'});await barrier('finished')
   await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'Enter ends creation')
   assert.equal(doc.getText(),text);assert.equal(doc.version,initialVersion+3)
@@ -3152,7 +3193,7 @@ const testCurveSideStep=async()=>{
     const start=text.indexOf(raw,text.indexOf('const '+name+'='))
     assert.ok(start>=0);editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+raw.length))
     const version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
-    for(let i=0;i<Math.abs(delta);i++)await cmd('nuinuiCAD.stepSourceValue'+(delta>0?'Forward':'Backward')+'.keybinding')
+    for(let i=0;i<Math.abs(delta);i++)await cmd('nuinuiCAD.testTsCanvasCertifiedStep',delta>0?1:-1)
     const expected=text.slice(0,start)+next+text.slice(start+raw.length)
     await until(()=>doc.getText()===expected,'curve-side exact source Step '+name)
     assert.equal(doc.version,version+1)
@@ -3163,10 +3204,16 @@ const testCurveSideStep=async()=>{
     assert.ok(frames.some(o=>Object.keys(o.values).join(',')==='distance'&&Object.is(o.values.distance,Number(next))))
   }
   if(process.env.NUI_TS_CURVE_CHOICE_TEST!=='1'){
-    for(const [surface,direction,raw,next] of [['palette','Forward','+18','+19'],['palette','Backward','+19','+18'],['context','Forward','-14','-13'],['context','Backward','-13','-14']]){
+    // Signed geometry-certified cases above remain an independent internal
+    // oracle. The public plain Source route intentionally follows native
+    // numeric editing instead, using the positive distances of the Human fixture.
+    text=text.replace('distance:/* keep */ +18','distance:/* keep */ 15')
+      .replace('distance:-14,curveSide:', 'distance:10,curveSide:')
+    await replace(doc,text);view=await renderedAfter(view.generation)
+    for(const [surface,direction,name,raw,next] of [['palette','Forward','convex','15','16'],['palette','Backward','convex','16','15'],['context','Forward','concave','10','11'],['context','Backward','concave','11','10']]){
       const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
       await cmd('workbench.action.focusActiveEditorGroup')
-      const start=text.indexOf(raw);assert.ok(start>=0)
+      const start=text.indexOf(raw,text.indexOf('const '+name+'='));assert.ok(start>=0)
       editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+raw.length))
       await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===true,'current numeric Step target')
       const before=doc.version,expected=text.slice(0,start)+next+text.slice(start+raw.length)
@@ -3174,18 +3221,20 @@ const testCurveSideStep=async()=>{
       if(surface==='context')await cmd('editor.action.showContextMenu')
       await until(()=>doc.getText()===expected,'native Step '+surface+' '+direction)
       assert.equal(doc.version,before+1);view=await renderedAfter(view.generation);text=doc.getText()
+      const moved=view.geometry.find(g=>g.path.join('.')===name).point
+      assert.ok(Math.abs(moved.x-5)<1e-8&&Math.abs(moved.y-(7.5+(name==='convex'?1:-1)*Number(next)))<1e-8)
     }
-    write({step:'Actual native Step forward/backward Palette and Source context menu, exact one native edit each PASS'})
+    write({step:'Actual native plain Source Step forward/backward Palette and Source context menu, exact edit and curve-side/base geometry PASS'})
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
     const formula=text.indexOf('3*5');editor.selection=new vscode.Selection(doc.positionAt(formula),doc.positionAt(formula+3))
     const version=doc.version
-    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===false,'formula has no writable Step offer')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===false,'whole formula has no individual writable Step offer')
     write({step:'TS Step formula native menu'})
     await cmd('editor.action.showContextMenu')
     await until(()=>fs.existsSync(path.join(root,'ts-curve-side-formula-menu')),'native formula menu absence checked')
-    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
     assert.equal(doc.getText(),text);assert.equal(doc.version,version)
-    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:-14,curveSide:', 'distance:-13,curveSide:'))
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text.replace('distance:10,curveSide:', 'distance:11,curveSide:'))
     await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
     write({step:'TS curve-side signed distance-only Step, pointer marker/no write, fixed formula, exact native edit and Undo/Redo PASS'})
   }else{
@@ -3322,7 +3371,7 @@ const testTangentDrag=async()=>{
   const zero=text.indexOf('distance:0*2,angle:-0')+'distance:0*2,angle:'.length
   editor.selection=new vscode.Selection(doc.positionAt(zero),doc.positionAt(zero+2))
   const stepVersion=doc.version,stepText=text,stepped=stepText.replace('distance:0*2,angle:-0','distance:0*2,angle:1')
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   await until(()=>doc.getText()===stepped,'source-only tangent angle Step at zero fixed radius')
   assert.equal(doc.version,stepVersion+1)
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepText)
@@ -3392,7 +3441,7 @@ const testStationDrag=async()=>{
     const at=match.index+match[0].indexOf(slot)+slot.length
     editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+match[1].length))
     const version=doc.version,nextValue=Number(match[1])+direction*count
-    for(let i=0;i<count;i++)await cmd('nuinuiCAD.stepSourceValue'+(direction>0?'Forward':'Backward')+'.keybinding')
+    for(let i=0;i<count;i++)await cmd('nuinuiCAD.testTsCanvasCertifiedStep',direction>0?1:-1)
     const next=prior.slice(0,at)+String(nextValue)+prior.slice(at+match[1].length)
     await until(()=>doc.getText()===next,'station exact direct literal Step')
     assert.equal(doc.version,version+1)
@@ -3465,7 +3514,7 @@ const testPolarDrag=async()=>{
   const at=circle.index+circle[0].indexOf('origin,')+7
   editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+circle[1].length))
   const stepVersion=doc.version,stepText=text
-  for(let i=0;i<3;i++)await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  for(let i=0;i<3;i++)await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   const stepped=stepText.replace(circle[0],'circle=polar(origin,'+(Number(circle[1])+3)+',-18*2)')
   await until(()=>doc.getText()===stepped,'polar angle Step burst')
   assert.equal(doc.version,stepVersion+1)
@@ -3480,7 +3529,7 @@ const testPolarDrag=async()=>{
   sourceEditor.selection=new vscode.Selection(doc.positionAt(rayAt),doc.positionAt(rayAt+ray[1].length))
   await until(()=>vscode.window.activeTextEditor===sourceEditor&&doc.offsetAt(sourceEditor.selection.start)===rayAt,'exact polar distance literal selection')
   const distanceVersion=doc.version
-  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',-1)
   const backward=stepped.replace(ray[0],ray[0].replace('distance:'+ray[1],'distance:'+String(Number(ray[1])-1)))
   await until(()=>doc.getText()===backward,'polar distance Step backward with fixed formula')
   assert.equal(doc.version,distanceVersion+1)
@@ -3548,9 +3597,9 @@ const testCartesian=async()=>{
   const at=y.index+y[0].indexOf('y:')+2
   source.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+y[1].length))
   const stepVersion=doc.version,stepText=text
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   const expectedStep=stepText.replace(y[0],y[0].replace('y:'+y[1],'y:'+String(Number(y[1])+3)))
   await until(()=>doc.getText()===expectedStep,'partial Y step burst')
   assert.equal(doc.version,stepVersion+1)
@@ -3564,7 +3613,7 @@ const testCartesian=async()=>{
   await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const active= vscode.window.activeTextEditor;active.selection=new vscode.Selection(doc.positionAt(steppedAt),doc.positionAt(steppedAt+stepped[1].length))
   const backward=expectedStep.replace(stepped[0],stepped[0].replace('y:'+stepped[1],'y:'+String(Number(stepped[1])-1)))
-  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',-1)
   await until(()=>doc.getText()===backward,'partial Y backward Step')
   write({step:'TS Cartesian Shift initial/release, fixed-axis no-edit, independent literal axes, absolute grid snap, cancel/blur and Step burst Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
@@ -3853,7 +3902,7 @@ const testNestedRecord=async()=>{
   stepEditor.selection=new vscode.Selection(numeric.positionAt(yOffset),numeric.positionAt(yOffset+String(actual.y).length))
   const stepped=dragged.replace(`point(${actual.x}, ${actual.y})`,`point(${actual.x}, ${actual.y+1})`)
   const stepVersion=numeric.version
-  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
   await until(()=>numeric.getText()===stepped,'nested direct Step')
   assert.equal(numeric.version,stepVersion+1)
   await sourceUndoOrRedo(numeric,'undo',()=>numeric.getText()===dragged)
@@ -4293,7 +4342,16 @@ const testCommandBoundary=async()=>{
   const plain=await open('plain.ts')
   const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
   assert.deepEqual((await state()).pickSources,[])
+  const refusedChord=async(step,receipt)=>{
+    const before=(await state()).commandEvents
+    write({step})
+    await until(()=>fs.existsSync(path.join(root,receipt)),'actual ordinary Source chord')
+    await new Promise(resolve=>setTimeout(resolve,150))
+    assert.deepEqual((await state()).commandEvents,before,'ordinary TypeScript must not dispatch a CAD chord')
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  }
   await until(async()=>{const c=await state();return c.source===plain.uri.toString()&&c.settled&&!c.available&&!c.reveal?c:undefined},'ordinary TypeScript has no CAD open/reveal shortcut target')
+  await refusedChord('TS Ordinary chord ready','ordinary-chord-done')
   await cmd('nuinuiCAD.openCanvas')
   assert.equal(panels('nuinuiCAD.tsCanvas'),0)
   const dependency=path.join(root,'availability-dep.ts')
@@ -4308,9 +4366,25 @@ const testCommandBoundary=async()=>{
   fs.writeFileSync(dependency,'export const x=2\n')
   await until(available(true),'externally restoring dependency recovers pre-session Open')
   assert.equal(panels('nuinuiCAD.tsCanvas'),0)
-  write({step:'pre-session dependency create/delete/restore availability',pass:true})
+  // A validated entry remains eligible when inactive, but its dependency
+  // must retire the resource receipt even if another file has focus.
+  await open('plain.ts')
+  assert.ok((await state()).entrySources.includes(availability.uri.toString()))
+  fs.unlinkSync(dependency)
+  await until(async()=>!(await state()).entrySources.includes(availability.uri.toString()),'inactive dependency invalidates eligible entry')
+  fs.writeFileSync(dependency,'export const x=3\n')
+  await open('availability.ts')
+  await until(available(true),'returning to invalidated entry re-inspects restored graph')
+  write({step:'pre-session dependency create/delete/restore and inactive invalidation',pass:true})
   const doc=await open('hand.ts')
   await until(async()=>{const c=await state();return c.source===doc.uri.toString()&&c.settled&&c.available&&!c.reveal?c:undefined},'explicit Canvas entry with no panel')
+  await vscode.window.showTextDocument(plain,{viewColumn:vscode.ViewColumn.Two,preview:false,preserveFocus:false})
+  await refusedChord('TS Ordinary switch chord ready','ordinary-switch-chord-done')
+  assert.ok((await state()).entrySources.includes(doc.uri.toString()),'validated source stays projected while inactive')
+  await cmd('workbench.action.focusFirstEditorGroup')
+  await until(()=>vscode.window.activeTextEditor?.document===doc,'actual return to eligible Source group')
+  // Do not wait for active host availability to settle before pressing the
+  // chord. The already validated resource is the native keybinding target.
   write({step:'TS Open chord ready'})
   const first=await renderedAfter(0);assert.ok(!first.diagnostic)
   assert.equal(panels('nuinuiCAD.tsCanvas'),1)
@@ -4321,7 +4395,7 @@ const testCommandBoundary=async()=>{
   const at=doc.getText().indexOf('point(24,14)')
   assert.ok(at>=0)
   const caret=doc.positionAt(at+2);editor.selection=new vscode.Selection(caret,caret)
-  await until(async()=>{const c=await state();return c.source===doc.uri.toString()&&c.reveal?c:undefined},'unique current preview associated with source editor')
+  assert.ok((await state()).pickSources.includes(doc.uri.toString()),'unique current preview projected before active editor event settles')
   write({step:'TS Reveal chord ready'})
   const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='upper')?o:undefined},'same native chord chooses Reveal on existing Canvas')
   await until(canvasActive,'actual Reveal activates existing Canvas')

@@ -323,6 +323,55 @@ describe("Canvas layer panel", () => {
     expect(positionOf(panel)).toEqual({ left: 236, top: 56 });
   });
 
+  it("repositions for the measured mode chrome after mount and releases the inset on finish", () => {
+    const measurements: PanelMeasurements = {
+      viewport: { left: 0, top: 0, width: 393, height: 300 },
+      panel: { width: 105, height: 65 },
+      ribbons: new Map()
+    };
+    installMeasurements(measurements);
+    const viewAt = (topInset: number) => <div className="canvas-viewport">
+      <CanvasLayerPanel layers={layers} hiddenLayerIds={new Set()} onToggle={vi.fn()} topInset={topInset} />
+    </div>;
+    const view = render(viewAt(0));
+    const panel = view.container.querySelector<HTMLElement>(".canvas-layer-panel")!;
+    expect(positionOf(panel)).toEqual({ left: 284, top: 4 });
+    view.rerender(viewAt(92));
+    expect(positionOf(panel)).toEqual({ left: 284, top: 96 });
+    view.rerender(viewAt(0));
+    expect(positionOf(panel)).toEqual({ left: 284, top: 4 });
+  });
+
+  it("temporarily clears the mode chrome for a manually placed panel and preserves the user's placement", () => {
+    const measurements: PanelMeasurements = {
+      viewport: { left: 0, top: 0, width: 400, height: 300 },
+      panel: { width: 160, height: 120 },
+      ribbons: new Map()
+    };
+    installMeasurements(measurements);
+    const viewAt = (topInset: number) => <div className="canvas-viewport">
+      <CanvasLayerPanel layers={layers} hiddenLayerIds={new Set()} onToggle={vi.fn()} topInset={topInset} />
+    </div>;
+    const view = render(viewAt(0));
+    const panel = view.container.querySelector<HTMLElement>(".canvas-layer-panel")!;
+    const handle = screen.getByRole("button", { name: "Move Layers panel" });
+    fireEvent.pointerDown(handle, { button: 0, isPrimary: true, clientX: 300, clientY: 20, pointerId: 5 });
+    fireEvent.pointerMove(handle, { buttons: 1, clientX: 280, clientY: 36, pointerId: 5 });
+    fireEvent.pointerUp(handle, { buttons: 0, clientX: 280, clientY: 36, pointerId: 5 });
+    expect(positionOf(panel)).toEqual({ left: 216, top: 20 });
+    view.rerender(viewAt(64));
+    expect(positionOf(panel)).toEqual({ left: 216, top: 68 });
+    view.rerender(viewAt(0));
+    expect(positionOf(panel)).toEqual({ left: 216, top: 20 });
+    view.rerender(viewAt(64));
+    fireEvent.pointerDown(handle, { button: 0, isPrimary: true, clientX: 280, clientY: 90, pointerId: 6 });
+    fireEvent.pointerMove(handle, { buttons: 1, clientX: 260, clientY: 30, pointerId: 6 });
+    fireEvent.pointerUp(handle, { buttons: 0, clientX: 260, clientY: 30, pointerId: 6 });
+    expect(positionOf(panel)).toEqual({ left: 196, top: 68 });
+    view.rerender(viewAt(0));
+    expect(positionOf(panel)).toEqual({ left: 196, top: 68 });
+  });
+
   it("retains measured ribbon obstacles while Reference Pick temporarily hides them", async () => {
     const measurements: PanelMeasurements = {
       viewport: { left: 0, top: 0, width: 400, height: 300 },

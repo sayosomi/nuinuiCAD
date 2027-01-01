@@ -22,6 +22,10 @@ export const sourceValueStepIsAvailableForEditor = (
   editor: vscode.TextEditor | undefined
 ): editor is vscode.TextEditor => isWritableNuiSourceEditor(editor) && editor.selections.length === 1;
 
+/** Both authoring languages delegate plain numeric source stepping to VS Code. */
+export const executeNativeSourceValueStep = (direction:DslValueStepDirection):Thenable<unknown> =>
+  vscode.commands.executeCommand(direction > 0 ? "editor.action.inPlaceReplace.down" : "editor.action.inPlaceReplace.up");
+
 type SourceValueStepGraphAuthority = {
   semantic: DslSourceValueStepSemanticSnapshot;
   isCurrent: () => boolean;
@@ -34,7 +38,7 @@ export const registerVscodeSourceValueStepFeature = ({
 }: {
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageSession;
   graphAuthorityFor?: (document: vscode.TextDocument) => Promise<SourceValueStepGraphAuthority | null>;
-  typeScriptStep?: (editor:vscode.TextEditor,direction:DslValueStepDirection)=>boolean;
+  typeScriptStep?: (editor:vscode.TextEditor,direction:DslValueStepDirection)=>boolean|Promise<boolean>;
 }): vscode.Disposable => {
   let contextUpdate: Promise<void> = Promise.resolve();
   let sourceGeneration = 0;
@@ -56,7 +60,7 @@ export const registerVscodeSourceValueStepFeature = ({
 
   const execute = async (direction: DslValueStepDirection): Promise<void> => {
     const editor = vscode.window.activeTextEditor;
-    if(editor && typeScriptStep?.(editor,direction))return;
+    if(editor && await typeScriptStep?.(editor,direction))return;
     if (!sourceValueStepIsAvailableForEditor(editor)) return;
     const document = editor.document;
     const documentVersion = document.version;
@@ -101,9 +105,7 @@ export const registerVscodeSourceValueStepFeature = ({
     if (document.offsetAt(current.anchor) !== document.offsetAt(selected.anchor) ||
         document.offsetAt(current.active) !== document.offsetAt(selected.active)) return;
     if (intent.kind === "native") {
-      await vscode.commands.executeCommand(direction > 0
-        ? "editor.action.inPlaceReplace.down"
-        : "editor.action.inPlaceReplace.up");
+      await executeNativeSourceValueStep(direction);
       return;
     }
     const plan = intent.plan;

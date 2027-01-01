@@ -837,6 +837,7 @@ export const activate = (
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldNativeResult", typeScriptCanvas.setHoldNativeResult),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldPick", typeScriptCanvas.setHoldPickVerification),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasNumericStart", typeScriptCanvas.testNumericStart),
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasCertifiedStep", typeScriptCanvas.testCertifiedStep),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasKeyboardRoster", typeScriptCanvas.testKeyboardRoster),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasDraggableRoster", typeScriptCanvas.testDraggableRoster));
   }
@@ -7087,7 +7088,7 @@ export const activate = (
   });
   const sourceValueStepFeature = registerVscodeSourceValueStepFeature({
     languageAnalysisSessionFor,
-    typeScriptStep: (editor,direction) => { if(!isTypeScriptCanvasSource(editor.document))return false;typeScriptCanvas.step(editor,direction);return true; },
+    typeScriptStep: async (editor,direction) => { if(!isTypeScriptCanvasSource(editor.document))return false;await typeScriptCanvas.step(editor,direction);return true; },
     graphAuthorityFor: async (document) => {
       const host = activeVscodeMultiDocumentHost();
       if (!host) return null;

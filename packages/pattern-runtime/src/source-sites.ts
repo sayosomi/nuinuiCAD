@@ -57,7 +57,7 @@ export const authorPath = (file: string) => file.startsWith(AUTHOR) ? file.slice
 // The compiler's sealed module snapshots are the only author inputs. The
 // standard TypeScript library is loaded from this installed compiler, not
 // resolved through the author directory or ambient node_modules.
-function createProgram(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<string, string>, entry:string) {
+function createProgram(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<string, string>, entry:string,previous?:ts.Program) {
   const files = new Map([...sources].map(([path, text]) => [AUTHOR + path, text]))
   for (const [path, text] of sdk) files.set(SDK + path, text)
   const options: ts.CompilerOptions = {
@@ -73,9 +73,13 @@ function createProgram(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<st
   host.getCurrentDirectory = () => '/'
   host.readFile = read
   host.fileExists = file => files.has(file) || isLib(file) && ts.sys.fileExists(file)
-  host.getSourceFile = (file, language) => {
+  host.getSourceFile = (file, language,_onError,shouldCreateNewSourceFile) => {
     const text = read(file)
-    return text === undefined ? undefined : ts.createSourceFile(file, text, language, true)
+    if(text===undefined)return
+    // TypeScript owns incremental structure reuse. Only identical text can
+    // keep a SourceFile; a changed author file is parsed from its new bytes.
+    const prior=!shouldCreateNewSourceFile?previous?.getSourceFile(file):undefined
+    return prior?.text===text?prior:ts.createSourceFile(file, text, language, true)
   }
   host.resolveModuleNames = (names, importer) => names.map(name => {
     const path = name === '@nuinuicad/sdk' && importer.startsWith(AUTHOR) ? SDK_INDEX
@@ -88,7 +92,16 @@ function createProgram(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<st
   // Follow the selected module's actual imports. Treating the entire
   // snapshot as roots would give unreachable global augmentations
   // authority over source edits in the executable entry.
-  return ts.createProgram([AUTHOR+entry], options, host)
+  return ts.createProgram([AUTHOR+entry], options, host,previous)
+}
+
+// For the few operations retaining a compiler-owned Program, all of the
+// actual loaded inputs must still be the same sealed source/SDK/library text.
+export function programInputsCurrent(program:ts.Program,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>){
+  return program.getSourceFiles().every(file=>file.fileName.startsWith(AUTHOR)
+    ?sources.get(file.fileName.slice(AUTHOR.length))===file.text
+    :file.fileName.startsWith(SDK)?sdk.get(file.fileName.slice(SDK.length))===file.text
+    :ts.sys.readFile(file.fileName)===file.text)
 }
 
 function sdkOperation(declaration: ts.SignatureDeclaration | ts.JSDocSignature | undefined) {

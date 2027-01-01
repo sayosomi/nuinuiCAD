@@ -6,7 +6,7 @@ const command='nuinuiCAD.tsConvertPointRefactor'
 const kind=vscode.CodeActionKind.RefactorRewrite
 const operations:readonly PointOperation[]=['point','offset','polar']
 const title=(to:PointOperation)=>'nuinuiCAD: '+(vscode.env.language.toLowerCase().startsWith('ja')
-  ?{point:'座標点に変換',offset:'XYオフセット…',polar:'角度と距離のオフセット…'}[to]
+  ?{point:'座標点に変換',offset:'XYオフセットに変換…',polar:'角度と距離のオフセットに変換…'}[to]
   :{point:'Convert to Coordinate Point',offset:'XY Offset…',polar:'Angle-Distance Offset…'}[to])
 
 export type PointConversionOffer={operation:PointOperation;fingerprint:string;generation:number;session:string}
