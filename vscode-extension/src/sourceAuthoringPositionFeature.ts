@@ -81,8 +81,8 @@ const sourcePositionIsValid = (position: unknown): position is VscodeSourceAutho
     typeof candidate.character === "number" && Number.isInteger(candidate.character) && candidate.character >= 0;
 };
 
-const sourcePositionForEditor = (editor: vscode.TextEditor): VscodeSourceAuthoringPosition | null => {
-  if (!isSupportedSourceDocument(editor.document)) return null;
+const sourcePositionForEditor = (editor: vscode.TextEditor, supportsDocument: (document:vscode.TextDocument)=>boolean): VscodeSourceAuthoringPosition | null => {
+  if (!supportsDocument(editor.document)) return null;
   const position = editor.selection.active;
   if (!sourcePositionIsValid({
     documentVersion: editor.document.version,
@@ -120,10 +120,12 @@ const samePosition = (
 
 export const registerVscodeSourceAuthoringPositionFeature = ({
   onDocumentInvalidated = () => undefined,
-  onSourceAuthoringPositionChanged = () => undefined
+  onSourceAuthoringPositionChanged = () => undefined,
+  supportsDocument = isSupportedSourceDocument
 }: {
   onDocumentInvalidated?: (document: vscode.TextDocument) => void;
   onSourceAuthoringPositionChanged?: (document: vscode.TextDocument) => void;
+  supportsDocument?: (document:vscode.TextDocument)=>boolean;
 } = {}): VscodeSourceAuthoringPositionFeature => {
   // Free-point and navigation commands also update sourceAnchors. Snapshot
   // requires an actual editor selection event, and never a reused URI.
@@ -154,7 +156,7 @@ export const registerVscodeSourceAuthoringPositionFeature = ({
 
   const selectionListener = vscode.window.onDidChangeTextEditorSelection((event: SourceSelectionChangeEvent) => {
     if (!explicitSelectionChange(event)) return;
-    const position = sourcePositionForEditor(event.textEditor);
+    const position = sourcePositionForEditor(event.textEditor, supportsDocument);
     if (position) {
       explicitEditorPositions.set(event.textEditor.document, position);
       sourceAnchors.set(sourceDocumentKey(event.textEditor.document), position);
@@ -163,7 +165,7 @@ export const registerVscodeSourceAuthoringPositionFeature = ({
   });
 
   const documentChangeListener = vscode.workspace.onDidChangeTextDocument((event: SourceDocumentChangeEvent) => {
-    if (event.contentChanges.length === 0 || !isSupportedSourceDocument(event.document)) return;
+    if (event.contentChanges.length === 0 || !supportsDocument(event.document)) return;
     const documentUri = sourceDocumentKey(event.document);
     const currentAnchor = sourceAnchors.get(documentUri);
     const history = commandOwnedAnchorHistories.get(documentUri);
@@ -225,7 +227,7 @@ export const registerVscodeSourceAuthoringPositionFeature = ({
       const editor = vscode.window.activeTextEditor;
       if (!editor || sourceDocumentKey(editor.document) !== documentUri ||
         editor.document.version !== event.document.version) return;
-      const position = sourcePositionForEditor(editor);
+      const position = sourcePositionForEditor(editor, supportsDocument);
       if (position) {
         sourceAnchors.set(sourceDocumentKey(editor.document), position);
         onSourceAuthoringPositionChanged(editor.document);
@@ -255,7 +257,7 @@ export const registerVscodeSourceAuthoringPositionFeature = ({
     sourcePosition: VscodeSourceAuthoringPosition;
     onObserved?: (documentVersion: number) => void;
   }): number | null => {
-    if (!isSupportedSourceDocument(document) ||
+    if (!supportsDocument(document) ||
       !sourcePositionIsValid(sourcePosition) ||
       sourcePosition.documentVersion !== document.version) return null;
     const requestId = nextRequestId++;
@@ -275,7 +277,7 @@ export const registerVscodeSourceAuthoringPositionFeature = ({
     document: vscode.TextDocument,
     position: VscodeSourceAuthoringPosition
   ): void => {
-    if (!isSupportedSourceDocument(document) ||
+    if (!supportsDocument(document) ||
       !sourcePositionIsValid(position) ||
       position.documentVersion !== document.version) return;
     sourceAnchors.set(sourceDocumentKey(document), { ...position });

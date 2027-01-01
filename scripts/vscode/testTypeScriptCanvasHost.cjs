@@ -622,6 +622,20 @@ const testViewportGrid=async()=>{
 }
 
 const testNumericDrag=async()=>{
+  const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  const exerciseFence=async(phase,doc)=>{
+    const text=doc.getText(),version=doc.version,dirty=doc.isDirty
+    for(const key of ['s','z','Shift+z','y']){
+      const before=await context()
+      assert.equal(before.nativeEditPending,true)
+      write({step:'TS native fence '+phase+' '+key})
+      const after=await until(async()=>{const state=await context();return state.busyCount>before.busyCount&&state},phase+' '+key+' busy feedback')
+      assert.equal(after.busyCount,before.busyCount+1)
+      assert.equal(after.nativeEditPending,true)
+      if(phase==='submitted')assert.equal(after.commandEvents.at(-1),'nativeBusy:binding')
+      assert.equal(doc.version,version);assert.equal(doc.getText(),text);assert.equal(doc.isDirty,dirty)
+    }
+  }
   // Numeric drag uses a real retained certified Worker. The renderer
   // receives actual pointer events through the test-only registered input
   // seam, and the Host performs only one two-literal source transaction.
@@ -631,12 +645,13 @@ const testNumericDrag=async()=>{
   ]){
     const doc=await open(file);await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);
     await until(canvasActive,'actual numeric drag Canvas active');
-    const initial=doc.getText(),version=doc.version,priorDragEvents=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('numericDrag')).length,tip=view.geometry.find(g=>g.path.join('.')==='hand.tip').point;
+    const initial=doc.getText(),version=doc.version,beforeHistory=await cmd('nuinuiCAD.testTsCanvasHistory'),priorDragEvents=beforeHistory.filter(o=>o.type.startsWith('numericDrag')).length,priorRenders=beforeHistory.filter(o=>o.type==='rendered').length,tip=view.geometry.find(g=>g.path.join('.')==='hand.tip').point;
     const start={x:view.size.width/2+view.viewport.panX+tip.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-tip.y*view.viewport.zoom};
     const at=(dx,dy)=>({x:start.x+dx*view.viewport.zoom,y:start.y-dy*view.viewport.zoom});
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...start});
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...at(2,-1)});
     const first=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'?o:undefined},'real first transient Worker frame');
+    assert.equal((await context()).nativeEditPending,true)
     assert.deepEqual(first.trace.filter(t=>t.status==='evaluated').length,2);assert.deepEqual(first.trace.filter(t=>t.status==='reused').length,2);
     assert.equal(doc.getText(),initial);assert.equal(doc.version,version);
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...at(3.75,-3.5)});
@@ -648,11 +663,50 @@ const testNumericDrag=async()=>{
     assert.ok(during.filter(o=>o.type==='numericDragFrame').length>=2);
     assert.ok(!during.some(o=>o.type==='numericDragCommit'||o.type==='numericDragVerified'));
     const actualCall=expectedCall.replace('-14.25',String(final.values.dx)).replace('-1.5)',String(final.values.dy)+')').replace('-1.5 }',String(final.values.dy)+' }');
-    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...at(3.75,-3.5)});
+    if(file==='drag-positional.ts'){
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+      try{
+        await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...at(3.75,-3.5)})
+        await until(async()=>{const o=await observation();return o?.type==='numericDragVerified'&&o.outputs&&o.generation===view.generation&&o.request===final.request},'matching fresh verified release')
+        assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+        await exerciseFence('provisional',doc)
+        await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+        await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+        const receipt=await until(async()=>(await context()).heldResult,'real applyEdit result held before continuation')
+        assert.equal(receipt.operation,'pointer');assert.equal(receipt.result,true)
+        assert.equal(receipt.before,version);assert.equal(receipt.after,version+1)
+        assert.equal(doc.getText(),initial.replace(originalCall,actualCall));assert.ok(doc.isDirty)
+        await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(priorDragEvents).some(o=>
+          o.type==='numericDragCommitDisplay'&&o.request===final.request&&o.generation>view.generation),'matching document change invalidated provisional drag')
+        await exerciseFence('submitted',doc)
+        await cmd('workbench.action.focusFirstEditorGroup')
+        await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await context()).nativeEditPending,'Source excludes held Canvas')
+        assert.equal((await context()).heldResult.id,receipt.id)
+        const other=await open('drag-named.ts')
+        assert.notEqual(other.uri.toString(),doc.uri.toString())
+        await cmd('nuinuiCAD.openCanvas');await renderedAfter(0)
+        await until(async()=>await canvasActive()&&!(await context()).nativeEditPending,'other Canvas excludes the held owner')
+        assert.equal((await context()).heldResult.id,receipt.id)
+        const otherTab=vscode.window.tabGroups.activeTabGroup.activeTab
+        assert.ok(otherTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))
+        assert.ok(await vscode.window.tabGroups.close(otherTab))
+        await cmd('workbench.action.focusSecondEditorGroup')
+        await until(async()=>vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')
+          &&(await context()).nativeEditPending&&(await context()).heldResult?.id===receipt.id,'same pending owner reactivated')
+        assert.equal(doc.version,version+1);assert.equal(doc.getText(),initial.replace(originalCall,actualCall))
+        write({step:'Actual held native write scoped to its original Canvas; Source and other Canvas excluded'})
+      }finally{
+        await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)
+        await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+      }
+      await until(async()=>!(await context()).nativeEditPending,'native delivery releases pending')
+    }else await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...at(3.75,-3.5)});
     await until(()=>doc.getText()===initial.replace(originalCall,actualCall),'exact one source edit from numeric drag');
     assert.equal(doc.version,version+1);
     await doc.save(); // Same-fingerprint notification must not discard verified handoff.
-    view=await renderedAfter(view.generation);assert.ok(!view.diagnostic);assert.deepEqual(view.geometry,final.geometry);
+    view=await until(async()=>{const rows=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').slice(priorRenders)
+      return rows.findLast(o=>o.generation>view.generation&&JSON.stringify(o.geometry)===JSON.stringify(final.geometry))
+    },'matching verified Canvas publication after native write');assert.ok(!view.diagnostic);assert.deepEqual(view.geometry,final.geometry);
     const after=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('numericDrag')).slice(priorDragEvents);
     assert.equal(after.filter(o=>o.type==='numericDragCommit').length,1);assert.equal(after.filter(o=>o.type==='numericDragVerified').length,1);
     const applying=after.find(o=>o.type==='numericDragCommitDisplay');assert.ok(applying,'keep verified frame through the exact native source transaction');assert.deepEqual(applying.geometry,final.geometry);
@@ -690,6 +744,7 @@ const testNumericDrag=async()=>{
   const cancelFrame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'?o:undefined},'real movement before cancel');
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'cancel',x:0,y:0});
   await until(async()=>{const o=await observation();return o?.type==='numericDragCancelled'&&o.request===cancelFrame.request?o:undefined},'actual transient cancel');
+  assert.equal((await context()).nativeEditPending,false)
   assert.equal(cancelDragDoc.getText(),cancelText);assert.equal(cancelDragDoc.version,cancelVersion);
   // Holding genuine ordinary verification makes the stale write race
   // deterministic; an intervening source edit never receives drag edits.
@@ -701,6 +756,7 @@ const testNumericDrag=async()=>{
   const changedDrag=cancelText+'// intervening edit\n';
   await replace(cancelDragDoc,changedDrag);await cmd('nuinuiCAD.testTsCanvasHoldPick',false);
   const staleDragResult=await renderedAfter(heldDrag.generation);assert.ok(!staleDragResult.diagnostic);assert.equal(cancelDragDoc.getText(),changedDrag);
+  assert.equal((await context()).nativeEditPending,false)
   assert.deepEqual(staleDragResult.geometry,cancelView.geometry);
   write({step:'actual numeric drag expression navigation, cancel and stale proposal rejection',staleDragResult});
   // Escape before any threshold motion must retire the pending pointer
@@ -1916,6 +1972,70 @@ const testBezierDrag=async()=>{
   write({step:'TS Bezier signed Shift handle motion, fixed angle, shared knot, exact overlap selection, cancel/blur and source Step Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testEndpointOverlap=async()=>{
+  const doc=await open('endpoint-overlap.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0)
+  assert.ok(!view.diagnostic);await until(canvasActive,'endpoint overlap Canvas active')
+  const a=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='independent.start')
+  const b=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='dependent.start')
+  assert.ok(a&&b&&a.kind==='point'&&b.kind==='point');assert.deepEqual(a.point,b.point)
+  fs.writeFileSync(path.join(root,'ts-endpoint-overlap-position.json'),JSON.stringify({x:view.size.width/2+view.viewport.panX+a.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-a.point.y*view.viewport.zoom}))
+  const select=async()=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await cmd('workbench.action.focusActiveEditorGroup')
+    const at=doc.getText().indexOf('const P=')+6
+    editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+1))
+    await until(async()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)==='P'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'endpoint overlap source selected')
+  }
+  const version=doc.version
+  await select();const prior=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  write({step:'TS overlap endpoint search'});await cmd('nuinuiCAD.convertPointToXYOffset')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(prior).some(o=>o.type==='pointConversionStatus'&&o.state==='finished'&&!o.diagnostic),'endpoint search cancel')
+  assert.equal(doc.getText(),initial);assert.equal(doc.version,version)
+  await select()
+  write({step:'TS overlap endpoint visual'});await cmd('nuinuiCAD.convertPointToXYOffset')
+  const expected=initial.replace('P=point(16,7)','P=offset(independent.start, 6,4)')
+  await until(()=>doc.getText()===expected,'independent endpoint actual emitted reference')
+  assert.equal(doc.version,version+1)
+  const fresh=await renderedAfter(view.generation)
+  assert.deepEqual(fresh.geometry,view.geometry)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+  write({step:'TS same-pixel independent endpoint in native search and Canvas pick; dependent endpoint excluded, downstream curve stable, one edit/Undo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
+const testExtractedCurveSide=async()=>{
+  const doc=await open('curve-side-extracted.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);await until(canvasActive,'extracted curve-side Canvas active')
+  const point=(g,name)=>g.find(x=>x.kind==='point'&&x.path.join('.')===name)?.point
+  const same=(p,y)=>assert.ok(p&&Math.abs(p.x-4)<1e-8&&Math.abs(p.y-y)<1e-8,JSON.stringify(p))
+  same(point(view.geometry,'forward'),4);same(point(view.geometry,'backward'),4)
+  const states=[initial]
+  for(const [name,direction] of [['forward','Forward'],['backward','Backward']]){
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await cmd('workbench.action.focusActiveEditorGroup')
+    const at=text.indexOf("'convex'",text.indexOf('const '+name+'='))
+    assert.ok(at>=0)
+    const selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+8))
+    let seen=editor.selection.isEqual(selection)
+    const listener=vscode.window.onDidChangeTextEditorSelection(event=>{if(event.textEditor===editor&&event.selections[0]?.isEqual(selection))seen=true})
+    try{editor.selection=selection;await until(async()=>seen&&editor.selection.isEqual(selection)&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step,'current extracted curve-side source token')}finally{listener.dispose()}
+    const before=doc.version
+    text=text.slice(0,at)+"'concave'"+text.slice(at+8);states.push(text)
+    await cmd('nuinuiCAD.stepSourceValue'+direction+'.keybinding')
+    await until(()=>doc.getText()===text,'actual extracted side switch')
+    assert.equal(doc.version,before+1)
+    view=await renderedAfter(view.generation)
+    same(point(view.geometry,'forward'),2)
+    same(point(view.geometry,'backward'),name==='backward'?2:4)
+  }
+  for(const expected of states.slice(0,-1).reverse())await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
+  for(const expected of states.slice(1))await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+  write({step:'TS extracted joined cubic curve-side Step, forward/reversed physical side stable, distance and base unchanged, one edit and native Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testEndpointConvert=async()=>{
   const doc=await open('endpoint-convert.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -2129,6 +2249,52 @@ const testSourceConvert=async()=>{
     await sourceUndoOrRedo(polarDoc,'redo',()=>polarDoc.getText()===next)
   }
   write({step:'Actual Canvas Angle-Distance submenu multi conversion: separate approximate approvals, decline second atomic refusal, accept both one edit and Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
+const testPointCreateAnchor=async()=>{
+  const doc=await open('point-create-anchor.ts'),initial=doc.getText()
+  const editor=vscode.window.activeTextEditor
+  assert.ok(editor?.document===doc)
+  const caret=doc.positionAt(initial.indexOf('\n\n  const b')+1)
+  editor.selection=new vscode.Selection(caret,caret)
+  await until(()=>vscode.window.activeTextEditor===editor&&editor.selection.active.isEqual(caret),'native Source insertion caret')
+  const start=async()=>{
+    await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0);await until(canvasActive,'anchor Canvas active')
+    await cmd('nuinuiCAD.createFreePointAtPointer')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===true,'anchor creation mode')
+    return view
+  }
+  let view=await start()
+  const originalGeometry=view.geometry
+  const create=async(stage,name,afterNames)=>{
+    const version=doc.version,renderCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+    write({step:'TS anchor click '+stage})
+    await until(()=>doc.version===version+1,'one native anchored creation '+stage)
+    view=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').slice(renderCount).findLast(o=>o.generation>view.generation&&o.geometry?.some(g=>g.path.join('.')===name)),'actual anchored creation publication '+stage)
+    const body=doc.getText()
+    const order=body.slice(body.indexOf('const a='),body.indexOf('const b='))
+    let at=0
+    for(const expected of afterNames){const found=order.indexOf('const '+expected+' = point(',at);assert.ok(found>=at,body);at=found+1}
+    assert.ok(body.indexOf('const '+name+' = point(')<body.indexOf('const b='))
+    assert.deepEqual(view.geometry.filter(g=>!/^P[0-9]+$/.test(g.path[0])),originalGeometry)
+    assert.equal(view.geometry.filter(g=>/^P[0-9]+$/.test(g.path[0])).length,afterNames.length)
+    write({step:'TS anchor accepted '+stage})
+    if(stage!=='first')await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'anchor mode finished')
+    return body
+  }
+  const one=await create('first','P1',['P1'])
+  const two=await create('second','P2',['P1','P2'])
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===one)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===two)
+  view=await start()
+  const three=await create('redo','P3',['P1','P2','P3'])
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===two)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===one)
+  view=await start()
+  await create('undo','P2',['P1','P2'])
+  assert.notEqual(doc.getText(),three)
+  write({step:'TS native Source insertion boundary, rapid advance, Undo/Redo anchor restoration and one edit per click PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
 
@@ -3259,9 +3425,12 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointOverlap'){await testEndpointOverlap();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideExtracted'){await testExtractedCurveSide();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceConvert'){await testSourceConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateMenu'){await testPointCreateMenu();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreateAnchor'){await testPointCreateAnchor();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pointCreate'){await testPointCreate();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideStep'){await testCurveSideStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='tangentDrag'){await testTangentDrag();write({pass:true});return}

@@ -822,7 +822,7 @@ export const activate = (
   const typeScriptCanvas = createTypeScriptCanvasFeature(context, normalizedCanvasGridConfiguration, {
     get:()=>({positions:canvasRibbonPositions(),presentation:webviewPresentationFor(extensionDisplayLanguage()),display:resolveCanvasDisplayDefaults(setting=>canvasConfiguration()?.get<unknown>(setting))}),
     commit:(ribbonId,x,y)=>commitCanvasRibbonPosition(ribbonId,x,y)
-  });
+  },webviewEditableFocusContext,()=>reportNativeEditBusy());
   context.subscriptions.push(typeScriptCanvas);
   context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.addReturnGeometry",typeScriptCanvas.addReturnGeometry));
   if (context.extensionMode !== undefined && context.extensionMode === vscode.ExtensionMode.Test) {
@@ -834,6 +834,7 @@ export const activate = (
       vscode.commands.registerCommand("nuinuiCAD.testTsPointConversionDecision", typeScriptCanvas.setPointConversionDecision),
       vscode.commands.registerCommand("nuinuiCAD.testTsPointConversionHold", typeScriptCanvas.setHoldPointConversionProof),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHold", typeScriptCanvas.setHoldCandidate),
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldNativeResult", typeScriptCanvas.setHoldNativeResult),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldPick", typeScriptCanvas.setHoldPickVerification),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasKeyboardRoster", typeScriptCanvas.testKeyboardRoster),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasDraggableRoster", typeScriptCanvas.testDraggableRoster));
@@ -7956,6 +7957,7 @@ export const activate = (
   };
   context.subscriptions.push(
     vscode.commands.registerCommand("nuinuiCAD.canvasNativeEditBusy",()=>{
+      if(typeScriptCanvas.reportBusy("binding"))return;
       const session=canvasSessionForCommand();
       if(session&&(canvasCommitsInFlight.has(session)||nativeEditFenceBySession.get(session)))reportNativeEditBusy();
       else void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.nativeEditShortcutSuperseded",extensionDisplayLanguage()));

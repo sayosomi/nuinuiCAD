@@ -152,4 +152,30 @@ describe("shared VS Code Source authoring position owner", () => {
     });
     feature.dispose();
   });
+  it("reuses the anchor history for an explicitly scoped TypeScript source without widening NUI",()=>{
+    const ts=Object.assign(documentFor(1,"","/pattern.ts"),{languageId:"typescript"});
+    const nui=documentFor();
+    const legacy=registerVscodeSourceAuthoringPositionFeature();
+    const feature=registerVscodeSourceAuthoringPositionFeature({supportsDocument:doc=>doc.languageId==="typescript"&&doc.uri.scheme==="file"});
+    for(const listener of mocks.selectionListeners){
+      listener({textEditor:{document:ts,selection:{active:{line:3,character:2}}},kind:2});
+      listener({textEditor:{document:nui,selection:{active:{line:7,character:1}}},kind:2});
+    }
+    expect(legacy.sourceAuthoringPositionFor(ts)).toBeNull();
+    expect(feature.sourceAuthoringPositionFor(nui)).toBeNull();
+    const initial={documentVersion:1,line:3,character:2};
+    expect(feature.sourceAuthoringPositionFor(ts)).toEqual(initial);
+    const id=feature.beginCommandOwnedEdit({sessionToken:{},document:ts,sourcePosition:initial})!;
+    expect(id).toEqual(expect.any(Number));
+    feature.markCommandOwnedEdit(id);
+    ts.version=2;
+    mocks.documentChangeListeners[1]!({document:ts,contentChanges:[{}]});
+    expect(feature.completeCommandOwnedEdit({requestId:id,document:ts,documentVersion:2,postPosition:{line:4,character:2}})).toBe(true);
+    expect(feature.sourceAuthoringPositionFor(ts)).toEqual({documentVersion:2,line:4,character:2});
+    ts.version=3;mocks.documentChangeListeners[1]!({document:ts,contentChanges:[{}],reason:1});
+    expect(feature.sourceAuthoringPositionFor(ts)).toEqual({documentVersion:3,line:3,character:2});
+    ts.version=4;mocks.documentChangeListeners[1]!({document:ts,contentChanges:[{}],reason:2});
+    expect(feature.sourceAuthoringPositionFor(ts)).toEqual({documentVersion:4,line:4,character:2});
+    feature.dispose();legacy.dispose();
+  });
 });

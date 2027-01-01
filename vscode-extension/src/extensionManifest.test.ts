@@ -258,8 +258,8 @@ const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly
 const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen}) || (editorTextFocus && ${tsCanvasEntryContextWhen} && !nuinuiCAD.tsCanvasRevealAvailable)`;
 const openOutputPreviewKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (${canvasFocusKeybindingWhen})`;
 const coordinatePointConversionKeybindingWhen = `((${sourceKeybindingWhen} && !editorReadonly) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})) || (editorTextFocus && ${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget && !terminalFocus && !inQuickOpen && !inputFocus && !nuinuiCAD.webviewEditableFocus)`;
-const canvasBusySaveWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !terminalFocus";
-const canvasHistoryWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus";
+const canvasBusySaveWhen = "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !terminalFocus && !inQuickOpen)";
+const canvasHistoryWhen = "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus && !inQuickOpen)";
 const outputPreviewHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'";
 const sharedCanvasBlankWhen = "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'";
@@ -1163,6 +1163,7 @@ describe("VS Code extension manifest keybindings", () => {
       mac: "shift+cmd+,",
       when: sourceValueStepKeybindingWhen
     });
+    expect(keybindings.filter(binding=>binding.command==="nuinuiCAD.canvasNativeEditBusy")).toHaveLength(4);
     for (const [key, mac] of [["ctrl+s","cmd+s"],["ctrl+z","cmd+z"],["ctrl+y","cmd+shift+z"],["ctrl+shift+z","cmd+y"]]) {
       expect(keybindings).toContainEqual({ command: "nuinuiCAD.canvasNativeEditBusy", key, mac, when: key === "ctrl+s" ? canvasBusySaveWhen : canvasHistoryWhen });
     }

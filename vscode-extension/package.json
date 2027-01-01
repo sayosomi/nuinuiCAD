@@ -43,25 +43,25 @@
         "command": "nuinuiCAD.canvasNativeEditBusy",
         "key": "ctrl+s",
         "mac": "cmd+s",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !terminalFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !terminalFocus && !inQuickOpen)"
       },
       {
         "command": "nuinuiCAD.canvasNativeEditBusy",
         "key": "ctrl+z",
         "mac": "cmd+z",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus && !inQuickOpen)"
       },
       {
         "command": "nuinuiCAD.canvasNativeEditBusy",
         "key": "ctrl+y",
         "mac": "cmd+shift+z",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus && !inQuickOpen)"
       },
       {
         "command": "nuinuiCAD.canvasNativeEditBusy",
         "key": "ctrl+shift+z",
         "mac": "cmd+y",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus && !inQuickOpen)"
       },
       {
         "command": "nuinuiCAD.showEvaluationResult",

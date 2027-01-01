@@ -425,3 +425,27 @@ test('direct endpoint needs the exact path result, publication and proposed sour
   assert.equal(verifyPointConversion(proposal,sites,{...evidence,inspections:evidence.inspections.filter(r=>r.target.site!==end.site)}),undefined)
   assert.deepEqual(verifyPointConversion(proposal,sites,evidence)?.path,['B'])
 })
+
+test('coincident independent and dependent path ends retain the independent emitted reference and downstream curve',async()=>{
+  const {search,select,old}=await absolute([
+    '  const independent=cad.segment(cad.point(10,3),cad.point(-10,3))',
+    '  const P=cad.point(16,7)',
+    '  const dependent=cad.segment(cad.offset(P,-6,-4),cad.point(25,-10))',
+    '  const downstream=cad.bezier(P,cad.point(30,20),{startAngle:45,startLength:8,endAngle:90,endLength:6})',
+  ].join('\n'),'independent,P,dependent,downstream',true)
+  const pointAt=(name:string)=>old.evidence.geometry.find(g=>g.path.join('.')===name)
+  const a=pointAt('independent.start'),b=pointAt('dependent.start')
+  assert.ok(a?.kind==='point'&&b?.kind==='point')
+  assert.deepEqual(a.point,{x:10,y:3});assert.deepEqual(b.point,a.point)
+  const roster=search('offset',select('P'))
+  assert.ok(roster)
+  const chosen=roster.candidates.find(c=>c.expression==='independent.start')
+  assert.ok(chosen&&chosen.path?.join('.')==='independent.start')
+  assert.ok(!roster.candidates.some(c=>c.expression.startsWith('dependent.')))
+  const plan=planBaseConversion(chosen)
+  assert.ok(plan&&!plan.requiresConfirmation)
+  assert.ok(plan.snapshot.files[0]!.text.includes('P=cad.offset(independent.start, 6,4)'))
+  const {sites,evidence}=await evaluate(plan.snapshot)
+  assert.deepEqual(evidence.geometry,old.evidence.geometry)
+  assert.deepEqual(verifyBaseConversion(plan,sites,evidence)?.[0]?.path,['P'])
+})

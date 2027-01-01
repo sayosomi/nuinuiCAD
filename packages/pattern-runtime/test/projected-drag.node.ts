@@ -205,3 +205,39 @@ export const view=canvas({draw:()=>Root({})})`
   assert.ok(!verify(after.sourceInspections.map(r=>r.role==='curveSide'?{...r,value:{kind:'choice',value:side}}:r)))
   assert.ok(!verify(after.sourceInspections.map(r=>r.curveSideInputs?{...r,curveSideInputs:{...r.curveSideInputs,base:r.curveSideInputs.line}}:r)))
 })
+
+for(const reversed of [false,true])test('choice Step on an extracted cubic path '+(reversed?'reversed':'forward'),{timeout:30000},async()=>{
+  const text=`import {canvas,definePart,point,bezier,extract,reverse,tangentOffset} from '@nuinuicad/sdk'
+const Root=definePart(()=>{
+  const curve=bezier(point(0,0),point(8,0),{startAngle:90,startLength:4,endAngle:270,endLength:4})
+  ${reversed?'const clipped=extract(curve,point(1.25,2.25),point(6.75,2.25))\n  const line=reverse(clipped)':'const line=extract(curve,point(1.25,2.25),point(6.75,2.25))'}
+  const base=point(4,3)
+  const tip=tangentOffset({line,base,distance:1,curveSide:'convex'})
+  return {tip}
+})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot=(text:string,revision:string)=>({projectId:'3634-extracted-curve-side',revision,dependencies:[],files:[{path:entry.file,text}]})
+  const current=snapshot(text,'1'),auth={...inspectPatternIdentity(current,entry),trusted:true}
+  const ordinary=await preparePattern(current,entry,auth,{canvasPreview:true})
+  const before=await admit(ordinary,await evaluate(ordinary.bundle))
+  const sites=ordinary.sourceSites,inspections=before.sourceInspections,selected=before.sourceOutputs?.[0]
+  assert.ok(sites&&inspections&&selected)
+  const original=before.canvasGeometry?.[0]
+  assert.ok(original?.kind==='point'&&Math.abs(original.point.x-4)<1e-8&&Math.abs(original.point.y-4)<1e-8)
+  const prepared=await preparePattern(current,entry,auth,{numericDrag:{sites,selected,inspections,curveSideStep:'choice'}})
+  const target=prepared.curveSideStepTarget
+  assert.ok(target&&'choice' in target)
+  assert.deepEqual(target.original,{distance:1,curveSide:'convex'})
+  const motion={distance:1,curveSide:'concave' as const}
+  const moved=await evaluate(prepared.bundle,target.original,motion)
+  const tip=moved.canvasGeometry?.[0]
+  assert.ok(tip?.kind==='point'&&Math.abs(tip.point.x-4)<1e-8&&Math.abs(tip.point.y-2)<1e-8)
+  const edits=planNumericDragEdits(target,text,motion)
+  assert.ok(edits&&edits.length===1&&edits[0]!.oldText==="'convex'"&&edits[0]!.newText==="'concave'")
+  const changed=text.replace("'convex'","'concave'"),proposal=snapshot(changed,'2')
+  const fresh=await preparePattern(proposal,entry,{...inspectPatternIdentity(proposal,entry),trusted:true},{canvasPreview:true})
+  const after=await admit(fresh,await evaluate(fresh.bundle))
+  assert.ok(after.sourceInspections&&after.sourceOutputs&&fresh.sourceSites)
+  assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
+  assert.ok(verifyNumericDragProposal(sites,fresh.sourceSites,target,selected,edits,changed,motion,after.sourceOutputs,after.sourceInspections))
+})
