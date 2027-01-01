@@ -15,11 +15,15 @@ export type ExecutionIdentity = Readonly<{
 export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean }>
 // Polar uses the same transient evaluation but requires explicit ordinary
 // inspection evidence. Legacy Cartesian consumers only see dragTarget.
+export type SelectiveSourcePublicPath=Readonly<{definition:import('./source-sites.ts').Definition;members:readonly string[];fieldSlots:readonly string[];site:string;projection:'result'|'start'|'end'}>
 export type SelectivePlan = Readonly<{
   identity:ExecutionIdentity
   calls:readonly (Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>&{transformRoles?:import('./demand-operands.ts').DemandRoles;aggregateSource?:readonly import('@nuinuicad/sdk/development').AggregateSourceLeaf[];aggregateOptions?:import('./demand-operands.ts').DemandRoles;transformLocalSources?:Readonly<Record<string,string>>})[]
   slots:readonly string[]
   presentationSites?:import('./returned-parts.ts').ReturnedPartSites
+  // Private incomplete Source observation; never ordinary Source authority.
+  sourceObservationSites?:SourceSites
+  sourcePublicPaths?:readonly SelectiveSourcePublicPath[]
   layerPresentation?:true
   styleRevision?:import('./style-revision.ts').StyleRevisionCertificate
 }>

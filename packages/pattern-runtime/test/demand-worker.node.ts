@@ -5,15 +5,15 @@ import { Worker } from 'node:worker_threads'
 import { validDemand } from '../src/demand-receipt.ts'
 import { PatternSession } from '../src/session.ts'
 import { beginSourceEvaluation, demand, endSourceEvaluation } from '@nuinuicad/sdk/development'
-import type { CanvasGeometry, DemandReceipt, SourceBindingObservation } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, DemandReceipt } from '@nuinuicad/sdk/development'
 import type { WorkerReply } from '../src/contracts.ts'
 import { allowanceModules, fixture, fixtureHeader, modules, stationModules } from './demand-fixture.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
-async function run(pattern:Awaited<ReturnType<typeof fixture>>,observeBindings=false){
+async function run(pattern:Awaited<ReturnType<typeof fixture>>){
   // Probe both boundaries independently of the selective receipt, including
   // eager and throwing calls. Only these fixed fixtures run in Node.
-  let bundle=pattern.bundle.replace('function traceSourceCall(site, fn, args) {',
+  const bundle=pattern.bundle.replace('function traceSourceCall(site, fn, args) {',
     `$& if(partFunctions.has(fn)) return probedCall(site,fn,args);
       const previous=activeCall;
       activeCall={site,instance:currentFrame()?.instance??"entry",op:fn.name,native:[]};
@@ -23,17 +23,6 @@ async function run(pattern:Awaited<ReturnType<typeof fixture>>,observeBindings=f
     function probedCall(site, fn, args) {`)
     .replace('const output = wasm.nui_geometry_run()', '(activeCall?.native??outside).push(op); $&')
   assert.ok(bundle.includes('calls.push(')&&bundle.includes('(activeCall?.native??outside).push(op)'))
-  if(observeBindings){
-    // A scratch observation of the actual same-run private collector; this
-    // does not change the admitted selective protocol or authorize a host edit.
-    const leaves='canvasPreview && !selective ? sourceBindingLeaves : void 0'
-    assert.ok(bundle.includes(leaves)&&bundle.includes('serialized.outputs, serialized.uses, serialized.pairPaths'))
-    bundle=bundle.replace(leaves,'(value,visit)=>{if(!demand.resolvedBindingLeaves(value,visit))sourceBindingLeaves(value,visit)}')
-      .replace('geometry: canvasGeometry } : void 0) : { json: stringify(value) }','geometry: canvasGeometry } : void 0,true) : { json: stringify(value) }')
-      .replace('serialized.outputs, serialized.uses, serialized.pairPaths','serialized.outputs.map(({bindings,...output})=>output), serialized.uses, serialized.pairPaths')
-      .replace('post({ status: "success", requestId, json, demand:', 'post({ status: "success", requestId, json, observedBindings:serialized.observedBindings, demand:')
-    assert.ok(bundle.includes('observedBindings:serialized.observedBindings')&&bundle.includes('void 0,true) : { json: stringify(value) }'))
-  }
   const worker=new Worker(`
     const {parentPort}=require('node:worker_threads'),calls=[],outside=[];let activeCall;
     globalThis.self={origin:'null',addEventListener(_,start){
@@ -44,7 +33,7 @@ async function run(pattern:Awaited<ReturnType<typeof fixture>>,observeBindings=f
     ${bundle}`,{eval:true,execArgv:[]})
   const timer=setTimeout(()=>void worker.terminate(),10000)
   try{
-    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;observedBindings?:SourceBindingObservation[];canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
+    return await new Promise<{outside:string[];status:string;json:string;demand?:DemandReceipt;canvasGeometry:CanvasGeometry[];diagnostic?:string;calls:{site:string;op:string;instance:string;native:string[]}[]}>((resolve,reject)=>{
       worker.once('error',reject).once('message',resolve).once('exit',()=>reject(Error('Worker exited')))
       worker.postMessage({wasm,exportName:'view',requestId:1,publication:'test',maxResultChars:1000000})
     })
@@ -118,37 +107,57 @@ async function compare(file:File,files=modules,comparison?:'renumberPairs'|'gene
 }
 test('resolved public binding observations do not force unused drawing, refs or arguments',async()=>{
   const pattern=await fixture('Hand.ts')
-  const baseline=await run(pattern),observed=await run(pattern,true)
+  const baseline=await run(pattern),prepared=await fixture('Hand.ts',true,modules,true),observed=await run(prepared)
   assert.equal(baseline.status,'success',baseline.diagnostic)
   assert.equal(observed.status,'success',observed.diagnostic)
   assert.deepEqual(observed.calls,baseline.calls)
   checkHand(observed.calls)
   assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
-  assert.deepEqual(observed.demand,baseline.demand)
-  assert.ok(observed.observedBindings)
-  const rows=observed.observedBindings.map(row=>row.binding)
+  assert.ok(observed.demand?.sourceObservation&&prepared.selective)
+  const {sourceObservation,...baseReceipt}=observed.demand
+  assert.deepEqual(baseReceipt,baseline.demand)
+  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry))
+  const rows=sourceObservation.bindings.map(row=>row.binding)
   const bodyMembers=rows.filter(row=>row.members.length&&row.binding.startsWith('Hand.ts:')).map(row=>row.members.join('.'))
   assert.ok(bodyMembers.includes('seam.joint'),JSON.stringify(rows))
   assert.ok(bodyMembers.includes('alias.joint'),JSON.stringify(rows))
   assert.ok(!rows.some(row=>row.members.includes('bad')||row.members.includes('eye')||row.members.includes('allowance')))
-  const aliases=observed.observedBindings.filter(({binding})=>binding.binding.startsWith('Hand.ts:')&&['seam.joint','alias.joint'].includes(binding.members.join('.')))
+  const aliases=sourceObservation.bindings.filter(({binding})=>binding.binding.startsWith('Hand.ts:')&&['seam.joint','alias.joint'].includes(binding.members.join('.')))
   assert.equal(aliases.length,2)
   assert.deepEqual(aliases[0]!.origin,aliases[1]!.origin)
   assert.ok(observed.demand!.inputs.some(use=>JSON.stringify(use.input)===JSON.stringify(aliases[0]!.origin)), 'public observation must name an actually consumed geometry origin')
+})
+
+test('rendered direct line retains exact binding and endpoint projections in the private packet',async()=>{
+  const text=modules['Hand.ts'].replace('return {drawing:{line:segment(again,end)}}','const line=segment(again,end)\n  return {drawing:{line}}')
+  const files={...modules,'Hand.ts':text},prepared=await fixture('Hand.ts',true,files,true),baseline=await run(await fixture('Hand.ts',true,files)),observed=await run(prepared)
+  assert.equal(observed.status,'success',observed.diagnostic)
+  assert.deepEqual(observed.calls,baseline.calls)
+  assert.ok(observed.demand?.sourceObservation&&prepared.selective)
+  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry))
+  const output=observed.demand.sourceObservation.outputs
+  for(const [path,member] of [[['line'],[]],[['line','start'],['start']],[['line','end'],['end']]] as const){
+    const row=output.find(row=>JSON.stringify(row.path)===JSON.stringify(path))
+    assert.ok(row?.bindings?.some(binding=>JSON.stringify(binding.members)===JSON.stringify(member)))
+  }
+  const first=output[0]!,altered=[{...first,bindings:[]},...output.slice(1)]
+  assert.equal(validDemand(prepared.selective,{...observed.demand,sourceObservation:{...observed.demand.sourceObservation,outputs:altered}},'test',observed.canvasGeometry),false)
 })
 
 test('same-coordinate public references remain separate observed origins and unread aliases stay cold',async()=>{
   const text=modules['Hand.ts'].replace('const body=Body({size,show:false})','const body=Body({size,show:false})\n  const second=Body({size,show:false})')
     .replace('again:body.alias.joint','again:second.alias.joint')
   const pattern=await fixture('Hand.ts',true,{...modules,'Hand.ts':text})
-  const baseline=await run(pattern),observed=await run(pattern,true)
+  const baseline=await run(pattern),prepared=await fixture('Hand.ts',true,{...modules,'Hand.ts':text},true),observed=await run(prepared)
   assert.equal(baseline.status,'success',baseline.diagnostic)
   assert.equal(observed.status,'success',observed.diagnostic)
   assert.deepEqual(observed.calls,baseline.calls)
-  assert.deepEqual(observed.demand,baseline.demand)
+  assert.ok(observed.demand?.sourceObservation&&prepared.selective)
+  const {sourceObservation,...baseReceipt}=observed.demand
+  assert.deepEqual(baseReceipt,baseline.demand)
+  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry))
   assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
-  assert.ok(observed.observedBindings)
-  const publicRows=observed.observedBindings.filter(({binding})=>binding.binding.startsWith('Hand.ts:')&&binding.members.length)
+  const publicRows=sourceObservation.bindings.filter(({binding})=>binding.binding.startsWith('Hand.ts:')&&binding.members.length)
   assert.equal(publicRows.length,2,JSON.stringify(publicRows))
   const seam=publicRows.find(({binding})=>binding.members.join('.')==='seam.joint')!,alias=publicRows.find(({binding})=>binding.members.join('.')==='alias.joint')!
   assert.ok(seam&&alias)
@@ -156,6 +165,21 @@ test('same-coordinate public references remain separate observed origins and unr
   assert.notEqual(seam.origin.instance,alias.origin.instance)
   assert.notEqual(seam.binding.binding,alias.binding.binding)
   for(const {origin} of [seam,alias])assert.ok(observed.demand!.inputs.some(use=>JSON.stringify(use.input)===JSON.stringify(origin)))
+  const receipt=observed.demand,plan=prepared.selective
+  const refuse=(bindings:typeof sourceObservation.bindings)=>assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindings}},'test',observed.canvasGeometry),false)
+  // Same-coordinate sibling origin, static public but not read alias,
+  // unused ref and private drawing name, and duplicate execution row.
+  const replace=(binding:typeof seam)=>sourceObservation.bindings.map(row=>row===seam?binding:row)
+  refuse(replace({...seam,origin:alias.origin}))
+  refuse(replace({...seam,binding:{...seam.binding,members:['alias','joint']}}))
+  refuse(replace({...seam,binding:{...seam.binding,members:['seam','bad']}}))
+  refuse(replace({...seam,binding:{...seam.binding,members:['outline']}}))
+  refuse(replace({...seam,binding:{...seam.binding,binding:'unknown'}}))
+  refuse([...sourceObservation.bindings,seam])
+  refuse(sourceObservation.bindings.filter(row=>row!==seam))
+  assert.equal(validDemand(plan,baseReceipt,'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(pattern.selective!,receipt,'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,outputs:sourceObservation.outputs.slice(1)}},'test',observed.canvasGeometry),false)
 })
 
 const hand=(text:string)=>({...modules,'Hand.ts':text})

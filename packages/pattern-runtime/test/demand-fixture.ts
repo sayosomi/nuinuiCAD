@@ -42,10 +42,10 @@ const Assembly=definePart({draw:()=>{
 export const view=canvas({draw:()=>Assembly({})})`,
 }
 
-export function fixture(file:keyof typeof modules, selective=true, files=modules) {
+export function fixture(file:keyof typeof modules, selective=true, files=modules,selectiveObserveSource=false) {
   const snapshot={projectId:'demand',revision:'1',dependencies:[],files:Object.entries(files).map(([path,text])=>({path,text:fixtureHeader+text}))}
   const entry={file,exportName:'view'}
-  const options={canvasPreview:true,selective}
+  const options={canvasPreview:true,selective,selectiveObserveSource}
   return preparePattern(snapshot,entry,{...inspectPatternIdentity(snapshot,entry),trusted:true},options)
 }
 

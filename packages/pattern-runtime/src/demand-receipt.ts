@@ -29,6 +29,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
+  if((plan.sourceObservationSites!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourcePublicPaths!==undefined)!==(receipt.sourceObservation!==undefined))return false
   const layerSites=plan.presentationSites
   const certifiedLayers=!!layerSites?.layerPublications?.length||layerSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
   if((certifiedLayers&&!plan.layerPresentation)||plan.layerPresentation&&!layerSites)return false
@@ -306,7 +307,116 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       &&(item.kind==='point'||item.kind===(output.pathKind??sourcePathKind(calls.get(output.site)!.operation)))
       &&JSON.stringify(path)===JSON.stringify(item.path)
   })
-  const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length
+  // The private packet is only a collection of already-observed bindings,
+  // not a complete static or lexical custody proof. Never expose it through
+  // PatternSession.sourceContext or treat it as an ordinary Source receipt.
+  function validObservationStructure(){
+    const sites=plan.sourceObservationSites,packet=receipt.sourceObservation
+    if(!sites||!packet)return !sites&&!packet
+    if(JSON.stringify(sites.identity)!==JSON.stringify(plan.identity)||sites.calls.length!==plan.calls.length
+      ||sites.calls.some(site=>!['part','point','offset','segment'].includes(site.operation)||calls.get(site.id)?.operation!==site.operation)
+      ||!Array.isArray(packet.bindings)||packet.bindings.length>10000||!Array.isArray(packet.outputs)||packet.outputs.length!==receipt.outputs.length)return false
+    const declared=new Map(sites.bindings?.map(binding=>[binding.id,binding])??[])
+    const span=(file:string,start:number,end:number)=>JSON.stringify([file,start,end])
+    const definitions=new Map(sites.calls.map(call=>[span(call.file,call.call.start,call.call.end),call]))
+    const readSlots=new Map<string,{cells:Set<number>;instances:Set<string>}>()
+    for(const read of receipt.reads){
+      const group=readSlots.get(read.slot)??{cells:new Set<number>(),instances:new Set<string>()}
+      group.cells.add(read.cell);group.instances.add(read.instance);readSlots.set(read.slot,group)
+    }
+    const originKey=(origin:SourceOccurrence)=>JSON.stringify([origin.site,origin.instance,origin.ordinal,origin.projection,origin.resultKind,origin.pathKind,origin.splitId,origin.member,origin.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
+    const byOrigin=new Map<string,import('@nuinuicad/sdk/development').BindingReference[]>()
+    const exactFrames=(instance:string,observed:SourceOccurrence['frames'])=>Array.isArray(observed)&&observed.length<=128
+      &&instance===(observed.at(-1)?.instance??'entry')&&observed.every((frame,i)=>{
+        const exact=frame&&frames.get(frame.instance)
+        return !!exact&&sameSourceFrame(exact,frame)&&parents.get(frame.instance)===(observed[i-1]?.instance??'entry')
+      })
+    const sameBinding=(a:import('@nuinuicad/sdk/development').BindingReference,b:import('@nuinuicad/sdk/development').BindingReference)=>
+      a.binding===b.binding&&a.instance===b.instance&&a.ordinal===b.ordinal&&a.count===b.count&&a.totalCount===b.totalCount
+      &&a.frames.length===b.frames.length&&a.frames.every((frame,i)=>!!frame&&sameSourceFrame(frame,b.frames[i]!))&&JSON.stringify(a.members)===JSON.stringify(b.members)
+    const definitionKey=(definition:import('./source-sites.ts').Definition)=>JSON.stringify([definition.file,definition.range.start,definition.range.end])
+    const publicKey=(definition:import('./source-sites.ts').Definition,members:readonly string[])=>JSON.stringify([definitionKey(definition),members])
+    const publicPaths=new Map<string,import('./contracts.ts').SelectiveSourcePublicPath>()
+    const pathsByDefinition=new Map<string,import('./contracts.ts').SelectiveSourcePublicPath[]>()
+    for(const row of plan.sourcePublicPaths??[]){
+      const key=publicKey(row.definition,row.members)
+      if(publicPaths.has(key))return false
+      publicPaths.set(key,row)
+      const def=definitionKey(row.definition),group=pathsByDefinition.get(def)??[]
+      group.push(row);pathsByDefinition.set(def,group)
+    }
+    const children=new Map<string,SourceOccurrence['frames'][number]>()
+    for(const frame of frames.values()){
+      const key=JSON.stringify([parents.get(frame.instance),frame.site])
+      if(children.has(key))return false
+      children.set(key,frame)
+    }
+    const rowKey=(id:string,instance:string,members:readonly string[])=>JSON.stringify([id,instance,0,members])
+    const expectedKeys=new Set<string>()
+    // Require the complete applicable *demanded* set for this narrow proof;
+    // do not interpret counts over this set as all static invocation owners.
+    for(const binding of declared.values()){
+      const call=definitions.get(span(binding.file,binding.initializer.start,binding.initializer.end))
+      const readGroup=readSlots.get(binding.file+':'+binding.initializer.start+'-'+binding.initializer.end)
+      if(!call||!readGroup)continue
+      for(const instance of readGroup.instances){
+        if(call.operation==='part'){
+          const child=children.get(JSON.stringify([instance,call.id]))
+          if(!child||!call.definition)return false
+          for(const path of pathsByDefinition.get(definitionKey(call.definition))??[]){
+            if(!path.fieldSlots.every(slot=>readSlots.get(slot)?.instances.has(child.instance)))continue
+            if(expectedKeys.size>=10000)return false
+            expectedKeys.add(rowKey(binding.id,instance,path.members))
+          }
+        }else{
+          if(!work.has(JSON.stringify([instance,call.id]))||expectedKeys.size>=9997)return false
+          expectedKeys.add(rowKey(binding.id,instance,[]))
+          if(call.operation==='segment')for(const endpoint of ['start','end'])expectedKeys.add(rowKey(binding.id,instance,[endpoint]))
+        }
+      }
+    }
+    const seen=new Set<string>()
+    for(const row of packet.bindings){
+      if(!row||!row.binding||!validOccurrence(row.origin)||!kind(row.origin))return false
+      const binding=row.binding,site=declared.get(binding.binding)
+      if(!site||binding.ordinal!==0||binding.count!==1||!Number.isSafeInteger(binding.totalCount)||binding.totalCount<1
+        ||!Array.isArray(binding.members)||binding.members.length>16||binding.members.some((key:unknown)=>typeof key!=='string'||!key||key.length>1024)
+        ||!exactFrames(binding.instance,binding.frames))return false
+      const slot=site.file+':'+site.initializer.start+'-'+site.initializer.end
+      const reads=readSlots.get(slot)
+      if(!reads?.instances.has(binding.instance)||reads.cells.size!==binding.totalCount)return false
+      const definition=definitions.get(span(site.file,site.initializer.start,site.initializer.end))
+      if(!definition)return false
+      const origin=row.origin
+      if(definition.operation==='part'){
+        // First bounded case: public references must originate in that actual
+        // called Part or its descendants. Externally supplied refs need a
+        // distinct operand witness before admission.
+        // The compiler has resolved only direct local public paths in the
+        // exact declared Part. A valid coordinate is insufficient, including
+        // an unrelated or private producer from that same instance.
+        const proof=definition.definition&&publicPaths.get(publicKey(definition.definition,binding.members))
+        if(!proof||!proof.fieldSlots.length||proof.fieldSlots.some(slot=>!readSlots.get(slot)?.instances.has(origin.instance))||origin.site!==proof.site||origin.projection!==proof.projection||origin.frames.length!==binding.frames.length+1||origin.frames[binding.frames.length]?.site!==definition.id
+          ||!binding.frames.every((frame:SourceOccurrence['frames'][number],i:number)=>sameSourceFrame(frame,origin.frames[i]!)))return false
+      }else if(origin.site!==definition.id||origin.instance!==binding.instance||origin.projection!==(binding.members.join('.')||'result'))return false
+      const key=rowKey(binding.binding,binding.instance,binding.members)
+      if(seen.has(key)||!expectedKeys.delete(key))return false
+      seen.add(key)
+      const originId=originKey(origin),references=byOrigin.get(originId)??[]
+      references.push(binding);byOrigin.set(originId,references)
+    }
+    if(expectedKeys.size)return false
+    return packet.outputs.every((selected,index)=>{
+      if(!selected)return false
+      const {bindings,path,...origin}=selected,base=receipt.outputs[index]!
+      if(!validOccurrence(origin)||!sameReferenceOccurrence(origin,base)||JSON.stringify(path)!==JSON.stringify(base.path))return false
+      const expected=byOrigin.get(originKey(base))??[]
+      if(bindings===undefined)return expected.length===0
+      if(!Array.isArray(bindings)||bindings.length!==expected.length)return false
+      return bindings.every((binding,i)=>!!binding&&Array.isArray(binding.members)&&Array.isArray(binding.frames)&&sameBinding(binding,expected[i]!))
+    })
+  }
+  const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length&&validObservationStructure()
   if(complete&&validatedPresentation)onPresentation?.(validatedPresentation)
   if(complete&&validatedLayers)onLayers?.(validatedLayers)
   return complete

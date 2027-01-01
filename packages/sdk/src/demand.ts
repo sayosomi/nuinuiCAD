@@ -1,6 +1,6 @@
 import { finite, observeNativeDispatch } from './binding.ts'
 import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive } from './part-reuse.ts'
-import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SpreadAngleInvocation } from './part-reuse.ts'
+import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SourceBindingObservation, SpreadAngleInvocation } from './part-reuse.ts'
 
 const MAX_EVIDENCE=2*1024*1024
 type Cell = {read:()=>unknown}
@@ -16,6 +16,8 @@ type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';trans
 type PendingPresentation={order:number;apply:()=>void}
 type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
+// Private observed evidence is not a complete ordinary Source receipt.
+export type DemandSourceObservation=Readonly<{bindings:readonly SourceBindingObservation[];outputs:readonly SourceOutput[]}>
 export type DemandReceipt = {
   counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number;layerDeclarations?:number;collectionExtra?:number}
   angles:readonly SpreadAngleInvocation[]
@@ -25,6 +27,7 @@ export type DemandReceipt = {
   pairPaths:readonly string[]
   aggregateOutputs?:readonly Readonly<{path:readonly string[];output:SourceOccurrence}>[]
   outputs:readonly SourceOutput[];inputs:readonly SourceUse[]
+  sourceObservation?:DemandSourceObservation
 }
 type Read = {slot:string;instance:string;consumer:number;cell:number}
 
@@ -413,7 +416,7 @@ export function createDemand(context:{
         return result
       }finally{owner.native=undefined}
     },
-    receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown):DemandReceipt{
+    receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown,sourceObservation?:DemandSourceObservation):DemandReceipt{
       const {root,work,reads,frames,branches,attempts,dispatches,disposals,declaredLayers}=current()
       if(!root||!id||!partDrawings.has(root))throw Error('Missing selective root')
       const {angles,parts:partCount,constructions,layerDeclarations,collectionExtra}=selectiveCensus()
@@ -448,7 +451,7 @@ export function createDemand(context:{
         for(const [key,item] of Object.entries(value as object))collect(item,[...path,key],depth+1)
       }
       if(returned!==undefined||aggregateCalls.size)collect(root,[])
-      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths,...(aggregateCalls.size?{aggregateOutputs}:{}),...(returned!==undefined?{presentation:{returned,parts:emitted}}:{})}
+      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths,...(aggregateCalls.size?{aggregateOutputs}:{}),...(returned!==undefined?{presentation:{returned,parts:emitted}}:{}),...(sourceObservation?{sourceObservation}:{})}
       if(JSON.stringify(receipt).length>MAX_EVIDENCE)throw Error('Selective evidence exceeds limit')
       return receipt
     },

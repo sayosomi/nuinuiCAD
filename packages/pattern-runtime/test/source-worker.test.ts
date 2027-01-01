@@ -3700,6 +3700,26 @@ test('selective Canvas binds actual cold work to the private Worker reply and de
   }
 }))
 
+test('private selective Source observation is admitted only through the actual Worker and does not grant ordinary edit authority',()=>withSourceWorker(async page=>{
+  const {fixture}=await import('./demand-fixture.ts')
+  const pattern=await fixture('Hand.ts',true,undefined,true)
+  const authority={...pattern.selective!.identity,trusted:true}
+  await page.evaluate(auth=>window.patternTest.reset(auth,5000),authority)
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.sourceOutputs,undefined)
+  assert.equal(result.sourceUses,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['line'])),undefined)
+  assert.equal(result.demand?.counts.constructions,5)
+  assert.equal(result.canvasGeometry?.length,3)
+  const observations=result.demand?.sourceObservation?.bindings
+  assert.ok(observations?.some(({binding})=>binding.members.join('.')==='seam.joint'))
+  assert.ok(observations?.some(({binding})=>binding.members.join('.')==='alias.joint'))
+  assert.ok(!observations?.some(({binding})=>binding.members.includes('bad')))
+  await page.evaluate(auth=>window.patternTest.notifyAuthority({...auth,trusted:false}),authority)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['line'])),undefined)
+}))
+
 test('ordinary nested literal can copy exact source reference without listing the geometry twice',()=>withSourceWorker(async page=>{
  const text=`import {canvas,definePart,point,segment,group} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
