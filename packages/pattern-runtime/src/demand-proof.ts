@@ -7,7 +7,8 @@ import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgra
 import {isTransform} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
-import type { ExecutionIdentity, SelectiveSourcePublicPath } from './contracts.ts'
+import {selectedNumericDragLiteral} from './drag-target.ts'
+import type { ExecutionIdentity, SelectiveSourcePublicPath, SelectiveMotionRequest, SelectiveMotionPlan } from './contracts.ts'
 
 function admit(condition:unknown,node:ts.Node):asserts condition{
   if(!condition)throw Error('Unsupported selective Canvas expression at '+node.getSourceFile().fileName+':'+node.getStart())
@@ -15,12 +16,19 @@ function admit(condition:unknown,node:ts.Node):asserts condition{
 
 // Emit only from the checked original tree. No second parse of instrumented
 // text, invented call IDs, or type-based substitution for a runtime callee.
-export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,observeSource=false){
+export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,observeSource=false,motionRequest?:SelectiveMotionRequest){
   const program=createProgram(sources,sdk,identity.entry.file)
   const checker=program.getTypeChecker()
   const sites=analyzeProgramSites(identity,program,true)
   if(sites.hasAuthorDiagnostics||!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName))
     throw Error('Unsupported selective Canvas: expected a type-checked local preview')
+  const motionSite=motionRequest&&sites.calls.find(call=>call.id===motionRequest.site&&(call.operation==='point'||call.operation==='offset'))
+  const motionArgument=motionSite&&motionSite.arguments.find(arg=>arg.role===motionRequest?.role)
+  const motionLiteral=motionArgument&&motionSite&&selectedNumericDragLiteral(sites,motionSite.file,sources.get(motionSite.file)!,motionArgument.value)
+  if(motionRequest&&(!observeSource||!motionSite||!motionArgument||!motionLiteral||motionLiteral.site!==motionSite.id||motionLiteral.literal.sourceRole!==motionRequest.role
+    ||!Array.isArray(motionRequest.path)||!motionRequest.path.length||motionRequest.path.length>128||!motionRequest.path.every(k=>typeof k==='string'&&k.length<=1024)))
+    throw Error('Unproven selective numeric motion literal')
+  let motionEmissions=0
   const files=new Map<string,string>()
   type Dependency=ts.VariableDeclaration|ts.SourceFile
   const graph=new Map<Dependency,Set<Dependency>>()
@@ -165,6 +173,10 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     function expression(node:ts.Expression,owner:ts.VariableDeclaration):string{
       const emit=(child:ts.Expression)=>expression(child,owner)
       admit(!(checker.getTypeAtLocation(node).flags&ts.TypeFlags.Any),node)
+      if(motionSite?.file===path&&motionArgument&&motionLiteral&&node.getStart(file)===motionArgument.value.start&&node.end===motionArgument.value.end){
+        ++motionEmissions
+        return helper+'.motionLiteral('+JSON.stringify(motionSite.id)+','+JSON.stringify(motionArgument.role)+','+node.getText(file)+')'
+      }
       if(node.kind===ts.SyntaxKind.NullKeyword||ts.isNumericLiteral(node)||ts.isStringLiteral(node)||node.kind===ts.SyntaxKind.TrueKeyword||node.kind===ts.SyntaxKind.FalseKeyword)return node.getText(file)
       if(ts.isParenthesizedExpression(node))return '('+emit(node.expression)+')'
       if(ts.isIdentifier(node)){
@@ -386,5 +398,12 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const hasLayer=usesBuiltinLayer||!!sites.layerPublications?.length||sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
   if(observeSource&&!staticRoot)throw Error('Missing static selective Canvas topology')
   const uniqueSourceGeometryPaths=staticRoot?uniqueStaticGeometryPaths(staticRoot,possibleEdges,geometryOwners):new Map<string,readonly string[]>()
-  return {files,sites,slots:[...slots],publicSourcePaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,styleRevision:proveStyleRevision(program,sites,sdk,identity)}
+  const motionFrames=motionSite&&uniqueSourceGeometryPaths.get(motionSite.id)
+  if(motionRequest&&(!motionSite||!motionArgument||!motionLiteral||motionEmissions!==1||!motionFrames||hasLayer||sites.calls.some(call=>!['part','point','offset','segment'].includes(call.operation))))
+    throw Error('Unproven selective motion topology')
+  const motion:SelectiveMotionPlan|undefined=motionRequest&&motionSite&&motionArgument&&motionLiteral&&motionFrames?{
+    ...motionRequest,file:motionSite.file,range:motionArgument.value,frames:motionFrames,
+    original:Object.is(motionLiteral.literal.value,-0)?'-0':motionLiteral.literal.value,
+  }:undefined
+  return {files,sites,slots:[...slots],publicSourcePaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,motion,styleRevision:motion?undefined:proveStyleRevision(program,sites,sdk,identity)}
 }

@@ -2,6 +2,8 @@ import { captureParts } from './capture-parts.ts'
 // Trusted test fixture, loaded in the host page, never in the author's Worker.
 import { BrowserWorkerTransport } from '../src/browser.ts'
 import { PatternSession } from '../src/session.ts'
+import {TypeScriptSelectiveCartesianDrag} from '../../../src/vscode/typeScriptNumericDrag.ts'
+import type {CanvasGeometry,NumericDragValues} from '@nuinuicad/sdk/development'
 import type { ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
 // CDP serializing each byte as a JS number is very expensive. This is
@@ -95,6 +97,59 @@ const host = {
     }),10000)
     try{return {result:await independent.run(pattern,decodeFixtureArtifact(wasm),{}),blocked,frozen}}
     finally{independent.stop()}
+  },
+  selectiveMotionSamples:async(pattern:PreparedPattern,baseline:PreparedPattern,wasm:FixtureArtifact,values:readonly number[],next:ExecutionAuthority)=>{
+    reset(next,5000)
+    // Decode CDP's test-only artifact once, as the real gesture controller
+    // retains its own Uint8Array throughout a gesture.
+    const artifact=decodeFixtureArtifact(wasm)
+    const separate=()=>new PatternSession(()=>authority,()=>new BrowserWorkerTransport(document),5000)
+    const independent=separate()
+    let base
+    try{base=await independent.run(baseline,artifact,{})}finally{independent.stop()}
+    const retained=[],fresh=[]
+    for(const value of values){
+      const start=performance.now(),result=await session.run(pattern,artifact,{value})
+      retained.push({ms:performance.now()-start,result})
+      const worker=separate(),other=performance.now()
+      try{const result=await worker.run(pattern,artifact,{value});fresh.push({ms:performance.now()-other,result})}
+      finally{worker.stop()}
+    }
+    return {base,retained,fresh,stats:host.stats()}
+  },
+  // Actual private Worker through the product controller, but a withheld
+  // second admission creates a deterministic supersession/cancel witness.
+  selectiveMotionBurst:async(pattern:PreparedPattern,wasm:FixtureArtifact,geometry:readonly CanvasGeometry[],original:NumericDragValues,cancel:boolean)=>{
+    const local:BrowserWorkerTransport[]=[]
+    const privateSession=new PatternSession(()=>authority,()=>{const worker=new BrowserWorkerTransport(document);local.push(worker);return worker},5000)
+    let runs=0,started!:()=>void,unhold!:()=>void,finished!:()=>void,done!:(value:unknown)=>void
+    const secondStarted=new Promise<void>(r=>started=r),held=new Promise<void>(r=>unhold=r),secondFinished=new Promise<void>(r=>finished=r)
+    const completion=new Promise<unknown>(r=>done=r)
+    const frames:unknown[]=[]
+    const runner=new TypeScriptSelectiveCartesianDrag({
+      async run(...args){
+        const invocation=++runs
+        if(invocation===2)started()
+        const result=await privateSession.run(...args)
+        if(invocation===2){await held;finished()}
+        return result
+      },
+      stop:()=>privateSession.stop()
+    },pattern,decodeFixtureArtifact(wasm),geometry,original,{
+      frame:frame=>frames.push({values:frame.values,geometry:frame.geometry,selectiveNativeCalls:frame.selectiveNativeCalls}),
+      complete:frame=>done({values:frame.values,geometry:frame.geometry,selectiveNativeCalls:frame.selectiveNativeCalls}),
+      failed:diagnostic=>done({diagnostic})
+    })
+    const role=pattern.selective?.motion?.role==='x'||pattern.selective?.motion?.role==='dx'?'dx':'dy'
+    const at=(delta:number)=>({...original,[role]:original[role]+delta})
+    runner.start();runner.update(at(1))
+    await Promise.race([secondStarted,completion.then(value=>{throw Error('Motion did not start: '+JSON.stringify(value))})])
+    runner.update(at(2));runner.update(at(3))
+    if(cancel){runner.cancel();unhold();await secondFinished;await Promise.resolve()
+      return {frames,runs,traffic:local.map(t=>t.traffic),active:document.querySelectorAll('iframe').length}}
+    runner.release();unhold()
+    const final=await completion
+    return {frames,final,runs,traffic:local.map(t=>t.traffic),active:document.querySelectorAll('iframe').length}
   },
   occurrence: (path:readonly string[],evaluation?:number) => session.sourceOccurrence(path,evaluation),
   selectiveNavigation: (query:Parameters<PatternSession['selectiveSourceNavigation']>[1])=>session.result&&session.selectiveSourceNavigation(session.result,query),

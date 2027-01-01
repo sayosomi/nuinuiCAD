@@ -14,6 +14,7 @@ export type AggregateTransformEvidence=Readonly<{
 type Work = {site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
+type MotionLiteral=Readonly<{site:string;role:string;original:number;value:number}>
 type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 // Private observed evidence is not a complete ordinary Source receipt.
@@ -56,7 +57,7 @@ export function createDemand(context:{
   let state:{
     work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[]
     next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number;observeSource:boolean
-    attempts:number;dispatches:number;disposals:number;native:string[]|undefined
+    attempts:number;dispatches:number;disposals:number;native:string[]|undefined;motion?:MotionLiteral;motionReads:number
     presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>
   }|undefined
   // Charge repeated strings before serialization. Deep frames and repeated
@@ -223,9 +224,9 @@ export function createDemand(context:{
       arrays.set(value,Object.freeze(elements))
       return value
     },
-    begin(observeSource=false){
-      if(state||!sourceRecordingActive())throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map()}
+    begin(observeSource=false,motion?:MotionLiteral){
+      if(state||!sourceRecordingActive()||motion&&(!observeSource||!Number.isFinite(motion.original)||!Number.isFinite(motion.value)))throw Error('Invalid selective generation')
+      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),...(motion?{motion:Object.freeze({...motion})}:{}),motionReads:0}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
@@ -239,6 +240,12 @@ export function createDemand(context:{
       })
     },
     end(){state=undefined;observeNativeDispatch(undefined)},
+    motionLiteral(site:string,role:string,original:number){
+      const owner=current(),motion=owner.motion
+      if(!motion||motion.site!==site||motion.role!==role||!Object.is(motion.original,original)||++owner.motionReads!==1)
+        throw Error('Invalid selective motion operand')
+      return motion.value
+    },
     register(result:object,register:()=>object){
       const fields=records.get(result)
       if(!fields)return
@@ -418,7 +425,7 @@ export function createDemand(context:{
     },
     receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown,sourceObservation?:DemandSourceObservation):DemandReceipt{
       const {root,work,reads,frames,branches,attempts,dispatches,disposals,declaredLayers}=current()
-      if(!root||!id||!partDrawings.has(root))throw Error('Missing selective root')
+      if(!root||!id||!partDrawings.has(root)||state?.motion&&state.motionReads!==1)throw Error('Missing selective root or motion operand')
       const {angles,parts:partCount,constructions,layerDeclarations,collectionExtra}=selectiveCensus()
       const counts={parts:partCount,constructions,attempts,dispatches,disposals,...(layerDeclarations?{layerDeclarations}:{}),...(collectionExtra?{collectionExtra}:{})}
       if(layerDeclarations!==declaredLayers||counts.parts!==frames.length||counts.constructions!==work.length||attempts!==work.length

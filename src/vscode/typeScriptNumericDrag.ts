@@ -1,10 +1,10 @@
 import type { CanvasGeometry, NumericDragValues, PolarDragValues, BezierDragValues, CurveSideStepValues, StationDragValues, PartTrace } from '@nuinuicad/sdk/development'
-import type { PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
+import type { PreparedPattern, SelectiveMotionTiming } from '../../packages/pattern-runtime/src/contracts'
 import type { PatternSession } from '../../packages/pattern-runtime/src/session'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
 
 type DragValues=NumericDragValues|PolarDragValues|BezierDragValues|CurveSideStepValues|StationDragValues
-type DragFrame<V extends DragValues> = Readonly<{consumed?:number;stepOperands?:readonly number[];values:V;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]}>
+type DragFrame<V extends DragValues> = Readonly<{selectiveNativeCalls?:number;selectiveTiming?:Readonly<{inputAt:number;startedAt:number;completedAt:number;worker?:SelectiveMotionTiming}>;consumed?:number;stepOperands?:readonly number[];values:V;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]}>
 type DragSession = Pick<PatternSession,'run'|'stop'>
 type Callbacks<V extends DragValues> = {
   frame:(frame:DragFrame<V>)=>void
@@ -23,6 +23,7 @@ class DragController<V extends DragValues> {
   private busy=false
   private released=false
   private pending:V
+  private pendingAt=0
   private last:DragFrame<V>|undefined
   constructor(private readonly session:DragSession,private readonly pattern:PreparedPattern,
     private readonly wasm:Uint8Array,private readonly originalGeometry:readonly CanvasGeometry[],private readonly callbacks:Callbacks<V>,
@@ -38,6 +39,7 @@ class DragController<V extends DragValues> {
     if(this.stopped||this.released)return
     if(!this.finite(values)){this.fail('Invalid numeric drag values');return}
     this.pending={...values}
+    if(this.pattern.selective?.motion)this.pendingAt=Date.now()
     this.pump()
   }
   release():void{
@@ -57,24 +59,30 @@ class DragController<V extends DragValues> {
   }
   private pump():void{
     if(this.stopped||!this.started||this.busy||!this.last)return
-    if(!this.same(this.pending,this.last.values)){void this.run(this.pending,false);return}
+    if(!this.same(this.pending,this.last.values)){void this.run(this.pending,false,this.pendingAt);return}
     if(this.released){
       const frame=this.last
       this.cancel()
       this.callbacks.complete(frame)
     }
   }
-  private async run(values:V,baseline:boolean):Promise<void>{
+  private async run(values:V,baseline:boolean,inputAt=0):Promise<void>{
     this.busy=true
     try{
-      const result=await this.session.run(this.pattern,this.wasm,values)
+      const motion=this.pattern.selective?.motion
+      const startedAt=motion?Date.now():0
+      const role=motion&&(motion.role==='x'||motion.role==='dx'?'dx':'dy')
+      const input=role&&'dx' in values&&'dy' in values?{value:Object.is(values[role],-0)?'-0':values[role]}:values
+      const result=await this.session.run(this.pattern,this.wasm,input)
       if(this.stopped)return
-      if(result.status!=='success'||!result.canvasGeometry||!result.trace||result.reuseFallback||result.sourceOutputs||result.sourceUses){
+      if(result.status!=='success'||!result.canvasGeometry||(motion?!result.demand:!result.trace)||result.reuseFallback||result.sourceOutputs||result.sourceUses){
         this.fail(result.status==='error'?result.diagnostic:'Numeric drag evaluation was not certified');return
       }
       if(baseline&&!sameCanvasGeometry(result.canvasGeometry,this.originalGeometry)){this.fail('Numeric drag baseline differs from the current Canvas');return}
-      this.last={...(result.consumed===undefined?{}:{consumed:result.consumed,...(result.stepOperands?{stepOperands:result.stepOperands}:{})}),values,geometry:result.canvasGeometry,trace:result.trace}
-      if(!baseline)this.callbacks.frame(this.last)
+      this.last={...(motion&&result.demand?{selectiveNativeCalls:result.demand.counts.constructions,selectiveTiming:{inputAt,startedAt,completedAt:Date.now(),...(result.selectiveMotionTiming?{worker:result.selectiveMotionTiming}:{})}}:{}),...(result.consumed===undefined?{}:{consumed:result.consumed,...(result.stepOperands?{stepOperands:result.stepOperands}:{})}),values,geometry:result.canvasGeometry,trace:result.trace??[]}
+      // Do not draw an already superseded private frame; keep the one newest
+      // pending sample and run it through the same certified session.
+      if(!baseline&&(!motion||this.same(this.pending,values)))this.callbacks.frame(this.last)
     }catch(error){this.fail(String(error));return}
     finally{this.busy=false}
     this.pump()
@@ -85,6 +93,18 @@ export class TypeScriptNumericDrag extends DragController<NumericDragValues>{
   constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],callbacks:Callbacks<NumericDragValues>){
     if(!pattern.dragTarget||pattern.polarDragTarget||pattern.bezierDragTarget||pattern.stationDragTarget||pattern.tangentDragTarget||pattern.curveSideStepTarget)throw Error('Numeric drag requires a certified Cartesian artifact')
     super(session,pattern,wasm,geometry,callbacks,pattern.dragTarget.original,sameCartesian,v=>Number.isFinite(v.dx)&&Number.isFinite(v.dy))
+  }
+}
+// Test-only selective Cartesian controller, sharing the established
+// coalescing / cancellation / final-frame scheduler. This has no edit route.
+export class TypeScriptSelectiveCartesianDrag extends DragController<NumericDragValues>{
+  constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],original:NumericDragValues,callbacks:Callbacks<NumericDragValues>){
+    const motion=pattern.selective?.motion
+    if(!motion||pattern.dragTarget||pattern.polarDragTarget||pattern.bezierDragTarget||pattern.stationDragTarget||pattern.tangentDragTarget||pattern.curveSideStepTarget)
+      throw Error('Selective Cartesian motion requires a private motion artifact')
+    const role=motion.role==='x'||motion.role==='dx'?'dx':'dy',fixed=role==='dx'?'dy':'dx'
+    if(!Object.is(original[role],motion.original==='-0'?-0:motion.original)||!Number.isFinite(original[fixed]))throw Error('Selective motion baseline mismatch')
+    super(session,pattern,wasm,geometry,callbacks,original,sameCartesian,values=>Number.isFinite(values[role])&&Object.is(values[fixed],original[fixed]))
   }
 }
 export class TypeScriptPolarDrag extends DragController<PolarDragValues>{

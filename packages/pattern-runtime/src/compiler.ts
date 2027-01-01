@@ -2,6 +2,7 @@ import { proveDemand } from './demand-proof.ts'
 import {sealStyleRevision} from './style-revision.ts'
 import { demandTransformRoles,demandTransformOptions } from './demand-operands.ts'
 import { isDeepStrictEqual } from 'node:util'
+import {createHash} from 'node:crypto'
 import { stationGeometryKey } from '@nuinuicad/sdk/development'
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
@@ -22,12 +23,12 @@ import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal,verifySelectiveReferenceProposal} from './reference-pick.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import type { BezierSelection } from './bezier-drag.ts'
-import { stepOf, certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, producerKey, instrumentDragTarget } from './drag-target.ts'
+import { stepOf, certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, producerKey, instrumentDragTarget, cartesianDragLiterals } from './drag-target.ts'
 export type { CurveSideStepValues, StationDragValues, PolarDragValues, PolarEvidence, BezierDragValues, BezierEvidence, BezierHandle } from '@nuinuicad/sdk/development'
 export type { CertifiedCurveSideStepTarget, CertifiedTangentDragTarget, CertifiedStationDragTarget, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
 export {authoredNumericSourceRanges,selectedAuthoredNumericSourceRange} from './expression-step.ts'
 export {planNumericDragEdits,verifyNumericDragProposal,selectedExpressionStep,selectedNumericDragLiteral,selectedPolarDragLiteral,selectedBezierDragLiteral,selectedStationDragLiteral,selectedCurveSideStepLiteral,selectedTangentDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
-import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
+import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern, SelectiveMotionRequest, SelectivePlan } from './contracts.ts'
 import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
 import type { DependencySnapshot, SourceFile } from './dependencies.ts'
 export { selectedArgument } from './source-sites.ts'
@@ -46,6 +47,7 @@ const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
 import { demand, encodeDemandReceipt, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasGroupCapture, canvasPairOccurrence, captureLayerPublication, sourceBindingLeaves } from '@nuinuicad/sdk/development';
+__NUI_MOTION_IMPORT__
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
@@ -53,6 +55,7 @@ self.addEventListener('message', async (event) => {
   const close = port.close.bind(port);
   const stringify = JSON.stringify.bind(JSON);
   const selective = __NUI_SELECTIVE__;
+  const motion = __NUI_SELECTIVE_MOTION__;
   const selectivePresentation = __NUI_SELECTIVE_PRESENTATION__;
   const observeSource = __NUI_SELECTIVE_OBSERVE_SOURCE__;
   const persistent = __NUI_REUSABLE__;
@@ -63,18 +66,26 @@ self.addEventListener('message', async (event) => {
   const { wasm, exportName } = event.data;
   let entry;
   let running = false;
-  const evaluate = async ({input,maxResultChars,requestId}) => {
+  const evaluate = async ({input,maxResultChars,requestId,publication}) => {
     if (running) return;
     running = true;
+    const motionStartedAt=motion?Date.now():0;
     try {
+      if (motion) {
+        if (!publication || !input || Object.keys(input).length !== 1 || !Object.hasOwn(input,'value') || !(input.value==='-0'||typeof input.value==='number'&&Number.isFinite(input.value)&&!Object.is(input.value,-0)))
+          throw new Error('Invalid selective motion frame');
+        beginSourceEvaluation(true,[],true);
+        demand.begin(true,{site:motion.site,role:motion.role,original:motion.original==='-0'?-0:motion.original,value:input.value==='-0'?-0:input.value});
+        entry = createSelectiveAuthor()[exportName];
+      }
       sweepNativePathReferences();
-      const evaluation = dragTarget ? runNumericDragEvaluation(dragTarget,input,()=>runCanvas(entry)) : persistent ? runReusableEvaluation(() => entry(input))
+      const evaluation = motion ? {value:runCanvas(entry)} : dragTarget ? runNumericDragEvaluation(dragTarget,input,()=>runCanvas(entry)) : persistent ? runReusableEvaluation(() => entry(input))
         : {value:canvasPreview ? runCanvas(entry) : recording ? traceSourceCall('selected-entry',entry,[input]) : entry(input)};
       // Preserve ordinary JS entry completion in both paths, including
       // promise/thenable assimilation after non-data proof fallback.
       const value = selective ? demand.project(evaluation.value) : await evaluation.value;
       const geometry = [];
-      const capture = recording && canvasPreview && !dragTarget && event.data.publication ? canvasGroupCapture() : undefined;
+      const capture = recording && canvasPreview && !dragTarget && publication ? canvasGroupCapture() : undefined;
       let geometryChars = 0;
       const collect = canvasPreview || dragTarget ? (object,path) => {
         capture?.observe(object,path);
@@ -91,7 +102,7 @@ self.addEventListener('message', async (event) => {
         geometry.push(item);
         return item.kind;
       } : undefined;
-      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,("expressionRole" in dragTarget||"geometryKey" in dragTarget||dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,observeSource?(value,visit)=>{if(!demand.resolvedBindingLeaves(value,visit))sourceBindingLeaves(value,visit)}:canvasPreview&&!selective?sourceBindingLeaves:undefined,(recording&&canvasPreview||selectivePresentation)?event.data.publication:undefined,canvasPreview,computedBindings.length?{candidates:computedBindings,geometry:canvasGeometry}:undefined,observeSource) : {json:stringify(value)};
+      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,("expressionRole" in dragTarget||"geometryKey" in dragTarget||dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,observeSource?(value,visit)=>{if(!demand.resolvedBindingLeaves(value,visit))sourceBindingLeaves(value,visit)}:canvasPreview&&!selective?sourceBindingLeaves:undefined,(recording&&canvasPreview||selectivePresentation)?publication:undefined,canvasPreview,computedBindings.length?{candidates:computedBindings,geometry:canvasGeometry}:undefined,observeSource) : {json:stringify(value)};
       if (serialized.returned && capture) {
         try {
           const groups = capture.finish(geometry,serialized.returned,stringify);
@@ -104,23 +115,24 @@ self.addEventListener('message', async (event) => {
       if(observeSource&&(!serialized.observedBindings||!serialized.inspections||!serialized.bindingInspections))throw new Error('Missing private Source observation');
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
-      if (!persistent || evaluation.fallback) disposeNativePathReferences();
-      post({status:'success',requestId,json,demandWire:selective?encodeDemandReceipt(demand.receipt(event.data.publication,__NUI_DEMAND_ID__,serialized.outputs,serialized.uses,serialized.pairPaths,selectivePresentation?serialized.returned:undefined,observeSource?{bindings:serialized.observedBindings,inspections:serialized.inspections,bindingInspections:serialized.bindingInspections}:undefined)):undefined,bezierEvidence:evaluation.bezier,consumed:evaluation.consumed,stepOperands:evaluation.stepOperands,polarEvidence:evaluation.polar,returnedParts:selective?undefined:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview&&!selective?serialized.uses:undefined,sourceInspections:canvasPreview&&!selective?serialized.inspections:undefined,bindingInspections:canvasPreview&&!selective?serialized.bindingInspections:undefined,computedBindings:canvasPreview&&!selective?serialized.computedBindings:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview&&!selective?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview&&!selective?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview&&!selective?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview&&!selective?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview&&!selective?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      if (motion || !persistent || evaluation.fallback) disposeNativePathReferences();
+      const demandWire=selective?encodeDemandReceipt(demand.receipt(publication,__NUI_DEMAND_ID__,serialized.outputs,serialized.uses,serialized.pairPaths,selectivePresentation?serialized.returned:undefined,observeSource?{bindings:serialized.observedBindings,inspections:serialized.inspections,bindingInspections:serialized.bindingInspections}:undefined)):undefined;
+      post({status:'success',requestId,json,demandWire,...(motion?{motionWorkerTiming:{startedAt:motionStartedAt,completedAt:Date.now()}}:{}),bezierEvidence:evaluation.bezier,consumed:evaluation.consumed,stepOperands:evaluation.stepOperands,polarEvidence:evaluation.polar,returnedParts:selective?undefined:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview&&!selective?serialized.uses:undefined,sourceInspections:canvasPreview&&!selective?serialized.inspections:undefined,bindingInspections:canvasPreview&&!selective?serialized.bindingInspections:undefined,computedBindings:canvasPreview&&!selective?serialized.computedBindings:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview&&!selective?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview&&!selective?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview&&!selective?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview&&!selective?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview&&!selective?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent || evaluation.fallback) close();
     } catch(error) {
       try { disposeNativePathReferences(); } catch {}
       post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
       close();
-    } finally { if(selective)demand.end();if(recording||canvasPreview)endSourceEvaluation(); running=false; }
+    } finally { if(selective)demand.end();if(recording||canvasPreview)endSourceEvaluation(); if(motion)entry=undefined; running=false; }
   };
   try {
     if (self.origin !== 'null') throw new Error('Isolated Worker requires an opaque origin');
     initializeGeometryWasm(await WebAssembly.compile(wasm));
-    if(recording||canvasPreview)beginSourceEvaluation(canvasPreview,computedBindings.flatMap(c=>'site' in c?[c.site]:[]));
-    if(selective)demand.begin(observeSource);
-    const author = await import('nui:entry');
-    entry = author[exportName];
-    if (!canvasPreview && !dragTarget && typeof entry !== 'function') throw new Error('Selected export is not a callable entry');
+    if (!motion) {
+      if(recording||canvasPreview)beginSourceEvaluation(canvasPreview,computedBindings.flatMap(c=>'site' in c?[c.site]:[]));
+      if(selective)demand.begin(observeSource);
+      __NUI_ENTRY_INITIALIZE__
+    }
     if (persistent) port.onmessage = message => evaluate(message.data);
     await evaluate(event.data);
   } catch(error) {
@@ -233,7 +245,46 @@ export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMar
 }
 
 export type { CanvasSourceDiscovery } from './source-sites.ts'
-type PrepareOptions = Readonly<{ onCanvasDiscovery?:(data:CanvasSourceDiscovery)=>void; selective?:boolean; selectiveObserveSource?:boolean; forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }>
+// Bundle the proven author graph without SDK state. Each call activates
+// every author module anew; the two external imports are compiler-selected
+// namespaces of the same trusted SDK already initialized in the Worker.
+async function selectiveAuthorFactory(entry:Entry,sources:ReadonlyMap<string,string>,proved:ReadonlyMap<string,string>){
+  const allowed=new Set(['@nuinuicad/sdk','nui:source-trace'])
+  const compiled=await build({entryPoints:[entry.file],bundle:true,platform:'browser',format:'iife',globalName:'__nuiAuthorExports',
+    target:'es2022',write:false,logLevel:'silent',sourcemap:false,metafile:true,plugins:[{
+      name:'sealed-motion-author',setup(b){
+        b.onResolve({filter:/.*/},args=>{
+          if(args.kind==='entry-point'&&args.path===entry.file)return {path:args.path,namespace:'motion-author'}
+          if(args.namespace!=='motion-author')return {errors:[{text:'Invalid motion module namespace'}]}
+          if(allowed.has(args.path))return {path:args.path,external:true}
+          if(args.path.startsWith('./')||args.path.startsWith('../')){
+            try{const path=resolveRelative(args.importer,args.path);if(proved.has(path))return {path,namespace:'motion-author'}}
+            catch{/* reject outside the sealed graph */}
+          }
+          return {errors:[{text:'Unapproved motion module: '+args.path}]}
+        })
+        b.onLoad({filter:/.*/,namespace:'motion-author'},args=>{
+          const text=proved.get(args.path),original=sources.get(args.path)
+          if(text===undefined||original===undefined)return {errors:[{text:'Unproven motion author module'}]}
+          checkSource(args.path,original)
+          return {contents:text,loader:'ts'}
+        })
+      }
+    }]})
+  if(compiled.warnings.length||compiled.outputFiles.length!==1)throw Error('Unsupported motion author bundle')
+  const meta=compiled.metafile
+  if(!meta||!Object.keys(meta.inputs).length||!Object.keys(meta.inputs).every(input=>input.startsWith('motion-author:')&&proved.has(input.slice(14)))
+    ||Object.values(meta.outputs).some(output=>output.imports.some(item=>!item.external||!allowed.has(item.path))))
+    throw Error('Unproven motion author bundle')
+  return `import * as publicSdk from '@nuinuicad/sdk';import * as privateSdk from '@nuinuicad/sdk/development';
+export function createSelectiveAuthor(){
+  const require=name=>{if(name==='@nuinuicad/sdk')return publicSdk;if(name==='nui:source-trace')return privateSdk;throw Error('Unapproved motion author import')};
+  ${compiled.outputFiles[0]!.text}
+  return __nuiAuthorExports;
+}`
+}
+
+type PrepareOptions = Readonly<{ onCanvasDiscovery?:(data:CanvasSourceDiscovery)=>void; selective?:boolean; selectiveObserveSource?:boolean; selectiveMotion?:SelectiveMotionRequest; forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }>
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
   options: PrepareOptions = {}): Promise<PreparedPattern> {
   return preparePatternOwned(snapshot,entry,authority,options)
@@ -260,7 +311,8 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const sdk = readSdk()
   if(options.selective&&(!options.canvasPreview||options.sourceIdentity||options.numericDrag||deps.size))
     throw Error('Selective evaluation requires a separate local Canvas preview')
-  const demandPlan=options.selective?proveDemand(identity,sources,sdk,options.selectiveObserveSource):undefined
+  if(options.selectiveMotion&&(!options.selective||!options.selectiveObserveSource))throw Error('Selective motion requires certified private Source observation')
+  const demandPlan=options.selective?proveDemand(identity,sources,sdk,options.selectiveObserveSource,options.selectiveMotion):undefined
   // Only collect private evidence for the first bounded static constructors.
   // This variant does not export sourceSites or enable any Source command.
   if(options.selectiveObserveSource&&(!demandPlan||demandPlan.sites.calls.some(call=>!['part','point','offset','segment'].includes(call.operation))))
@@ -316,11 +368,15 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
       ?',from:{x:'+numberLiteral(dragTarget.from.x)+',y:'+numberLiteral(dragTarget.from.y)+'},original:{angle:'+numberLiteral(dragTarget.original.angle)+',distance:'+numberLiteral(dragTarget.original.distance)
       :',original:{dx:'+numberLiteral(dragTarget.original.dx)+',dy:'+numberLiteral(dragTarget.original.dy))+'}})':'undefined'
   const selectivePresentation=!!demandPlan&&(demandPlan.hasLayer||demandPlan.sites.calls.some(call=>call.operation==='style'))
+  const motionAuthor=demandPlan?.motion?await selectiveAuthorFactory(entry,sources,demandPlan.files):undefined
   const bootstrap=WORKER_BOOTSTRAP
+    .replace('__NUI_ENTRY_INITIALIZE__',motionAuthor?'':"const author = await import('nui:entry'); entry = author[exportName]; if (!canvasPreview && !dragTarget && typeof entry !== 'function') throw new Error('Selected export is not a callable entry');")
+    .replace('__NUI_MOTION_IMPORT__',motionAuthor?"import {createSelectiveAuthor} from 'nui:motion-author';":'')
+    .replace('__NUI_SELECTIVE_MOTION__',demandPlan?.motion?JSON.stringify(demandPlan.motion):'undefined')
     .replace('__NUI_SELECTIVE__',String(!!demandPlan))
     .replace('__NUI_SELECTIVE_PRESENTATION__',String(selectivePresentation))
     .replace('__NUI_SELECTIVE_OBSERVE_SOURCE__',String(options.selectiveObserveSource===true))
-    .replace('__NUI_REUSABLE__',String(certified!==undefined))
+    .replace('__NUI_REUSABLE__',String(certified!==undefined||!!motionAuthor))
     .replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined))
     .replace('__NUI_CANVAS_PREVIEW__',String(options.canvasPreview===true))
     .replace('__NUI_COMPUTED_BINDINGS__',JSON.stringify(sites&&!dragTarget?sites.bindings?.flatMap(b=>b.computed?[{binding:b.id,...('site' in b.computed?{site:b.computed.site}:{alias:true}),kind:b.computed.kind}]:[])??[]:[]))
@@ -332,7 +388,9 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
         try {
           if (args.kind === 'entry-point' && args.path === 'nui:bootstrap') return { path: args.path, namespace: 'bootstrap' }
           if (args.namespace === 'bootstrap') {
-            if (args.path === 'nui:entry') return { path: entry.file, namespace: 'pattern' }
+            if (args.path === 'nui:entry'&&!motionAuthor) return { path: entry.file, namespace: 'pattern' }
+            if (args.path === 'nui:motion-author'&&motionAuthor) return {path:args.path,namespace:'bootstrap'}
+            if (args.path === '@nuinuicad/sdk'&&motionAuthor) return {path:'index.ts',namespace:'sdk'}
             if (args.path === '@nuinuicad/sdk/development') return { path: 'development.ts', namespace: 'sdk' }
           }
           if (args.namespace === 'sdk') {
@@ -359,7 +417,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
         }
       })
       b.onLoad({filter: /.*/}, args => {
-        if (args.namespace === 'bootstrap') return { contents: bootstrap, loader: 'js' }
+        if (args.namespace === 'bootstrap') return { contents:args.path==='nui:motion-author'&&motionAuthor?motionAuthor:bootstrap, loader:'js' }
         const files = args.namespace === 'pattern' ? sources : args.namespace === 'sdk' ? sdk : deps.get(args.namespace.slice(4))?.files
         const text = files?.get(args.path)
         if (text === undefined) return { errors: [{ text: 'Missing sealed module' }] }
@@ -389,7 +447,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const admitted=demandPlan?.files??certified
   if (admitted) {
     const inputs=Object.keys(result.metafile?.inputs??{})
-    const covered=inputs.length>0&&inputs.every(id=>id==='bootstrap:nui:bootstrap'
+    const covered=inputs.length>0&&inputs.every(id=>id==='bootstrap:nui:bootstrap'||!!motionAuthor&&id==='bootstrap:nui:motion-author'
       ||id.startsWith('sdk:')&&sdk.has(id.slice(4))
       ||id.startsWith('pattern:')&&admitted.has(id.slice(8)))
     if(!covered){
@@ -404,7 +462,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const executableInputs=new Set(Object.values(result.metafile?.outputs??{}).flatMap(output=>Object.entries(output.inputs).filter(([,entry])=>entry.bytesInOutput>0).map(([input])=>input)))
   const selectiveRootLayers=demandPlan?.sites.calls.filter(call=>call.operation==='layer'&&call.layerDeclaration&&!call.layerDeclaration.part&&executableInputs.has('pattern:'+call.file)).map(call=>call.id)
   const presentationSites=demandPlan&&selectivePresentation?{identity:demandPlan.sites.identity,...(selectiveRootLayers?.length?{rootLayerSites:Object.freeze(selectiveRootLayers)}:{}),...(demandPlan.sites.layerPublications?{layerPublications:demandPlan.sites.layerPublications}:{}),calls:demandPlan.sites.calls.map(({id,operation,file,call,presentation,definition,layerDeclaration,layerOperand})=>({id,operation,file,call,...(presentation?{presentation}:{}),...(definition?{definition}:{}),...(layerDeclaration?{layerDeclaration}:{}),...(layerOperand?{layerOperand}:{})}))}:undefined
-  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(options.selectiveObserveSource?{sourceObservationSites:demandPlan.sites,sourcePublicPaths:demandPlan.publicSourcePaths,sourceUniquePaths:[...demandPlan.uniqueSourceGeometryPaths].map(([site,frames])=>({site,frames}))}:{}),...(demandPlan.hasLayer?{layerPresentation:true as const}:{}),...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle,demandPlan.hasLayer?presentationSites:undefined)}:{}),...(presentationSites?{presentationSites}:{}),calls:demandPlan.sites.calls.map(
+  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.motion?{motion:demandPlan.motion}:{}),...(options.selectiveObserveSource?{sourceObservationSites:demandPlan.sites,sourcePublicPaths:demandPlan.publicSourcePaths,sourceUniquePaths:[...demandPlan.uniqueSourceGeometryPaths].map(([site,frames])=>({site,frames}))}:{}),...(demandPlan.hasLayer?{layerPresentation:true as const}:{}),...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle,demandPlan.hasLayer?presentationSites:undefined)}:{}),...(presentationSites?{presentationSites}:{}),calls:demandPlan.sites.calls.map(
     site=>{const {id,operation,definition}=site,transformRoles=demandTransformRoles(site),aggregateSource=demandPlan.aggregateTransforms.get(id);return {id,operation,...(definition?{definition}:{}),...(transformRoles?{transformRoles,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:aggregateSource?{aggregateSource,aggregateOptions:demandTransformOptions(site)!,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:{})}})}
   // A type-only import may be in the TS Program without executing its
   // module. The actual bundled input graph is the independent root Layer
@@ -412,6 +470,44 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const rootLayerSites=sites?.calls.filter(call=>call.operation==='layer'&&call.layerDeclaration&&!call.layerDeclaration.part&&executableInputs.has('pattern:'+call.file)).map(call=>call.id)
   const executableSites=sites&&rootLayerSites?.length?{...sites,rootLayerSites:Object.freeze(rootLayerSites)}:sites
   return Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(executableSites?{sourceSites:executableSites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
+}
+
+// Test-only initial Cartesian target. A single literal is intentionally
+// writable in this bounded lane. The ordinary editable target and Source
+// identity are not minted by the private compiler projection.
+type PrivateCartesianTarget={request:SelectiveMotionRequest;target:import('./drag-target.ts').CertifiedDragTarget}
+function selectiveCartesianResolver(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  const sites=plan.sourceObservationSites
+  if(!sites||plan.motion||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
+  const paths=new Map(plan.sourceUniquePaths?.map(row=>[row.site,row.frames]))
+  const calls=new Map(sites.calls.filter(call=>call.operation==='point'||call.operation==='offset').map(call=>[call.id,call]))
+  const hashes=new Map<string,string>(),literalCache=new Map<string,ReturnType<typeof cartesianDragLiterals>>()
+  return (selected:SourceOutput):PrivateCartesianTarget|undefined=>{
+    const frames=paths.get(selected.site)
+    if(!frames||selected.projection!=='result'||selected.ordinal!==0||selected.frames.length!==frames.length||
+      selected.frames.some((f,index)=>f.site!==frames[index]||f.ordinal!==0)||
+      !selected.path.length||selected.path.length>128||selected.path.some(k=>typeof k!=='string'||k.length>1024))return
+    const call=calls.get(selected.site),text=call&&sources.get(call.file)
+    if(!call||text===undefined)return
+    const hash=hashes.get(call.file)??createHash('sha256').update(text).digest('hex')
+    hashes.set(call.file,hash)
+    if(hash!==call.fileHash)return
+    if(!literalCache.has(call.id))literalCache.set(call.id,cartesianDragLiterals(call,text))
+    const literals=literalCache.get(call.id)
+    if(!literals||!!literals.dx===!!literals.dy)return
+    const literal=literals.dx??literals.dy!,role=literal.role
+    return {request:{site:call.id,role:literal.sourceRole,path:[...selected.path]},
+      target:{operation:call.operation as 'point'|'offset',site:call.id,path:frames,outputPath:[...selected.path],writable:[role],
+        original:{dx:role==='dx'?literal.value:0,dy:role==='dy'?literal.value:0},file:call.file,call:call.call,[role]:literal}}
+  }
+}
+export function selectiveCartesianTarget(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,selected:SourceOutput){
+  return selectiveCartesianResolver(plan,snapshot,entry,authority)?.(selected)
+}
+export function selectiveCartesianRoster(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,outputs:readonly SourceOutput[]){
+  const resolve=selectiveCartesianResolver(plan,snapshot,entry,authority)
+  return resolve?outputs.filter(output=>!!resolve(output)).map(output=>output.path):[]
 }
 
 // Host-facing source queries share the same compiler SDK and snapshot

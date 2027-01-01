@@ -4,6 +4,7 @@ import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
 import { validDemand } from './demand-receipt.ts'
+import {validSelectiveMotionFrame,verifySelectiveCartesianProposal} from './selective-motion.ts'
 import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt, readComputedBindingReceipt } from './browser.ts'
 import { completeTransformRosters } from './transform-invocation.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
@@ -11,13 +12,13 @@ import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './
 import { matchingCornerBindings, completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters, matchingSpreadAngles, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
 import { isTransform, validResultKind, isEndpointOperation, validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isPairProjection } from './source-operation.ts'
-import { authorized, validOffsetWarnings } from './contracts.ts'
+import { authorized, validOffsetWarnings, selectiveMotionValue } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
 import type { SourceSites, ArgumentEdit, CallSite } from './source-sites.ts'
 import {verifySelectiveReferenceProposal} from './reference-pick.ts'
-import type {SelectivePlan} from './contracts.ts'
+import type {SelectivePlan,SelectiveMotionPlan} from './contracts.ts'
 import {canvasSourceLocation,createCanvasNavigation} from './canvas-navigation.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 import type { CanvasNavigationSelection } from './canvas-navigation.ts'
@@ -37,7 +38,7 @@ type SelectiveNavigationQuery=Readonly<{path:readonly string[]}|{file:string;off
 export class PatternSession {
   private sequence = 0
   private active: ExecutionTransport | undefined
-  private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean}|undefined
+  private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean;freshSelectiveMotion?:true}|undefined
   private runningIdentity: ExecutionIdentity | undefined
   private paintCache:{identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection;layerPlan:boolean;layers?:DrawingLayerProjection}|undefined
   private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; computed?:readonly ComputedReveal[] } | undefined
@@ -96,6 +97,16 @@ export class PatternSession {
       expected.status!=='success'||next.status!=='success'||!expected.demand||!next.demand)return false
     const currentTarget=before.selectiveReadNavigation.sites.calls.find(call=>call.id===target.id)
     return !!currentTarget&&verifySelectiveReferenceProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edit,currentTarget,role,selected)
+  }
+
+  verifySelectiveCartesianEdit(expected:ExecutionResult,candidate:PatternSession,next:ExecutionResult,edit:ArgumentEdit,selected:SourceOutput,role:SelectiveMotionPlan['role'],original:number,value:number){
+    this.authorityChanged()
+    candidate.authorityChanged()
+    const before=this.latest,after=candidate.latest
+    if(candidate===this||before?.result!==expected||after?.result!==next||!before.selectivePlan||!after.selectivePlan||
+      !before.selectiveReadNavigation||!after.selectiveReadNavigation||expected.status!=='success'||next.status!=='success'||
+      !expected.demand||!next.demand||!expected.canvasGeometry||!next.canvasGeometry)return false
+    return verifySelectiveCartesianProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edit,selected,role,original,value,expected.canvasGeometry,next.canvasGeometry)
   }
 
   // This adapter returns only a navigation destination/selection. It cannot
@@ -175,7 +186,10 @@ export class PatternSession {
     const bundle=pattern.bundle
     const targets=[pattern.curveSideStepTarget,pattern.tangentDragTarget,pattern.stationDragTarget,pattern.dragTarget,pattern.polarDragTarget,pattern.bezierDragTarget].filter(t=>t!==undefined)
     const preview=pattern.canvasPreview===true,transientCanvas=targets.length>0
-    const reusable=pattern.reusable===true&&!preview
+    const freshSelectiveMotion=selective?.motion?true as const:undefined
+    const motionValue=freshSelectiveMotion?selectiveMotionValue(input):undefined
+    if(freshSelectiveMotion&&motionValue===undefined){this.stop();return {status:'error',diagnostic:'Invalid selective motion input'}}
+    const reusable=pattern.reusable===true&&!preview||!!freshSelectiveMotion
     if(transientCanvas&&(!reusable||sites||targets.length!==1)){
       this.stop();return {status:'error',diagnostic:'Invalid transient Canvas authority'}
     }
@@ -189,11 +203,11 @@ export class PatternSession {
     const layerPlan=selective?.layerPresentation===true
     const layerSites=layerPlan?selective?.presentationSites:undefined
     const certifiedLayers=!!selective?.presentationSites?.layerPublications?.length||selective?.presentationSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
-    if(selective&&(!preview||sites||pattern.reusable||transientCanvas||certifiedLayers&&!layerPlan||layerPlan&&!layerSites||!authorized({...identity,trusted:true},selective.identity))){
+    if(selective&&(!preview||sites||pattern.reusable||transientCanvas||certifiedLayers&&!layerPlan||layerPlan&&!layerSites||freshSelectiveMotion&&(!selective.sourceObservationSites||!selective.sourceUniquePaths||!!selective.styleRevision||layerPlan||!!selective.presentationSites)||!authorized({...identity,trusted:true},selective.identity))){
       this.stop();return {status:'error',diagnostic:'Invalid selective Canvas authority'}
     }
     const reuse=!!(reusable&&!this.active&&retained&&this.canRun(identity)
-      &&authorized({...retained.identity,trusted:true},identity)&&retained.bundle===bundle&&retained.transientCanvas===transientCanvas
+      &&authorized({...retained.identity,trusted:true},identity)&&retained.bundle===bundle&&retained.transientCanvas===transientCanvas&&retained.freshSelectiveMotion===freshSelectiveMotion
       &&sameWasm(retained.wasm,artifact))
     if(!reuse)this.stop()
     else{this.sequence++;this.latest=undefined;this.retained=undefined}
@@ -207,7 +221,7 @@ export class PatternSession {
     try {
       const stylePlan=selective?.styleRevision
       const inputJson=stylePlan?JSON.stringify(input):undefined
-      const styleInput=typeof inputJson==='string'?JSON.parse(inputJson) as unknown:input
+      const styleInput=freshSelectiveMotion?{value:Object.is(motionValue,-0)?'-0':motionValue}:typeof inputJson==='string'?JSON.parse(inputJson) as unknown:input
       if(stylePlan&&cachedPaint&&cachedPaint.layerPlan===layerPlan&&typeof inputJson==='string'&&cachedPaint.inputJson===inputJson
         &&sameStyleScope(this.authority(),cachedPaint.identity)&&sameWasm(cachedPaint.wasm,artifact)
         &&cachedPaint.plan.geometryKey===stylePlan.geometryKey&&await verifyStyleRevision(stylePlan,identity,bundle,layerSites)){
@@ -236,7 +250,7 @@ export class PatternSession {
       const publication=prepared?.publication
       if(selective&&!publication)return {status:'error',diagnostic:'Selective publication unavailable'}
       const id=publication?.id
-      let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, prepared?prepared.input:input,reusable,transientCanvas,publication)])
+      let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, prepared?prepared.input:input,reusable,transientCanvas,publication,freshSelectiveMotion)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
       if(result.status==='success'&&result.presentationReuse!==undefined)throw Error('Invalid transport presentation-reuse claim')
       const receipt=publication&&result.status==='success'?readReturnedPartReceipt(result,publication):undefined
@@ -280,6 +294,15 @@ export class PatternSession {
         if(!selective||!publication||!result.demand||!result.canvasGeometry||!consumeDemandReceipt(result,publication)
           ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p},p=>{layers=p}))
           return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
+        if(freshSelectiveMotion){
+          if(motionValue===undefined||!validSelectiveMotionFrame(selective,result.demand,motionValue,result.canvasGeometry))return {status:'error',diagnostic:'Invalid selective motion consumption'}
+          // Motion never grants ordinary Source sites, read navigation or
+          // Pick proof authority. Only a fresh final source run can do so.
+          this.latest={identity,result}
+          this.retained={transport,identity,bundle,wasm:artifact,transientCanvas,freshSelectiveMotion}
+          keep=true
+          return result
+        }
         if(presentation&&stylePlan&&typeof inputJson==='string'&&compatibleStyleProjection(presentation,stylePlan)&&await verifyStyleRevision(stylePlan,identity,bundle,layerSites)){
           if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
           this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),frames:structuredClone(result.demand.frames),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation),layerPlan,...(layers?{layers:structuredClone(layers)}:{})}

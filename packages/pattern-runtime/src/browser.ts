@@ -184,6 +184,9 @@ export class BrowserWorkerTransport implements ExecutionTransport {
   private started = false
   private persistent = false
   private transientCanvas=false
+  private freshSelectiveMotion=false
+  private pendingPublication:PartPublication|undefined
+  private pendingSentAt:number|undefined
   private initialized: {bundle:string;exportName:string;wasm:Uint8Array}|undefined
   private requests = 0
   private responses = 0
@@ -195,7 +198,8 @@ export class BrowserWorkerTransport implements ExecutionTransport {
 
   constructor(private readonly owner: Document, private readonly parentNonce?:string) {}
 
-  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false,transientCanvas=false,publication?:PartPublication): Promise<WorkerReply> {
+  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false,transientCanvas=false,publication?:PartPublication,freshSelectiveMotion?:true): Promise<WorkerReply> {
+    if(freshSelectiveMotion&&(!persistent||transientCanvas||!publication))return Promise.resolve({status:'error',diagnostic:'Invalid selective motion transport mode'})
     if(transientCanvas&&!persistent)return Promise.resolve({status:'error',diagnostic:'Transient Canvas requires reuse'})
     if (!bundle || bundle.length > MAX_BUNDLE_CHARS) return Promise.resolve({ status: 'error', diagnostic: 'Worker bundle exceeds development limit' })
     let artifact:Uint8Array
@@ -216,9 +220,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     }
     if(transientCanvas&&input&&typeof input==='object'&&'distance' in input&&payload?.distance===0&&Object.is(input.distance,-0))payload.distance=-0
     publication=currentPartRequest(publication,bundle,artifact,exportName,inputJson)
+    if(freshSelectiveMotion&&!publication)return Promise.resolve({status:'error',diagnostic:'Missing fresh selective publication'})
     if (this.started) {
       const initial=this.initialized
-      if (!persistent || !this.persistent || this.transientCanvas!==transientCanvas || !this.frame || !this.port || this.settle || !initial
+      if (!persistent || !this.persistent || this.transientCanvas!==transientCanvas || this.freshSelectiveMotion!==!!freshSelectiveMotion || !this.frame || !this.port || this.settle || !initial
         || initial.bundle!==bundle || initial.exportName!==exportName
         || !sameWasm(initial.wasm,artifact)) {
         return Promise.resolve({ status: 'error', diagnostic: 'Isolation session is not reusable for this request' })
@@ -227,7 +232,9 @@ export class BrowserWorkerTransport implements ExecutionTransport {
         this.settle=resolve
         try {
           this.pendingId=++this.requests
-          this.port!.postMessage({input:payload,maxResultChars:MAX_RESULT_CHARS,requestId:this.pendingId})
+          this.pendingPublication=publication
+          this.pendingSentAt=this.freshSelectiveMotion?Date.now():undefined
+          this.port!.postMessage({input:payload,maxResultChars:MAX_RESULT_CHARS,requestId:this.pendingId,...(this.freshSelectiveMotion?{publication:publication!.id}:{})})
         } catch(error) {
           this.finish({status:'error',diagnostic:String(error instanceof Error?error.message:error)})
         }
@@ -236,6 +243,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     this.started=true
     this.persistent=persistent
     this.transientCanvas=transientCanvas
+    this.freshSelectiveMotion=!!freshSelectiveMotion
     if(persistent)this.initialized={bundle,exportName,wasm:artifact}
     return new Promise<WorkerReply>(resolve => {
       this.settle = resolve
@@ -249,11 +257,13 @@ export class BrowserWorkerTransport implements ExecutionTransport {
       this.pendingPort = channel.port2
       channel.port1.onmessage = event => {
         this.responses++
+        const receivedAt=this.freshSelectiveMotion?Date.now():0
         const message: unknown = event.data
         if (message && typeof message === 'object' && 'status' in message && 'requestId' in message && message.requestId === this.pendingId && this.settle) {
           if (message.status === 'success' && 'json' in message
             && typeof message.json === 'string' && message.json.length <= MAX_RESULT_CHARS) {
             try {
+              const receivedPublication=this.pendingPublication
               const value: unknown = JSON.parse(message.json)
               let reply: WorkerReply={status:'success',value}
               if('sourceOutputs' in message&&message.sourceOutputs!==undefined){
@@ -322,38 +332,54 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                 reply={...reply,polarEvidence:evidence}
               }
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
-                if(this.persistent&&!this.transientCanvas||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
+                if(this.persistent&&!this.transientCanvas&&!this.freshSelectiveMotion||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
                 reply={...reply,canvasGeometry:message.canvasGeometry}
                 if('demand' in message&&message.demand!==undefined)throw Error('Expected compact selective publication')
                 if('demandWire' in message&&message.demandWire!==undefined){
-                  if(!publication||this.persistent)throw Error('Invalid selective publication')
+                  if(!receivedPublication||this.persistent&&!this.freshSelectiveMotion)throw Error('Invalid selective publication')
                   const demand=decodeDemandReceipt(message.demandWire)
                   reply={...reply,demand}
+                  // Diagnostic timestamps are not used as edit or geometry
+                  // evidence. They only separate actual isolation transport
+                  // latency from work in the experimental motion lane.
+                  if(this.freshSelectiveMotion&&this.pendingSentAt!==undefined&&'motionWorkerTiming' in message&&message.motionWorkerTiming&&typeof message.motionWorkerTiming==='object'){
+                    const t=message.motionWorkerTiming as {startedAt:number;completedAt:number}
+                    if(Number.isFinite(t.startedAt)&&Number.isFinite(t.completedAt)&&t.startedAt>=this.pendingSentAt&&t.completedAt>=t.startedAt&&receivedAt>=t.completedAt)
+                      reply={...reply,selectiveMotionTiming:{sentAt:this.pendingSentAt,workerStartedAt:t.startedAt,workerCompletedAt:t.completedAt,receivedAt}}
+                  }
                   freezeDemandReply(reply,demand)
-                  demandReceipts.set(reply,{publication,demand})
+                  demandReceipts.set(reply,{publication:receivedPublication,demand})
                 }
-                if(publication&&!this.persistent&&'computedBindings' in message){
+                if(receivedPublication&&!this.persistent&&'computedBindings' in message){
                   try{
                     const receipt=JSON.stringify(message.computedBindings)
-                    if(receipt&&receipt.length<=MAX_RESULT_CHARS)computedBindingReceipts.set(reply,{publication,receipt})
+                    if(receipt&&receipt.length<=MAX_RESULT_CHARS)computedBindingReceipts.set(reply,{publication:receivedPublication,receipt})
                   }catch{/* Read-only computed geometry remains optional. */}
                 }
-                if(publication&&!this.persistent&&'returnedParts' in message){
+                if(receivedPublication&&!this.persistent&&'returnedParts' in message){
                   // The actual private channel owns this receipt; pin its
                   // original identity and bytes before exposing the reply.
                   try{
                     const receipt=JSON.stringify(message.returnedParts)
-                    if(receipt&&receipt.length<=2*1024*1024)returnedPartReceipts.set(reply,{publication,receipt})
+                    if(receipt&&receipt.length<=2*1024*1024)returnedPartReceipts.set(reply,{publication:receivedPublication,receipt})
                   }catch{/* Membership alone is optional. */}
                 }
               }
               if(this.persistent){
-                if(!('trace' in message)||!validTrace(message.trace)||!('reuseFallback' in message)||typeof message.reuseFallback!=='boolean')throw new Error('Invalid part trace')
-                if(this.transientCanvas&&(reply.canvasGeometry===undefined||message.reuseFallback))throw new Error('Invalid transient Canvas result')
-                reply={...reply,trace:message.trace,reuseFallback:message.reuseFallback}
+                if(this.freshSelectiveMotion){
+                  if(!receivedPublication||!reply.demand||reply.demand.id!==receivedPublication.id||!reply.canvasGeometry||
+                    ('trace' in message&&message.trace!==undefined)||('reuseFallback' in message&&message.reuseFallback!==undefined)||
+                    ('returnedParts' in message&&message.returnedParts!==undefined)||('computedBindings' in message&&message.computedBindings!==undefined))throw Error('Invalid fresh selective motion result')
+                }else{
+                  if(!('trace' in message)||!validTrace(message.trace)||!('reuseFallback' in message)||typeof message.reuseFallback!=='boolean')throw new Error('Invalid part trace')
+                  if(this.transientCanvas&&(reply.canvasGeometry===undefined||message.reuseFallback))throw new Error('Invalid transient Canvas result')
+                  reply={...reply,trace:message.trace,reuseFallback:message.reuseFallback}
+                }
                 const settle=this.settle
                 this.settle=undefined
                 this.pendingId=undefined
+                this.pendingPublication=undefined
+                this.pendingSentAt=undefined
                 settle?.(reply)
               }else this.finish(reply)
               return
@@ -374,6 +400,8 @@ export class BrowserWorkerTransport implements ExecutionTransport {
         try {
           if (!frame.contentWindow) throw new Error('Sandbox frame did not initialize')
           this.pendingId=++this.requests
+          this.pendingPublication=publication
+          this.pendingSentAt=this.freshSelectiveMotion?Date.now():undefined
           frame.contentWindow.postMessage({ publication:publication?.id, bundle, wasm:artifact, exportName, input: payload,
             maxResultChars: MAX_RESULT_CHARS, persistent, requestId:this.pendingId }, '*', [channel.port2])
           this.pendingPort = undefined
@@ -403,6 +431,8 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     const settle = this.settle
     this.settle = undefined
     this.pendingId=undefined
+    this.pendingPublication=undefined
+    this.pendingSentAt=undefined
     this.initialized = undefined
     this.port?.close()
     this.port = undefined
