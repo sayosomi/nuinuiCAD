@@ -6507,7 +6507,7 @@ export const view=canvas({draw:()=>Drawing({})})`
     const altered=structuredClone(receipt)
     const inspection=altered.sourceObservation!.inspections.find(row=>row.target.site===operation.id&&row.role==='result')!
     const roster=operation.operation==='between'?'betweenSources':'polarLineSources'
-    const {path:_,bindings:__,...origin}=same
+    const origin={site:same.site,instance:same.instance,ordinal:same.ordinal,frames:same.frames,projection:same.projection}
     Object.assign(inspection,{[roster]:[origin,...inspection[roster]!.slice(1)]})
     assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)
   }
