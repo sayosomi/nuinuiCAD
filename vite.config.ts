@@ -2,6 +2,9 @@ import { configDefaults, defineConfig } from "vitest/config";
 import type { VitestPluginContext } from "vitest/node";
 import react from "@vitejs/plugin-react";
 import { resolve } from "node:path";
+const weightedFullNodeSequencer = process.env.NUINUICAD_WEIGHTED_FULL_NODE === "1"
+  ? (await import("./scripts/ci/weightedFullNodeSequencer")).WeightedFullNodeSequencer
+  : undefined;
 
 const junitOutputFile = process.env.VITEST_JUNIT_OUTPUT_FILE?.trim();
 const runPerformanceSuites = process.env.VITE_RUN_PERFORMANCE_GATES === "1";
@@ -46,6 +49,7 @@ export default defineConfig({
     }
   },
   test: {
+    ...(weightedFullNodeSequencer ? { sequence: { sequencer: weightedFullNodeSequencer } } : {}),
     environment: "jsdom",
     globals: true,
     globalSetup: "./test/rustStdioGlobalSetup.ts",
