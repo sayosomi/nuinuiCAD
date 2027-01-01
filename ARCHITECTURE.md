@@ -660,6 +660,16 @@ the sidecar only for the admitted current execution and resolves selection
 against the matching source table. For traced Canvas previews the same
 serialization records actual returned Part objects, their invocation frames
 and emitted containment separately from geometry construction provenance.
+For TypeScript Canvas only, the source-site compiler recognizes typed
+SDK Pick markers and traces dependencies through local const declarations
+and explicit drawing members. It omits the affected constructions from
+the temporary Worker bundle. Independent constructions still execute
+from the current source. A suspended operand can acquire edit evidence
+from a binding observed at its use site. A released construction needs
+the usual actual consumption evidence. The Source editor decorates the
+compiler's ranges. Neither decoration state nor a prior drawing can
+authorize a marker edit. Ordinary SDK execution rejects unassigned values.
+
 An aggregate transform has one invocation with distinct geometry members.
 Aliases and path projections resolve through those members during serialization.
 Derived Parts retain the original construction frames and each transform

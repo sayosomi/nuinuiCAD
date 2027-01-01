@@ -4577,3 +4577,138 @@ export const view=canvas({draw:()=>Root({})})`
   assert.equal(decorated.dispatches,bare.dispatches)
   assert.deepEqual(decorated.canvasGeometry,bare.canvasGeometry)
 })
+
+test('persistent Pick markers start cold, resolve in either order and preserve independent drawing',()=>withSourceWorker(async page=>{
+  const initial=`import {canvas,definePart,point,segment,pathDistance,offset,pick} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
+  const a=point(0,0), b=point(20,0), c=point(0,20), twin=point(20,0)
+  const edge=segment(a,pick.point())
+  const guide=segment({start:a,end:pick.point()})
+  const length=pathDistance(/* keep */ pick.path(),a,pick.point())
+  const marker=offset(a,length,-8)
+  return {a,b,c,twin,edge,guide,marker}
+})
+export const view=canvas({draw:()=>Piece({})})`
+  async function evaluate(text:string){
+    const snapshot:PatternSnapshot={projectId:'markers',revision:'m',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    if(result.status!=='success')throw Error(JSON.stringify(result).slice(0,480))
+    return {text,snapshot,sites:pattern.sourceSites!,outputs:result.sourceOutputs!,uses:result.sourceUses!,geometry:result.canvasGeometry!}
+  }
+  async function choose(state:Awaited<ReturnType<typeof evaluate>>,prefix:string,name:string){
+    const {text,sites,snapshot,outputs,uses}=state
+    const start=text.indexOf(prefix)+prefix.length
+    const target=inspectReferencePick(sites,snapshot,entry,auth(snapshot),entry.file,{start,end:start})
+    assert.ok(target,prefix)
+    const selected=outputs.find(o=>o.path.join('.')===name)!
+    const {call,argument}=target
+    assert.ok(referencePickExpressions(sites,snapshot,entry,auth(snapshot),call.id,argument.role,selected,uses).some(c=>c.expression===name))
+    const edit=planSourceEdit(sites,snapshot,entry,auth(snapshot),call.id,argument.role,name)!
+    assert.ok(edit);assert.match(edit.oldText,/^pick\.(path|point)\(\)$/)
+    const next=await evaluate(text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end))
+    const proof=(value:typeof selected)=>verifyReferenceProposal(sites,next.sites,edit,call,argument.role,value,uses,next.outputs,next.uses)
+    assert.equal(proof(selected),true)
+    assert.equal(proof(outputs.find(o=>o.path.join('.')===(name==='b'?'twin':'b'))!),false)
+    const withoutReceipts=next.outputs.map(o=>({...o,bindings:[]}))
+    assert.equal(verifyReferenceProposal(sites,next.sites,edit,call,argument.role,selected,uses,withoutReceipts,[]),false)
+    return next
+  }
+  const cold=await evaluate(initial)
+  assert.deepEqual(cold.geometry.map(g=>g.path.join('.')),['a','b','c','twin'])
+  const guide=await choose(cold,'end:','b')
+  assert.ok(guide.geometry.some(g=>g.path.join('.')==='guide'))
+  const endpoint=await choose(guide,'pick.path(),a,','b')
+  const reopened=await evaluate(endpoint.text.replace('0,20','0,30'))
+  assert.ok(reopened.geometry.some(g=>g.path.join('.')==='c'&&g.kind==='point'&&g.point.y===30))
+  const done=await choose(reopened,'/* keep */ ','guide')
+  assert.ok(done.geometry.some(g=>g.kind==='point'&&g.path.join('.')==='marker'&&g.point.x===20))
+  const pathFirst=await choose(guide,'/* keep */ ','guide')
+  await choose(pathFirst,'guide,a,','b')
+  await assert.rejects(()=>choose(pathFirst,'guide,a,','c'),/path|Path/)
+  const dependent=await evaluate(initial.replace('/* keep */ pick.path()','/* keep */ edge'))
+  const first=await choose(dependent,'edge,a,','b')
+  const resolved=await choose(first,'segment(a,','b')
+  assert.ok(resolved.geometry.some(g=>g.path.join('.')==='marker'))
+
+  const mixed=await evaluate(`import {canvas,definePart,point,bezier,between,pick} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
+  const a=point(0,0), b=point(20,0), twin=point(20,0)
+  const k=point(10,5)
+  const curveOpts={startAngle:0,startLength:2,endAngle:0,endLength:2,
+    intermediates:[{point:k,angle:0,incoming:1,outgoing:1}]}
+  const stationOpts={ratio:.5}
+  const curve=bezier(a,pick.point(),curveOpts)
+  const station=between(a,pick.point(),stationOpts)
+  return {a,b,twin,curve,station}
+})
+export const view=canvas({draw:()=>Piece({})})`)
+  const curved=await choose(mixed,'bezier(a,','b')
+  assert.ok(curved.geometry.some(g=>g.path.join('.')==='curve'&&g.kind==='bezier'&&g.segments.length===2))
+  const both=await choose(curved,'between(a,','b')
+  assert.ok(both.geometry.some(g=>g.kind==='point'&&g.path.join('.')==='station'&&g.point.x===10))
+  assert.equal(both.text,mixed.text.replaceAll('pick.point()','b'))
+
+  const shared=`import {canvas,definePart,point,segment,offset,pick} from '@nuinuicad/sdk'
+const Child=definePart({draw:()=>{
+  const a=point(10,0), b=point(20,0)
+  const edge=segment(a,pick.point())
+  return {drawing:{a,b,edge},refs:{a}}
+}})
+const Parent=definePart(()=>{
+  const piece=Child({})
+  const mark=offset(piece.a,2,3)
+  return {piece,mark}
+})
+export const view=canvas({draw:()=>Parent({})})`
+  const child=await evaluate(shared)
+  assert.ok(child.geometry.some(g=>g.kind==='point'&&g.path.join('.')==='mark'&&g.point.x===12))
+  assert.ok(!child.geometry.some(g=>g.path.includes('edge')))
+  await assert.rejects(()=>evaluate(shared.replace('refs:{a}', 'refs:{a,edge}')),/Pick marker/)
+  // Reject before the Worker can publish a transient fallback as pickable.
+  for(const record of [
+    '{a,b,edge,guide,get flag(){return this.edge?.end ?? fallback}}',
+    '{a,b,...prior,edge,guide}',
+  ]){
+    await assert.rejects(()=>evaluate(initial.replace('return {a,b,c,twin,edge,guide,marker}',
+      'const fallback=point(999,3),prior={edge:segment(a,fallback)}; return '+record)),/Pick marker/)
+  }
+  await assert.rejects(()=>evaluate(shared.replace('refs:{a}', 'get refs(){return {a:this.drawing.edge?.end ?? a}}')),/Pick marker/)
+  await assert.rejects(()=>evaluate(shared.replace('drawing:{a,b,edge}', 'drawing:{a,b,nested:{...{edge:segment(a,b)},edge}}')),/Pick marker/)
+}))
+
+test('actual Worker Layer membership and independent geometry remain current while saved Pick markers suspend a construction',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,layer,inLayer,pick} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
+  const cutLayer=layer("cut")
+  const a=point(0,0), b=point(12,0)
+  const guide=segment(a,b)
+  const pending=segment(a,pick.point())
+  return {a,b,guide:inLayer(guide,cutLayer),pending,layers:{cut:cutLayer}}
+})
+export const view=canvas({draw:()=>Piece({})})`
+  async function evaluate(source:string){
+    const snapshot:PatternSnapshot={projectId:'layer-marker',revision:'1',dependencies:[],files:[{path:'entry.ts',text:source}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    assert.equal(actual.result.status,'success',JSON.stringify(actual.result).slice(0,700))
+    assert.ok(actual.tree?.layers)
+    if(actual.result.status!=='success')throw Error('Layer marker Worker failed')
+    return {tree:actual.tree,result:actual.result}
+  }
+  const held=await evaluate(text)
+  assert.equal(held.result.canvasGeometry?.some(g=>g.path[0]==='pending'),false)
+  assert.ok(held.tree.layers!.applications.some(a=>a.path.join('.')==='guide'))
+  const shown=await evaluate(text.replace('pick.point()','b'))
+  assert.ok(shown.result.canvasGeometry?.some(g=>g.path[0]==='pending'))
+  assert.ok(shown.tree.layers!.applications.some(a=>a.path.join('.')==='guide'))
+  for(const state of [held,shown]){
+    const currentCut=state.tree.layers!.definitions.find(d=>d.name==='cut')
+    const currentApplication=state.tree.layers!.applications.find(a=>a.path.join('.')==='guide')
+    assert.ok(currentCut&&currentApplication)
+    assert.equal(currentApplication.layer,currentCut.id)
+    assert.deepEqual(currentApplication.members.map(member=>state.tree.bodies[member]!.path.join('.')),['guide'])
+    assert.ok(state.tree.layers!.published.some(p=>p.path.join('.')==='layers.cut'&&p.id===currentCut.id))
+  }
+}))

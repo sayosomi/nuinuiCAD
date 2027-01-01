@@ -31,6 +31,7 @@ const sourceWhen = "editorLangId == nui && resourceScheme == file && resourceExt
 const canvasWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
 const tsCanvasWhen = "activeWebviewPanelId == 'nuinuiCAD.tsCanvas'";
 const tsSourceWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)";
+const tsPickWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasPickSources)";
 const tsConversionWhen = "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly";
 const canvasDefinitionWhen = `${canvasWhen} || ${tsCanvasWhen}`;
 const sourceRevealWhen = `(${sourceWhen}) || ${tsSourceWhen}`;
@@ -50,7 +51,7 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.goToSourceDefinition", `(${canvasWhen} && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))) || (${tsCanvasWhen} && !nuinuiCAD.webviewEditableFocus && !terminalFocus)`],
   ["nuinuiCAD.revealInCanvas", sourceRevealEnablement],
   ["nuinuiCAD.revealInOutputPreview", `${sourceWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`],
-  ["nuinuiCAD.pickReferenceFromCanvas", `(${sourceWhen} || ${tsSourceWhen}) && !editorReadonly`],
+  ["nuinuiCAD.pickReferenceFromCanvas", `(${sourceWhen} || ${tsPickWhen}) && !editorReadonly`],
   ["nuinuiCAD.convertPointToXYOffset", `((${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)`],
   ["nuinuiCAD.convertPointToAngleDistanceOffset", `((${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)`],
   ["nuinuiCAD.replaceGeometryReferences", `${sourceWhen} && !editorReadonly`],
@@ -81,7 +82,7 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.goToSourceDefinition", canvasDefinitionWhen],
   ["nuinuiCAD.revealInCanvas", sourceRevealWhen],
   ["nuinuiCAD.revealInOutputPreview", sourceWhen],
-  ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} || ${tsSourceWhen}`],
+  ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} || ${tsPickWhen}`],
   ["nuinuiCAD.convertPointToXYOffset", `(${sourceOrCanvasWhen}) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas')`],
   ["nuinuiCAD.convertPointToAngleDistanceOffset", `(${sourceOrCanvasWhen}) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas')`],
   ["nuinuiCAD.replaceGeometryReferences", sourceWhen],
@@ -277,7 +278,8 @@ describe("VS Code contextual Command Palette enablement", () => {
     if(!pick?.enablement||!copy?.enablement)throw new Error("Missing Pick or Copy command enablement");
     const source=(available:boolean,editorReadonly=false,resourceExtname=".ts",resourceScheme="file")=>({
       editorLangId:"typescript",resourceExtname,resourceScheme,editorReadonly,nui:"nui",typescript:"typescript",file:"file",
-      nuinuiCAD:{tsCanvasRevealAvailable:available}
+      resource:"file:///pattern.ts",
+      nuinuiCAD:{tsCanvasPickSources:{[available?"file:///pattern.ts":"file:///unrelated.ts"]:true},tsCanvasRevealAvailable:!available}
     });
     const condition=pick.enablement!.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"');
     expect(runInNewContext(condition,source(true))).toBe(true);

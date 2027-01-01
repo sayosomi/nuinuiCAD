@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { markerKind, pendingPickProjection, pendingPickEdits, heldByPick, type PendingPick } from './pick-markers.ts'
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
@@ -15,6 +16,7 @@ export type ArgumentSite = Readonly<{
   kind: 'literal' | 'reference' | 'expression' | 'missing'
   definition?: Definition
   referenceKind?: 'point'|'path'
+  marker?:true
 }>
 export type LayerHandleProof=Readonly<{site:string;scope:"root"|"local"}|{builtin:true}>
 export type LayerPublicationProof=Readonly<{file:string;part:Span;path:readonly string[];handle:LayerHandleProof}>
@@ -29,6 +31,7 @@ export type SourceSites = Readonly<{
   // Filled only by the executable bundle compiler, not the TS type graph.
   rootLayerSites?:readonly string[]
   layerPublications?:readonly LayerPublicationProof[]
+  pendingPicks?:readonly PendingPick[]
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
   helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]
   bindings?: readonly BindingSite[]
@@ -137,9 +140,30 @@ function layerHandleProof(checker:ts.TypeChecker,expression:ts.Expression,part:S
 // Only an actual SDK canvas() construction in a const declaration belonging
 // to the selected module is an eligible named preview. This is compiler-only
 // discovery; neither author imports nor callbacks execute here.
-export function discoverCanvasEntries(sources:ReadonlyMap<string,string>, sdk:ReadonlyMap<string,string>, file:string):readonly string[] {
+export function discoverCanvasEntries(sources:ReadonlyMap<string,string>, sdk:ReadonlyMap<string,string>, file:string,
+  onMarkers?:(markers:readonly ArgumentSite[])=>void):readonly string[] {
   if(!sources.has(file))return []
-  return canvasEntriesFromProgram(createProgram(sources,sdk,file),file)
+  const program=createProgram(sources,sdk,file)
+  const source=program.getSourceFile(AUTHOR+file)
+  if(source&&onMarkers){
+    const checker=program.getTypeChecker(),markers:ArgumentSite[]=[]
+    function visit(node:ts.Node){
+      if(ts.isCallExpression(node)&&!node.questionDotToken&&node.arguments.length===0
+        &&markerKind(node,e=>valueDeclaration(checker,e))){
+        let parent:ts.Node=node.parent
+        while(parent&&!ts.isCallExpression(parent))parent=parent.parent
+        if(!parent||parent.questionDotToken)return
+        const sig=checker.getResolvedSignature(parent),op=sdkOperation(sig?.getDeclaration())
+        if(!op||!sig||!sdkValue(checker,parent.expression,op))return
+        const target=argumentsFor(checker,sig,parent)?.find(a=>a.marker&&a.value.start===node.getStart())
+        if(target)markers.push(target)
+      }
+      ts.forEachChild(node,visit)
+    }
+    visit(source)
+    onMarkers(markers)
+  }
+  return canvasEntriesFromProgram(program,file)
 }
 export function canvasEntriesFromProgram(program:ts.Program,file:string):readonly string[] {
   const checker=program.getTypeChecker()
@@ -355,8 +379,9 @@ function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expr
   const actual=checker.getTypeAtLocation(expression)
   const kind = containsComment(expression.getText()) || actual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? 'expression' : literal(expression)||(endpoint&&endpointLiteral(expression)) ? 'literal' : def ? 'reference' : 'expression'
   const referenceKind=referenceType(checker,expected)
+  const marker=!!referenceKind&&!containsComment(expression.getText())&&markerKind(expression,e=>valueDeclaration(checker,e))===referenceKind
   const numericOption=expected.isUnion()&&expected.types.every(member=>!!(member.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.Undefined)))
-  return { role, type: checker.typeToString(numericOption?checker.getNonNullableType(expected):expected), value: range(expression), kind,
+  return { role, type: checker.typeToString(numericOption?checker.getNonNullableType(expected):expected), value: range(expression), kind:marker?'reference':kind, ...(marker?{marker:true as const}:{}),
     ...(referenceKind?{referenceKind}:{}),
     ...(key ? { key: range(key) } : {}), ...(shorthand ? { shorthand: true } : {}),
     ...(def ? { definition: def } : {}) }
@@ -415,7 +440,12 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
       }
     } else if(!referenceArray(expression,expected,parameter.name))result.push(argument(checker, parameter.name, expected, expression,undefined,undefined,isEndpointChoice(op,parameter.name)))
   }
-  return opaque ? result.map(a=>({...a,kind:'expression'})) : result
+  // Variable options have no individually editable fields. Independently
+  // resolved positional references still have exact author ranges, both
+  // before and after replacing a marker. Keep all other opaque roles closed.
+  return opaque ? result.map(a=>a.kind==='reference'&&a.referenceKind&&
+    call.arguments.some(e=>e.getStart()===a.value.start&&e.end===a.value.end)
+    ?a:{...a,kind:'expression'}) : result
 }
 
 // This table is revision-owned, not derived from rendered coordinates or
@@ -438,6 +468,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
   const calls: CallSite[] = []
   const bindings:BindingSite[]=[]
   const layerPublications:LayerPublicationProof[]=[]
+  const pendingPicks:PendingPick[]=[]
   const helpers:{file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]=[]
   const entryFile=program.getSourceFile(AUTHOR+identity.entry.file)
   const entryModule=entryFile&&checker.getSymbolAtLocation(entryFile)
@@ -526,6 +557,8 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
       ts.forEachChild(node, visit)
     }
     visit(file)
+    if(bindingsEnabled)pendingPicks.push(...pendingPickProjection(checker,file,path,calls.slice(initialCount),
+      e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'canvas'),bindings))
     if(calls.length!==initialCount||bindings.length!==initialBindings){
       let name='__nuiTraceSourceCall'
       // TypeScript normalizes escaped identifier spelling. Text searching
@@ -541,7 +574,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         ...(bindings.slice(initialBindings).some(b=>b.arrayMap)?{mapName}:{}),...(calls.slice(initialCount).some(c=>(c.operation==='style'||c.operation==='inLayer'))?{styleName}:{})})
     }
   }
-  return { identity, calls, helpers, ...(layerPublications.length?{layerPublications}:{}), ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
+  return { identity, calls, helpers, ...(layerPublications.length?{layerPublications}:{}), ...(pendingPicks.length?{pendingPicks}:{}), ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
 }
 
 // The cursor is allowed only in an actual omitted positional slot, not
@@ -688,12 +721,15 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
   const helper=names?.name
   const currentHash=hash(text)
   if(!helper||sites.some(site=>site.fileHash!==currentHash)||bindings.some(site=>site.fileHash!==currentHash)||bindings.length&&!names?.bindingName||sites.some(site=>(site.operation==='style'||site.operation==='inLayer'))&&!names?.styleName)throw new Error('Source trace table is stale')
-  const edits=sites.flatMap(site=>[
+  const pending=table.pendingPicks?.filter(p=>p.file===path)??[]
+  const edits=sites.filter(site=>!heldByPick(pending,site.call)).flatMap(site=>[
     {start:site.call.start,end:site.call.start,text:((site.operation==='style'||site.operation==='inLayer')?names!.styleName!:helper)+'('+JSON.stringify(site.id)+','},
     {start:site.calleeEnd,end:site.argsStart,text:', ['},
     {start:site.call.end-1,end:site.call.end-1,text:(site.operation==='style'||site.operation==='inLayer')?'],'+JSON.stringify(site.presentation?{path:site.presentation.path,kind:site.presentation.kind}:null):']'},
   ])
+  edits.push(...pendingPickEdits(pending,text,names!.bindingName!))
   for(const binding of bindings){
+    if(heldByPick(pending,binding.initializer))continue
     if(binding.arrayMap){
       if(!names?.mapName)throw Error('Missing bound array map helper')
       edits.push({start:binding.initializer.start,end:binding.initializer.start,text:names.mapName+'('+JSON.stringify(binding.id)+','},
