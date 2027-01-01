@@ -638,11 +638,11 @@ export type { PointConversionEvidence, PointConversionPlan, PointOperation } fro
 export { verifyPointConversion } from './point-conversion.ts'
 
 export function planPointConversion(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
-  accepted:PointConversionEvidence,file:string,selection:Span,to:PointOperation,module?:WebAssembly.Module){
+  accepted:PointConversionEvidence,file:string,selection:Span,to:PointOperation,module?:WebAssembly.Module,observed?:SourceOutput){
   if(snapshot.dependencies.length||!authorized(authority,table.identity))return
   const sources=fileMap(snapshot.files)
   if(!authorized(authority,identityFor(snapshot,entry,sources)))return
-  return conversionPlan(table,snapshot,sources,readSdk(),accepted,file,selection,to,module)
+  return conversionPlan(table,snapshot,sources,readSdk(),accepted,file,selection,to,module,observed)
 }
 
 import { baseChoices } from './base-conversion.ts'

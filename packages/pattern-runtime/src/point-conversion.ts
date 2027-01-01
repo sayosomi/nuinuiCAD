@@ -5,11 +5,12 @@ import type { PatternSnapshot } from './compiler.ts'
 import { rootCall, type CoordinatePointEvidence } from './coordinate-point.ts'
 import type { ArgumentEdit, CallSite, SourceSites, Span } from './source-sites.ts'
 import { AUTHOR, analyzeProgramSites, createProgram } from './source-sites.ts'
-import { sameReferenceOccurrence, siteAfterEdits } from './reference-pick.ts'
+import { sameReferenceOccurrence, indexCallsAfterEdits } from './reference-pick.ts'
 import { sourceFingerprint } from './dependencies.ts'
 import { projectedSummary, resultReceiptKey } from './scalar-invocation.ts'
 import { sourceProducesPath, sourceReferenceKind } from './source-operation.ts'
 import { validInspectionSites } from './source-inspection.ts'
+import { hasSharedOwner, sharedOwners, sharedRoster } from './shared-conversion.ts'
 import { admissible, conversionSource } from './conversion-source.ts'
 import type { PointOperation } from './conversion-source.ts'
 
@@ -21,6 +22,7 @@ export type PointConversionPlan=Readonly<{
   requiresConfirmation:boolean; polar:Change['polar']
 }>
 const receipts=new WeakMap<PointConversionPlan,{
+  shared:ReturnType<typeof sharedOwners>; selected:SourceOutput
   before:SourceSites; accepted:PointConversionEvidence; site:CallSite; base:CallSite; projection:BaseProjection; expected:SourceSites; snapshot:PatternSnapshot
 }>()
 
@@ -179,7 +181,7 @@ export function selectedCall(before:SourceSites,file:string,selection:Span){
 }
 
 export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,sdk:ReadonlyMap<string,string>,
-  accepted:PointConversionEvidence,file:string,selection:Span,to:PointOperation,module?:WebAssembly.Module):PointConversionPlan|undefined{
+  accepted:PointConversionEvidence,file:string,selection:Span,to:PointOperation,module?:WebAssembly.Module,observed?:SourceOutput):PointConversionPlan|undefined{
   const site=selectedCall(before,file,selection)
   if(!site)return
   const program=createProgram(sources,sdk,before.identity.entry.file),source=program.getSourceFile(AUTHOR+file)
@@ -188,24 +190,30 @@ export function conversionPlan(before:SourceSites,snapshot:PatternSnapshot,sourc
   const change=conversionSource(source,program,before,site,to,module)
   if(!change)return
   const {baseSite:base,projection,edits,next,polar}=change
-  const old=evidenceFor(before,accepted,site,base,projection)
-  if(!old)return
-  if(projection!=='result'&&rootCall(source,before,program.getTypeChecker())?.site.id!==old.selected.frames[0]?.site)return
-  if((projection!=='result'||polar?.requiresConfirmation)&&!exclusiveConversionOwners(program,before,old.selected))return
+  const multi=hasSharedOwner(source,before,site)
+  const shared=multi&&projection==='result'?sharedOwners(source,program.getTypeChecker(),before,site,base):undefined
+  if(multi&&!shared)return
+  const selected=shared?sharedRoster(shared,before,accepted,site,base,polar,observed):
+    evidenceFor(before,accepted,site,base,projection)?.selected
+  if(!selected||observed&&!equal(selected,observed))return
+  if(projection!=='result'&&rootCall(source,before,program.getTypeChecker())?.site.id!==selected.frames[0]?.site)return
+  if((projection!=='result'||polar?.requiresConfirmation)&&!exclusiveConversionOwners(program,before,selected))return
   sources.set(file,next)
   const patched=createProgram(sources,sdk,before.identity.entry.file),updated=patched.getSourceFile(AUTHOR+file)
   if(!updated||patched.getSyntacticDiagnostics(updated).length||patched.getSemanticDiagnostics(updated).length)return
   const expected=analyzeProgramSites({...before.identity,sourceFingerprint:sourceFingerprint(sources)},patched,true)
   const target=expected.calls.find(c=>c.file===file&&c.call.start===site.call.start)
   if(target?.operation!==to||target.arguments.length!==(to==='point'?2:3))return
+  const sharedAfter=shared&&sharedOwners(updated,patched.getTypeChecker(),expected,target,base)
+  if(shared&&!sharedAfter)return
   for(const edit of edits){Object.freeze(edit.range);Object.freeze(edit)}
   if(polar){
     Object.freeze(polar.original);Object.freeze(polar.proposed);Object.freeze(polar.reference);Object.freeze(polar)
   }
   const candidate={...snapshot,files:snapshot.files.map(f=>f.path===file?{...f,text:next}:f)}
-  const plan=Object.freeze({snapshot:candidate,edits:Object.freeze(edits),to,selected:old.selected,
+  const plan=Object.freeze({snapshot:candidate,edits:Object.freeze(edits),to,selected,
     requiresConfirmation:polar?.requiresConfirmation??false,polar})
-  receipts.set(plan,structuredClone({before,accepted,site,base,projection,expected,snapshot:candidate}))
+  receipts.set(plan,structuredClone({shared:sharedAfter,selected,before,accepted,site,base,projection,expected,snapshot:candidate}))
   return plan
 }
 
@@ -223,6 +231,12 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
   const target=after.calls.find(c=>c.file===site.file&&c.operation===plan.to&&c.call.start===site.call.start&&c.call.end===site.call.end+delta)
   const origin=after.calls.find(c=>c.id===base.id&&c.operation===base.operation)
   if(!target||!origin)return
+  if(!equal(plan.selected,receipt.selected))return
+  if(receipt.shared){
+    const selected=sharedRoster(receipt.shared,after,actual,target,origin,plan.polar)
+    if(!selected||!verifyConversionRoster(before,after,edits,accepted,actual,[{site,target}],true))return
+    return actual.outputs.find(o=>o.site===target.id&&equal(o.path,receipt.selected.path))
+  }
   const old=evidenceFor(before,accepted,site,base,projection),next=evidenceFor(after,actual,target,origin,projection)
   if(!old||!next||!equal(old.base,next.base)||!equal(old.selected.path,next.selected.path))return
   const p=plan.polar
@@ -238,16 +252,23 @@ export function verifyPointConversion(plan:PointConversionPlan,after:SourceSites
   if(verifyConversionRoster(before,after,edits,accepted,actual,[{site,target,selected:next.selected,point:next.point}],projection!=='result'||base.file!==site.file))return next.selected
 }
 
+// A shared exact rewrite has no geometry exceptions. Singleton conversions
+// may supply a verified replacement point for a specific output path.
+type RosterChange={site:CallSite;target:CallSite}&(
+  {selected:SourceOutput;point:{x:number;y:number}}|{selected?:never;point?:never}
+)
+
 export function verifyConversionRoster(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],
   accepted:PointConversionEvidence,actual:PointConversionEvidence,
-  changes:readonly {site:CallSite;target:CallSite;selected:SourceOutput;point:{x:number;y:number}}[],checkInspections=false){
+  changes:readonly RosterChange[],checkInspections=false){
   if(!after.bindings||before.bindings?.length!==after.bindings.length||before.calls.length!==after.calls.length)return
   const replacements=new Map(changes.map(c=>[c.site.id,c.target.id]))
   const targets=new Set(replacements.values())
   if(targets.size!==changes.length)return
   const map=new Map<string,string>()
+  const moved=indexCallsAfterEdits(after,edits)
   for(const c of before.calls){
-    const id=replacements.get(c.id)??siteAfterEdits(before,after,edits,c.id)
+    const id=replacements.get(c.id)??moved(c)
     if(!id)return
     map.set(c.id,id)
   }
@@ -260,20 +281,21 @@ export function verifyConversionRoster(before:SourceSites,after:SourceSites,edit
     &&a.ordinal===b.ordinal&&a.member===b.member&&a.projection===b.projection&&a.splitId===b.splitId
     &&a.resultKind===b.resultKind&&a.pathKind===b.pathKind
   if(accepted.outputs.length!==actual.outputs.length||accepted.geometry.length!==actual.geometry.length)return
+  const bindingIndices=new Map(before.bindings.map((row,index)=>[row.id,index]))
   for(const [i,a] of accepted.outputs.entries()){
     const b=actual.outputs[i]!
     if(!matches(a,b)||!equal(a.path,b.path)||a.bindings?.length!==b.bindings?.length)return
     for(const [j,binding] of (a.bindings??[]).entries()){
       const nextBinding=b.bindings![j]!
-      const index=before.bindings?.findIndex(row=>row.id===binding.binding)
-      if(index===undefined||index<0||after.bindings[index]?.id!==nextBinding.binding||!frameMatch(binding,nextBinding)
+      const index=bindingIndices.get(binding.binding)
+      if(index===undefined||after.bindings[index]?.id!==nextBinding.binding||!frameMatch(binding,nextBinding)
         ||!equal(binding.members,nextBinding.members)||binding.count!==nextBinding.count
         ||binding.totalCount!==nextBinding.totalCount||binding.ordinal!==nextBinding.ordinal)return
     }
   }
   for(const [i,g] of accepted.geometry.entries()){
-    const change=changes.find(c=>equal(g.path,c.selected.path))
-    const expectedGeometry=change?{...g,point:change.point}:g
+    const change=changes.find(c=>c.selected&&equal(g.path,c.selected.path))
+    const expectedGeometry=change?.point?{...g,point:change.point}:g
     if(!equal(expectedGeometry,actual.geometry[i]))return
   }
   if(checkInspections){
@@ -283,6 +305,7 @@ export function verifyConversionRoster(before:SourceSites,after:SourceSites,edit
     for(const [i,a] of oldRows.entries()){
       const b=newRows[i]!
       if(!matches(a.target,b.target)||a.role!==b.role||!equal(a.value,b.value))return
+      if(changes[0]?.selected===undefined&&!equal({...a,target:b.target},b))return
     }
   }
   const previous=accepted.uses.filter(u=>!replacements.has(u.target.site)),current=actual.uses.filter(u=>!targets.has(u.target.site))

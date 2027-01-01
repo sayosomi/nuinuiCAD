@@ -559,3 +559,139 @@ test('imported dependency refuses mixed axes, indirect, projected and cyclic imp
   assert.equal((await imported('xy(A.end,3,0)',points+'\nimport {segment} from "@nuinuicad/sdk"\nexport const edge=segment(origin,make(13,20))',
     'import {edge as A,twin} from "./points.ts"')).plan('point'),undefined)
 })
+
+async function shared(call:string,modify=(text:string)=>text){
+  const text=modify(`import {canvas,definePart,point,offset,polar} from '@nuinuicad/sdk'
+const Child=definePart(({x,y,dx}:{x:number,y:number,dx:number})=>{
+  const A=point(x,y), twin=point(x,y)
+  const B=${call}
+  return {A,B,twin,other:offset(twin,1,2)}
+})
+const Root=definePart(()=>{
+  const first=Child({x:10,y:20,dx:3})
+  const second=Child({x:30,y:40,dx:5})
+  return {first,second}
+})
+export const view=canvas({draw:()=>Root({})})`)
+  const snapshot={projectId:'3634',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+  const old=await publication(snapshot),start=text.indexOf(call)
+  const plan=(to:PointOperation,evidence=old.evidence,observed?:typeof evidence.outputs[number])=>
+    planPointConversion(old.sites,snapshot,entry,old.authority,evidence,entry.file,{start,end:start+call.length},to,wasm,observed)
+  return {old,text,plan}
+}
+
+for(const [call,to,expected] of [
+  ['point(A.x + dx, A.y + 4)','offset','offset(A, dx, 4)'],
+  ['offset(A, dx, 4)','point','point(A.x + dx, A.y + 4)'],
+  ['point(A.x + 3, A.y + 0)','polar','polar(A, 0, 3)'],
+  ['polar(A, 0, 3)','point','point(A.x + 3, A.y + 0)'],
+  ['offset(A, 3, 0)','polar','polar(A, 0, 3)'],
+  ['polar(A, 0, 3)','offset','offset(A, 3, 0)'],
+] as const)test('shared '+call+' to '+to,async()=>{
+  const {old,text,plan}=await shared(call)
+  const targets=old.evidence.outputs.filter(o=>o.path[1]==='B')
+  const proposal=plan(to)
+  assert.ok(proposal)
+  assert.deepEqual(proposal.selected,targets[0])
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,expected))
+  const next=await publication(proposal.snapshot)
+  assert.deepEqual(next.evidence.geometry,old.evidence.geometry)
+  assert.deepEqual(next.evidence.geometry.filter(g=>g.path[1]==='B').map(g=>g.kind==='point'&&g.point),
+    call.includes('dx')?[{x:13,y:24},{x:35,y:44}]:[{x:13,y:20},{x:33,y:40}])
+  assert.deepEqual(verifyPointConversion(proposal,next.sites,next.evidence)?.path,['first','B'])
+  const second=plan(to,old.evidence,targets[1])
+  assert.ok(second)
+  assert.deepEqual(second.edits,proposal.edits)
+  assert.deepEqual(verifyPointConversion(second,next.sites,next.evidence)?.path,['second','B'])
+})
+
+test('shared proof rejects incomplete, duplicate, cyclic and coincident substituted receipts',async()=>{
+  const {old,plan}=await shared('point(A.x + dx, A.y + 4)')
+  const e=old.evidence,second=e.outputs.find(o=>o.path.join('.')==='second.B')!
+  assert.equal(plan('offset',e,{...second,path:['first','B']}),undefined)
+  assert.equal(plan('offset',{...e,outputs:e.outputs.filter(o=>o!==second)}),undefined)
+  assert.equal(plan('offset',{...e,inspections:e.inspections.filter(r=>r.target.instance!==second.instance)}),undefined)
+  assert.equal(plan('offset',{...e,outputs:[...e.outputs,{...second,path:['extra']}]}),undefined)
+  for(const change of [{count:2},{totalCount:1},{ordinal:1},{members:['B']},{frames:[]}]){
+    const forged=structuredClone(e)
+    Object.assign(forged.outputs.find(o=>o.path.join('.')==='second.B')!.bindings![0]!,change)
+    assert.equal(plan('offset',forged),undefined)
+  }
+  const proposal=plan('offset')
+  assert.ok(proposal)
+  const {sites,evidence}=await publication(proposal.snapshot)
+  const verify=(actual:typeof evidence)=>verifyPointConversion(proposal,sites,actual)
+  const b=evidence.outputs.find(o=>o.path.join('.')==='second.B')!
+  const use=evidence.uses.find(u=>u.target.site===b.site&&u.target.instance===b.instance)!
+  const other=evidence.uses.find(u=>u.target.site!==b.site&&u.target.instance===b.instance)!
+  for(const input of [other.input!,{...use.target,projection:'result' as const},evidence.uses[0]!.input!]){
+    assert.equal(verify({...evidence,uses:evidence.uses.map(u=>u===use?{...u,input}:u)}),undefined)
+  }
+  assert.equal(verify({...evidence,uses:evidence.uses.filter(u=>u!==use)}),undefined)
+  assert.equal(verify({...evidence,uses:[...evidence.uses,use]}),undefined)
+  assert.equal(verify({...evidence,uses:evidence.uses.map(u=>u===other?{...u,input:use.input!}:u)}),undefined)
+  const changed=structuredClone(evidence)
+  Object.assign(changed.inspections.find(r=>r.target.site===other.target.site&&r.role==='dx')!.value,{value:2})
+  assert.equal(verify(changed),undefined)
+  const forged=structuredClone(evidence)
+  Object.assign(forged.outputs.find(o=>o.path.join('.')==='second.B')!.frames[1]!,{ordinal:1})
+  assert.equal(verify(forged),undefined)
+})
+
+test('shared owners require closed unconditional direct calls and complete publications',async()=>{
+  for(const modify of [
+    (s:string)=>s.replace('const Root','export const Root'),
+    (s:string)=>s+'\nexport {Child as Other}',
+    (s:string)=>s+'\nexport const alternate=canvas({draw:()=>Root({})})',
+    (s:string)=>s.replace('const first','const escape={Child}\n  const first'),
+    (s:string)=>s.replace('const second=','const second=true ? ').replace('dx:5})','dx:5}) : first'),
+    (s:string)=>s.replace('return {first,second}','const third=Child({x:1,y:2,dx:3})\n  return {first,second}'),
+    (s:string)=>s.replace('return {A,B','return {B'),
+    (s:string)=>s.replace('return {A,B','return {A'),
+    (s:string)=>s.replace('return {A,B','return {A,B,alias:B'),
+    (s:string)=>s.replace(/ {2}const first=[\s\S]*?return \{first,second\}/,'  const both=[1,2].map(x=>Child({x,y:20,dx:3}))\n  return {both}'),
+  ]){
+    assert.equal((await shared('offset(A, dx, 4)',modify)).plan('point'),undefined,String(modify))
+  }
+  assert.equal((await shared('point(A.x + dx, twin.y + 4)')).plan('offset'),undefined)
+  assert.equal((await shared('point(13,24)')).plan('offset'),undefined)
+  assert.equal((await shared('offset(A, 0, 4)')).plan('polar'),undefined)
+})
+
+test('three static sites require three complete instances even with consistent truncated counts',async()=>{
+  const {old,plan}=await shared('offset(A, dx, 4)',s=>s.replace('return {first,second}',
+    'const third=Child({x:30,y:40,dx:5})\n  return {first,second,third}'))
+  const proposal=plan('point')
+  assert.ok(proposal)
+  const next=await publication(proposal.snapshot)
+  assert.ok(verifyPointConversion(proposal,next.sites,next.evidence))
+  const e=structuredClone(old.evidence)
+  const last=e.outputs.find(o=>o.path[0]==='third')!.instance
+  const outputs=e.outputs.filter(o=>o.instance!==last)
+  for(const output of outputs)Object.assign(output.bindings![0]!,{totalCount:2})
+  assert.equal(plan('point',{
+    outputs,geometry:e.geometry.filter(g=>g.path[0]!=='third'),
+    inspections:e.inspections.filter(r=>r.target.instance!==last),uses:e.uses.filter(u=>u.target.instance!==last),
+  }),undefined)
+  const changed=structuredClone(next.evidence)
+  Object.assign(changed.geometry.find(g=>g.path.join('.')==='third.B')!,{point:{x:36,y:44}})
+  assert.equal(verifyPointConversion(proposal,next.sites,changed),undefined)
+})
+
+test('shared source identity follows the observed child even when returned in reverse order',async()=>{
+  const call='point(A.x + 3, A.y + 4)'
+  const {old,text,plan}=await shared(call,s=>s
+    .replace('({x,y,dx}:{x:number,y:number,dx:number})','({base}:{base:ReturnType<typeof point>})')
+    .replaceAll('point(x,y)','point(base.x,base.y)')
+    .replace('x:10,y:20,dx:3','base:point(10,20)').replace('x:30,y:40,dx:5','base:point(30,40)')
+    .replace('return {first,second}','return {second,first}'))
+  const second=old.evidence.outputs.find(o=>o.path.join('.')==='second.B')!
+  const proposal=plan('offset',old.evidence,second)
+  assert.ok(proposal)
+  assert.equal(proposal.snapshot.files[0]!.text,text.replace(call,'offset(A, 3, 4)'))
+  const next=await publication(proposal.snapshot)
+  assert.deepEqual(next.evidence.geometry,old.evidence.geometry)
+  assert.deepEqual(next.evidence.geometry.filter(g=>g.path[1]==='B').map(g=>g.kind==='point'&&g.point),
+    [{x:33,y:44},{x:13,y:24}])
+  assert.deepEqual(verifyPointConversion(proposal,next.sites,next.evidence)?.path,second.path)
+})
