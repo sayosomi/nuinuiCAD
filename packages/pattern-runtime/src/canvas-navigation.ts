@@ -1,4 +1,4 @@
-import { isResultProjection, resultProjection } from './source-operation.ts'
+import { isResultProjection, isTransform, resultProjection, sourceReferenceKind } from './source-operation.ts'
 import { sameReferenceOccurrence } from './reference-pick.ts'
 import type { BindingInspection, SourceOccurrence, SourceOutput } from '@nuinuicad/sdk/development'
 import type { CallSite, Definition, SourceSites } from './source-sites.ts'
@@ -116,7 +116,7 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     const priorLocation=previous&&canvasSourceLocation(sites,previous.target)
     if(priorLocation?.file===file&&selectedRange&&selectedRange.start===priorLocation.range.start&&selectedRange.end===priorLocation.range.end
       &&previous?.paths.every(path=>byPath.has(pathKey(path))))return previous
-    const matches: Array<{call:CallSite;kind:'call'|'definition';size:number;hit:'inside'|'terminal'}> = []
+    const matches: Array<{call:CallSite;kind:'call'|'definition';size:number;hit:'inside'|'terminal';bindingResultKind?:'point'|'path'}> = []
     for (const call of sites.calls) {
       const callHit=hit(call.call,offset)
       if(call.file===file&&callHit!=='none')matches.push({call,kind:'call',size:call.call.end-call.call.start,hit:callHit})
@@ -126,6 +126,20 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
         if(defHit!=='none')matches.push({call,kind:'definition',size:def.range.end-def.range.start,hit:defHit})
       }
     }
+    // A directly constructed immutable declaration already has a genuine
+    // constructor receipt rather than a duplicate binding receipt. Its
+    // checked name token may select that same current result occurrence.
+    // Never infer a result from an alias, a name string, or a projected
+    // endpoint when the directly declared path itself is not emitted.
+    for(const binding of sites.bindings??[]){
+      const proof=binding.computed
+      if(binding.file!==file||!proof||!('site' in proof))continue
+      const nameHit=hit(binding.name,offset)
+      if(nameHit==='none')continue
+      const call=calls.get(proof.site)
+      if(!call||call.operation==='part'||isTransform(call.operation)||call.file!==file||call.fileHash!==binding.fileHash||call.call.start!==binding.initializer.start||call.call.end!==binding.initializer.end)continue
+      matches.push({call,kind:'call',size:binding.name.end-binding.name.start,hit:nameHit,bindingResultKind:proof.kind})
+    }
     if (!matches.length) return fromDirectBinding(file,offset,previous)
     const strongest=matches.some(m=>m.hit==='inside')?matches.filter(m=>m.hit==='inside'):matches
     const minimum=strongest.reduce((value,m)=>Math.min(value,m.size),Infinity)
@@ -133,7 +147,7 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     const previousPaths=new Set(previous?.paths.map(pathKey)??[])
     const groups=new Map<string,{paths:(readonly string[])[];target:CanvasSourceTarget}>()
     const groupPathSets=new Map<string,Set<string>>()
-    for (const {call,kind} of best) {
+    for (const {call,kind,bindingResultKind} of best) {
       if(call.operation==='part'){
         for(const output of visibleOutputs){
           for(const frame of output.frames){
@@ -149,7 +163,7 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
           }
         }
       }else{
-        const candidates=visibleOutputs.filter(o=>o.site===call.id)
+        const candidates=visibleOutputs.filter(o=>o.site===call.id&&(!bindingResultKind||isResultProjection(o.projection)&&sourceReferenceKind(call.operation,o)===bindingResultKind))
         // Projection preference is scoped to one actual occurrence. A
         // visible endpoint of a different loop occurrence must not disappear
         // merely because another occurrence displays its entire line.
@@ -159,7 +173,14 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
           const group=occurrences.get(key)??[]
           group.push(output);occurrences.set(key,group)
         }
-        for(const group of occurrences.values()){
+        for(const [occurrenceKey,group] of occurrences){
+          if(bindingResultKind){
+            // All returned aliases of one canonical constructor result are
+            // one source-name scope, like an immutable reference binding.
+            // Separate execution instances still require a prior selection.
+            groups.set(JSON.stringify(['binding-result',occurrenceKey]),{paths:group.map(o=>o.path),target:{site:call.id,kind:'call'}})
+            continue
+          }
           const direct=group.filter(o=>isResultProjection(o.projection))
           const current=group.filter(o=>previousPaths.has(pathKey(o.path)))
           for(const output of current.length?current:direct.length?direct:group){
