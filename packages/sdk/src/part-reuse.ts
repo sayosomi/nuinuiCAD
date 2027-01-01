@@ -6,7 +6,7 @@ export const partDrawings = new WeakMap<object, object>()
 export const layerHandles=new WeakMap<object,Readonly<{name:string;builtin:boolean}>>()
 const DEFAULT_LAYER_ID='source-layer:builtin:default'
 type LayerDeclaration=Readonly<{id:string;name:string;site:string;instance:string;ordinal:number;frames:readonly SourceFrame[]}>
-type LayerRecording={declarations:Map<object,LayerDeclaration>;applications:PresentationRecording;publishedCensus:unknown[];publishedChars:number;chars:number}
+type LayerRecording={declarations:Map<object,LayerDeclaration>;applications:PresentationRecording;publishedCensus:unknown[];operands:unknown[];publishedChars:number;operandChars:number;chars:number}
 
 export const groups = new WeakMap<object, Readonly<{
   members: readonly (Point | Path | Group)[]
@@ -539,7 +539,7 @@ function occurrenceApplication(recorder:PresentationRecording,site:string,owner:
   recorder.targets.add(target)
 }
 const newPresentationRecording=():PresentationRecording=>({byInstance:new Map(),targets:new WeakSet(),snapshots:new WeakMap(),count:0})
-const newLayerRecording=():LayerRecording=>({declarations:new Map(),applications:newPresentationRecording(),publishedCensus:[],publishedChars:0,chars:0})
+const newLayerRecording=():LayerRecording=>({declarations:new Map(),applications:newPresentationRecording(),publishedCensus:[],operands:[],publishedChars:0,operandChars:0,chars:0})
 export function recordPresentationApplication(site:string,path:readonly string[],target:object,kind:PresentationKind,properties:Readonly<Record<string,string|number|boolean>>){
   const source=transaction?.source
   if(!source?.bindingMode)return
@@ -569,6 +569,20 @@ export function captureLayerPublication(value:object,path:readonly string[]){
   layers.publishedChars+=JSON.stringify(row).length
   if(layers.publishedCensus.length>=10000||layers.publishedChars>1024*1024)throw Error('Layer publication limit exceeded')
   layers.publishedCensus.push(row)
+}
+// Separate capture at the actual argument boundary, before assigning the
+// target occurrence. Same-named handles are never interchangeable.
+export function captureLayerOperand(site:string,handle:object){
+  const source=transaction?.source
+  if(!source?.bindingMode)return
+  const owner=currentFrame()?.sourceFrame,info=layerHandles.get(handle)
+  if(!owner||!info||source.disabled)throw Error('Layer operand is not certified')
+  const layers=source.layer??=newLayerRecording(),id=info.builtin?DEFAULT_LAYER_ID:layers.declarations.get(handle)?.id
+  if(!id)throw Error('Layer operand has no current declaration')
+  const row={site,instance:owner.instance,id}
+  layers.operandChars+=JSON.stringify(row).length
+  if(layers.operands.length>=10000||layers.operandChars>1024*1024)throw Error('Layer operand limit exceeded')
+  layers.operands.push(row)
 }
 export function recordLayerApplication(site:string,path:readonly string[],target:object,kind:PresentationKind,handle:object){
   const source=transaction?.source
@@ -1027,7 +1041,7 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
     finish(){
       if(overflow||source.partCount>10000){if(presentation||layer)throw new Error('Presentation occurrence proof unavailable');return}
       const style=presentation?.finish(),layers=layer&&layerApplications?{declarations:[...layer.declarations.values()],published:publishedLayers,publishedCensus:layer.publishedCensus,applications:layerApplications.finish()}:undefined
-      try{return {rows,census:prefix+partCensus.join(',')+'],['+bodyCensus.join(',')+']]',...(style?{style}:{}),...(layers?{layer:layers}:{})}}catch{if(presentation||layer)throw new Error('Presentation occurrence proof unavailable');return}
+      try{return {rows,census:prefix+partCensus.join(',')+'],['+bodyCensus.join(',')+']'+(layer?','+stringify({declarations:[...layer.declarations.values()].map(d=>d.id),published:layer.publishedCensus,operands:layer.operands}):'')+']',...(style?{style}:{}),...(layers?{layer:layers}:{})}}catch{if(presentation||layer)throw new Error('Presentation occurrence proof unavailable');return}
     }
   }
 }

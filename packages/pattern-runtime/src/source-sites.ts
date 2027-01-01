@@ -18,12 +18,14 @@ export type ArgumentSite = Readonly<{
 }>
 export type CallSite = Readonly<{
   id: string; file: string; fileHash: string; call: Span; operation: string
-  calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null
+  calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null;layerOperand?:Readonly<{site:string;scope:"root"|"local"}|{builtin:true}>
   arguments: readonly ArgumentSite[]
 }>
 export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
 export type SourceSites = Readonly<{
   hasAuthorDiagnostics?:true
+  // Filled only by the executable bundle compiler, not the TS type graph.
+  rootLayerSites?:readonly string[]
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
   helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]
   bindings?: readonly BindingSite[]
@@ -281,7 +283,7 @@ function stableLiteralRecordUses(checker:ts.TypeChecker,decl:ts.VariableDeclarat
     while(true){
       const parent=selection.parent
       if(ts.isCallExpression(parent)&&parent.arguments.some(a=>a===selection)&&ts.isIdentifier(parent.expression)&&sdkValue(checker,parent.expression,'group'))return true
-      if(ts.isCallExpression(parent)&&parent.arguments[0]===selection&&sdkValue(checker,parent.expression,'style')
+      if(ts.isCallExpression(parent)&&parent.arguments[0]===selection&&(sdkValue(checker,parent.expression,'style')||sdkValue(checker,parent.expression,'inLayer'))
         &&presentationTargetProof(checker,parent,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)))return true
       if(ts.isParenthesizedExpression(parent)&&parent.expression===selection
         ||ts.isArrayLiteralExpression(parent)&&parent.elements.some(element=>element===selection)&&parent.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element))
@@ -489,7 +491,17 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
           const explicitPart=partOptions&&ts.isObjectLiteralExpression(partOptions)&&partOptions.properties.length===1
             &&ts.isPropertyAssignment(partOptions.properties[0]!)&&ts.isIdentifier(partOptions.properties[0]!.name)&&partOptions.properties[0]!.name.text==='draw'
           const proof=presentation?presentationTargetProof(checker,node,e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'style')||!!sdkValue(checker,e,'inLayer'),e=>{const type=checker.getTypeAtLocation(e);return !!referenceType(checker,type)||!!(type.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.StringLike|ts.TypeFlags.BooleanLike))},e=>!!sdkValue(checker,e,'group'),e=>presentationTargetKind(checker,e)):undefined
-          calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),...(presentation?{presentation:proof??null}:{}),...(operation==='layer'?{layerDeclaration:layerDeclarationProof(node,e=>!!sdkValue(checker,e,'definePart'))??null}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
+          const operand=operation==='inLayer'&&node.arguments[1]?valueDeclaration(checker,node.arguments[1]):undefined
+          let layerOperand:CallSite['layerOperand']
+          if(operand&&ts.isVariableDeclaration(operand)&&ts.isIdentifier(operand.name)){
+            if(operand.getSourceFile().fileName===SDK_GEOMETRY&&operand.name.text==='defaultLayer')layerOperand={builtin:true}
+            else if(operand.initializer&&ts.isCallExpression(operand.initializer)&&sdkValue(checker,operand.initializer.expression,'layer')){
+              const declared=layerDeclarationProof(operand.initializer,e=>!!sdkValue(checker,e,'definePart')),file=authorPath(operand.getSourceFile().fileName)
+              if(declared&&file&&(!declared.part||proof&&file===path&&declared.part.start===proof.part.start&&declared.part.end===proof.part.end))
+                layerOperand={site:file+':'+operand.initializer.getStart(),scope:declared.part?'local':'root'}
+            }
+          }
+          calls.push({ ...(definition?{definition}:{}),...(explicitPart?{explicitPart:true as const}:{}),...(presentation?{presentation:proof??null}:{}),...(operation==='layer'?{layerDeclaration:layerDeclarationProof(node,e=>!!sdkValue(checker,e,'definePart'))??null}:{}),...(layerOperand?{layerOperand}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
         }
       }
       ts.forEachChild(node, visit)

@@ -4426,6 +4426,14 @@ test('actual Worker Layer identities share the emitted Style target and preserve
   const publication=structuredClone(raw);publication.layer!.published[0]!.id=cut[1]!.id
   assert.equal(accept(publication),undefined)
   assert.equal(accept({...raw,layer:{...raw.layer,applications:{rows:[],census:[]}}}),undefined)
+  // Both application ledgers must not be able to substitute a genuine
+  // same-named handle defined by another concrete Part.
+  const switched=structuredClone(raw)
+  for(const row of [...switched.layer!.applications.rows,...switched.layer!.applications.census] as {properties:{layer:string}}[]){
+    if(row.properties.layer===cut[0]!.id)row.properties.layer=cut[1]!.id
+  }
+  assert.equal(accept(switched),undefined)
+
 
 }))
 
@@ -4460,6 +4468,13 @@ export const view=canvas({draw:()=>Root({})})`
   assert.deepEqual(apps.flatMap(a=>a.members.map(i=>tree.bodies[i]!.path.join('.'))).sort(),['front.notches.mark','front.outer.top','marker'])
   assert.deepEqual(tree.layers.applications.filter(a=>a.layer===privateLayer.id).flatMap(a=>a.members.map(i=>tree.bodies[i]!.path.join('.'))),['front.privateMark'])
   assert.equal(actual.result.canvasGeometry!.some(g=>g.path.join('.').includes('hidden')||g.path.includes('groups')),false)
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const wrongPublic=structuredClone(actual.receipt) as {layer:{applications:{rows:{path:string[];site:string;properties:{layer:string}}[];census:{site:string;properties:{layer:string}}[]}}}
+  const markerRow=wrongPublic.layer.applications.rows.find(row=>row.path.join('.')==='marker')!
+  markerRow.properties.layer=privateLayer.id
+  wrongPublic.layer.applications.census.find(row=>row.site===markerRow.site)!.properties.layer=privateLayer.id
+  assert.equal(acceptReturnedParts(wrongPublic,actual.publication!,pattern.sourceSites!,actual.result.value,actual.result.canvasGeometry!),undefined)
+
   assert.deepEqual(actual.result.canvasGeometry!.filter(g=>g.kind==='segment').map(g=>g.path.join('.')),['front.outer.top','front.notches.mark'])
   const unavailable={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('front.layers.cut','front.layers.privateLayer')},{path:'piece.ts',text:piece}]}
   const bad=await preparePattern(unavailable,entry,auth(unavailable),{canvasPreview:true})
@@ -4467,6 +4482,78 @@ export const view=canvas({draw:()=>Root({})})`
   assert.equal(denied.result.status,'error')
 }))
 
+
+test('actual Worker Layer root and builtin publications cannot disappear and direct record copy is retained',()=>withSourceWorker(async page=>{
+  for(const declaration of ['const outside=layer("outside")','const outside=defaultLayer']){
+    const text=`import {canvas,definePart,point,segment,layer,defaultLayer,inLayer} from '@nuinuicad/sdk'
+${declaration}
+const Drawing=definePart({draw:()=>{
+ const a=point(0,0),b=point(5,0),c=point(0,5)
+ const cutting={outline:{top:segment(a,b),left:segment(a,c)}}
+ const consumer=segment(c,a)
+ return {drawing:{cutting,consumer,outside}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+    const snapshot:PatternSnapshot={projectId:'layer-root-only',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+    assert.ok(actual.tree?.layers?.published.some(r=>r.path.join('.')==='outside'))
+    const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+    const raw=structuredClone(actual.receipt) as {layer?:unknown}
+    delete raw.layer
+    assert.equal(acceptReturnedParts(raw,actual.publication!,pattern.sourceSites!,actual.result.value,actual.result.canvasGeometry!),undefined)
+  }
+  for(const nested of [false,true]){
+    const text=`import {canvas,definePart,point,segment,layer,inLayer} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+ const first=layer("first"),second=layer("second")
+ const a=point(0,0),b=point(5,0),c=point(0,5)
+ const cutting={outline:{top:segment(a,b),left:segment(a,c)}}
+ const consumer=segment(c,a)
+ return {cutting:${nested?'inLayer(inLayer(cutting,first),second)':'inLayer(cutting,first)'},consumer}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+    const snapshot:PatternSnapshot={projectId:'layer-direct-record',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    const result=actual.result
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    assert.equal(actual.tree?.layers?.applications.length,nested?2:1)
+    const selected=result.sourceOutputs!.find(o=>o.path.join('.')==='cutting.outline.top.end')!
+    assert.ok(selected)
+    const consumer=pattern.sourceSites!.calls.filter(c=>c.operation==='segment').at(-1)!
+    const end=consumer.arguments.find(a=>a.role==='end')!.value
+    assert.equal(referenceCopyCandidates(pattern.sourceSites!,snapshot,entry,auth(snapshot),'entry.ts',end,selected,result.sourceUses!).choices.find(c=>c.expression==='cutting.outline.top.end')?.requiresProposal,false)
+    assert.ok(referenceCopyExpressions(pattern.sourceSites!,snapshot,entry,auth(snapshot),'entry.ts',consumer.call.start,selected,result.sourceUses!).some(c=>c.expression==='cutting.outline.top.end'))
+  }
+}))
+
+test('actual Worker Layer root requirements use executable imports, not type-only modules',()=>withSourceWorker(async page=>{
+  const moduleText=`import {layer} from '@nuinuicad/sdk'
+export const root=layer("root")
+export type Marker=number`
+  const unusedText=`import {layer} from '@nuinuicad/sdk'
+export const unused=layer("unused")
+export type Data=number`
+  const text=`import {canvas,definePart,point} from '@nuinuicad/sdk'
+import {root} from './root.ts'
+import type {Data} from './unused.ts'
+const Drawing=definePart(()=>({marker:point(0 as Data,0),root}))
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'layer-imported-root',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'root.ts',text:moduleText},{path:'unused.ts',text:unusedText}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  assert.deepEqual(pattern.sourceSites?.rootLayerSites?.map(site=>site.split(':')[0]),['root.ts'])
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(actual.result.status!=='success')assert.fail(JSON.stringify(actual.result))
+  assert.ok(actual.tree?.layers?.published.some(r=>r.path.join('.')==='root'))
+  assert.deepEqual(actual.tree?.layers?.definitions.map(d=>d.name),['default','root'])
+  const {acceptReturnedParts}=await import('../src/returned-parts.ts')
+  const missing=structuredClone(actual.receipt) as {census:string;layer?:unknown}
+  delete missing.layer
+  missing.census=JSON.stringify(JSON.parse(missing.census).slice(0,3))
+  assert.equal(acceptReturnedParts(missing,actual.publication!,pattern.sourceSites!,actual.result.value,actual.result.canvasGeometry!),undefined)
+}))
 
 test('Layer declaration, public handles and assignment add no native dispatch or extra Canvas occurrence',async()=>{
   const plain=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'

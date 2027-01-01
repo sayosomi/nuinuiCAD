@@ -2,7 +2,7 @@ import { createDemand } from './demand.ts'
 import { namedTargetMembers, normalizeNamedTarget } from './named-target.ts'
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordPresentationApplication, rememberPresentationSnapshot, transientPresentationActive, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection, recordComputedGeometryProducer, layerHandles, recordLayerDeclaration, recordLayerApplication } from './part-reuse.ts'
+import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordPresentationApplication, rememberPresentationSnapshot, transientPresentationActive, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection, recordComputedGeometryProducer, layerHandles, recordLayerDeclaration, captureLayerOperand, recordLayerApplication } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -2301,7 +2301,7 @@ export function tracePresentationCall(site:string,fn:(...args:never[])=>unknown,
     Object.getPrototypeOf(target)===Object.prototype||Object.getPrototypeOf(target)===null?'record':undefined
   if(!kind||kind!==presentation.kind)throw new TypeError('Expected the certified named drawing target')
   if(fn===style)recordPresentationApplication(site,presentation.path,target,kind,styleValue(args[1]))
-  else {const handle:unknown=args[1];if(!handle||typeof handle!=='object'||!layerHandles.has(handle))throw new TypeError('Expected a Layer handle');recordLayerApplication(site,presentation.path,target,kind,handle)}
+  else {const handle:unknown=args[1];if(!handle||typeof handle!=='object'||!layerHandles.has(handle))throw new TypeError('Expected a Layer handle');captureLayerOperand(site,handle);recordLayerApplication(site,presentation.path,target,kind,handle)}
   return target
 }
 
