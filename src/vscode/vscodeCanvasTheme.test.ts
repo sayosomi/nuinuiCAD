@@ -6,6 +6,7 @@ import {
   contrastRatio,
   parseCssColor,
   resolveVSCodeCanvasTheme,
+  createVSCodeCanvasThemeResolver,
   staleCopyStatusColors
 } from "./vscodeCanvasTheme";
 
@@ -406,5 +407,45 @@ describe("stale reference-copy indicator colors", () => {
     expect(contrastFor(marker.edge, background)).toBeGreaterThanOrEqual(3);
     expect(contrastFor(marker.text, marker.edge)).toBeGreaterThanOrEqual(4.5);
     expect(normal.background).toBe(background);
+  });
+});
+
+
+describe("view-local theme resolution cache", () => {
+  it("reuses the exact effective palette and invalidates on every semantic token", () => {
+    const resolve = createVSCodeCanvasThemeResolver();
+    const tokens: Record<string,string> = {
+      "--vscode-editor-foreground": "#657b83",
+      "--vscode-descriptionForeground": "#596b71",
+      "--vscode-focusBorder": "#07958a",
+      "--vscode-editor-background": "#fdf6e3",
+      "--vscode-editor-selectionHighlightBorder": "#07958a",
+      "--vscode-editorInfo-foreground": "#345678",
+      "--vscode-editorWarning-foreground": "#765432",
+      "--vscode-editorError-foreground": "#983456",
+      "--vscode-editorIndentGuide-background1": "#dddddd",
+      "--vscode-editorIndentGuide-activeBackground1": "#aaaaaa",
+      "--vscode-editorRuler-foreground": "#bbbbbb"
+    };
+    let prior = resolve(stylesFor(tokens));
+    expect(prior).toEqual(resolveVSCodeCanvasTheme(stylesFor(tokens)));
+    expect(Object.isFrozen(prior)).toBe(true);
+    expect(resolve(stylesFor({...tokens}))).toBe(prior);
+    for (const key of Object.keys(tokens)) {
+      tokens[key] = "#334455";
+      const next = resolve(stylesFor(tokens));
+      expect(next).not.toBe(prior);
+      expect(next).toEqual(resolveVSCodeCanvasTheme(stylesFor(tokens)));
+      expect(resolve(stylesFor({...tokens}))).toBe(next);
+      prior=next;
+    }
+    delete tokens["--vscode-focusBorder"];
+    delete tokens["--vscode-editor-selectionHighlightBorder"];
+    const fallback=resolve(stylesFor(tokens));
+    expect(fallback).toEqual(resolveVSCodeCanvasTheme(stylesFor(tokens)));
+    expect(resolve(stylesFor(tokens))).toBe(fallback);
+    const other=createVSCodeCanvasThemeResolver();
+    expect(other(stylesFor(tokens))).toEqual(fallback);
+    expect(other(stylesFor(tokens))).not.toBe(fallback);
   });
 });

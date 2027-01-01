@@ -298,3 +298,28 @@ existing native edit checks. The subsequent display is independently evaluated
 for now, not a verified-frame reuse or an old-Canvas latency claim. Run the
 scenario on both light and dark themes using the existing locked WASM and
 native evaluator, and run the ordinary preview-artifact regression separately.
+
+## Demand-driven Cartesian motion (#3766)
+
+The separate `--selective-motion` ExtensionMode.Test experiment accepts only
+a single direct numeric literal on a statically unique displayed point or
+offset. The other coordinate remains its authored expression. Both real
+Worker publications and the final native source edit are independently
+checked. A transient frame cannot become a source, inspection or Pick
+authority. Fresh author modules (including imports), demand cells, Source
+transactions and definition numbering are activated on every motion frame;
+only the sealed Worker and WASM are retained. The existing scheduler holds
+one in-flight frame and one latest input, discarding superseded visual results.
+
+The actual Host fixture includes an unused imported part with 256 units
+(1,024 native constructions). Move the visible point and named offset with
+a diagonal mouse motion, verify only their writable axis moves and three
+native constructions run, then confirm exact source edits and Undo/Redo.
+Escape and an external edit while the real final proof is held must not write.
+Native mouse input, warm frame and release observations are recorded; they
+are not a claim about all patterns or old Canvas parity. Both themes run
+independently; `NUI_TS_MOTION_SWITCH_THEME=1` with a Dark+ test profile also
+switches the same isolated Host Dark→Light→Dark and checks actual canvas
+pixels. Theme resolution caches only the exact effective CSS palette, never
+the theme name or a timed result. Free drag, Step and production enablement
+remain separate acceptance gates; no sandbox restriction is relaxed.

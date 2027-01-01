@@ -137,7 +137,7 @@ const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
 let saved = new Map<string, CacheEntry>()
 type DragTransaction = {target:DragTarget;values:Partial<Record<Exclude<Role,'curveSide'>,number>> & {curveSide?:NonNullable<CurveSideStepValues['curveSide']>};hits:Set<Role>;result?:object;consumed?:number;stepOperands?:readonly number[];polar?:PolarEvidence;bezier?:BezierEvidence}
-let transaction: { drag?:DragTransaction; next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording } | undefined
+let transaction: { drag?:DragTransaction; next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording; freshDefinitions?:number } | undefined
 let definitionCounter = 0
 let receiptCounter = 0
 class ReuseUnavailable extends Error {}
@@ -145,7 +145,12 @@ const MAX_ENTRIES = 1024
 const MAX_KEY = 1024 * 1024
 const MAX_CACHE_WEIGHT = 8 * 1024 * 1024
 
-export function allocatePartDefinition(): number { return ++definitionCounter }
+export function allocatePartDefinition(): number {
+  // Only a compiler-owned fresh author activation creates all definitions
+  // inside this source transaction. Ordinary/reusable module identities keep
+  // their existing lifetime-wide numbering.
+  return transaction?.freshDefinitions!==undefined?++transaction.freshDefinitions:++definitionCounter
+}
 
 function symbolKey(symbol: symbol) {
   let id = symbols.get(symbol)
@@ -507,8 +512,9 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
 
 // Source recording is an explicit fresh evaluation mode of the same part
 // transaction. It never keys, freezes, or replays author values for caching.
-export function beginSourceEvaluation(bindingMode=false,computedSites:readonly string[]=[]) {
+export function beginSourceEvaluation(bindingMode=false,computedSites:readonly string[]=[],freshAuthorActivation=false) {
   beginPartEvaluation()
+  if(freshAuthorActivation)transaction!.freshDefinitions=0
   transaction!.source={...(computedSites.length?{computedSites:new Set(computedSites),computedWitnesses:new WeakMap()}:{}),curveSide:{paths:new WeakSet(),chars:0},station:{paths:new WeakSet(),chars:0},tangent:{paths:new WeakSet(),chars:0},emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,collectionExtra:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {

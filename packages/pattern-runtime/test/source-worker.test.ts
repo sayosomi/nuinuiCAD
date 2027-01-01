@@ -5090,3 +5090,148 @@ export const view=canvas({draw:()=>Drawing({})})`}
   assert.equal(failed.status,'error')
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['first','moved','edge'])),undefined)
 }))
+
+test('selective Cartesian motion retains one real Worker but creates independent author module transactions',()=>withSourceWorker(async page=>{
+  const baseText=`import {point} from '@nuinuicad/sdk'
+export const origin=point(3,4)
+export const width=12
+`
+  const text=`import {canvas,definePart,offset,point,segment} from '@nuinuicad/sdk'
+import {origin,width} from './base.ts'
+const Draw=definePart({draw:()=>{
+  const tip=offset(origin,width,0)
+  const unused=point(50,60)
+  return {drawing:{tip,edge:segment(origin,tip)}}
+}})
+export const view=canvas({draw:()=>Draw({})})
+`
+  const snapshot:PatternSnapshot={projectId:'selective-motion',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'base.ts',text:baseText}]}
+  const authority=auth(snapshot)
+  const before=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const site=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='offset')!
+  const request={site:site.id,role:'dy' as const,path:['tip']}
+  const motion=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:request})
+  assert.ok(motion.selective?.motion&&!motion.reusable&&!motion.sourceSites)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  const run=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm:wasmBase64})
+  const fresh=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input,wasm:wasmBase64})
+  const frames=[]
+  for(const value of [0,9,0,'-0',-6] as const){
+    const actual=await run(motion,{value})
+    if(actual.status!=='success')assert.fail(actual.status==='error'?actual.diagnostic:'unexpected cancellation')
+    const independent=await fresh(motion,{value})
+    if(independent.status!=='success')assert.fail(independent.status==='error'?independent.diagnostic:'fresh cancelled')
+    assert.deepEqual(actual.canvasGeometry,independent.canvasGeometry)
+    assert.deepEqual(actual.canvasGeometry!.find(g=>g.path.join('.')==='tip'),{kind:'point',path:['tip'],point:{x:15,y:4+(value==='-0'?-0:value)}})
+    assert.equal(actual.demand?.counts.constructions,3)
+    assert.deepEqual(actual.demand?.work,independent.demand?.work)
+    const consumed=actual.demand?.sourceObservation?.inspections.find(i=>i.target.site===site.id&&i.role==='dy')?.value
+    assert.equal(consumed?.kind,'number')
+    if(consumed?.kind==='number')assert.ok(Object.is(consumed.value,value==='-0'?-0:value))
+    const stats=await page.evaluate(()=>window.patternTest.stats())
+    assert.equal(stats.traffic.length,1)
+    assert.equal(stats.frames,1)
+    assert.equal(stats.traffic[0]!.requests,frames.length+1)
+    assert.equal(stats.traffic[0]!.responses,frames.length+1)
+    assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['tip']})),undefined)
+    assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['tip'])),undefined)
+    frames.push(actual.canvasGeometry)
+  }
+  assert.deepEqual(frames[0],frames[2])
+  assert.equal(new Set(frames.map(row=>JSON.stringify(row))).size,3)
+  const burst=await page.evaluate(({pattern,wasm,geometry})=>window.patternTest.selectiveMotionBurst(pattern,wasm,geometry,{dx:12,dy:0},false),{pattern:motion,wasm:wasmBase64,geometry:frames[0]!})
+  assert.equal(burst.runs,3)
+  assert.deepEqual(burst.traffic,[{requests:3,responses:3}])
+  assert.deepEqual((burst.frames as {values:unknown;selectiveNativeCalls:number}[]).map(f=>[f.values,f.selectiveNativeCalls]),[[{dx:12,dy:3},3]])
+  assert.deepEqual((burst.final as {values:unknown}).values,{dx:12,dy:3})
+  const cancelled=await page.evaluate(({pattern,wasm,geometry})=>window.patternTest.selectiveMotionBurst(pattern,wasm,geometry,{dx:12,dy:0},true),{pattern:motion,wasm:wasmBase64,geometry:frames[0]!})
+  assert.equal(cancelled.runs,2)
+  assert.deepEqual(cancelled.frames,[])
+  assert.equal(cancelled.active,1,'only the unrelated ongoing test session can remain')
+  const invalid=await run(motion,{value:3,extra:true})
+  assert.equal(invalid.status,'error')
+  assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
+  assert.equal((await run(motion,{value:0})).status,'success')
+  const falsePath=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:{...request,path:['unused']}})
+  assert.equal((await run(falsePath,{value:4})).status,'error')
+  assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
+  const unused=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='point'&&c.file==='entry.ts')!
+  const unconsumed=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:{site:unused.id,role:'x',path:['unused']}})
+  assert.equal((await run(unconsumed,{value:4})).status,'error')
+  assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
+  assert.equal((await run(motion,{value:0})).status,'success')
+  const killed=await page.evaluate(async({pattern,wasm,authority})=>{
+    const pending=window.patternTest.run(pattern,wasm,{value:8})
+    window.patternTest.notifyAuthority({...authority,trusted:false})
+    const result=await pending
+    return {result,stats:window.patternTest.stats()}
+  },{pattern:motion,wasm:wasmBase64,authority})
+  assert.equal(killed.result.status,'cancelled')
+  assert.equal(killed.stats.frames,0)
+  assert.equal(killed.stats.latest,undefined)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),authority)
+  const recovered=await run(motion,{value:0})
+  assert.equal(recovered.status,'success')
+  if(recovered.status==='success')assert.deepEqual(recovered.canvasGeometry,frames[0])
+  assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,1)
+}))
+
+
+test('selective motion literal compilation refuses expressions or multiple static instances and preserves named signed zero',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const mark=point({x:-0,y:1+2})
+  return {drawing:{mark}}
+}})
+export const view=canvas({draw:()=>Draw({})})
+`
+  const snapshot:PatternSnapshot={projectId:'motion-point',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const authority=auth(snapshot)
+  const before=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const mark=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='point')!
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  await assert.rejects(preparePattern(snapshot,entry,authority,{...opts,selectiveMotion:{site:mark.id,role:'y',path:['mark']}}),/Unproven selective numeric motion literal/)
+  const duplicated={...snapshot,files:[{path:'entry.ts',text:text.replace('export const view=canvas({draw:()=>Draw({})})','const Assembly=definePart({draw:()=>{const left=Draw({});const right=Draw({});return {drawing:{left,right}}}})\nexport const view=canvas({draw:()=>Assembly({})})')}]}
+  await assert.rejects(preparePattern(duplicated,entry,auth(duplicated),{...opts,selectiveMotion:{site:mark.id,role:'x',path:['left','mark']}}),/Unproven selective motion topology/)
+  const pattern=await preparePattern(snapshot,entry,authority,{...opts,selectiveMotion:{site:mark.id,role:'x',path:['mark']}})
+  assert.equal(pattern.selective!.motion!.original,'-0')
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  for(const value of ['-0',6,'-0'] as const){
+    const result=await page.evaluate(({pattern,wasm,value})=>window.patternTest.run(pattern,wasm,{value}),{pattern,wasm:wasmBase64,value})
+    if(result.status!=='success')assert.fail(result.status==='error'?result.diagnostic:'unexpected cancellation')
+    const operand=result.demand?.sourceObservation?.inspections.find(i=>i.target.site===mark.id&&i.role==='x')?.value
+    assert.ok(operand?.kind==='number'&&Object.is(operand.value,value==='-0'?-0:value))
+    assert.equal(result.demand?.counts.constructions,1)
+  }
+  assert.deepEqual((await page.evaluate(()=>window.patternTest.stats())).traffic,[{requests:3,responses:3}])
+}))
+
+test('selective retained motion skips 1024 unrelated native constructions in large Hand witness',()=>withSourceWorker(async page=>{
+  const {fixtureHeader,scaleIndependentDemandModules}=await import('./demand-fixture.ts')
+  const text=fixtureHeader+scaleIndependentDemandModules(256)['Hand.ts'].replace('return {drawing:{line:segment(start,end)}}','return {drawing:{end,line:segment(start,end)}}')
+  const snapshot:PatternSnapshot={projectId:'large-selective-motion',revision:'1',dependencies:[],files:[{path:'Hand.ts',text}]}
+  const entry={file:'Hand.ts',exportName:'view'},authority={...inspectPatternIdentity(snapshot,entry),trusted:true}
+  const options={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const baseline=await preparePattern(snapshot,entry,authority,options)
+  const site=baseline.selective!.sourceObservationSites!.calls.find(c=>c.call.start===text.indexOf('offset(start,4,0)'))!
+  assert.equal(site.operation,'offset')
+  const motion=await preparePattern(snapshot,entry,authority,{...options,selectiveMotion:{site:site.id,role:'dy',path:['end']}})
+  const measurements=await page.evaluate(({motion,baseline,wasm,authority})=>window.patternTest.selectiveMotionSamples(motion,baseline,wasm,[0,1,2,3,4,5,6,7,0],authority),{motion,baseline,wasm:wasmBase64,authority})
+  assert.equal(measurements.base.status,'success')
+  for(let i=0;i<measurements.retained.length;i++){
+    const actual=measurements.retained[i]!.result,independent=measurements.fresh[i]!.result
+    if(actual.status!=='success')assert.fail(actual.status==='error'?actual.diagnostic:'cancelled')
+    if(independent.status!=='success')assert.fail(independent.status==='error'?independent.diagnostic:'fresh cancelled')
+    assert.deepEqual(actual.canvasGeometry,independent.canvasGeometry)
+    assert.deepEqual(actual.demand?.work,independent.demand?.work)
+    assert.equal(actual.demand?.counts.constructions,3)
+    assert.deepEqual(actual.demand?.work.map(row=>row.site),[text.indexOf('point(0,0)'),text.indexOf('offset(start,4,0)'),text.indexOf('segment(start,end)')].map(offset=>'Hand.ts:'+offset))
+    if(i===0&&measurements.base.status==='success')assert.deepEqual(actual.canvasGeometry,measurements.base.canvasGeometry)
+  }
+  assert.deepEqual(measurements.stats.traffic,[{requests:9,responses:9}])
+  assert.equal(measurements.stats.frames,1)
+  // Raw browser-session measurements, not Extension Host input latency.
+  console.log('selective motion retained/fresh actual Browser samples ms',JSON.stringify({
+    retained:measurements.retained.map(x=>Math.round(x.ms)),fresh:measurements.fresh.map(x=>Math.round(x.ms))
+  }))
+}))

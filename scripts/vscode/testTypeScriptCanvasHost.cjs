@@ -141,6 +141,109 @@ const testSelectiveRead=async()=>{
   await cmd('workbench.action.closeAllEditors')
   await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
+const testSelectiveMotion=async()=>{
+  const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1'
+  await cmd('nuinuiCAD.testTsSelectiveRead',true)
+  const doc=await open('selective-motion.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0)
+  assert.equal(view.selectiveNativeCalls,3)
+  assert.ok(!view.diagnostic)
+  await until(canvasActive,'selective motion actual Canvas active')
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
+  write({step:'selective motion rings'})
+  await until(()=>fs.existsSync(path.join(root,'selective-motion-rings')),'actual ring reflects only single literal targets')
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
+  const run=async(name,target,before,expectedVersion,cancel,stale=false)=>{
+    if(stale)await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+    const origin=view.geometry.find(g=>g.path.join('.')===target).point
+    const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    write({step:name,x:view.size.width/2+view.viewport.panX+origin.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-origin.y*view.viewport.zoom})
+    const frame=await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.find(o=>o.type==='numericDragFrame'&&o.geometry?.some(g=>g.path.join('.')===target&&g.point.y>origin.y))},name+' actual retained frame')
+    assert.equal(frame.selectiveNativeCalls,3)
+    assert.equal(frame.geometry.find(g=>g.path.join('.')===target).point.x,origin.x,'partially constrained X must not move')
+    assert.equal(doc.getText(),before);assert.equal(doc.version,expectedVersion)
+    write({step:name+' live'})
+    const cancelled=async()=>{
+      await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.find(o=>o.type==='numericDragCancelled')},'actual Escape cancellation')
+      assert.equal(doc.getText(),before);assert.equal(doc.version,expectedVersion)
+    }
+    if(cancel&&!switchTheme){await cancelled();return}
+    if(stale){
+      await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.find(o=>o.type==='numericDragVerified'&&o.selectiveVerified===true)},'actual fresh selective drag proof held')
+      const external=before.replace('const unused=Body({})','const unused2=Body({})')
+      await replace(doc,external)
+      view=await renderedAfter(view.generation)
+      assert.ok(!view.diagnostic)
+      const externalVersion=doc.version
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+      assert.equal(doc.getText(),external);assert.equal(doc.version,externalVersion)
+      assert.deepEqual(view.geometry.find(g=>g.path.join('.')===target).point,origin)
+      return
+    }
+    const samples=[]
+    for(const dy of [24,28,32,36]){
+      const file=path.join(root,name.replaceAll(' ','-')+'-sample-'+dy)
+      await until(()=>fs.existsSync(file),'actual native mouse input sample '+dy)
+      const {sent}=JSON.parse(fs.readFileSync(file,'utf8'))
+      const frame=await until(async()=>{
+        const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
+        return h.find(o=>o.type==='numericDragFrame'&&o.observedAt>=sent&&o.geometry?.some(g=>g.path.join('.')===target&&Math.abs(g.point.y-(origin.y+dy/view.viewport.zoom))<.01))
+      },'actual exact frame sample '+dy)
+      assert.equal(frame.selectiveNativeCalls,3)
+      assert.equal(doc.getText(),before);assert.equal(doc.version,expectedVersion)
+      samples.push(frame.observedAt-sent)
+      const timing=frame.selectiveTiming
+      assert.ok(timing&&timing.inputAt>=sent&&timing.startedAt>=timing.inputAt&&timing.completedAt>=timing.startedAt)
+      const worker=timing.worker
+      assert.ok(worker,'actual trusted isolation timestamps available')
+      write({step:name+' sample '+dy,ms:frame.observedAt-sent,dispatchMs:timing.inputAt-sent,queueMs:timing.startedAt-timing.inputAt,runtimeMs:timing.completedAt-timing.startedAt,paintAndMessageMs:frame.observedAt-timing.completedAt,
+        requestSetupMs:worker.sentAt-timing.startedAt,inboundMs:worker.workerStartedAt-worker.sentAt,nativeAndReceiptMs:worker.workerCompletedAt-worker.workerStartedAt,outboundMs:worker.receivedAt-worker.workerCompletedAt,admissionMs:timing.completedAt-worker.receivedAt,inputToCanvasMs:frame.canvasPaintedAt-sent,canvasPaintMs:frame.canvasPaintedAt-timing.completedAt,hostDeliveryMs:frame.observedAt-frame.canvasPaintedAt,visibility:frame.visibility,focused:frame.focused,paintPhases:frame.paintPhases})
+    }
+    write({step:'selective motion actual Host warm pointer to rendered observation samples',ms:samples,omittedNative:1024,theme:vscode.window.activeColorTheme.kind})
+    if(cancel){await cancelled();return}
+    await until(()=>doc.getText()!==before,'one exact committed Source edit')
+    assert.equal(doc.version,expectedVersion+1)
+    const release=JSON.parse(fs.readFileSync(path.join(root,name.replaceAll(' ','-')+'-release'),'utf8')).sent
+    const sourceMs=Date.now()-release
+    const accepted=await renderedAfter(view.generation)
+    write({step:name+' final native source and accepted frame observation',sourceMs,canvasMs:Date.now()-release})
+    assert.equal(accepted.selectiveNativeCalls,3);assert.ok(!accepted.diagnostic)
+    const y=accepted.geometry.find(g=>g.path.join('.')===target).point.y
+    assert.ok(Math.abs(y-(origin.y+36/view.viewport.zoom))<0.11)
+    const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
+    const committed=h.find(o=>o.type==='numericDragCommit')
+    assert.equal(typeof committed?.selectiveValue,'number')
+    const expected=target==='base'?before.replace('point(5+5,10)',`point(5+5,${committed.selectiveValue})`):before.replace('offset({from:base,dx:10+10,dy:0})',`offset({from:base,dx:10+10,dy:${committed.selectiveValue}})`)
+    assert.equal(doc.getText(),expected)
+    const proof=h.find(o=>o.type==='numericDragVerified')
+    assert.equal(proof?.selectiveVerified,true)
+    view=accepted
+  }
+  const theme=async(name,kind)=>{
+    if(!switchTheme)return
+    await vscode.workspace.getConfiguration('workbench').update('colorTheme',name,vscode.ConfigurationTarget.Global)
+    await until(()=>vscode.window.activeColorTheme.kind===kind,'actual native theme '+name)
+    write({step:'selective same-window '+name})
+    await until(()=>fs.existsSync(path.join(root,'selective-theme-'+kind)),'actual canvas palette changed '+name)
+  }
+  await run('selective motion commit','base',original,version,false)
+  const pointEdited=doc.getText()
+  await theme('Default Light+',vscode.ColorThemeKind.Light)
+  await run('selective offset commit','tip',pointEdited,doc.version,false)
+  const edited=doc.getText()
+  await theme('Default Dark+',vscode.ColorThemeKind.Dark)
+  await run('selective motion cancel','tip',edited,doc.version,true)
+  await run('selective motion stale','tip',edited,doc.version,false,true)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===edited)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===pointEdited)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===pointEdited)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===edited)
+  write({step:'actual point and named offset single-axis selective native drag, Escape, held stale proof, exact edits and Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+  await cmd('nuinuiCAD.testTsSelectiveRead',false)
+}
 const testBelongingRange=async()=>{
   const doc=await open('select-instance.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas')
@@ -4883,6 +4986,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointProcessing'){await testEndpointProcessing();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSource'){await testOffsetSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetLine'){await testOffsetLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectiveMotion'){await testSelectiveMotion();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectiveRead'){await testSelectiveRead();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='splitGeometry'){await testSplitGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSplit'){await testOffsetSplit();write({pass:true});return}

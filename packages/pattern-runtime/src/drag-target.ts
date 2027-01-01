@@ -9,7 +9,7 @@ import { expressionStep, uniqueStepOccurrence, type ExpressionStep } from './exp
 import ts from 'typescript'
 import { createHash } from 'node:crypto'
 import { sourceFingerprint } from './dependencies.ts'
-import type { ArgumentEdit, ArgumentSite, SourceSites, Span } from './source-sites.ts'
+import type { ArgumentEdit, ArgumentSite, SourceSites, Span, CallSite } from './source-sites.ts'
 import type { ReusableCanvasProof } from './reuse-proof.ts'
 import { sourceReferenceKind } from './source-operation.ts'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
@@ -214,6 +214,17 @@ function endpointOrigins(uses:readonly SourceUse[],output:SourceOutput,rows:read
 
 // Intersect the real compiler identity/roles with the stricter certified
 // static invocation graph. Neither authority is invented by Canvas labels.
+// Shared exact direct-coordinate parser for both ordinary and private
+// Cartesian target admission. Fixed expressions are not writable.
+export function cartesianDragLiterals(call:CallSite,text:string):{dx:DragLiteral|undefined;dy:DragLiteral|undefined}|undefined{
+  if(call.operation!=='point'&&call.operation!=='offset')return
+  const dxArg=call.arguments.find(a=>a.role===(call.operation==='point'?'x':'dx'))
+  const dyArg=call.arguments.find(a=>a.role===(call.operation==='point'?'y':'dy'))
+  if(!dxArg||!dyArg||dxArg.type!=='number'||dyArg.type!=='number'||
+    dxArg.value.start<dyArg.value.end&&dyArg.value.start<dxArg.value.end)return
+  return {dx:numericLiteral(text,dxArg) as DragLiteral|undefined,dy:numericLiteral(text,dyArg) as DragLiteral|undefined}
+}
+
 export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof,inspections?:readonly SourceInspection[],curveSideStep:boolean|'choice'=false,step?:ExpressionStep,frame?:StepFrame):readonly (StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget|StaticCurveSideTarget)[]{
   if(table.identity.sourceFingerprint!==sourceFingerprint(sources))return []
   const bySite=new Map<string,SourceInspection[]>()
@@ -324,11 +335,9 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
       return [{site:call.id,path,operation,writable,from:inputs.from,original:{angle:inputs.angle,distance:inputs.distance},
         file:call.file,fileHash:call.fileHash,occurrence:inputs.occurrence,call:call.call,...(angle?{angle}:{}),...(distance?{distance}:{})}]
     }
-    const dxArg=call.arguments.find(a=>a.role===(operation==='point'?'x':'dx'))
-    const dyArg=call.arguments.find(a=>a.role===(operation==='point'?'y':'dy'))
-    if(!dxArg||!dyArg||dxArg.type!=='number'||dyArg.type!=='number'
-      ||dxArg.value.start<dyArg.value.end&&dyArg.value.start<dxArg.value.end)return []
-    const dx=numericLiteral(text,dxArg) as DragLiteral|undefined,dy=numericLiteral(text,dyArg) as DragLiteral|undefined
+    const literals=cartesianDragLiterals(call,text)
+    if(!literals)return []
+    const {dx,dy}=literals
     if(!dx&&!dy)return []
     // Fixed slots carry zero only in the motion protocol. The authored
     // expression still supplies the actual coordinate on every traversal.
