@@ -33,7 +33,7 @@ import {typeScriptLayerPanelProps} from './typeScriptLayerPanel'
 import {acceptTypeScriptLayerView,changeTypeScriptLayerView,type TypeScriptLayerViewFrame} from './typeScriptLayerView'
 import {ImmutableGeometryRevealOverlay} from './ImmutableGeometryRevealOverlay'
 import type {TemporaryRevealPresentation} from './canvasTemporaryRevealGeometry'
-import {projectResolvedCanvasFills,type CanvasFillPresentation} from '../components/canvasFillPresentation'
+import {canvasFillInteriorHitTest,projectResolvedCanvasFills,type CanvasFillPresentation} from '../components/canvasFillPresentation'
 import { POINT_HIT_RADIUS_PX, hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
 import { DEFAULT_CANVAS_VIEWPORT, MAX_CANVAS_ZOOM, VIEWPORT_ZOOM_STEP, normalizeCanvasZoom, screenToWorld, worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport, type ViewportSize } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
@@ -291,6 +291,7 @@ function visiblePathKeys(){
   return new Set(visibleGeometry().map(item=>JSON.stringify(item.path)))
 }
 let fillProjection:{presentation:TypeScriptDrawingPresentation;geometry:readonly CanvasGeometry[];fills:ReadonlyMap<string,CanvasFillPresentation>}|undefined
+let ordinaryFillFrame:{current:()=>boolean;contains:(id:string,screen:CanvasPosition)=>boolean}|undefined
 let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined}|undefined
 type ActivePick={request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
   previousCursor?:string;
@@ -709,10 +710,11 @@ const previewSelection=()=>{
   const path=keyboard?.items&&keyboard.index>=0?keyboard.items[keyboard.index]?.selected.path:undefined
   return path?canvasSelection([path]):undefined
 }
-const committedInputs=()=>({generation,geometry,viewport,display,selection,authority,navigationData})
+const committedInputs=()=>({generation,geometry,viewport,display,selection,authority,navigationData,presentation,layerFrame})
 function isCommitted(frame:ReturnType<typeof committedInputs>,bounds:ViewportSize){
   return generation===frame.generation&&geometry===frame.geometry&&viewport===frame.viewport&&
     display===frame.display&&selection===frame.selection&&authority===frame.authority&&navigationData===frame.navigationData&&
+    presentation===frame.presentation&&layerFrame===frame.layerFrame&&
     bounds.width===canvas.clientWidth&&bounds.height===canvas.clientHeight
 }
 let displayFrame:ReturnType<typeof createDisplayFrame>|undefined
@@ -794,7 +796,7 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
   }
   displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,props))
   return {current:()=>isCommitted(frame,s),selected,previewing:!!overlap.preview,draggable,bezierRoster,highlighted,showHandles:showDraggableTargets,creationActive:!!pointCreation,referencePick,themeKey,labels,paths:d.paths,
-    hits:(pointer:CanvasPosition)=>hitTestAt(d,pointer,ordinary()).all()}
+    hits:(pointer:CanvasPosition,includeFills=true)=>hitTestAt(d,pointer,ordinary(),includeFills).all()}
 }
 const displayCommandSetting:Record<PreviewDisplayCommand,keyof CanvasDisplayDefaults>={
   toggleCanvasPoints:'showCanvasPoints',toggleCanvasPointNames:'showCanvasPointNames',
@@ -813,6 +815,7 @@ let blankContextEligible=false
 let clearContextLane:'selection-blank'|'selection-element'|undefined
 let lastSelectionAvailability:{selected:typeof selection;generation:number;available:boolean;instanceAvailable:boolean;rangeAvailable:boolean}|undefined
 function paint(){
+  ordinaryFillFrame=undefined
   hover.clear(true)
   overlap.invalidate()
   publishCurrentContext()
@@ -835,10 +838,18 @@ function paint(){
     const closed=new Map([...all.polylines,...all.joinedPaths,...all.offsetLines].map(item=>[item.elementId,item]))
     fillProjection={presentation,geometry,fills:projectResolvedCanvasFills(presentation.resolutions,id=>closed.get(id))}
   }
-  renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
+  const paintedFills=renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:d.offsetLines,drawingOrder:{ids:d.ids,rankById},
     visibleElementIds:new Set(d.ids),selectedElementIdSet:shown.ids,selectedElementId:shown.primary,
     ...(presentation?{effectiveDrawingModifierStrokes:presentation.strokes,effectiveDrawingModifierResolutions:presentation.resolutions,canvasFills:fillProjection!.fills}:{}),
     canvasTheme:theme,canvasGridSettings:grid,showCanvasPoints:display.showCanvasPoints,showCanvasFills:display.showCanvasFills,isPointPickActive:!!activePick?.baseCandidates,isNumericReferencePickActive:false,isLinePickActive:false})
+  // An ordinary interior hit is allowed only for an actually painted
+  // contour in this accepted view. The shared Path2D helper caches precise
+  // CSS-pixel paths; its paint/nonzero semantics stay the same as legacy.
+  if(fillProjection&&display.showCanvasFills&&paintedFills?.size&&!commitDisplay&&!provisionalDisplay){
+    const frame=committedInputs(),fills=fillProjection.fills
+    const inside=canvasFillInteriorHitTest(fills,s,viewport,()=>context)
+    ordinaryFillFrame={current:()=>isCommitted(frame,s),contains:(id,position)=>paintedFills.has(id)&&inside(id,position)}
+  }
   paintDisplay(d,s,theme)
   temporaryRevealRoot.render(temporaryReveal?createElement(ImmutableGeometryRevealOverlay,{shape:temporaryReveal,size:s,viewport,theme,showPointNames:true,showGeometryNames:true}):null)
   paintRibbon(s)
@@ -1436,7 +1447,7 @@ const rectangleAt=(start:CanvasPosition,end:CanvasPosition)=>({
   rectangle:screenSelectionRectangleBetween(start,end),
   mode:end.x>=start.x?'window' as const:'crossing' as const
 })
-type RectangleGesture={update:ReturnType<typeof rectangleUpdateMode>;current:()=>boolean}
+type RectangleGesture={update:ReturnType<typeof rectangleUpdateMode>;current:()=>boolean;fillOrigin?:readonly string[]}
 let drag:{rectangle?:RectangleGesture;dismissedOverlap:boolean;clickMode?:ReturnType<typeof rectangleUpdateMode>;id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;stationSamples?:CanvasPosition[];zoom:number;shiftKey:boolean;mode:'ordinary'|'space-primary'|'middle'}|undefined
 function showMixedPolarFeedback(active:ActiveDrag){
   const constraint=polarConstraint(active)
@@ -1518,9 +1529,11 @@ function hitProjection(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|un
   const points=bases&&pick==='point'?projection.points.filter(p=>bases.some(c=>JSON.stringify(c.selected.path)===p.point.elementId)):projection.points
   return {...projection,points,paintRank:new Map(d.ids.map((id,index)=>[id,index]))}
 }
-function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition,projection=hitProjection(d)){
+function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition,projection=hitProjection(d),includeOrdinaryFill=false){
   const {lines,curves,arcs,polylines,joinedPaths,offsetLines,points,paintRank:rank}=projection
-  const input={screen:position,...projection}
+  const frame=ordinaryFillFrame
+  const eligible=includeOrdinaryFill&&frame!==undefined&&frame.current()&&!pointCreation&&!activePick&&!activeCopy&&!activeDrag&&!commitDisplay&&!provisionalDisplay
+  const input={screen:position,...projection,...(eligible?{isFilledInterior:frame.contains}:{})}
   const first=(exclude?:ReadonlySet<string>)=>exclude?hitTestCanvasGeometry({screen:position,
     lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),polylines:polylines.filter(v=>!exclude.has(v.polyline.elementId)),
     joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),offsetLines:offsetLines.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank}):hitTestCanvasGeometry(input)
@@ -1642,7 +1655,7 @@ function publishBlankContext(event:MouseEvent){
   // clear action. Do not expose unimplemented selected-element menus.
   const ordinary=!pointCreation&&!overlap.preview&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!commitDisplay&&!provisionalDisplay
   const frame=displayFrame
-  const hit=ordinary?(frame?.current()?frame.hits(screen(event))[0]:hitTestAt(data(),screen(event)).first()):undefined
+  const hit=ordinary?(frame?.current()?frame.hits(screen(event),false)[0]:hitTestAt(data(),screen(event)).first()):undefined
   blankContextEligible=ordinary&&!hasContextSelection()&&!hit
   clearContextLane=!canClearSelection()?undefined:!hit?'selection-blank':selection.single?undefined:'selection-element'
   publishCurrentContext()
@@ -1720,10 +1733,11 @@ canvas.addEventListener('pointerdown',event=>{
   }
   let rectangle:RectangleGesture|undefined
   if(mode==='ordinary'&&!candidate&&!event.altKey&&!activePick&&!activeCopy&&!commitDisplay&&!provisionalDisplay&&geometry.length&&!hitTestAt(data(),p).first()){
-    const frame={generation,geometry,viewport,display,selection},bounds=size()
-    rectangle={update:rectangleUpdateMode(event),current:()=>generation===frame.generation&&geometry===frame.geometry&&
-      viewport===frame.viewport&&display===frame.display&&selection===frame.selection&&bounds.width===canvas.clientWidth&&
-      bounds.height===canvas.clientHeight&&!activePick&&!activeCopy&&!activeDrag&&!commitDisplay&&!provisionalDisplay}
+    const frame=committedInputs(),bounds=size()
+    const fillOrigin=hitTestAt(data(),p,undefined,true).all().map(hit=>hit.elementId)
+    rectangle={update:rectangleUpdateMode(event),current:()=>isCommitted(frame,bounds)&&
+      !activePick&&!activeCopy&&!activeDrag&&!commitDisplay&&!provisionalDisplay,
+      ...(fillOrigin.length?{fillOrigin}:{})}
   }
   const stationCandidate=candidate&&navigationData?.sites.calls.some(call=>call.id===candidate!.output.site&&(call.operation==='between'||call.operation==='onLine'))
   drag={rectangle,dismissedOverlap,clickMode,id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,shiftKey:event.shiftKey,mode,...(candidate?{candidate}:{}),...(stationCandidate?{stationSamples:[]}:{})}
@@ -1834,14 +1848,18 @@ canvas.addEventListener('pointerup',event=>{
   let id:string|null
   if(clickMode&&!activePick&&!activeDrag){
     if(event.altKey||rectangleUpdateMode(event)!==clickMode||Math.hypot(anchor.x-start.x,anchor.y-start.y)>3){publishCurrentContext();return}
-    const frame={generation,geometry,viewport,display,navigationData},bounds=size()
+    const frame=committedInputs(),bounds=size()
     pendingReveal=undefined
-    const hits=hit.all()
-    if(navigationData&&overlap.open({hits,outputs:navigationData.outputs,anchor,size:bounds,mode:clickMode,
+    // Filling a blank interior does not turn it into a drag handle. The
+    // existing rectangle transaction wins after its movement threshold;
+    // only a current short release may commit the original painted hit.
+    const origin=rectangle?.fillOrigin,menuAnchor=origin?start:anchor
+    const hits=hitTestAt(d,menuAnchor,undefined,!rectangle||!!origin).all()
+    if(origin&&JSON.stringify(hits.map(candidate=>candidate.elementId))!==JSON.stringify(origin)){publishCurrentContext();return}
+    if(navigationData&&overlap.open({hits,outputs:navigationData.outputs,anchor:menuAnchor,size:bounds,mode:clickMode,
       presentation:webviewCanvasChromePresentationFor(ribbonPresentation),
-      current:()=>generation===frame.generation&&geometry===frame.geometry&&viewport===frame.viewport&&
-        display===frame.display&&navigationData===frame.navigationData&&!activeDrag&&!activePick&&!activeCopy&&!drag&&
-        !commitDisplay&&!provisionalDisplay&&bounds.width===canvas.clientWidth&&bounds.height===canvas.clientHeight
+      current:()=>isCommitted(frame,bounds)&&!activeDrag&&!activePick&&!activeCopy&&!drag&&
+        !commitDisplay&&!provisionalDisplay
     }))return
     // An incomplete/ambiguous accepted output ledger cannot authorize a
     // specific overlapping body. Keep the committed selection unchanged.

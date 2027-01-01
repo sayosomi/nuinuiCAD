@@ -4537,6 +4537,59 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='computedReveal'){await testComputedReveal();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='fillInterior'){
+    const prefs=vscode.workspace.getConfiguration('nuinuiCAD.canvas.display')
+    await prefs.update('showFills',true,vscode.ConfigurationTarget.Workspace)
+    await prefs.update('showGeometryNames',true,vscode.ConfigurationTarget.Workspace)
+    const doc=await open('fill-legacy.nui'),original=doc.getText(),version=doc.version
+    await cmd('nuinuiCAD.openCanvas')
+    write({step:'legacy fill witness ready'})
+    await until(()=>fs.existsSync(path.join(root,'legacy-fill-confirmed')),'legacy fill selection confirmed')
+    assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+    await cmd('workbench.action.closeAllEditors')
+    const legacyOverlap=await open('fill-overlap.nui'),oldOverlapSource=legacyOverlap.getText(),oldOverlapVersion=legacyOverlap.version
+    await cmd('nuinuiCAD.openCanvas')
+    write({step:'legacy fill overlap ready'})
+    await until(()=>fs.existsSync(path.join(root,'legacy-fill-overlap-confirmed')),'legacy fill overlap verified')
+    assert.equal(legacyOverlap.getText(),oldOverlapSource);assert.equal(legacyOverlap.version,oldOverlapVersion)
+    await cmd('workbench.action.closeAllEditors')
+    await prefs.update('showGeometryNames',false,vscode.ConfigurationTarget.Workspace)
+    const ts=await open('fill-display.ts'),source=ts.getText(),revision=ts.version
+    await cmd('nuinuiCAD.openCanvas')
+    const view=await renderedAfter(0)
+    await until(canvasActive,'TS filled Canvas active')
+    const renderedCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+    const expectSelection=async name=>until(async()=>{const o=await observation();return o?.type==='selection'&&(name===null?o.path===null:o.path?.join('.')===name)?o:undefined},'actual TS fill selection '+name)
+    write({step:'TS fill interior ready',view:{viewport:view.viewport,size:view.size}})
+    await expectSelection('outline')
+    write({step:'TS fill interior selected'})
+    await until(async()=>{const o=await observation();return o?.type==='interaction'&&!o.display.showCanvasFills?o:undefined},'TS fill OFF')
+    write({step:'TS fill OFF ready'})
+    await expectSelection(null)
+    write({step:'TS fill OFF cleared'})
+    await until(async()=>{const o=await observation();return o?.type==='interaction'&&o.display.showCanvasFills?o:undefined},'TS fill ON')
+    write({step:'TS crossing ready'})
+    await expectSelection('outline')
+    write({step:'TS crossing selected'})
+    await expectSelection(null)
+    write({step:'TS partial window cleared'})
+    assert.equal(ts.getText(),source);assert.equal(ts.version,revision)
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,renderedCount)
+    await cmd('workbench.action.closeAllEditors')
+    const overlap=await open('fill-overlap.ts'),overlapSource=overlap.getText(),overlapVersion=overlap.version
+    await cmd('nuinuiCAD.openCanvas')
+    const overlapView=await renderedAfter(0)
+    await until(canvasActive,'TS fill overlap active')
+    const overlapRenderedCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
+    write({step:'TS fill overlap ready',view:{viewport:overlapView.viewport,size:overlapView.size}})
+    await expectSelection('back')
+    write({step:'TS overlap back selected'})
+    await expectSelection('center')
+    write({step:'TS overlap point selected'})
+    assert.equal(overlap.getText(),overlapSource);assert.equal(overlap.version,overlapVersion)
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,overlapRenderedCount)
+    write({pass:true});return
+  }
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();await testFillDisplay();write({pass:true});return}
   if(['nestedRecord','styleNested','layerNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='layerNested')await testLayerPanel();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
