@@ -1252,6 +1252,14 @@ export const view=canvas({draw:()=>Hand({})})`)
     const result=await run(await fixture('Hand.ts',true,files))
     assert.equal(result.status,'error',expr)
   }
+  const numerals=await compare('Hand.ts',hand(`
+const Hand=definePart({draw:()=>{
+ const items=[${Array.from({length:11},(_,n)=>`point(${n},4)`).join(',')}]
+ return {drawing:{decimal:items[1_0],binary:items[0b1_0],hex:items[0xA],exponent:items[1e1]}}
+}})
+export const view=canvas({draw:()=>Hand({})})`))
+  assert.equal(numerals.calls.filter(c=>c.op==='point').length,2)
+  assert.deepEqual(JSON.parse(numerals.json),{decimal:{x:10,y:4},binary:{x:2,y:4},hex:{x:10,y:4},exponent:{x:10,y:4}})
 })
 
 test('selective mirror aggregate validates ordered array members and native alias dedup',async()=>{

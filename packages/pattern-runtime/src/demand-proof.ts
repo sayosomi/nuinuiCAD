@@ -148,7 +148,8 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       if(ts.isElementAccessExpression(node)){
         const type=checker.getTypeAtLocation(node.expression),index=node.argumentExpression
         admit(!node.questionDotToken&&(checker.isArrayType(type)||checker.isTupleType(type))&&ts.isNumericLiteral(index),node)
-        const n=Number(index.getText(file))
+        // The TypeScript parser normalizes legal numeric separators and radix.
+        const n=Number(index.text)
         admit(Number.isSafeInteger(n)&&n>=0&&n<arrayLimit,node)
         return helper+'.index('+emit(node.expression)+','+n+')'
       }
