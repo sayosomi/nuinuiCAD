@@ -12,7 +12,7 @@ import type {PairedDragBrowserCaptureReader,BrowserPairedDragSnapshot} from "../
 import {preparePairedDragFixture,verifyPairedDragReleaseSource,PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA} from "./preparePairedDragFixture";
 import {analyzeNativeDrag,verifyPairedDragRows,type NativeDragRaw} from "./pairedNativeDragProtocol";
 import {streamNativeDragPointer,type PointerDispatchReceipt,type PointerStreamAbortReceipt} from "./pairedNativePointerStream";
-import {browserPaintFrame,pairedDragSourceReceipts,type DragHostSnapshot} from "./pairedNativeDragReceipt";
+import {browserPaintFrame,pairedDragSourceReceipts,firstCurrentFormalDragFrame,type DragHostSnapshot} from "./pairedNativeDragReceipt";
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const sha=(text:string|Buffer)=>createHash("sha256").update(text).digest("hex");
@@ -90,15 +90,21 @@ async function main(){
       const final=await current(before.version+1);partial.final=final;const after=await command("snapshot");partial.after=after;assert.equal(after.version,before.version+1);
       const browserAfter=await readBrowser();partial.browserAfter=browserAfter;assert(browserAfter?.admission?.ordinary,"actual ordinary native target admitted");assert.equal(browserAfter.admission.targetPath,"Motion.A");
       const down=browserAfter.pointers[0],up=browserAfter.pointers.at(-1),moves=browserAfter.pointers.filter(p=>p.type==="pointermove");assert(down?.type==="pointerdown"&&up?.type==="pointerup"&&moves.length);
-      const finalFrame=browserAfter.paints.find(p=>p.kind==="formal"&&p.sourceVersion===after.version);assert(finalFrame);assert.equal(finalFrame.at,final.at);
+      const lastMove=moves.at(-1)!;
+      const actualDelta={x:(lastMove.client.x-down.client.x)/initial.zoom,y:(down.client.y-lastMove.client.y)/initial.zoom};
+      const expectedFinal=fixture.geometryAt("cartesian",actualDelta);
+      assert(verifyPairedDragRows(final.geometry.rows,expectedFinal),"latest accepted final frame oracle");
+      const finalFrame=firstCurrentFormalDragFrame(browserAfter,after.version,expectedFinal,initial.surface);assert(finalFrame.at<=final.at);
       const reset=await command("undo",{beforeVersion:after.version,beforeText:after.text});partial.undoResult=reset;
       const resetSettled=await current(before.version+2);partial.resetSettled=resetSettled;const resetSnapshot=await command("snapshot");partial.resetSnapshot=resetSnapshot;
       const browser=await readBrowser();partial.browser=browser;assert(browser);
-      const resetFrame=browser.paints.find(p=>p.kind==="formal"&&p.sourceVersion===resetSnapshot.version);assert(resetFrame);assert.equal(resetFrame.at,resetSettled.at);
+      assert(verifyPairedDragRows(resetSettled.geometry.rows,fixture.initial),"latest accepted native Undo frame oracle");
+      const resetFrame=firstCurrentFormalDragFrame(browser,resetSnapshot.version,fixture.initial,initial.surface);assert(resetFrame.at<=resetSettled.at);
+      assert.equal(firstCurrentFormalDragFrame(browser,after.version,expectedFinal,initial.surface).paintId,finalFrame.paintId);
       const hash=(rootText:string)=>sourceFingerprint(new Map([[files[0][0],rootText],files[1]]));
       const receipt=pairedDragSourceReceipts(side,before,after,resetSnapshot,browser,hash);
       const raw:NativeDragRaw={clock:"webview",gesture,targetPath:browser.admission!.targetPath,admitted:true,ordinary:browser.admission!.ordinary,zoom:initial.zoom,surface:initial.surface,snapOff:true,down,moves,up,driver,driverPageOrigin,writesBeforeRelease:receipt.writesBeforeRelease,
-        frames:browser.paints.filter(p=>p.at<=up.at).map(browserPaintFrame),source:receipt.source,finalFrame:browserPaintFrame(finalFrame),reset:receipt.reset,resetFrame:browserPaintFrame(resetFrame)};
+        frames:browser.paints.filter(p=>p.at<=up.at).map(browserPaintFrame),unboundFormalFrames:browser.unboundFormalPaints.filter(p=>p.at<=up.at).map(p=>({...p,geometry:p.geometry.rows})),source:receipt.source,finalFrame:browserPaintFrame(finalFrame),reset:receipt.reset,resetFrame:browserPaintFrame(resetFrame)};
       const analysis=analyzeNativeDrag(raw,{scenario:"cartesian",initialSourceSha256:fixture.sourceSha256[side],geometryAt:delta=>fixture.geometryAt("cartesian",delta),verifyReleaseSource:(delta,before,after)=>verifyPairedDragReleaseSource(side,"cartesian",delta,before,after)});
       save(join(evidence,"raw-analysis.json"),analysis);assert(analysis.valid,analysis.problems.join(", "));
       assert(!resetSnapshot.dirty);for(const [name,text] of files)assert.equal(readFileSync(join(workspace,name),"utf8"),text,"no disk mutation");

@@ -53,3 +53,10 @@ test("release receipt originates only after admitted native pointerup and preser
   observer.release("p1",42);expect(observer.snapshot()?.releases).toEqual([{producer:"p1",operationId:42,sourceVersion:1,at:expect.any(Number)}]);
   observer.refuseOrdinary("p1");observer.release("p1",43);expect(observer.snapshot()?.releases).toHaveLength(1);
 });
+
+test("same-source formal redraw retains no fabricated pointer association, new Source formal duplicates remain separate",()=>{
+  const {observer,pointer,formal,flush,setup}=harness();setup();pointer("pointermove",5);
+  formal(1);flush();const stationary=observer.snapshot()?.unboundFormalPaints[0];expect(stationary?.sourceVersion).toBe(1);expect(stationary).not.toHaveProperty("inputSequence");expect(observer.snapshot()?.paints).toEqual([]);
+  pointer("pointerup",5,0);observer.source(2,"B");formal(2);flush();formal(2);flush();
+  expect(observer.snapshot()?.paints.map(p=>({sourceVersion:p.sourceVersion,inputSequence:p.inputSequence}))).toEqual([{sourceVersion:2,inputSequence:1},{sourceVersion:2,inputSequence:1}]);
+});

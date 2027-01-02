@@ -7,12 +7,13 @@ export const PAIRED_NATIVE_DRAG_PLAN={moves:60,intervalMs:50,settleMs:1000,warmu
 export type DragRenderKind="projected"|"preview"|"formal";
 export type DeliveredPointer={sequence:number;at:number;pointerId:number;trusted:boolean;buttons:number;client:DragPoint;sourceVersion:number;gesture:string};
 export type DragFrame={paintId:string;at:number;gesture:string;inputSequence:number;kind:DragRenderKind;sourceVersion:number;geometry:readonly PairedNamedGeometry[];surface:BenchmarkRenderSurface;current:boolean};
+export type UnboundFormalDragFrame=Omit<DragFrame,"inputSequence"|"kind">&{kind:"formal"};
 export type DragSourceReceipt={gesture:string;operation:"native-release"|"native-undo";beforeVersion:number;afterVersion:number;writes:number;beforeSourceSha256:string;afterSourceSha256:string;beforeRootText:string;afterRootText:string;
   // Webview observes the actual Host notification; this includes IPC. The
   // actual native write and request timestamps below use only Host clock.
   webviewReceivedAt:number;host:{clock:"extension-host";requestReceivedAt:number;sourceWrittenAt:number};};
 export type NativeDragRaw={clock:"webview";gesture:string;targetPath:string;admitted:boolean;ordinary:boolean;zoom:number;surface:BenchmarkRenderSurface;snapOff:boolean;
-  down:DeliveredPointer;moves:readonly DeliveredPointer[];up:DeliveredPointer;driver:PointerStreamDriverReceipt;driverPageOrigin:DragPoint;writesBeforeRelease:number;frames:readonly DragFrame[];
+  down:DeliveredPointer;moves:readonly DeliveredPointer[];up:DeliveredPointer;driver:PointerStreamDriverReceipt;driverPageOrigin:DragPoint;writesBeforeRelease:number;frames:readonly DragFrame[];unboundFormalFrames:readonly UnboundFormalDragFrame[];
   source:DragSourceReceipt;finalFrame:DragFrame;reset:DragSourceReceipt;resetFrame:DragFrame};
 export type NativeDragOracle={scenario:PairedDragScenario;initialSourceSha256:string;verifyReleaseSource:(delta:DragPoint,beforeRootText:string,afterRootText:string)=>string|undefined;
   geometryAt:(delta:DragPoint)=>readonly PairedNamedGeometry[]};
@@ -85,10 +86,18 @@ export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):Nat
   let maxTargetProgress=0;
   const initialTarget=lastAdvancedTarget,finalTarget=targetCoordinates(oracle.scenario,expectedAfter);
   const advanceTimes:number[]=[];let partialFrames=0,duplicateFrames=0,staleFrames=0,lastMatchingAt:number|null=null;
-  for(const frame of raw.frames){
+  if(raw.frames.some((f,i)=>i>0&&f.at<raw.frames[i-1]!.at)||raw.unboundFormalFrames.some((f,i)=>i>0&&f.at<raw.unboundFormalFrames[i-1]!.at))fail("invalid-motion-frame");
+  for(const frame of [...raw.frames,...raw.unboundFormalFrames].sort((a,b)=>a.at-b.at)){
     if(!frame.paintId||seenPaint.has(frame.paintId)||!finite(frame.at)||frame.at<lastPaintAt||frame.at>raw.up.at||frame.gesture!==raw.gesture||frame.sourceVersion!==base||!sameSurface(frame.surface,raw.surface)||!frame.current||!["projected","preview","formal"].includes(frame.kind)){fail("invalid-motion-frame");continue;}
     seenPaint.add(frame.paintId);lastPaintAt=frame.at;
     if(!verifyPairedDragRows(frame.geometry,initial,true)){fail("background-or-roster-changed");continue;}
+    if(!("inputSequence" in frame)){
+      // A real stationary formal repaint is evidence, but not a motion
+      // completion. If it regresses an already displayed target, refuse.
+      if(frame.kind!=="formal"||!verifyPairedDragRows(frame.geometry,initial)){fail("unbound-formal-geometry");continue;}
+      if(maxTargetProgress>PAIRED_DRAG_GEOMETRY_TOLERANCE_MM){staleFrames++;fail("reversed-visible-target");}
+      continue;
+    }
     const move=byMove.get(frame.inputSequence);
     if(!move||frame.at<move.at){fail("unrelated-frame-input");continue;}
     const expected=oracle.geometryAt(pointDelta(raw.down,move,raw.zoom));

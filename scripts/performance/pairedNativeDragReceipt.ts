@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import type { BrowserPairedDragSnapshot,BrowserPairedDragPaint } from "../../src/performance/pairedDragBrowserObserver";
 import type { PairedNativeDragHostRequest } from "../../vscode-extension/src/pairedNativeDragHostObservation";
-import type { DragFrame, DragSourceReceipt } from "./pairedNativeDragProtocol";
+import {verifyPairedDragRows,type DragFrame,type DragSourceReceipt} from "./pairedNativeDragProtocol";
+import type {PairedNamedGeometry} from "../../src/performance/pairedCanvasGeometryContract";
+import type {BenchmarkRenderSurface} from "../../src/performance/benchmarkResultSchema";
 
 export type DragHostChange={version:number;text:string;sourceWrittenAt:number;reason?:number;changes:readonly {rangeOffset:number;rangeLength:number;text:string}[]};
 export type DragHostUndo={requestReceivedAt:number;beforeVersion:number;commandReturnedAt:number};
@@ -38,4 +40,18 @@ export function pairedDragSourceReceipts(side:"legacy"|"typescript",before:DragH
     host:{clock:"extension-host",sourceWrittenAt:event.sourceWrittenAt,requestReceivedAt}
   });
   return {source:receipt("native-release",before,after,write,request.requestReceivedAt,releaseEvents[0]!.receivedAt),reset:receipt("native-undo",after,reset,undoWrite,undo.requestReceivedAt,undoEvents[0]!.receivedAt),writesBeforeRelease:after.changes.slice(before.changes.length).filter(change=>change.sourceWrittenAt<request.requestReceivedAt).length};
+}
+
+/** Every observed current formal repaint for this exact new Source version
+ * must agree with the independent oracle. The earliest accepted rAF is the
+ * response, not whichever duplicate repaint was newest when queried. */
+export function firstCurrentFormalDragFrame(browser:BrowserPairedDragSnapshot,version:number,expected:readonly PairedNamedGeometry[],surface:BenchmarkRenderSurface):BrowserPairedDragPaint{
+  const paints=browser.paints.filter(p=>p.kind==="formal"&&p.sourceVersion===version);assert(paints.length,"actual formal paint receipt");
+  let last=-Infinity;const ids=new Set<string>();
+  for(const paint of paints){
+    assert(paint.current&&paint.gesture===browser.gesture&&paint.producer===browser.admission?.producer&&Number.isFinite(paint.at)&&paint.at>=last&&!ids.has(paint.paintId));
+    assert.deepEqual(paint.surface,surface);assert(verifyPairedDragRows(paint.geometry.rows,expected),"every current formal repaint must match independent geometry");
+    last=paint.at;ids.add(paint.paintId);
+  }
+  return paints[0]!;
 }

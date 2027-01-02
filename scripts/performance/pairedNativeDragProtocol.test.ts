@@ -15,7 +15,7 @@ const frame=(sequence:number,at:number,kind:DragFrame["kind"]="preview",sourceVe
 const rawFixture=():NativeDragRaw=>({clock:"webview",gesture,targetPath:"Motion.A",ordinary:true,admitted:true,zoom:1,surface,snapOff:true,writesBeforeRelease:0,
   down:pointer(0,100,1),moves:Array.from({length:60},(_,i)=>pointer(i+1,100+(i+1)*50,1)),up:pointer(61,4100,0),
   driverPageOrigin:{x:25,y:40},driver:{clock:"driver",downReturnedAt:10000,plannedStartAt:10000,dispatches:Array.from({length:60},(_,i)=>({sequence:i+1,plannedAt:10000+(i+1)*50,sentAt:10000+(i+1)*50,transportReturnedAt:10001+(i+1)*50,client:{x:pointAt(i+1).x+25,y:pointAt(i+1).y+40}})),upSentAt:14001,upReturnedAt:14002},
-  frames:[frame(1,170,"projected"),frame(20,1120),frame(40,2120),frame(60,3120)],
+  frames:[frame(1,170,"projected"),frame(20,1120),frame(40,2120),frame(60,3120)],unboundFormalFrames:[],
   source:{gesture,operation:"native-release",beforeVersion:10,afterVersion:11,writes:1,beforeRootText:before,afterRootText:final,beforeSourceSha256:initialHash,afterSourceSha256:finalHash,webviewReceivedAt:4130,host:{clock:"extension-host",requestReceivedAt:50000,sourceWrittenAt:50007}},
   finalFrame:frame(60,4150,"formal",11),
   reset:{gesture,operation:"native-undo",beforeVersion:11,afterVersion:12,writes:1,beforeRootText:final,afterRootText:before,beforeSourceSha256:finalHash,afterSourceSha256:initialHash,webviewReceivedAt:4200,host:{clock:"extension-host",requestReceivedAt:50100,sourceWrittenAt:50105}},
@@ -97,4 +97,10 @@ test("gesture start and endpoint lie inside the fixed actual viewport outside th
     const pixel={x:surface.cssWidthPx/2+p.x,y:surface.cssHeightPx/2-p.y};
     assert(pixel.x>24&&pixel.x<surface.cssWidthPx-24&&pixel.y>24&&pixel.y<surface.cssHeightPx-24);
   }
+});
+
+test("unbound stationary formal paints are not motion advances and cannot hide a visible regression",()=>{
+  const raw=rawFixture();const {inputSequence,...before}=frame(0,130,"formal");assert.equal(inputSequence,0);
+  raw.unboundFormalFrames=[{...before,kind:"formal"}];const valid=analyzeNativeDrag(raw,oracle);assert(valid.valid);assert.equal(valid.advances,4);
+  raw.unboundFormalFrames=[{...before,paintId:"late-stationary",at:1130,kind:"formal"}];assert(analyzeNativeDrag(raw,oracle).problems.includes("reversed-visible-target"));
 });
