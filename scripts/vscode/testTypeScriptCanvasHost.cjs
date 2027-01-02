@@ -168,6 +168,11 @@ const testSelectiveMultifile=async()=>{
 
 const testGeometryAnnotations=async()=>{
   const doc=await open('Annotation.ts'),original=doc.getText(),version=doc.version
+  // Copy uses the current lexical Source selection: the instance bindings
+  // exist in Drawing, not at the default module-top caret.
+  const initialOffset=original.indexOf('segment(Moving,Fixed)')+'segment('.length
+  assert.ok(initialOffset>8)
+  vscode.window.activeTextEditor.selection=new vscode.Selection(doc.positionAt(initialOffset),doc.positionAt(initialOffset+'Moving'.length))
   await cmd('nuinuiCAD.openCanvas')
   const first=await renderedAfter(0)
   assert.ok(!first.diagnostic,first.diagnostic)
@@ -194,7 +199,7 @@ const testGeometryAnnotations=async()=>{
     await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name},'actual exact '+name+' selected')
     const before=(await history()).length
     write({step:'annotation copy '+side})
-    const copy=await until(async()=>(await history()).slice(before).find(row=>row.type==='referenceCopyResult'),'actual named annotation Copy')
+    const copy=await until(async()=>{const rows=(await history()).slice(before);const failed=rows.find(row=>row.type==='referenceCopyStatus'&&row.diagnostic);if(failed)throw Error(failed.diagnostic);return rows.find(row=>row.type==='referenceCopyResult')},'actual named annotation Copy')
     assert.equal(copy.expression,side+'.StartMark')
   }
   await select('left')
