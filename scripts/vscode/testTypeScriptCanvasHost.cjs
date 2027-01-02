@@ -783,7 +783,7 @@ const testSelectiveRead=async()=>{
 }
 const testSelectiveMotion=async()=>{
   const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1',vector=process.env.NUI_TS_MOTION_VECTOR==='1',grid=vector&&process.env.NUI_TS_MOTION_VECTOR_GRID==='1'
-  const mixed=process.env.NUI_TS_MOTION_MIXED==='1',expectedCalls=mixed?11:3
+  const mixed=process.env.NUI_TS_MOTION_MIXED==='1',expectedCalls=mixed?12:3
   const checkMixed=rows=>{
     if(!mixed)return
     const get=name=>rows.find(g=>g.path.join('.')===name)

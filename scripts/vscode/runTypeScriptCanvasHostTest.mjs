@@ -129,10 +129,10 @@ const Drawing=definePart({draw:()=>{
   const base=${process.env.NUI_TS_MOTION_VECTOR==='1'?'point({y:10,x:10})':'point(5+5,10)'}
   const tip=${process.env.NUI_TS_MOTION_VECTOR==='1'?'offset({from:base,dy:0,dx:20})':'offset({from:base,dx:10+10,dy:0})'}
   const unused=Body({})
-  ${process.env.NUI_TS_MOTION_MIXED==='1'?`const p=polar(base,90,8), mid=between(p,tip,{ratio:.5})
-  const ray=polarLine(mid,45,distance(base,tip)), outline=polyline([base,p,tip])
-  const curved=bezier(base,tip,{startAngle:0,endAngle:45,startLength:1,endLength:2})
-  const circle=arc(p,2), passed=through(base,p,tip)`:''}
+  ${process.env.NUI_TS_MOTION_MIXED==='1'?`const p=polar(base,90,8), mid=between(p,tip,{ratio:.5}), q=polar(tip,90,4)
+  const ray=polarLine(mid,45,distance(base,tip)), outline=polyline([p,mid,q])
+  const curved=bezier(p,q,{startAngle:0,endAngle:45,startLength:1,endLength:2})
+  const circle=arc(p,2), passed=through(p,mid,q)`:''}
   return {drawing:{base,tip,line:segment(base,tip)${process.env.NUI_TS_MOTION_MIXED==='1'?',p,mid,ray,outline,curved,circle,passed':''}}}
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
