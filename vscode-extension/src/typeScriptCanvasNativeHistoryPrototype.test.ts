@@ -76,10 +76,22 @@ describe('#3852 optional isolated native history owner',()=>{
     f.native.dispose()
     expect(f.prototype.reconfigure(doc,{current:()=>true,resources:[],title:'bad'})).toBeUndefined()
   })
-  it('refuses restoration or unsolicited Open With without a pending entry',()=>{
-    const f=fixture();f.resolve()
-    expect(f.native.dispose).toHaveBeenCalledOnce()
+  it('binds restoration or unsolicited Open With inertly until a fresh exact entry is admitted',()=>{
+    const f=fixture();fake.window.state.focused=false;f.resolve()
+    expect(f.native.dispose).not.toHaveBeenCalled()
+    expect(f.native.webview.options).toMatchObject({enableScripts:false,localResourceRoots:[]})
     expect(fake.commands.executeCommand).not.toHaveBeenCalled()
+    const doc=f.doc as unknown as vscode.TextDocument
+    expect(f.prototype.allowsEdit(doc,doc)).toBe(false)
+    expect(f.prototype.reconfigure(doc,{current:()=>true,resources:[],title:'Canvas: restored'})).toBeUndefined()
+    fake.window.state.focused=true
+    expect(f.prototype.reconfigure(doc,{current:()=>false,resources:[],title:'Canvas: invalid'})).toBeUndefined()
+    expect(f.native.webview.options).toMatchObject({enableScripts:false})
+    expect(f.prototype.reconfigure(doc,{current:()=>true,resources:[],title:'Canvas: chosen'})).toBe(f.native)
+    expect(f.native.webview.options).toMatchObject({enableScripts:true})
+    expect(f.prototype.allowsEdit(doc,doc)).toBe(false)
+    expect(f.prototype.attached(doc,f.native as unknown as vscode.WebviewPanel)).toBe(true)
+    expect(f.prototype.allowsEdit(doc,doc)).toBe(true)
   })
   it.each(['change','blur','trust','cancel'] as const)('refuses %s before provider admission',async(kind)=>{
     const f=fixture(),pending=f.open()

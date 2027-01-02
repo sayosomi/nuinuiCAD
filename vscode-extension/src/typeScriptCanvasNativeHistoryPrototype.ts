@@ -10,17 +10,20 @@ export function createTypeScriptCanvasNativeHistoryPrototype(context:vscode.Exte
   const leases=new Map<string,Lease>()
   const heldForeign=new Map<vscode.TextDocument,()=>Promise<void>>()
   const key=(doc:vscode.TextDocument)=>doc.uri.toString()
-  const live=(doc:vscode.TextDocument)=>!doc.isClosed&&doc.uri.scheme==='file'&&vscode.workspace.isTrusted&&vscode.window.state.focused&&vscode.workspace.textDocuments.includes(doc)
+  const present=(doc:vscode.TextDocument)=>!doc.isClosed&&doc.uri.scheme==='file'&&vscode.workspace.textDocuments.includes(doc)
+  const live=(doc:vscode.TextDocument)=>present(doc)&&vscode.workspace.isTrusted&&vscode.window.state.focused
   const lifecycle=createCanvasCustomEditorLifecycle<vscode.TextDocument,vscode.WebviewPanel,Lease,OpenConfig>({
-    key,isLiveDocument:live,currentSession:key=>leases.get(key),documentForSession:lease=>lease.document,
+    key,isLiveDocument:present,currentSession:key=>leases.get(key),documentForSession:lease=>lease.document,
     openNative:(document,preserveFocus)=>vscode.commands.executeCommand('vscode.openWith',document.uri,viewType,{viewColumn:vscode.ViewColumn.Beside,preserveFocus,preview:false}),
     reveal:(lease,preserveFocus)=>revealExistingCanvas(lease.panel,preserveFocus),
     initialize:(document,panel,config)=>{
-      // An optional/restored tab without this exact pending entry has no authority.
-      if(!config||!config.current())return
-      panel.title=config.title
-      panel.webview.options={enableScripts:true,localResourceRoots:[...config.resources]}
-      const lease:Lease={document,panel,current:config.current,phase:'opening'}
+      // A restored or optional tab binds only the native document. It has
+      // no selected entry, executable renderer, or authoring permission.
+      if(config&&(!live(document)||!config.current()))return
+      panel.title=config?.title??'Canvas'
+      panel.webview.options=config?{enableScripts:true,localResourceRoots:[...config.resources]}:{enableScripts:false,localResourceRoots:[]}
+      if(!config)panel.webview.html='<!doctype html><html><body>Open Canvas from Source to select a preview.</body></html>'
+      const lease:Lease={document,panel,current:config?.current??(()=>false),phase:config?'opening':'inert'}
       leases.set(key(document),lease)
       panel.onDidDispose(()=>{if(leases.get(key(document))===lease)leases.delete(key(document))})
       return lease
@@ -63,6 +66,7 @@ export function createTypeScriptCanvasNativeHistoryPrototype(context:vscode.Exte
       if(lease?.document===document&&lease.panel===panel)lease.phase='inert'
     },
     async open(document:vscode.TextDocument,config:OpenConfig){
+      if(!live(document)||!config.current())return
       // Opening beside the exact source preserves focus until the pending
       // entry has been validated and the existing renderer is attached.
       if(config.holdForeignResolve){if(heldForeign.has(document))return;heldForeign.set(document,config.holdForeignResolve)}

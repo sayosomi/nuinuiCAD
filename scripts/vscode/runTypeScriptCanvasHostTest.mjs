@@ -1649,6 +1649,11 @@ try{
       await picker.locator('.quick-input-list .monaco-list-row').filter({hasText:new RegExp('^'+name+'$')}).waitFor({state:'visible',timeout:5000})
       await window.keyboard.press('Enter')
     }
+    await waitCommandStep('entry inert ready')
+    const inert=window.frameLocator('iframe.webview:visible').frameLocator('iframe#active-frame')
+    await inert.getByText('Open Canvas from Source to select a preview.',{exact:true}).waitFor({state:'visible',timeout:5000})
+    assert.equal(await inert.locator('canvas').count(),0)
+    writeFileSync(join(workspace,'entry-inert-observed'),'ok')
     await waitCommandStep('entry choose alpha');await choose('alpha')
     await waitCommandStep('entry alpha ready')
     const request=JSON.parse(readFileSync(join(workspace,'entry-target.json'),'utf8'))

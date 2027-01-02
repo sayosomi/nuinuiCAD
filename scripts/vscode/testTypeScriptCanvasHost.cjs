@@ -4773,9 +4773,17 @@ const testNativeEntryHistory=async()=>{
   const geom=(x,y,beta=false)=>[...foreignHistoryGeometry(beta?18:x,beta?16:y),...(beta?[{kind:'point',path:['marker'],point:{x:-20,y:14}}]:[])]
   const activateSource=async()=>{await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false});assert.equal(vscode.window.activeTextEditor.document,doc)}
   try{
+    await cmd('vscode.openWith',doc.uri,'nuinuiCAD.tsCanvas',{viewColumn:vscode.ViewColumn.Beside,preview:false,preserveFocus:false})
+    await until(own,'actual configless native tab bound')
+    const native=nativeTab()
+    assert.equal(await sameDocumentNativeFrame(doc),undefined)
+    assert.equal(doc.version,version);assert.equal(doc.getText(),initial);assert.deepEqual(changes,[]);assert.deepEqual(nativeEvents,['opened'])
+    write({step:'entry inert ready'})
+    await until(()=>fs.existsSync(path.join(root,'entry-inert-observed')),'actual inert renderer observed')
+    await activateSource()
     write({step:'entry choose alpha'});await cmd('nuinuiCAD.openCanvas')
-    let view=await sameDocumentRenderedAfter(doc,0);assert.equal(view.viewName,'alpha');assert.deepEqual(view.geometry,geom(12,10));assert.ok(own())
-    const native=nativeTab(),point=view.geometry.find(g=>g.path.join('.')==='tip').point
+    let view=await sameDocumentRenderedAfter(doc,0);assert.equal(view.viewName,'alpha');assert.deepEqual(view.geometry,geom(12,10));assert.ok(own());assert.equal(nativeTab(),native)
+    const point=view.geometry.find(g=>g.path.join('.')==='tip').point
     fs.writeFileSync(path.join(root,'entry-target.json'),JSON.stringify({point,size:view.size,viewport:view.viewport}))
     write({step:'entry alpha ready'})
     await until(()=>fs.existsSync(path.join(root,'entry-drag-released'))&&doc.version===version+1,'actual native entry drag')
