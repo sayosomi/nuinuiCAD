@@ -60,6 +60,18 @@ const Drawing=definePart({draw:()=>{
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter')writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,arc,extendTrim,split,between} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(40,0),other=point(100,0),end=point(0,5),cut=point(3,4)
+  const otherEnd=point(100,5),otherCut=point(103,4)
+  const c1=extendTrim(arc(a,5,{startAngle:0,endAngle:180}),'end',end)
+  const c2=extendTrim(arc(other,5,{startAngle:0,endAngle:180}),'end',otherEnd)
+  const first=split(c1,cut),second=split(c2,otherCut)
+  const mark=between(first.near.center,b,{ratio:.5})
+  return {drawing:{mark,first:{near:first.near},second:{far:second.far},b}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'selective-motion.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
 import {Body} from './selective-motion-body.ts'
 const Drawing=definePart({draw:()=>{
@@ -1558,6 +1570,15 @@ try{
       await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
       await window.keyboard.press(key)
     }
+    if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter'){
+      await sourceKey('selective pair center pick','Alt+Enter')
+      await mouse('selective pair center target')
+      const menu=frame.locator('.reference-pick-candidate-menu')
+      if(await menu.waitFor({state:'visible',timeout:1500}).then(()=>true,()=>false))await menu.getByText('second.far.center',{exact:true}).first().click()
+      await waitCommandStep('selective pair center confirm')
+      await waitForCanvasInput(canvas)
+      await window.keyboard.press('Enter')
+    }else{
     await mouse('selective native line')
     await waitCommandStep('selective native copy')
     await waitForCanvasInput(canvas)
@@ -1588,6 +1609,7 @@ try{
     await waitCommandStep('selective stale confirm')
     await waitForCanvasInput(canvas)
     await window.keyboard.press('Enter')
+    }
   }
   if(testScenario==='pathPick'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

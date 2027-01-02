@@ -57,7 +57,46 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 // forced focus in place of the command's own navigation.
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
+const testSelectivePairCenter=async()=>{
+  await cmd('nuinuiCAD.testTsSelectiveRead',true)
+  const doc=await open('selective-read.ts'),original=doc.getText(),version=doc.version
+  const editor=vscode.window.activeTextEditor
+  const cursor=doc.positionAt(original.indexOf('return {drawing:')+'return {drawing:'.length)
+  editor.selection=new vscode.Selection(cursor,cursor)
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0)
+  assert.ok(!first.diagnostic,first.diagnostic)
+  const point=(view,name)=>view.geometry.find(g=>g.path.join('.')===name).point
+  assert.deepEqual(point(first,'mark'),{x:20,y:0})
+  const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const start=original.indexOf('between(first.near.center')+'between('.length
+  source.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+'first.near.center'.length))
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pickSources.includes(doc.uri.toString()),'pair center native Pick keybinding source')
+  write({step:'selective pair center pick'})
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'pair center Pick ready')
+  await until(canvasActive,'pair center Canvas focus')
+  const target=point(first,'second.far.center')
+  assert.deepEqual(target,{x:100,y:0})
+  write({step:'selective pair center target',x:ready.size.width/2+ready.viewport.panX+target.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-target.y*ready.viewport.zoom})
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='staged'},'actual generated pair center staged')
+  assert.equal(doc.getText(),original)
+  write({step:'selective pair center confirm'})
+  const edited=original.replace('between(first.near.center','between(second.far.center')
+  await until(()=>doc.getText()===edited,'native generated pair center Source write')
+  assert.equal(doc.version,version+1)
+  const second=await renderedAfter(first.generation)
+  assert.ok(!second.diagnostic,second.diagnostic)
+  assert.deepEqual(point(second,'mark'),{x:70,y:0})
+  const proof=(await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='referencePickVerified'&&o.request===ready.request)
+  assert.equal(proof?.selectiveVerified,true)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===edited)
+  write({step:'actual generated pair center complete native Pick and Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+  await cmd('nuinuiCAD.testTsSelectiveRead',false)
+}
 const testSelectiveRead=async()=>{
+  if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter')return testSelectivePairCenter()
   const complex=process.env.NUI_TS_SELECTIVE_COMPLEX,joining=complex==='join',reversing=complex==='reverse',offsetting=complex==='offset',extracting=complex==='extract',trimming=complex==='extend',centering=complex==='center',splitting=complex==='split',edging=complex==='edge',cornering=complex==='corner',feature=process.env.NUI_TS_SELECTIVE_FEATURE==='1',station=process.env.NUI_TS_SELECTIVE_STATION,tangent=station==='tangent',derived=process.env.NUI_TS_SELECTIVE_DERIVED==='1',scalar=process.env.NUI_TS_SELECTIVE_SCALAR==='1',polyline=process.env.NUI_TS_SELECTIVE_POLYLINE==='1',bezier=process.env.NUI_TS_SELECTIVE_BEZIER==='1',arc=process.env.NUI_TS_SELECTIVE_ARC==='1',through=process.env.NUI_TS_SELECTIVE_THROUGH==='1'
   const call=splitting?'split(initial,cut)':edging?"edge(initial,side,{endpoint1:'end',endpoint2:'start'})":cornering?"corner(initial,side,{endpoint1:'end',endpoint2:'start',radius:5})":joining?'join([initial,second])':reversing?'reverse(initial)':offsetting?'offsetLine([initial],5)':centering?"extendTrim(circle,'end',arcTarget)":trimming?"extendTrim(initial,'end',cut)":extracting?"extract(rail,'start',cut)":arc?'arc({center:base,radius:20,startAngle:0,endAngle:180})':through?'through(base,tip,knot,{startAngle:0,endAngle:180})':bezier?'bezier(base,tip,{startAngle:0,startLength:10,endAngle:0,endLength:10})':polyline?'polyline([base,tip])':'segment(base,tip)'
   const targetCall=centering?'between(line.center,tip,{ratio:.5})':feature?'intersection(line,crossLine,{index:0})':station?(tangent?'tangentOffset(line,stationBase,10,90)':'onLine(line,10)'):derived?'between(base,tip,{distance:10})':scalar?'distance(base,tip)':call

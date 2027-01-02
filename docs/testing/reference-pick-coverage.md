@@ -623,3 +623,6 @@ latency. Hidden geometry is not materialized just to construct reference data.
 Actual VS Code `NUI_TS_SELECTIVE_COMPLEX=split|edge|corner` passed in both
 Dark and Light themes (six isolated Host runs), including Copy, F12, Reveal,
 complete Pick, Undo/Redo and refusal of held stale authority after source edit.
+The separate `splitCenter` scenario in both themes selects a generated center
+from another split result and verifies the actual Source write, changed
+measured point, private two-session verification and native Undo/Redo.
