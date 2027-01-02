@@ -160,6 +160,7 @@ if(testScenario==='projectionNames'||testScenario==='geometryAnnotations'||testS
   writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
+    ...(testScenario==='projectionNames'?{'nuinuiCAD.canvas.display.showPointNames':true,'nuinuiCAD.canvas.display.showGeometryNames':true}:{}),
     'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':process.env.NUI_TS_MOTION_VECTOR_GRID==='1',
     'nuinuiCAD.canvas.grid.spacingMm':process.env.NUI_TS_MOTION_VECTOR_GRID==='1'?.125:10,'nuinuiCAD.canvas.grid.majorEvery':5
   }))
@@ -239,11 +240,11 @@ export const drawing=canvas({draw:()=>Drawing({})})
 `)
 }
 if(testScenario==='projectionNames'){
-  writeFileSync(join(workspace,'projection-names.ts'),`import {canvas,definePart,point,segment,bezier,arc,polyline,join,offsetLine} from '@nuinuicad/sdk'
+  writeFileSync(join(workspace,'projection-names.ts'),`import {canvas,definePart,point,segment,bezier,through,polyline,join,offsetLine} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const Anchor=point(0,0), edge=segment(Anchor,point(20,0))
   const curve=bezier(point(0,20),point(20,20),{startAngle:90,startLength:5,endAngle:270,endLength:5}), curveTip=curve.end
-  const sweep=arc({center:point(50,20),radius:8,startAngle:10,endAngle:100})
+  const sweep=through(point(58,20),point(50,12),point(42,20),{startAngle:10,endAngle:100})
   const outline=polyline([point(0,40),point(10,44),point(20,40)])
   const joined=join([segment(point(40,40),point(60,40)),segment(point(60,40),point(60,50))],false)
   const allowance=offsetLine([segment(point(0,60),point(20,60))],2,{side:'right',closed:false,suppressTrimWarnings:true})
@@ -2652,7 +2653,7 @@ try{
     const named=['Anchor','curveTip','keys.start','keys.end','keys.center','marks.0']
     const paths=['edge','curve','sweep','outline','joined','allowance']
     const listed=async names=>{
-      for(const name of names)await label(name).waitFor()
+      for(const name of names)await label(name).waitFor({timeout:5000})
       assert.deepEqual((await captions.allTextContents()).sort(),[...names].sort())
     }
     const toggle=async(id,state)=>{
@@ -2660,6 +2661,8 @@ try{
       await frame.locator(`[data-command-id="${id}"][aria-pressed="${state}"]`).waitFor()
     }
     await waitCommandStep('projection names ready')
+    await frame.locator('[data-command-id="toggleCanvasPointNames"][aria-pressed="true"]').waitFor({timeout:5000})
+    await frame.locator('[data-command-id="toggleCanvasGeometryNames"][aria-pressed="true"]').waitFor({timeout:5000})
     const positions=JSON.parse(readFileSync(join(workspace,'projection-names-positions.json'),'utf8'))
     await canvas.hover({position:positions.blank});await listed([...named,...paths])
     await toggle('toggleCanvasPointNames',false);await listed(paths)
