@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 import pathlib
 import tempfile
 import unittest
@@ -89,3 +92,51 @@ class ChangedVerificationTest(unittest.TestCase):
         self.binding.write_text("<testsuites/>")
         with self.assertRaisesRegex(ValueError, "binding"):
             verify_binding(self.binding)
+
+
+class AggregateCheckoutTest(unittest.TestCase):
+    def test_actual_shallow_checkout_cannot_prove_parents_or_push_ancestry(self):
+        # The production verifier checks Git ancestry independently of the plan.
+        # A depth-one checkout cannot establish this, even if HEAD has the right SHA.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "origin"
+            root.mkdir()
+            def git(*args, cwd=root):
+                return subprocess.check_output(["git", *args], cwd=cwd, text=True, stderr=subprocess.PIPE).strip()
+            git("init", "-b", "main")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            (root / "scripts/ci").mkdir(parents=True)
+            for name in ("vite.config.ts", "package.json", "package-lock.json", "scripts/ci/full-node-shard-weights.json", "scripts/ci/weightedFullNodeSequencer.ts"):
+                (root / name).write_text("fixture")
+            git("add", ".")
+            git("commit", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            git("checkout", "-b", "topic")
+            (root / "side").write_text("fixture")
+            git("add", ".")
+            git("commit", "-m", "head")
+            head = git("rev-parse", "HEAD")
+            git("checkout", "main")
+            git("merge", "--no-ff", "topic", "-m", "test merge")
+            tested = git("rev-parse", "HEAD")
+            clone = pathlib.Path(tmp) / "shallow"
+            git("clone", "--depth", "1", root.as_uri(), str(clone))
+            self.assertEqual(git("rev-parse", "HEAD", cwd=clone), tested)
+            self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=clone), "true")
+            module_dir = str(pathlib.Path(__file__).resolve().parent)
+            code = "import sys; from verifyChangedNode import expected_args; print(expected_args(*sys.argv[1:]))"
+            def verify(event):
+                return subprocess.run([sys.executable, "-c", code, "1", "1", base,
+                                       head if event == "pull_request" else tested, tested, tested],
+                                      cwd=clone, env={**os.environ, "PYTHONPATH": module_dir,
+                                                      "GITHUB_EVENT_NAME": event, "PYTHONDONTWRITEBYTECODE": "1"},
+                                      text=True, capture_output=True)
+            self.assertIn("not the exact aggregate PR test merge", verify("pull_request").stderr)
+            self.assertNotEqual(verify("push").returncode, 0)
+            git("fetch", "--unshallow", cwd=clone)
+            self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=clone), "false")
+            for event in ("pull_request", "push"):
+                result = verify(event)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(tested, result.stdout)

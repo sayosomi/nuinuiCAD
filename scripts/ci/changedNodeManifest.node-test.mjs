@@ -62,6 +62,7 @@ test("production reusable execution has no historical override and fails closed 
   assert.match(reusable, /if-no-files-found: error/);
   const checkouts = reusable.match(/uses: actions\/checkout@/g)?.length;
   assert.equal(reusable.match(/persist-credentials: false/g)?.length, checkouts);
+  assert.equal(reusable.match(/fetch-depth: 0/g)?.length, checkouts);
   assert.equal(reusable.match(/test "\$TESTED" = "\$GITHUB_SHA"/g)?.length, 2);
   assert.match(reusable,/if: \$\{\{ steps\.plan\.outputs\.count == '1' \}\}/);
   assert.match(reusable,/needs\.plan\.result == 'success' && fromJSON\(needs\.plan\.outputs\.count \|\| '0'\) > 1/);
