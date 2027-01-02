@@ -1462,6 +1462,15 @@ if(numericJapanese){
 }
 if(finiteCold){
   writeFileSync(join(workspace,'finite-choice-types.ts'),"export type Mode='z'|'x'|'y'\n")
+  writeFileSync(join(workspace,'finite-choice-extract.ts'),`import {point,segment,extract} from '@nuinuicad/sdk'
+import type {ExtractInput,PathEndpoint} from '@nuinuicad/sdk'
+const line=segment(point(0,0),point(20,0))
+const namedExtract=extract({source:line,left:'start',right:'end'})
+const typedExtract:ExtractInput={source:line,left:'start',right:'end'}
+const fixedExtract=extract<'start','end'>(line,'start','end')
+const broadExtract=extract<PathEndpoint,PathEndpoint>({source:line,left:'start',right:'end'})
+`)
+
   writeFileSync(join(workspace,'finite-choice-diagnostic.ts'),`import {canvas,definePart,point,arc,commonTangent} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{const a=arc(point(0,0),10),b=arc(point(10,0),10),edge=commonTangent(a,b,{kind:'external',side:'left'});return {edge}})
 export const view=canvas({draw:()=>Drawing({})})
@@ -3789,6 +3798,10 @@ try{
     await visibleHistoryPair('finiteChoice')
     await waitCommandStep('finite cold key Forward diagnostic');await chord('Forward')
     await waitCommandStep('finite cold key Forward diagnostic current Canvas');await chord('Forward')
+    await physical('Forward','namedExtract');await physical('Backward','namedExtract')
+    await physical('Forward','typedExtract');await physical('Forward','broadExtract')
+    await physical('Forward','fixedExtract')
+
   }
   if(testScenario==='curveSideStep'&&!finiteCold){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
