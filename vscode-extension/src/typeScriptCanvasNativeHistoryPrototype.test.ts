@@ -55,6 +55,20 @@ describe('#3852 optional isolated native history owner',()=>{
     expect(f.prototype.owns(tab,f.doc as unknown as vscode.TextDocument)).toBe(false)
     expect(f.prototype.allowsEdit(root,root)).toBe(false)
   })
+  it('reconfigures an exact live native panel without closing or reopening its document',async()=>{
+    const f=fixture(),pending=f.open();f.resolve();f.complete();expect(await pending).toBe(f.native)
+    const doc=f.doc as unknown as vscode.TextDocument
+    f.doc.version++
+    expect(f.prototype.reconfigure(doc,{current:()=>false,resources:[],title:'bad'})).toBeUndefined()
+    expect(f.native.title).toBe('Canvas: view')
+    expect(f.prototype.reconfigure(doc,{current:()=>true,resources:[],title:'Canvas: another'})).toBe(f.native)
+    expect(f.native.title).toBe('Canvas: another')
+    expect(fake.commands.executeCommand).toHaveBeenCalledTimes(1)
+    expect(f.native.dispose).not.toHaveBeenCalled()
+    expect(f.prototype.reconfigure(document() as unknown as vscode.TextDocument,{current:()=>true,resources:[],title:'bad'})).toBeUndefined()
+    f.native.dispose()
+    expect(f.prototype.reconfigure(doc,{current:()=>true,resources:[],title:'bad'})).toBeUndefined()
+  })
   it('refuses restoration or unsolicited Open With without a pending entry',()=>{
     const f=fixture();f.resolve()
     expect(f.native.dispose).toHaveBeenCalledOnce()

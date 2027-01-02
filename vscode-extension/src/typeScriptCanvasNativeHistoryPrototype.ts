@@ -3,7 +3,7 @@
 import * as vscode from 'vscode'
 import {createCanvasCustomEditorLifecycle,revealExistingCanvas} from './canvasCustomEditorLifecycle'
 
-type Lease=Readonly<{document:vscode.TextDocument;panel:vscode.WebviewPanel;current:()=>boolean}>
+type Lease={readonly document:vscode.TextDocument;readonly panel:vscode.WebviewPanel;current:()=>boolean}
 type OpenConfig=Readonly<{current:()=>boolean;resources:readonly vscode.Uri[];title:string;holdForeignResolve?:()=>Promise<void>}>
 export function createTypeScriptCanvasNativeHistoryPrototype(context:vscode.ExtensionContext,viewType:string){
   if(process.env.NUI_TS_CUSTOM_HISTORY_PROTOTYPE!=='1'||context.extensionMode===undefined||context.extensionMode!==vscode.ExtensionMode.Test)return
@@ -41,6 +41,16 @@ export function createTypeScriptCanvasNativeHistoryPrototype(context:vscode.Exte
     // A provider shape may originate anywhere; the actual native edit
     // destination must be this exact live root TextDocument incarnation.
     allowsEdit(root:vscode.TextDocument,destination:vscode.TextDocument){return root===destination&&live(root)&&leases.get(key(root))?.document===root},
+    // Replace the preview session without reopening or closing the native
+    // TextDocument's tab. No existing lease is changed on invalid selection.
+    reconfigure(document:vscode.TextDocument,config:OpenConfig){
+      const lease=leases.get(key(document))
+      if(!lease||lease.document!==document||!live(document)||!config.current())return
+      lease.panel.title=config.title
+      lease.panel.webview.options={enableScripts:true,localResourceRoots:[...config.resources]}
+      lease.current=config.current
+      return lease.panel
+    },
     async open(document:vscode.TextDocument,config:OpenConfig){
       // Opening beside the exact source preserves focus until the pending
       // entry has been validated and the existing renderer is attached.
