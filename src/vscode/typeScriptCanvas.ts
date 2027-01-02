@@ -1016,7 +1016,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='numericCanvasState'){
     const state=message.state
-    if(message.generation!==generation||state?.epoch!==numericEpoch||typeof state.active!=='boolean')return
+    if(message.generation!==generation||!Number.isSafeInteger(state?.epoch)||state.epoch<numericEpoch||state.epoch<(numericCanvasState?.epoch??numericEpoch)||typeof state.active!=='boolean')return
     numericCanvasState=state
     if(state.active)awaitingCanvasOwner=false
     const intent=drag?.activationIntent
@@ -1028,11 +1028,15 @@ window.addEventListener('message',async event=>{
   if(message.type==='numericInteraction'){
     if(!Number.isSafeInteger(message.epoch)||message.epoch!<=numericEpoch||typeof message.enabled!=='boolean')return
     const pointer=drag,intent=pointer?.activationIntent
-    const granted=!!(intent&&message.enabled&&message.generation===generation&&message.canvasState?.epoch===message.epoch&&
+    // A later authoritative state may overtake a held receipt (e.g. a
+    // second deactivation or new accepted Source). Never overwrite it with
+    // the obsolete activation state or treat it as a fresh offer.
+    const laterState=numericCanvasState&&numericCanvasState.epoch>=message.epoch?numericCanvasState:undefined
+    const granted=!!(!laterState&&intent&&message.enabled&&message.generation===generation&&message.canvasState?.epoch===message.epoch&&
       activationFrameCurrent(intent)&&intent.lane.grant(message.canvasState,message.activationFrom))
     numericEpoch=message.epoch!;numericEnabled=message.enabled
-    numericCanvasState=message.canvasState
-    awaitingCanvasOwner=message.canvasState?.active===false
+    numericCanvasState=laterState??(message.generation===generation?message.canvasState:message.canvasState?{epoch:message.epoch,active:message.canvasState.active}:undefined)
+    awaitingCanvasOwner=numericCanvasState?.active===false
     // A pending activation is not an old candidate or issued request. Only
     // the exact ordinary activation offer may mint a new current candidate.
     if(intent&&pointer&&granted&&drag===pointer){noteActivationPointer(pointer,'offer');tryActivatePointer(pointer)}
@@ -2252,7 +2256,7 @@ canvas.addEventListener('pointerdown',event=>{
   let activationIntent:ActivationPointer|undefined
   const activationOperation=candidate&&navigationData?.sites.calls.find(call=>call.id===candidate!.output.site)?.operation
   if(candidate&&!candidate.handle&&(activationOperation==='point'||activationOperation==='offset')&&!lastDisplay?.privateResult&&numericCanvasState&&
-    (!numericCanvasState.active||awaitingCanvasOwner||event.isTrusted&&!document.hasFocus())){
+    (!numericCanvasState.active||numericCanvasState.epoch!==numericEpoch||awaitingCanvasOwner||event.isTrusted&&!document.hasFocus())){
     // No candidate/request is retained under the predecessor epoch. A real
     // native primary down can retain only exact ordinary hit intent.
     const scope=numericCanvasState.scope
