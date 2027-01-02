@@ -288,6 +288,17 @@ reversal must match the verified native path and warnings exactly. If raw
 arc normalization changes a start angle, even by rounding or a full turn,
 the request fails and the original geometry remains unchanged.
 
+### Open polyline endpoint processing
+
+`extendTrim(polylinePath, 'end', target)` and `edge(polylinePath, 'end',
+otherPath, 'start')` accept an open `Polyline` and return a new `Polyline`
+without changing its input or converting it into a joined path. Shortening
+removes only the portion between the selected endpoint and a unique target
+station; extension follows that endpoint's outward straight tangent. Retained
+vertices stay in traversal order. Adjacent coincident vertices share one
+station; distinct repeated stations, overlapping intersections, closed paths,
+zero-length results and targets off the path or outward tangent are errors.
+
 ### Single-target transformations
 
 Each call returns a fresh point or path of the same concrete kind and leaves

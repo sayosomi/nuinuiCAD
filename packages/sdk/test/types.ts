@@ -80,10 +80,13 @@ export function checkTypes() {
   corner(edge,poly,{endpoint1:'end',endpoint2:'start'})
   // @ts-expect-error invalid endpoint
   corner(edge,'left',poly,'start',1)
-  // @ts-expect-error edge still excludes standalone polylines
-  connect(poly,'end',edge,'start')
-  // @ts-expect-error extendTrim still excludes standalone polylines
-  extendTrim(poly,'end',a)
+  const connected:Polyline=connect(poly,'end',edge,'start').first
+  const trimmed:Polyline=extendTrim(poly,'end',a)
+  void connected;void trimmed
+  // @ts-expect-error Point is not an endpoint path
+  extendTrim(a,'end',a)
+  // @ts-expect-error Point cannot be the second edge path
+  connect(poly,'end',a,'start')
   const h = Hand({ notch: a, width: 12 })
   const numericLength: Assert<IsNumber<typeof h.curve.length>> = true
   const numericX: Assert<IsNumber<typeof h.curve.start.x>> = true

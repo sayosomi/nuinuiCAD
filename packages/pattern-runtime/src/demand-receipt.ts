@@ -11,6 +11,7 @@ import {observedSourceOutputs} from './demand-source-observation.ts'
 import {matchesDemandPathData} from './demand-path-data.ts'
 import {validPrivateConstructionInputs} from './demand-construction-inputs.ts'
 import { nativeSequence } from './demand-native.ts'
+import {endpointPolylineRoster,endpointPolylineMatches,samePolylineVertices} from './demand-polyline-endpoint.ts'
 import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
 import { validScalarUse,matchingScalarLedgers,matchingSpreadAngles,completeScalarRosters,sameSummary } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
@@ -141,6 +142,10 @@ function validateDemandWork(plan:SelectivePlan,receipt:import('@nuinuicad/sdk/de
     }else if(Object.hasOwn(row,'extractionStations'))return false
     const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
     if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
+    const endpointPoly=plan.sourceObservationSites?(operation==='extendTrim'&&origin.pathKind==='polyline'?['result']:
+      operation==='edge'?(row.members??[]).filter(m=>['first','second'].includes(m.projection)&&m.pathKind==='polyline').map(m=>m.projection):[]):[]
+    if(endpointPoly.length){if(!endpointPolylineRoster(row.endpointPolylineContours,endpointPoly))return false}
+    else if(Object.hasOwn(row,'endpointPolylineContours'))return false
     const data=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null)&&Reflect.ownKeys(value).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(value,key);return !!d&&'value' in d&&d.enumerable})
     if(plan.sourceObservationSites&&operation&&isTransform(operation)&&origin.pathKind==='polyline'&&!row.aggregate){
       const slot=Object.getOwnPropertyDescriptor(row,'transformPolylineTerminal')
@@ -758,13 +763,26 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const polylines=new Map<string,{points:readonly {x:number;y:number}[];closed:boolean}>()
     const beziers=new Map<string,readonly {x:number;y:number}[]>()
     const reverseSources=new Map<string,SourceOccurrence>(),transformSources=new Map<string,SourceOccurrence>()
+    const endpointSources=new Map<string,SourceOccurrence>(),endpointInputContours=new Map<string,readonly {x:number;y:number}[]>()
     for(const use of receipt.inputs)if(use.input){
       const operation=calls.get(use.target.site)?.operation
+      if((operation==='extendTrim'&&use.role==='source')||(operation==='edge'&&['line1','line2'].includes(use.role)))endpointSources.set(originKey(use.target),use.input)
       if(operation==='reverse'&&use.role==='path')reverseSources.set(originKey(use.target),use.input)
       if(operation&&isTransform(operation)&&use.role==='source')transformSources.set(originKey(use.target),use.input)
     }
     const transformedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>>()
     const reversedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['reversePolylineSeam']>>()
+    function checkEndpointPolyline(row:DemandReceipt['work'][number],origin:SourceOccurrence,source:InspectionValue|undefined,result:InspectionValue|undefined,endpoint:InspectionValue|undefined,target:InspectionValue|undefined){
+      const witness=row.endpointPolylineContours?.find(w=>w.projection===origin.projection)
+      const sourceOrigin=endpointSources.get(originKey(origin))
+      if(!witness||!sourceOrigin||!endpointPolylineMatches(witness,source,result,endpoint,target))return false
+      const id=originKey(sourceOrigin),known=polylines.get(id),previous=endpointInputContours.get(id)
+      if(known&&(known.closed||!samePolylineVertices(witness.source,known.points))||previous&&!samePolylineVertices(witness.source,previous))return false
+      if(reversedPolylines.get(id)?.closed||transformedPolylines.get(id)?.closed)return false
+      endpointInputContours.set(id,witness.source)
+      polylines.set(originKey(origin),{points:witness.result,closed:false})
+      return true
+    }
     function checkTransformedTerminal(origin:SourceOccurrence,terminal:NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>|undefined,result:import('@nuinuicad/sdk/development').InspectionValue){
       if(result.kind!=='path'||result.pathKind!=='polyline')return false
       const sourceOrigin=transformSources.get(originKey(origin))
@@ -821,6 +839,11 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
         const extra=last.get('result')
         if(corner?(extra?.kind!=='path'||extra.pathKind!=='arc'):extra?.kind!=='point')return false
+        if(!corner){
+          for(const [member,map,role,choice] of [[first,one,'line1','endpoint1'],[second,two,'line2','endpoint2']] as const){
+            if(member.pathKind==='polyline'&&!checkEndpointPolyline(row,member,map.get(role),map.get('result'),map.get(choice),extra))return false
+          }
+        }
         continue
       }
       if(operation==='split'){
@@ -903,6 +926,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(operation==='extendTrim'){
         const source=roles.get('source'),target=roles.get('target'),endpoint=roles.get('endpoint')
         if(source?.kind!=='path'||target?.kind!=='point'||endpoint?.kind!=='choice'||result?.kind!=='path'||source.pathKind!==result.pathKind)return false
+        if(result.pathKind==='polyline'&&!checkEndpointPolyline(row,row.origin,source,result,endpoint,target))return false
       }else if(operation==='join'||operation==='extract'||operation==='offsetLine'){
         if(result?.kind!=='path'||result.pathKind!==(operation==='offsetLine'?'offsetLine':'joinedPath')||operation==='join'&&roles.get('closed')?.kind!=='boolean')return false
       }else if(operation==='commonTangent'){
@@ -1001,6 +1025,8 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(item.kind==='polyline'){
         const id=originKey(output),witness=polylines.get(id),path=resultFor(output)
         const reversed=calls.get(output.site)?.operation==='reverse',split=calls.get(output.site)?.operation==='split',transformed=isTransform(calls.get(output.site)?.operation??'')
+        const endpointInput=endpointInputContours.get(id)
+        if(endpointInput&&(item.closed||!samePolylineVertices(endpointInput,[item.start,...item.segments.map(edge=>edge.end)])))return false
         if(path?.kind!=='path'||path.pathKind!=='polyline'||!reversed&&!split&&!transformed&&(!witness||item.closed!==witness.closed||item.reverseSum)||
           !samePoint(item.start,path.start)||!samePoint(item.end,path.end)||!Object.is(item.length,path.length)||
           !Object.is(item.startTangentAngleDeg,path.startAngleDeg??null)||!Object.is(item.endTangentAngleDeg,path.endAngleDeg??null))return false

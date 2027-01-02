@@ -2,7 +2,7 @@ import { beginSourceEvaluation,endSourceEvaluation,traceSourceCall,traceSourceBi
 import { setImmediate as nextJob } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { point,segment,polyline,bezier,arc,join,offsetLine,reverse,split,extract,onLine,corner,edge,extendTrim,intersection } from '../src/index.ts'
+import { point,segment,polyline,bezier,arc,join,offsetLine,reverse,split,extract,onLine,corner,extendTrim,intersection } from '../src/index.ts'
 import { initializeGeometryWasm,inspectArcEvidence,ordinaryPathCertificateStats,nativePathReferenceStats,sweepNativePathReferences,disposeNativePathReferences,canvasGeometry } from '../src/development.ts'
 import { ordinaryPathCertificate,nativePathReference,requireNativePathStore } from '../src/binding.ts'
 
@@ -155,8 +155,6 @@ assert.throws(()=>corner({...a},b,options),/Path/)
 assert.throws(()=>corner(a,b,{...options,extra:true} as typeof options))
 assert.throws(()=>corner(a,'end',b,'start',80))
 assert.throws(()=>corner(a,'end',b,'start',1,3))
-assert.throws(()=>edge(poly as unknown as typeof a,'end',b,'start'),/Polyline/)
-assert.throws(()=>extendTrim(poly as unknown as typeof a,'end',m),/Polyline/)
 assert.deepEqual(stats(),stable)
 
 // Corrupt the ordinary JS parse while the independent native read still owns

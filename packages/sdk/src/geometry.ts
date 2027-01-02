@@ -159,6 +159,7 @@ type ConsumedInput={role:string;value:Point|Path|number|boolean|ArcDirection|Pat
 const tangentDirections=new WeakMap<object,number>()
 const polarInputs=new WeakMap<object,import('./part-reuse.ts').PolarEvidence>()
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
+const endpointPolylineInputs=new WeakMap<object,readonly Path[]>()
 function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
 function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
   if(inputs?.length)consumedInputs.set(result,inputs)
@@ -866,7 +867,7 @@ function canonicalPath(path:Path):object{
   }
   throw new TypeError('Expected a constructed Path')
 }
-export type EndpointPath = Segment|Arc|Bezier|JoinedPath|OffsetPath
+export type EndpointPath = Segment|Arc|Bezier|Polyline|JoinedPath|OffsetPath
 export type ExtendTrimOptions=Readonly<{endpoint:PathEndpoint;target:Point}>
 export type ExtendTrimInput<P extends EndpointPath=EndpointPath>=Readonly<{source:P}>&ExtendTrimOptions
 export type EdgeOptions=Readonly<{endpoint1:PathEndpoint;endpoint2:PathEndpoint;intersectionIndex?:number}>
@@ -956,7 +957,6 @@ function requiredPathReference(path:Path):object|undefined{
   return source
 }
 function endpointOperand(path:Path,issueReversal=false):object{
-  if(path.kind==='polyline')throw new TypeError('Polyline endpoint processing is unavailable')
   if(isRetainedPath(path)){
     const reference=issueReversal?requiredPathReference(path):nativePathReference(path)
     if(!reference)throw Error('Native offset endpoint reference unavailable')
@@ -990,6 +990,7 @@ function decodeOrdinaryEndpoint(value:unknown,kind:Path['kind']):EndpointPath{
         exactOrdinaryContours.set(owner,contour)
       return owner
     }
+    case 'polyline':owner=polylineResult(presentation);break
     case 'arc':owner=arcResult(presentation);break
     case 'bezier':owner=bezierResult(presentation);break
     case 'joinedPath':owner=segmentedPathResult(presentation,'joinedPath',undefined,'certifiedOrdinary');break
@@ -1054,6 +1055,7 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
     }
     const result=decodeOrdinaryEndpoint(raw,source.kind)
     bindOrdinaryPathCertificate(result,objectRecord(raw,['path','certificate']).certificate)
+    if(source.kind==='polyline'&&demand.privateDemandActive()&&sourceInspectionActive())endpointPolylineInputs.set(result,[source])
     return retainInputs(result,inputs)
   }catch(error){discardEndpointResult(raw,source);throw error}
 }
@@ -1091,6 +1093,7 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
     for(let i=0;i<owners.length;i++)if(isRetainedPath(source[i]!))exactRetainedPaths.add(owners[i]!)
     const pair=Object.freeze({first:owners[0]!,second:owners[1]!,intersection})
     edgePairs.add(pair)
+    if(source.some(path=>path.kind==='polyline')&&demand.privateDemandActive()&&sourceInspectionActive())endpointPolylineInputs.set(pair,source)
     return retainInputs(pair,inputs)
   }catch(error){discardEndpointResult(peer(0),line1);discardEndpointResult(peer(1),line2);throw error}
 }
@@ -2279,6 +2282,24 @@ export const demand=createDemand({
   group:value=>groups.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
+  endpointPolylineContours(fn,value){
+    if(!value||typeof value!=='object'||(fn!==extendTrim&&fn!==edge))return
+    const inputs=endpointPolylineInputs.get(value)
+    endpointPolylineInputs.delete(value)
+    const vertices=(path:Polyline)=>{
+      const edges=polylineEvidence.get(path)!
+      return [inspectionPoint(edges[0]!.start),...edges.map(edge=>inspectionPoint(edge.end))]
+    }
+    const row=(projection:'result'|'first'|'second',index:number,result:unknown)=>{
+      if(!result||typeof result!=='object'||!paths.has(result)||(result as Path).kind!=='polyline')return
+      const source=inputs?.[index] as Polyline|undefined
+      if(!source||source.kind!=='polyline'||source.closed||(result as Polyline).closed)throw Error('Missing open polyline endpoint evidence')
+      return {projection,source:vertices(source),result:vertices(result as Polyline)}
+    }
+    const rows=fn===extendTrim?[row('result',0,value)]:[row('first',0,(value as EdgeResult).first),row('second',1,(value as EdgeResult).second)]
+    const contours=rows.filter(candidate=>candidate!==undefined)
+    return contours.length?contours:undefined
+  },
   transformPolylineTerminal(fn,value){
     if((fn!==transform&&fn!==mirrorMove)||!value||typeof value!=='object'||!paths.has(value)||(value as Path).kind!=='polyline')return
     const path=value as Polyline

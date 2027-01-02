@@ -193,7 +193,7 @@ fn ordinary_move(
             )
         }
         Some("joinedPath") => moved_receipt(path, end, target)?,
-        Some("line" | "arcLine") => simple_endpoint_path(path, end, point(p)?)?,
+        Some("line" | "arcLine" | "polyline") => simple_endpoint_path(path, end, point(p)?)?,
         _ => return Err("Unsupported edge source".into()),
     };
     Ok((json!({"path":moved}), OrdinaryOrigin::Edge(proof)))
@@ -205,9 +205,6 @@ impl Operation {
             self.sources[0].0.resolve_native()?,
             self.sources[1].0.resolve_native()?,
         ];
-        if pair.iter().any(|source| source.path["kind"] == "polyline") {
-            return Err("Unsupported edge source".into());
-        }
         if pair[0].generation == pair[1].generation {
             return Err("Edge requires distinct native sources".into());
         }
@@ -435,5 +432,137 @@ fn ordinary_edges_match_materialized_pairs() {
             );
         }
     }
+    run(json!({"op":"nativePathDispose","instance":instance}));
+}
+
+#[cfg(test)]
+#[test]
+fn polyline_endpoint_receipts_keep_exact_contours_and_atomic_pairs() {
+    let run = |request: Value| {
+        let r = test_request(request);
+        assert_eq!(r["ok"], true, "{r}");
+        r["geometry"].clone()
+    };
+    let refuse = |request: Value| {
+        let r = test_request(request);
+        assert_eq!(r["ok"], false, "{r}");
+    };
+    let instance = "3849eeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    run(json!({"op":"nativePathInit","instance":instance}));
+    let poly = |points: Value, closed: bool| {
+        run(json!({"op":"certifiedPrimitive",
+        "construction":{"op":"polyline","points":points,"closed":closed}}))
+    };
+    let segment = |start: Value, end: Value| {
+        run(json!({"op":"certifiedPrimitive",
+        "construction":{"op":"segment","start":start,"end":end}}))
+    };
+    let source = poly(json!([[0, 0], [10, 0], [10, 10]]), false);
+    let trim = |source: &Value, end: &str, at: Value| json!({"kind":"extendTrim","source":source,"endpoint":end,"target":at});
+    let derive = |operation: Value| json!({"op":"ordinaryDerive","operation":operation});
+    let contour = |path: &Value| {
+        let segments = path["segments"].as_array().unwrap();
+        let mut points = vec![path["start"].clone()];
+        points.extend(segments.iter().map(|s| s["end"].clone()));
+        points
+    };
+    let p = |x: f64, y: f64| json!({"x":x,"y":y});
+    for (end, target, vertices, length) in [
+        (
+            "end",
+            json!([10, 6]),
+            vec![p(0., 0.), p(10., 0.), p(10., 6.)],
+            16.,
+        ),
+        (
+            "end",
+            json!([10, 14]),
+            vec![p(0., 0.), p(10., 0.), p(10., 14.)],
+            24.,
+        ),
+        (
+            "start",
+            json!([-4, 0]),
+            vec![p(-4., 0.), p(10., 0.), p(10., 10.)],
+            24.,
+        ),
+        ("start", json!([10, 6]), vec![p(10., 6.), p(10., 10.)], 4.),
+    ] {
+        let operation = trim(&source, end, target);
+        let result = run(derive(operation.clone()));
+        let path = &result["path"];
+        assert_eq!(path["kind"], "polyline");
+        assert_eq!(path["closed"], false);
+        assert_eq!(path["length"], length);
+        assert_eq!(contour(path), vertices);
+        let verify = json!({"op":"ordinaryVerifyDerived","operation":operation,"path":path,"certificate":result["certificate"]});
+        run(verify.clone());
+        let mut forged = verify;
+        forged["operation"]["endpoint"] = json!(if end == "end" { "start" } else { "end" });
+        refuse(forged);
+    }
+    let repeated = poly(
+        json!([[0, 0], [0, 0], [10, 0], [10, 0], [10, 10], [10, 10]]),
+        false,
+    );
+    let result = run(derive(trim(&repeated, "end", json!([10, 0]))));
+    assert_eq!(
+        contour(&result["path"]),
+        vec![p(0., 0.), p(0., 0.), p(10., 0.), p(10., 0.)]
+    );
+    let result = run(derive(trim(&repeated, "end", json!([10, 14]))));
+    assert_eq!(
+        contour(&result["path"]),
+        vec![
+            p(0., 0.),
+            p(0., 0.),
+            p(10., 0.),
+            p(10., 0.),
+            p(10., 14.),
+            p(10., 14.)
+        ]
+    );
+    let crossing = poly(json!([[0, 0], [10, 10], [0, 10], [10, 0]]), false);
+    let closed = poly(json!([[0, 0], [10, 0], [10, 10]]), true);
+    let zero = poly(json!([[0, 0], [0, 0]]), false);
+    for (path, end, target) in [
+        (&source, "end", json!([0, 0])),
+        (&source, "start", json!([15, 0])),
+        (&source, "end", json!([11, 15])),
+        (&crossing, "end", json!([5, 5])),
+        (&closed, "end", json!([5, 0])),
+        (&zero, "end", json!([1, 0])),
+    ] {
+        refuse(derive(trim(path, end, target)));
+    }
+    let guide = segment(json!([4, 6]), json!([14, 6]));
+    let operation =
+        json!({"sources":[source,guide],"endpoints":["end","start"],"intersectionIndex":0});
+    let result = run(json!({"op":"retainedEdge","operation":operation}));
+    assert_eq!(result["target"], json!([10., 6.]));
+    assert_eq!(
+        contour(&result["outputs"][0]["path"]),
+        vec![p(0., 0.), p(10., 0.), p(10., 6.)]
+    );
+    assert_eq!(result["outputs"][0]["path"]["length"], 16.);
+    assert_eq!(result["outputs"][1]["path"]["length"], 4.);
+    let verify = json!({"op":"verifyRetainedEdge","operation":operation,"target":result["target"],"outputs":result["outputs"]});
+    run(verify.clone());
+    let mut forged = verify;
+    forged["outputs"][0]["path"]["segments"][0]["length"] = json!(11);
+    refuse(forged);
+    // The original remains live and unchanged; wrong index and overlap cannot
+    // produce either output of a pair.
+    let mut wrong = operation.clone();
+    wrong["intersectionIndex"] = json!(99);
+    refuse(json!({"op":"retainedEdge","operation":wrong}));
+    let mut overlap = operation.clone();
+    overlap["sources"][1] = segment(json!([10, 2]), json!([10, 8]));
+    refuse(json!({"op":"retainedEdge","operation":overlap}));
+    assert_eq!(source["path"]["length"], 20.);
+    assert_eq!(
+        run(derive(trim(&source, "end", json!([10, 14]))))["path"]["length"],
+        24.
+    );
     run(json!({"op":"nativePathDispose","instance":instance}));
 }

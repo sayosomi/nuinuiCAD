@@ -1701,6 +1701,9 @@ fn line_path(g: Value) -> Value {
 }
 
 fn simple_endpoint_path(path: &Value, end: &str, target: StructuralPoint) -> Result<Value, String> {
+    if path["kind"] == "polyline" {
+        return super::endpoint_move::move_polyline_endpoint(path, end, target);
+    }
     let mut result = simple_endpoint_result(path, end, target)?;
     Ok(if path["kind"] == "line" {
         line_path(result)

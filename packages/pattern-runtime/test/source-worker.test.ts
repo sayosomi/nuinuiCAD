@@ -8596,3 +8596,52 @@ export const view=canvas({draw:()=>Drawing({})})`
     assert.ok(validDemand(pattern.selective!,selected.demand!,selected.demand!.id,selected.canvasGeometry!,selected.value))
   }
 }))
+
+test('private open polyline endpoint processing preserves geometry, exact source slots and excludes cold work',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polyline,segment,extendTrim,edge,reverse} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(10,10),target=point(10,6)
+  const original=polyline([a,b,c]),twin=polyline([a,b,c])
+  const guide=segment(point(4,6),point(14,6))
+  const shortened=extendTrim(original,'end',target),connected=edge(original,'end',guide,'start')
+  const reversed=reverse(shortened),again=extendTrim(reversed,'start',point(10,8))
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const cold=polyline([point(99,99),point(100,100)])
+  return {drawing:{original,twin,target,guide,shortened,connected,reversed,again}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-polyline-endpoint',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!
+  const cold=sites.calls.find(call=>text.slice(call.call.start,call.call.end).startsWith('polyline([point(99'))!
+  assert.ok(cold);assert.ok(!receipt.work.some(row=>row.site===cold.id))
+  for(const mutate of [
+    (row:DemandReceipt['work'][number])=>{delete row.endpointPolylineContours},
+    (row:DemandReceipt['work'][number])=>{Object.assign(row.endpointPolylineContours![0]!.source[1]!,{x:11})},
+    (row:DemandReceipt['work'][number])=>{Object.assign(row.endpointPolylineContours![0]!.result[1]!,{x:9})},
+  ]){
+    const forged=structuredClone(receipt)
+    mutate(forged.work.find(row=>row.endpointPolylineContours?.length)!)
+    assert.equal(validDemand(pattern.selective!,forged,forged.id,result.canvasGeometry!,result.value),false)
+  }
+  const outputs=observedSourceOutputs(receipt)!,original=outputs.find(row=>row.path.join('.')==='original')!,twin=outputs.find(row=>row.path.join('.')==='twin')!
+  for(const [operation,role] of [['extendTrim','source'],['edge','line1']] as const){
+    const call=sites.calls.find(call=>call.operation===operation)!
+    assert.ok(call)
+    const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),call.id,role,'twin','2-'+operation,pattern.selective)
+    assert.ok(proposal?.pattern.selective)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),proposal.authority)
+    const next=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+    if(next.status!=='success')assert.fail(JSON.stringify(next))
+    assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,call,role,twin))
+    assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,call,role,original),false)
+    const contours=(geometry:typeof result.canvasGeometry)=>geometry?.map(item=>
+      Object.fromEntries(Object.entries(item).filter(([key])=>key!=='pairOccurrence')))
+    assert.deepEqual(contours(next.canvasGeometry),contours(result.canvasGeometry))
+  }
+}))

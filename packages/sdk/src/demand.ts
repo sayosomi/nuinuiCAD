@@ -16,8 +16,9 @@ type ScalarSelectors=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end'}>
 type ConstructionNumber=Readonly<{role:string;value:number}>
 type ConstructionChoice=Readonly<{role:string;value:string|boolean}>
 type ReversePolylineSeam=Readonly<{closed:boolean;sourceEnd:Readonly<{x:number;y:number}>;resultEnd:Readonly<{x:number;y:number}>}>
+type EndpointPolylineContour=Readonly<{projection:'result'|'first'|'second';source:readonly Readonly<{x:number;y:number}>[];result:readonly Readonly<{x:number;y:number}>[]}>
 type TransformPolylineTerminal=Readonly<{closed:boolean;end:Readonly<{x:number;y:number}>}>
-type Work = {aggregatePolylineTerminals?:readonly Readonly<{member:number;terminal:TransformPolylineTerminal}>[];transformPolylineTerminal?:TransformPolylineTerminal;reversePolylineSeam?:ReversePolylineSeam;extractionStations?:ExtractionStations;constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
+type Work = {endpointPolylineContours?:readonly EndpointPolylineContour[];aggregatePolylineTerminals?:readonly Readonly<{member:number;terminal:TransformPolylineTerminal}>[];transformPolylineTerminal?:TransformPolylineTerminal;reversePolylineSeam?:ReversePolylineSeam;extractionStations?:ExtractionStations;constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
 type MotionLiteral=Readonly<{site:string;operands:readonly Readonly<{role:string;original:number;value:number}>[]}>
@@ -57,6 +58,7 @@ export function createDemand(context:{
   pathParts:(value:object)=>readonly (readonly ['start'|'end'|'center',object])[]|undefined
   layer:(value:object)=>boolean
   group:(value:object)=>boolean
+  endpointPolylineContours?:(fn:(...args:never[])=>unknown,value:unknown)=>readonly EndpointPolylineContour[]|undefined
   transformPolylineTerminal?:(fn:(...args:never[])=>unknown,value:unknown)=>TransformPolylineTerminal|undefined
   reversePolylineSeam?:(fn:(...args:never[])=>unknown,values:unknown[],value:unknown)=>ReversePolylineSeam|undefined
   extractionStations?:(fn:(...args:never[])=>unknown,value:unknown)=>ExtractionStations|undefined
@@ -429,10 +431,12 @@ export function createDemand(context:{
         if(extractionStations)current(96)
         const reversePolylineSeam=owner.observeSource?context.reversePolylineSeam?.(fn,values,value):undefined
         if(reversePolylineSeam)current(112)
+        const endpointPolylineContours=owner.observeSource?context.endpointPolylineContours?.(fn,value):undefined
+        if(endpointPolylineContours)current(endpointPolylineContours.reduce((n,row)=>n+96+(row.source.length+row.result.length)*64,0))
         const transformPolylineTerminal=owner.observeSource?context.transformPolylineTerminal?.(fn,value):undefined
         if(transformPolylineTerminal)current(80)
         if(constructionInputs)current(constructionInputs.numbers.reduce((n,row)=>n+row.role.length+32,0)+(constructionInputs.choices?.reduce((n,row)=>n+row.role.length+(typeof row.value==='string'?row.value.length:5)+32,0)??0))
-        owner.work.push({site,instance,native,operands,origin,...(transformPolylineTerminal?{transformPolylineTerminal}:{}),...(reversePolylineSeam?{reversePolylineSeam}:{}),...(extractionStations?{extractionStations}:{}),...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
+        owner.work.push({site,instance,native,operands,origin,...(endpointPolylineContours?{endpointPolylineContours}:{}),...(transformPolylineTerminal?{transformPolylineTerminal}:{}),...(reversePolylineSeam?{reversePolylineSeam}:{}),...(extractionStations?{extractionStations}:{}),...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },
