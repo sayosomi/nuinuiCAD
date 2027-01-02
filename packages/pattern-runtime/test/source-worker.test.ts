@@ -9411,10 +9411,9 @@ export const view=canvas({draw:()=>Draw({})})`
   const compiled=await build({entryPoints:[join(root,'src/vscode/typeScriptCanvas.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022',jsx:'automatic',outfile:'canvas.js',define:{'process.env.NODE_ENV':'"production"','import.meta.env.VITE_EVALUATION_ENGINE':'"rust"','import.meta.env.DEV':'false','import.meta.hot':'undefined'}})
   await page.setViewportSize({width:1000,height:760})
   await page.setContent(`<!doctype html><html data-preview-nonce="trustedCanvasFixture123" data-preview-observation="true"><body class="vscode-canvas-webview"><header><span role="status"></span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-display-root></div><div data-ribbon-root></div></div></body></html>`)
-  await page.evaluate(()=>{
-    const messages:unknown[]=[]
-    Object.assign(window,{fixtureMessages:messages,acquireVsCodeApi:()=>({postMessage:(message:unknown)=>messages.push(message)})})
-  })
+  // Browser-owned fixture setup must not depend on TSX's Node-only
+  // inferred function-name helper when Playwright serializes callbacks.
+  await page.addScriptTag({content:'window.fixtureMessages=[];window.acquireVsCodeApi=()=>({postMessage:message=>window.fixtureMessages.push(message)})'})
   await page.addStyleTag({content:compiled.outputFiles.find(file=>file.path.endsWith('.css'))!.text})
   await page.addScriptTag({content:compiled.outputFiles.find(file=>file.path.endsWith('.js'))!.text})
   // A test-only observation projection; do not bring the app's JSX/DOM
