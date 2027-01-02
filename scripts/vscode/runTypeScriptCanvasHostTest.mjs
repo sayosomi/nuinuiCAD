@@ -3471,7 +3471,9 @@ try{
     await canvas.evaluate(el=>{const win=el.ownerDocument.defaultView;win.__creationEvents=[]
       const target=e=>({type:e.type,target:e.target?.tagName,className:String(e.target?.className??''),button:e.button,clientX:e.clientX,clientY:e.clientY,trusted:e.isTrusted,focus:el.ownerDocument.hasFocus()})
       for(const type of ['pointerdown','pointerup','pointercancel','lostpointercapture'])el.ownerDocument.addEventListener(type,e=>win.__creationEvents.push(target(e)),true)})
-    if(customHistoryPrototype){
+    {
+      // The standard native owner also has movable Layer chrome. Prove
+      // each physical sample hits the actual Canvas rather than that panel.
       const outer=window.locator('iframe.webview'),inner=window.frameLocator('iframe.webview').locator('iframe#active-frame')
       const owner=el=>({focused:el.ownerDocument.activeElement===el,hasFocus:el.ownerDocument.hasFocus(),tag:el.tagName})
       const focus=[await outer.evaluate(owner),await inner.evaluate(owner),await canvas.evaluate(owner)]
