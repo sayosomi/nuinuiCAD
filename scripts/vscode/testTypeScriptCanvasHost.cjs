@@ -5729,12 +5729,28 @@ const testFiniteChoiceCold=async extension=>{
   assert.ok(Math.abs(point(view,'p').y-22.5)<1e-8);assert.deepEqual(point(view,'marker'),{x:20,y:2});assert.deepEqual(point(view,'normal'),{x:1,y:80})
   const unrelated=view.geometry.filter(g=>g.path.join('.')!=='p')
   await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  if(process.env.NUI_TS_FINITE_VISUAL_RETAIN==='1'){
+    const current=await until(async()=>{
+      const rendered=await observation(),state=(await history()).filter(row=>row.type==='numericActivationHostState').at(-1)?.state
+      return rendered?.type==='rendered'&&!rendered.diagnostic&&rendered.generation===view.generation&&state?.scope?.generation===rendered.generation&&state.scope.revision===doc.version?rendered:false
+    },'actual current finite Step Canvas baseline and Source version')
+    fs.writeFileSync(path.join(root,'finite-choice-visual.json'),JSON.stringify(current));write({step:'finite choice visual baseline ready'})
+    await until(()=>fs.existsSync(path.join(root,'finite-choice-visual-started')),'real independent bitmap sampler')
+  }
   await step('p',"'convex'","'concave'",'Backward','context','caret')
   view=await renderedAfter(view.generation);assert.ok(Math.abs(point(view,'p').y+7.5)<1e-8)
   assert.deepEqual(view.geometry.filter(g=>g.path.join('.')!=='p'),unrelated)
+  if(process.env.NUI_TS_FINITE_VISUAL_RETAIN==='1'){
+    write({step:'finite choice visual accepted',view});await until(()=>fs.existsSync(path.join(root,'finite-choice-visual-done')),'actual pending finite-choice bitmap continuity')
+  }
   const final=text,before=final.replace("curveSide:'concave'","curveSide:'convex'")
-  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===before)
-  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===final)
+  if(visibleHistory){
+    view=await sourceVisibleUndoOrRedo(doc,'undo',()=>doc.getText()===before,'finiteChoice',view,'guide')
+    view=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===final,'finiteChoice',view,'guide')
+  }else{
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===before)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===final)
+  }
   await cmd('workbench.action.closeAllEditors')
   const diagnostic=await open('finite-choice-diagnostic.ts'),original=diagnostic.getText(),v=diagnostic.version
   const source=vscode.window.activeTextEditor,at=original.indexOf("'external'")
@@ -5751,6 +5767,12 @@ const testFiniteChoiceCold=async extension=>{
   assert.ok(!failed.geometry?.length,'no stale successful Canvas after failing geometry')
   await sourceUndoOrRedo(diagnostic,'undo',()=>diagnostic.getText()===original)
   await cmd('nuinuiCAD.openCanvas');const recovered=await renderedAfter(0);assert.ok(!recovered.diagnostic);assert.ok(recovered.geometry.some(g=>g.path.join('.')==='edge'))
+  const active=await vscode.window.showTextDocument(diagnostic,{viewColumn:vscode.ViewColumn.One,preserveFocus:false}),recoveredVersion=diagnostic.version
+  active.selection=new vscode.Selection(diagnostic.positionAt(at),diagnostic.positionAt(at+10));await cmd('workbench.action.focusActiveEditorGroup')
+  await until(async()=>vscode.window.activeTextEditor===active&&diagnostic.getText(active.selection)==="'external'"&&(await context()).step===true,'recovered current diagnostic choice')
+  write({step:'finite cold key Forward diagnostic current Canvas'})
+  await until(()=>diagnostic.getText()===invalid,'actual finite edit with current Canvas');assert.equal(diagnostic.version,recoveredVersion+1)
+  const terminal=await renderedAfter(recovered.generation);assert.ok(terminal.diagnostic?.includes('internal'));assert.ok(!terminal.geometry?.length,'terminal choice diagnostic retires visual pending history')
   write({step:'finite cold real Source-only normal activation, typed imported choice, boolean, native numeric, Palette/context, current ordinary Canvas, downstream geometry diagnostic, native Undo/Redo PASS',locale})
   await cmd('workbench.action.closeAllEditors')
 }

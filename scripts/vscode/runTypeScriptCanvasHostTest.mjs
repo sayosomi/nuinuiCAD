@@ -167,7 +167,7 @@ if(testScenario==='sourceVisualOpen'||testScenario==='projectionNames'||testScen
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...(testScenario==='sourceVisualOpen'?{'workbench.startupEditor':'none',...(restrictedVisual?{'security.workspace.trust.enabled':true,'security.workspace.trust.startupPrompt':'never','security.workspace.trust.banner':'never'}:{})}:{}),...((testScenario==='sourceVisualOpen'||testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='sourceVisualOpen'||testScenario==='curveSideStep'&&process.env.NUI_TS_FINITE_COLD_TEST==='1')?{'workbench.startupEditor':'none',...(restrictedVisual?{'security.workspace.trust.enabled':true,'security.workspace.trust.startupPrompt':'never','security.workspace.trust.banner':'never'}:{})}:{}),...((testScenario==='sourceVisualOpen'||testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     ...(testScenario==='projectionNames'?{'nuinuiCAD.canvas.display.showPointNames':true,'nuinuiCAD.canvas.display.showGeometryNames':true}:{}),
@@ -1333,7 +1333,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `)
 const finiteCold=testScenario==='curveSideStep'&&process.env.NUI_TS_FINITE_COLD_TEST==='1'
 const finiteChoice=testScenario==='curveSideStep'&&(finiteCold||process.env.NUI_TS_CURVE_CHOICE_TEST==='1')
-const numericJapanese=(testScenario==='numericMetadataSource'||finiteChoice)&&process.env.NUI_TS_NUMERIC_LOCALE==='ja'||testScenario==='sourceVisualOpen'&&process.env.NUI_TS_VISUAL_LOCALE==='ja'
+const numericJapanese=((testScenario==='numericMetadataSource'||finiteChoice)&&process.env.NUI_TS_NUMERIC_LOCALE==='ja')||(testScenario==='sourceVisualOpen'&&process.env.NUI_TS_VISUAL_LOCALE==='ja')
 if(numericJapanese){
   // A real localized workbench, not merely translated test labels.
   // Copy only the explicitly selected installed language pack into the
@@ -1357,7 +1357,7 @@ if(finiteCold){
 const Drawing=definePart(()=>{const a=arc(point(0,0),10),b=arc(point(10,0),10),edge=commonTangent(a,b,{kind:'external',side:'left'});return {edge}})
 export const view=canvas({draw:()=>Drawing({})})
 `)
-  writeFileSync(join(workspace,'finite-choice-cold.ts'),`import {canvas,definePart,point,bezier,tangentOffset} from '@nuinuicad/sdk'
+  writeFileSync(join(workspace,'finite-choice-cold.ts'),`import {canvas,definePart,point,segment,bezier,tangentOffset} from '@nuinuicad/sdk'
 import type {Mode} from './finite-choice-types.ts'
 const mode:Mode='z'
 const enabled:boolean=false
@@ -1369,7 +1369,8 @@ const Drawing=definePart(()=>{
   const p=tangentOffset(line,base,{distance:3*5,curveSide:'convex'})
   const marker=point(enabled?20:10,mode==='z'?1:mode==='x'?2:3)
   const normal=point(ordinary,80)
-  return {p,marker,normal}
+  const guide=segment(point(-40,40),point(40,40))
+  return {p,marker,normal,guide}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
@@ -3162,6 +3163,13 @@ try{
     await palette.locator('input').fill('>'+forward)
     try{await palette.getByText(forward,{exact:true}).first().waitFor({state:'visible',timeout:5000})}catch(error){console.log('finite cold actual Palette diagnostic',JSON.stringify(await palette.evaluate(el=>({text:el.innerText,input:el.querySelector('input')?.value,focused:document.activeElement?.className}))));await window.screenshot({path:join(scratch,'finite-cold-palette-failure.png')});throw error}
     await window.keyboard.press('Enter');await physical('Forward','ordinary')
+    if(process.env.NUI_TS_FINITE_VISUAL_RETAIN==='1'){
+      await waitCommandStep('finite choice visual baseline ready')
+      const prior=JSON.parse(readFileSync(join(workspace,'finite-choice-visual.json'),'utf8'))
+      const canvas=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame').locator('canvas')
+      await beginNativeSourceVisual(canvas,prior,'guide')
+      writeFileSync(join(workspace,'finite-choice-visual-started'),'ok')
+    }
     await waitCommandStep('finite cold context Backward p')
     await window.keyboard.press('Shift+F10')
     const menu=window.locator('.monaco-menu:visible'),group=menu.getByText('nuinuiCAD',{exact:true}).first()
@@ -3169,7 +3177,16 @@ try{
     const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]');await row.hover();await row.click({delay:150})
     const item=menu.getByText(ja?'ソース値を前へ戻す':'Step Source Value Backward',{exact:true}).first();await item.waitFor({state:'visible',timeout:10000})
     await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150});await menu.first().waitFor({state:'hidden',timeout:10000})
+    if(process.env.NUI_TS_FINITE_VISUAL_RETAIN==='1'){
+      await waitCommandStep('finite choice visual accepted')
+      const canvas=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame').locator('canvas')
+      const evidence=await finishNativeSourceVisual(canvas)
+      writeFileSync(join(workspace,'finite-choice-visual-evidence.json'),JSON.stringify(evidence,null,2));assertNativeSourceVisual(evidence)
+      writeFileSync(join(workspace,'finite-choice-visual-done'),'ok')
+    }
+    await visibleHistoryPair('finiteChoice')
     await waitCommandStep('finite cold key Forward diagnostic');await chord('Forward')
+    await waitCommandStep('finite cold key Forward diagnostic current Canvas');await chord('Forward')
   }
   if(testScenario==='curveSideStep'&&!finiteCold){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
