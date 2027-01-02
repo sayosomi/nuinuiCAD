@@ -52,6 +52,11 @@ function side(which:0|1|2){
   ]
 }
 const legacyNames:Readonly<Record<string,string>>={Main:'line',Same:'same',Curve:'curve',Sweep:'sweep',Open:'open',Joined:'joined'}
+const publicNames:Readonly<Record<string,string>>={
+  'cutting.line':'line','cutting.same':'same','cutting.curve':'curve','cutting.sweep':'sweep','cutting.open':'open','cutting.joined':'joined',
+  'cutting.outline.line':'line','cutting.outline.same':'same','cutting.curves.curve':'curve','cutting.curves.sweep':'sweep',
+  'cutting.paths.open':'open','cutting.paths.joined':'joined'
+}
 function near(actual:unknown,expected:unknown,path:string){
   if(typeof expected==='number'){
     assert.ok(typeof actual==='number'&&Math.abs(actual-expected)<1e-9,`${path}: ${actual} != ${expected}`)
@@ -62,7 +67,7 @@ function near(actual:unknown,expected:unknown,path:string){
     assert.ok(actual&&typeof actual==='object',path)
     const a=actual as Record<string,unknown>,e=expected as Record<string,unknown>
     assert.deepEqual(Object.keys(a).filter(k=>k!=='elementId').sort(),Object.keys(e).sort(),path)
-    for(const key of Object.keys(e))near(key==='name'&&typeof a[key]==='string'?(legacyNames[a[key]]??a[key].replace(/^cutting\./u,'')):a[key],e[key],path+'.'+key)
+    for(const key of Object.keys(e))near(key==='name'&&typeof a[key]==='string'?(legacyNames[a[key]]??publicNames[a[key]]??a[key]):a[key],e[key],path+'.'+key)
   }else assert.equal(actual,expected,path)
 }
 export function assertLayoutPhysicalOracle(placements:readonly {drawables:readonly unknown[]}[],physical:{svg?:unknown;renderedBounds:unknown;bounds:unknown}){
