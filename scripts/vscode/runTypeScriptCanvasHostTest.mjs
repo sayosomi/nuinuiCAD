@@ -2320,13 +2320,23 @@ try{
   }
   if(testScenario==='numericDrag'){
     const mod=process.platform==='darwin'?'Meta':'Control'
+    await waitCommandStep('TS native fence Canvas ready for native focus')
+    const initialFrame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),initialCanvas=initialFrame.locator('canvas')
+    await initialCanvas.click({position:await uncoveredBlank(initialCanvas)})
+    const actualFocus=async(canvas)=>{
+      const owner=el=>({focused:el.ownerDocument.hasFocus(),active:el.ownerDocument.activeElement===el})
+      return [await window.locator('iframe.webview').evaluate(owner),await window.frameLocator('iframe.webview').locator('iframe#active-frame').evaluate(owner),await canvas.evaluate(owner)]
+    }
+    assert.ok((await actualFocus(initialCanvas)).every(owner=>owner.focused&&owner.active),'actual native blank click focuses Canvas before starting a gesture')
+    writeFileSync(join(workspace,'native-fence-canvas-focused'),'ok')
     for(const phase of ['provisional','submitted']){
       for(const key of ['s','z','Shift+z','y']){
         await waitCommandStep('TS native fence '+phase+' '+key)
         const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
         const canvas=frame.locator('canvas')
-        // Busy notices may temporarily move workbench focus. Route the
-        // next shortcut to the actual same Canvas without a pointer click.
+        // Do not restore focus during an unclaimed gesture or a submitted
+        // native edit. A lost actual focus chain is evidence, not permission
+        // to synthesize the next keyboard route.
         const observe=async(locator,install=false)=>locator.evaluate((el,install)=>{
           const doc=el.ownerDocument,win=doc.defaultView
           if(install&&!win.__nuiFenceKeys){
@@ -2347,13 +2357,8 @@ try{
           writeFileSync(join(scratch,'native-fence-focus.ndjson'),JSON.stringify(row)+'\n',{flag:'a'})
           return row
         }
-        if(fenceDiagnostic)await trace('before-existing-focus',true)
-        await canvas.focus()
-        assert.ok(await canvas.evaluate(el=>el.ownerDocument.activeElement===el))
-        if(fenceDiagnostic){
-          const before=await trace('before-key')
-          assert.ok([before.outer,before.wrapper,before.inner].every(owner=>owner.focused&&owner.active),'native fence shortcut must target full actual Canvas focus chain, not just inner activeElement')
-        }
+        if(fenceDiagnostic)await trace('before-key',true)
+        assert.ok((await actualFocus(canvas)).every(owner=>owner.focused&&owner.active),'native fence shortcut must retain full actual Canvas focus chain')
         await window.keyboard.press(mod+'+'+key)
         if(fenceDiagnostic)await trace('after-key')
       }

@@ -2472,6 +2472,14 @@ const testNumericDrag=async()=>{
   ]){
     const doc=await open(file);await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);
     await until(canvasActive,'actual numeric drag Canvas active');
+    if(file==='drag-positional.ts'){
+      // Native key tests require genuine Canvas DOM focus, not merely
+      // active panel state or an inner activeElement set by a test script.
+      // Establish it by a real blank click before any held transaction.
+      write({step:'TS native fence Canvas ready for native focus'})
+      await until(()=>fs.existsSync(path.join(root,'native-fence-canvas-focused')),'actual native blank click establishes full Canvas focus')
+      assert.ok(await canvasActive())
+    }
     const initial=doc.getText(),version=doc.version,beforeHistory=await cmd('nuinuiCAD.testTsCanvasHistory'),priorDragEvents=beforeHistory.filter(o=>o.type.startsWith('numericDrag')).length,priorRenders=beforeHistory.filter(o=>o.type==='rendered').length,tip=view.geometry.find(g=>g.path.join('.')==='hand.tip').point;
     const start={x:view.size.width/2+view.viewport.panX+tip.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-tip.y*view.viewport.zoom};
     const at=(dx,dy)=>({x:start.x+dx*view.viewport.zoom,y:start.y-dy*view.viewport.zoom});
