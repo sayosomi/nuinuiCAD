@@ -1684,13 +1684,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             if(file===entry.file)return
             const filename=regular(resolve(root,...file.split('/')),root),doc=knownDocument??await reader.openDocument(file)
             if(!originCurrent()||doc===document||canonicalPath(doc.uri)!==filename||doc.getText()!==predecessor.snapshot.files.find(source=>source.path===file)?.text||!nativeCanvasWritePermissionIsCurrent(doc))return
-            const reader=canvasSourceReader(doc,compiler),snapshot=reader.snapshot('foreign-history-target'),entries=compiler.inspectCanvasEntries(snapshot,reader.entryFile)
+            const destinationReader=canvasSourceReader(doc,compiler),snapshot=destinationReader.snapshot('foreign-history-target'),entries=compiler.inspectCanvasEntries(snapshot,destinationReader.entryFile)
             if(!entries.length){missingEntry=true;return}
-            targetDoc=doc;targetReader=reader;watch(reader.root)
+            targetDoc=doc;targetReader=destinationReader;watch(destinationReader.root)
             // Never refresh prior origin versions. Only newly discovered
             // target buffers join the same continuous lease.
             for(const opened of vscode.workspace.textDocuments)if(relevantPath(opened.uri)&&!bufferVersions.has(opened))bufferVersions.set(opened,opened.version)
-            return {doc,entry:{reader,version:doc.version,entryNames:entries,fingerprint:compiler.inspectPatternIdentity(snapshot,{file:reader.entryFile,exportName:entries[0]!}).sourceFingerprint}}
+            return {doc,entry:{reader:destinationReader,version:doc.version,entryNames:entries,fingerprint:compiler.inspectPatternIdentity(snapshot,{file:destinationReader.entryFile,exportName:entries[0]!}).sourceFingerprint}}
           },destinationCurrent,
           retire,
           activate:async doc=>{
@@ -2490,7 +2490,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             void (async()=>{
               try{
                 const path=regular(resolve(root,...definition.file.split('/')),root)
-                const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path))
+                const doc=nativeHistoryPrototype?await reader.openDocument(definition.file):await vscode.workspace.openTextDocument(vscode.Uri.file(path))
                 if(!stillCurrent()||doc.getText()!==prior.snapshot.files.find(source=>source.path===definition.file)?.text
                   ||definition.range.start<0||definition.range.end>doc.getText().length)return
                 await vscode.window.showTextDocument(doc,{selection:new vscode.Range(doc.positionAt(definition.range.start),doc.positionAt(definition.range.end))})
@@ -2585,7 +2585,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           finishDrag(request,'This point cannot be directly dragged: '+message(error))
           if(definition&&vscode.workspace.isTrusted){
             const path=regular(resolve(root,...definition.file.split('/')),root)
-            const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path))
+            const doc=nativeHistoryPrototype?await reader.openDocument(definition.file):await vscode.workspace.openTextDocument(vscode.Uri.file(path))
             if(generation===request.generation&&panel.active&&!pendingDrag&&doc.getText()===request.snapshot.files.find(file=>file.path===definition.file)?.text){
               // Reuse the source editor lane, as ordinary Canvas navigation
               // does. Opening a formula in the active Canvas group covers
@@ -3062,7 +3062,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           })
           if(!chosen||!options.includes(chosen)||!isCurrent())return
           const location=chosen.location,file=regular(resolve(root,...location.file.split('/')),root)
-          const targetDocument=await vscode.workspace.openTextDocument(vscode.Uri.file(file))
+          const targetDocument=nativeHistoryPrototype?await reader.openDocument(location.file):await vscode.workspace.openTextDocument(vscode.Uri.file(file))
           if(!isCurrent()||location.range.start<0||location.range.end<=location.range.start||location.range.end>targetDocument.getText().length)return
           const range=new vscode.Range(targetDocument.positionAt(location.range.start),targetDocument.positionAt(location.range.end))
           const column=vscode.window.visibleTextEditors.find(editor=>editor.document===targetDocument)?.viewColumn??sourceColumn
@@ -3120,7 +3120,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(request.kind==='reveal'){post({type:'applyReveal',generation,request:request.id});return}
         try{
           const file=regular(resolve(root,...location.file.split('/')),root)
-          const document=await vscode.workspace.openTextDocument(vscode.Uri.file(file))
+          const document=nativeHistoryPrototype?await reader.openDocument(location.file):await vscode.workspace.openTextDocument(vscode.Uri.file(file))
           if(!requestCurrent(request)||location.range.start<0||location.range.end<=location.range.start||location.range.end>document.getText().length)return
           const range=new vscode.Range(document.positionAt(location.range.start),document.positionAt(location.range.end))
           pendingNavigation=undefined
