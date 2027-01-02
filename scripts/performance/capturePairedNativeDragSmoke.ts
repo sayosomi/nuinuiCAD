@@ -6,7 +6,7 @@ import {execFileSync} from "node:child_process";
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,renameSync,rmSync,copyFileSync} from "node:fs";
 import {dirname,join,resolve,basename} from "node:path";
 import {fileURLToPath} from "node:url";
-import {_electron} from "playwright";
+import {_electron,type Locator} from "playwright";
 import {sourceFingerprint} from "../../packages/pattern-runtime/src/source-fingerprint";
 import type {PairedDragBrowserCaptureReader,BrowserPairedDragSnapshot} from "../../src/performance/pairedDragBrowserObserver";
 import {preparePairedDragFixture,verifyPairedDragReleaseSource,PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA} from "./preparePairedDragFixture";
@@ -29,6 +29,19 @@ const prescribedSurface={cssWidthPx:423,cssHeightPx:677,backingWidthPx:423,backi
 const windowSizes={legacy:[1500,800],typescript:[1500,804]} as const;
 type Side=keyof typeof windowSizes;
 type Settled=NonNullable<ReturnType<PairedDragBrowserCaptureReader["settled"]>>;
+// Existing native Host tests focus the actual Canvas and prove both outer
+// workbench and inner Webview ownership before physical input. No focus
+// restoration or synthetic event occurs during the measured gesture.
+async function installOuterFocusTrace(locator:Locator){
+  await locator.evaluate(el=>{
+    const doc=el.ownerDocument,win=doc.defaultView!;
+    const trace:unknown[]=[];const label=(target:unknown)=>{const t=target as {tagName?:string;id?:string}|null;return t?.tagName?`${t.tagName.toLowerCase()}${t.id?`#${t.id}`:""}`:target===win?"window":target===doc?"document":"none"};
+    const record=(type:string,target:unknown,related:unknown)=>trace.push({type,at:performance.now(),timeOrigin:performance.timeOrigin,activeElement:label(doc.activeElement),expectedActive:doc.activeElement===el,documentFocused:doc.hasFocus(),visibility:doc.visibilityState,target:label(target),related:label(related)});
+    for(const type of ["focus","blur","focusin","focusout","visibilitychange"])win.addEventListener(type,event=>{record(type,event.target,(event as unknown as {relatedTarget?:unknown}).relatedTarget);queueMicrotask(()=>record(type+":settled",event.target,(event as unknown as {relatedTarget?:unknown}).relatedTarget))},{capture:true});
+    (win as unknown as {__nuiPairedDragOuterFocus:unknown[]}).__nuiPairedDragOuterFocus=trace;record("initial",el,undefined);
+  });
+  return ()=>locator.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedDragOuterFocus?:unknown[]}).__nuiPairedDragOuterFocus);
+}
 
 async function main(){
   const [arg,executable,nativeRelease,...extra]=process.argv.slice(2);assert(arg&&executable&&nativeRelease&&(extra.length===0||extra.length===1&&extra[0]==="--diagnose-typescript"),"usage: tsx scripts/performance/capturePairedNativeDragSmoke.ts <new-output> <VSCode Electron> <release evaluation_stdio> [--diagnose-typescript]");
@@ -53,7 +66,7 @@ async function main(){
     const hostConfig=join(scratch,"host.json");save(hostConfig,config);
     let app:Awaited<ReturnType<typeof _electron.launch>>|undefined;
     let readBrowser:(()=>Promise<BrowserPairedDragSnapshot|undefined>)|undefined;
-    let readDiagnostics:(()=>Promise<unknown>)|undefined;let diagnoseHost:(()=>Promise<unknown>)|undefined;
+    let readDiagnostics:(()=>Promise<unknown>)|undefined;let readOuterFocus:(()=>Promise<unknown>)|undefined;let diagnoseHost:(()=>Promise<unknown>)|undefined;
     const dispatches:PointerDispatchReceipt[]=[],partial:Record<string,unknown>={};let abort:PointerStreamAbortReceipt|undefined;
     const wait=async<T>(probe:()=>Promise<T|undefined>,label:string,timeout=60000):Promise<T>=>{
       const deadline=performance.now()+timeout;while(performance.now()<deadline){if(existsSync(config.failurePath))throw Error(JSON.stringify(json(config.failurePath)));const value=await probe();if(value!==undefined)return value;await delay(50);}throw Error(label);
@@ -92,6 +105,11 @@ async function main(){
       const before=await command("snapshot");partial.before=before;assert.equal(before.version,opened.version);assert.equal(before.text,opened.text);assert.equal(before.changes.length,0);
       const canvasBox=await canvas.boundingBox();const localBox=await canvas.evaluate(el=>{const b=el.getBoundingClientRect(),bitmap=el as unknown as {width:number;height:number};return {x:b.x,y:b.y,width:b.width,height:b.height,clientWidth:el.clientWidth,clientHeight:el.clientHeight,backingWidth:bitmap.width,backingHeight:bitmap.height}});partial.pointerCalibration={canvasBox,localBox};assert(canvasBox);
       const {driverPageOrigin,start,end}=calibrateNativeDragPointer(canvasBox,localBox,initial.surface,{zoom:initial.zoom,...initial.viewport},PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA);partial.pointerCalibration={canvasBox,localBox,start,end,driverPageOrigin};
+      await window.bringToFront();await canvas.focus();
+      const workbenchFrame=window.locator("iframe.webview"),wrapperFrame=window.frameLocator("iframe.webview").locator("iframe#active-frame");
+      const focusOwner=(locator:Locator)=>locator.evaluate(el=>({active:el.ownerDocument.activeElement===el,focused:el.ownerDocument.hasFocus()}));
+      const focusChain=await wait(async()=>{const outer=await focusOwner(workbenchFrame),wrapper=await focusOwner(wrapperFrame),inner=await focusOwner(canvas);return outer.active&&outer.focused&&wrapper.active&&inner.active&&inner.focused?{outer,wrapper,inner}:undefined},"actual workbench and Webview focus ownership",5000);
+      partial.focusChain=focusChain;const outerTrace=await installOuterFocusTrace(workbenchFrame),wrapperTrace=await installOuterFocusTrace(wrapperFrame);readOuterFocus=async()=>({workbench:await outerTrace(),wrapper:await wrapperTrace()});
       const gesture=randomUUID();const armed=await canvas.evaluate((el,arm)=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.arm(arm),{gesture,targetPath:"Motion.A",sourceVersion:before.version});assert(armed);
       const driver=await streamNativeDragPointer(window.mouse,start,end,{cancelBeforeRelease:()=>window.keyboard.press("Escape"),onDispatch:d=>dispatches.push(d),onAbort:a=>{abort=a}});partial.driver=driver;
       const final=await current(before.version+1);partial.final=final;const after=await command("snapshot");partial.after=after;assert.equal(after.version,before.version+1);
@@ -117,11 +135,13 @@ async function main(){
       // destroy its Webview immediately), irrespective of later admission.
       save(join(evidence,"browser-raw.json"),browser);
       save(join(evidence,"host-receipts.json"),{before,after,resetSnapshot});
-      save(join(evidence,"setup.json"),{initialBeforeCalibration,initial,pointerCalibration:partial.pointerCalibration});
+      save(join(evidence,"setup.json"),{initialBeforeCalibration,initial,pointerCalibration:partial.pointerCalibration,focusChain:partial.focusChain});
+      if(readOuterFocus)save(join(evidence,"outer-focus.json"),await readOuterFocus());
       save(join(evidence,"raw-analysis.json"),analysis);assert(analysis.valid,analysis.problems.join(", "));
       assert(!resetSnapshot.dirty);for(const [name,text] of files)assert.equal(readFileSync(join(workspace,name),"utf8"),text,"no disk mutation");
       await command("finish");assert.deepEqual(build(),pinned);assert.equal(git("status","--porcelain"),"");entry.status="complete";
     }catch(error){entry.status="failed";save(join(evidence,"driver-failure.json"),{error:String(error),dispatches,abort,partial});
+      if(readOuterFocus)try{save(join(evidence,"outer-focus.json"),await readOuterFocus())}catch{/* actual failure retained */}
       if(readDiagnostics)try{save(join(evidence,"browser-diagnostics.json"),await readDiagnostics())}catch{/* actual failure retained */}
       if(diagnoseHost)try{save(join(evidence,"host-diagnostics.json"),await diagnoseHost())}catch{/* actual failure retained */}
       throw error;
