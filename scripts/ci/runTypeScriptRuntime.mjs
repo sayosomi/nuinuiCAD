@@ -24,7 +24,7 @@ export const lanes = {
   'reuse-a': [reuseFile],
   'reuse-b': [reuseFile],
   edits: ['point-conversion.node.ts', 'projected-drag.node.ts'].map(name => runtime + name),
-  demand: [runtime + 'demand-worker.node.ts', runtime + 'formal-output.node.ts', runtime + 'formal-layer-membership-research.node.mjs', runtime + 'formal-layer-intents-research.node.mjs'],
+  demand: [runtime + 'demand-worker.node.ts', runtime + 'formal-output.node.ts', runtime + 'formal-layer-membership-research.node.mjs', runtime + 'formal-layer-intents-research.node.mjs', runtime + 'formal-layer-saved-research.node.mjs'],
   'source-worker-large': [sourceWorker],
   'source-worker-a': [sourceWorker],
   'source-worker-b': [sourceWorker]
