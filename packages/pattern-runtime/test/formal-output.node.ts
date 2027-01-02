@@ -8,6 +8,7 @@ import {chromium} from 'playwright'
 import {discoverFormalOutput,prepareFormalComputation,currentFormalComputation,formalComputationAuthority} from '../src/formal-output.ts'
 import type {FormalHostState,FormalOutputDeclaration,PreparedFormalComputation} from '../src/formal-output.ts'
 import type {FormalDrawingResult} from '../src/formal-execution.ts'
+import {captureFormalPreparation,formalPreparationSeal} from '../src/formal-preparation-seal.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
 const root=fileURLToPath(new URL('../../../',import.meta.url))
@@ -57,7 +58,10 @@ test('formal designation is inert and distinct from Canvas, ordinary TS and copi
   assert.equal(prepared.exportEligible,false)
   assert.equal(currentFormalComputation(prepared,h.state()),true)
   assert.equal(currentFormalComputation({...prepared},h.state()),false)
-  assert.ok(formalComputationAuthority(prepared,h.state()))
+  const authority=formalComputationAuthority(prepared,h.state())
+  assert.ok(authority?.preparationSeal)
+  assert.equal(formalComputationAuthority({...prepared,execution:{...prepared.execution,bundle:prepared.execution.bundle+'\n// substituted'}},h.state()),undefined)
+  assert.equal(authority.preparationSeal,await formalPreparationSeal(captureFormalPreparation(structuredClone(prepared)).canonical))
   h.dirty.add('body.ts')
   assert.equal(currentFormalComputation(prepared,h.state()),false)
   h.dirty.clear()
@@ -79,6 +83,19 @@ test('formal designation is inert and distinct from Canvas, ordinary TS and copi
   assert.equal(currentFormalComputation(prepared,h.state()),false)
 })
 
+test('formal seal owns exact data without signed-zero, absent or accessor collisions',async()=>{
+  const zero=await formalPreparationSeal(captureFormalPreparation({value:0}).canonical)
+  const negativeZero=await formalPreparationSeal(captureFormalPreparation({value:-0}).canonical)
+  const absent=await formalPreparationSeal(captureFormalPreparation({}).canonical)
+  const undefinedOwn=await formalPreparationSeal(captureFormalPreparation({value:undefined}).canonical)
+  assert.notEqual(zero,negativeZero);assert.notEqual(absent,undefinedOwn)
+  const original={nested:{value:1}},captured=captureFormalPreparation(original)
+  original.nested.value=2
+  assert.equal(captured.owned.nested.value,1);assert.ok(Object.isFrozen(captured.owned.nested))
+  assert.throws(()=>captureFormalPreparation({get value(){throw Error('getter executed')}}),/own data/)
+  assert.throws(()=>captureFormalPreparation({value:Infinity}),/number/)
+})
+
 test('formal selection refuses applicable static errors, unresolved or unsaved dependencies and late preparation',async()=>{
   for(const [name,changed] of [
     ['unrelated static error',{...files,'entry.ts':files['entry.ts']+'\nconst unrelated:number="wrong"'}],
@@ -94,7 +111,7 @@ test('formal selection refuses applicable static errors, unresolved or unsaved d
   await assert.rejects(pending,/saved source/)
 })
 
-async function actualBrowser(check:(run:(prepared:PreparedFormalComputation,authority:ReturnType<typeof formalComputationAuthority>,mode?:'cancel'|'stale'|'cloned'|'abort')=>Promise<FormalDrawingResult>)=>Promise<void>){
+async function actualBrowser(check:(run:(prepared:PreparedFormalComputation,authority:ReturnType<typeof formalComputationAuthority>,mode?:'cancel'|'stale'|'cloned'|'abort'|'no-dispatch'|'revoke-seal'|'mutate-candidate')=>Promise<FormalDrawingResult>)=>Promise<void>){
   const js=(await build({stdin:{contents:`
     import { runFormalDrawing } from './packages/pattern-runtime/src/formal-execution.ts'
     import { BrowserWorkerTransport } from './packages/pattern-runtime/src/browser.ts'
@@ -104,11 +121,18 @@ async function actualBrowser(check:(run:(prepared:PreparedFormalComputation,auth
       const wasm=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))
       if(mode==='cancel')signal.abort()
       const pending=runFormalDrawing(prepared,()=>authority,()=>{
+        if(mode==='no-dispatch')throw Error('Unexpected altered preparation dispatch')
         const transport=new BrowserWorkerTransport(document)
+        if(mode==='revoke-seal')return {run:(...args)=>{
+          const pending=transport.run(...args)
+          authority={...authority,preparationSeal:'revoked'}
+          return pending
+        },dispose:()=>transport.dispose()}
         return mode==='cloned'?{run:async(...args)=>({...await transport.run(...args)}),dispose:()=>transport.dispose()}:transport
       },wasm,10000,signal.signal)
       if(mode==='stale')authority=undefined
       if(mode==='abort')signal.abort()
+      if(mode==='mutate-candidate')prepared.execution.bundle+=' // later caller mutation'
       return pending
     }`,resolveDir:root,loader:'ts'},bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
   const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
@@ -153,6 +177,28 @@ test('formal required drawing runs only selected native closure, rejects require
   assert.equal((await run({...prepared,declaration:{...prepared.declaration,id:'not-selected'}},authority)).status,'cancelled')
   assert.equal((await run(prepared,undefined)).status,'cancelled')
   assert.equal((await run(prepared,authority,'cloned')).status,'error')
+  const changedBundle={...prepared,execution:{...prepared.execution,bundle:prepared.execution.bundle+'\n// substituted exact bundle'}}
+  assert.equal((await run(changedBundle,authority,'no-dispatch')).status,'cancelled')
+  // Alter the actual demanded Point's compiled operand without changing
+  // its authored site, receipt identity or trusted host authority.
+  const pointSite=result.drawing.demand!.work.find(row=>row.site.startsWith('body.ts:'))!.site
+  const quoted=JSON.stringify(pointSite).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
+  const compiledPoint=new RegExp('('+quoted+',\\s*point,\\s*\\[)2,\\s*5\\]')
+  const substituted=prepared.execution.bundle.replace(compiledPoint,(_match,prefix:string)=>prefix+'9, 5]')
+  assert.notEqual(substituted,prepared.execution.bundle,'actual compiled demanded point operand')
+  assert.equal((await run({...prepared,execution:{...prepared.execution,bundle:substituted}},authority,'no-dispatch')).status,'cancelled')
+  const changedPlan={...prepared,execution:{...prepared.execution,selective:{...prepared.execution.selective!,
+    slots:[...prepared.execution.selective!.slots,'forged:0-1']}}}
+  assert.equal((await run(changedPlan,authority,'no-dispatch')).status,'cancelled')
+  const changedIdentity={...prepared,identity:{...prepared.identity,sourceFingerprint:'forged'}}
+  assert.equal((await run(changedIdentity,authority,'no-dispatch')).status,'cancelled')
+  // The same legitimate authority and same execution identity cannot
+  // authorize an added prepared field, even when ordinary checks ignore it.
+  const altered={...prepared,execution:{...prepared.execution,curveSideStepTarget:undefined}} as unknown as PreparedFormalComputation
+  assert.equal((await run(altered,authority,'no-dispatch')).status,'cancelled')
+  assert.equal((await run(prepared,authority,'revoke-seal')).status,'cancelled')
+  const owned=await run(prepared,authority,'mutate-candidate')
+  assert.equal(owned.status,'drawing-computed')
   const bad=host({...files,'body.ts':files['body.ts'].replace('point(2,5)','point(1/0,5)')})
   const invalid=await prepareFormalComputation(discoverFormalOutput(declaration,bad.state()),bad.state)
   const failure=await run(invalid,formalComputationAuthority(invalid,bad.state()))

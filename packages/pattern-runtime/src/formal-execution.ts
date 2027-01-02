@@ -1,6 +1,7 @@
 import { authorized } from './contracts.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, TransportFactory } from './contracts.ts'
 import { PatternSession } from './session.ts'
+import {captureFormalPreparation,formalPreparationSeal} from './formal-preparation-seal.ts'
 import type { PreparedFormalComputation, FormalComputationAuthority, FormalOutputDeclaration } from './formal-output.ts'
 
 export type FormalDrawingResult =
@@ -16,7 +17,17 @@ export async function runFormalDrawing(prepared:PreparedFormalComputation,curren
   factory:TransportFactory,wasm:Uint8Array,timeoutMs:number,signal?:AbortSignal):Promise<FormalDrawingResult>{
   const cancelled={status:'cancelled' as const,exportEligible:false as const}
   const error=(diagnostic:string)=>({status:'error' as const,diagnostic,exportEligible:false as const})
-  if(prepared.kind!=='formal-computation'||prepared.declaration.kind!=='formal-output'||prepared.exportEligible!==false||
+  // Own the complete handoff synchronously before the asynchronous digest.
+  // The input object is not trusted compiler custody after serialization.
+  if(signal?.aborted)return cancelled
+  let seal:string
+  try{
+    const captured=captureFormalPreparation(prepared)
+    prepared=captured.owned
+    seal=await formalPreparationSeal(captured.canonical)
+  }catch{return error('Invalid formal preparation handoff')}
+  if(!prepared||prepared.kind!=='formal-computation'||!prepared.declaration||prepared.declaration.kind!=='formal-output'||!prepared.declaration.root||
+    !prepared.identity||!prepared.identity.entry||!prepared.execution||prepared.exportEligible!==false||
     !prepared.execution.selective||prepared.execution.reusable||prepared.execution.sourceSites||
     !prepared.execution.canvasPreview||prepared.execution.selective.motion)
     return error('Unproven formal drawing computation')
@@ -28,7 +39,7 @@ export async function runFormalDrawing(prepared:PreparedFormalComputation,curren
     try{
       const exact=!signal?.aborted&&current()
       if(exact&&exact.kind==='formal-computation-authority'&&exact.declaration.kind==='formal-output'&&
-        exact.declaration.id===prepared.declaration.id&&exact.declaration.root.file===prepared.declaration.root.file&&
+        exact.preparationSeal===seal&&exact.declaration.id===prepared.declaration.id&&exact.declaration.root.file===prepared.declaration.root.file&&
         exact.declaration.root.exportName===prepared.declaration.root.exportName&&
         authorized({...exact.identity,trusted:exact.execution.trusted},identity)&&authorized(exact.execution,execution))
         return exact.execution

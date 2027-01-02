@@ -1,6 +1,7 @@
 import { collectCanvasSources, inspectFormalOutputRoot, inspectPatternIdentity, preparePattern } from './compiler.ts'
 import type { PatternSnapshot } from './compiler.ts'
 import { authorized } from './contracts.ts'
+import {captureFormalPreparation,formalPreparationSeal} from './formal-preparation-seal.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
 
 // Interim host-private designation only. The eventual formal author syntax
@@ -21,17 +22,10 @@ export type PreparedFormalComputation=Readonly<{
   execution:PreparedPattern;exportEligible:false
 }>
 export type FormalComputationAuthority=Readonly<{
-  kind:'formal-computation-authority';declaration:FormalOutputDeclaration;identity:ExecutionIdentity;execution:ExecutionAuthority
+  kind:'formal-computation-authority';declaration:FormalOutputDeclaration;identity:ExecutionIdentity;execution:ExecutionAuthority;preparationSeal:string
 }>
 const discoveries=new WeakMap<FormalDiscovery,{declaration:FormalOutputDeclaration;identity:ExecutionIdentity}>()
-const preparations=new WeakMap<PreparedFormalComputation,{identity:ExecutionIdentity;declaration:FormalOutputDeclaration;execution:PreparedPattern}>()
-
-function freezePrepared(value:object,seen=new WeakSet<object>()){
-  if(seen.has(value))return
-  seen.add(value)
-  for(const child of Object.values(value))if(child&&typeof child==='object')freezePrepared(child,seen)
-  Object.freeze(value)
-}
+const preparations=new WeakMap<PreparedFormalComputation,{identity:ExecutionIdentity;declaration:FormalOutputDeclaration;execution:PreparedPattern;seal:string}>()
 
 function declarationCopy(declaration:FormalOutputDeclaration):FormalOutputDeclaration{
   if(declaration.kind!=='formal-output'||typeof declaration.id!=='string'||!declaration.id||declaration.id.length>1024||
@@ -91,9 +85,13 @@ export async function prepareFormalComputation(discovery:FormalDiscovery,current
   // accidentally unchanged host revision and dirty dependency state.
   requireCurrent(declaration,identity,current())
   if(!execution.selective||execution.reusable||execution.sourceSites)throw Error('Formal required computation is unproven')
-  freezePrepared(execution)
-  const result=Object.freeze({kind:'formal-computation' as const,declaration,identity,execution,exportEligible:false as const})
-  preparations.set(result,{declaration,identity,execution})
+  const captured=captureFormalPreparation({kind:'formal-computation' as const,declaration,identity,execution,exportEligible:false as const})
+  const seal=await formalPreparationSeal(captured.canonical)
+  requireCurrent(declaration,identity,current())
+  const result=captured.owned
+  // The seal is minted from the private compiler-owned preparation. It is
+  // never supplied by the serialized execution candidate itself.
+  preparations.set(result,{declaration,identity,execution:result.execution,seal})
   return result
 }
 
@@ -109,8 +107,9 @@ export function currentFormalComputation(prepared:PreparedFormalComputation,stat
 // only while the host's saved formal selection is still current. An ordinary
 // Canvas authority does not become a formal output grant.
 export function formalComputationAuthority(prepared:PreparedFormalComputation,state:FormalHostState):FormalComputationAuthority|undefined{
-  if(!currentFormalComputation(prepared,state))return
+  const owned=preparations.get(prepared)
+  if(!owned||!currentFormalComputation(prepared,state))return
   const {projectId,revision,sourceFingerprint,entry,dependencies}=prepared.execution
   return Object.freeze({kind:'formal-computation-authority',declaration:prepared.declaration,identity:prepared.identity,
-    execution:Object.freeze({projectId,revision,sourceFingerprint,entry,dependencies,trusted:true})})
+    execution:Object.freeze({projectId,revision,sourceFingerprint,entry,dependencies,trusted:true}),preparationSeal:owned.seal})
 }

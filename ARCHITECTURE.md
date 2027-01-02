@@ -749,7 +749,11 @@ designation selects an existing input-free explicit Part root; the
 compiler checks the original saved local graph and maps that one root
 through a compiler-owned private adapter to the same isolated, selective
 native drawing evaluator. The designation and original saved identity
-remain separate from the adapter execution identity. Static errors in
+remain separate from the adapter execution identity. A private host
+preparation seal binds the complete canonical own-data handoff, including
+the bundle, selective proof, entry and both identities. The browser owns
+the received bytes before hashing and requires the independently issued
+current seal before dispatch and throughout execution. Static errors in
 the applicable graph, unsaved or changed dependencies, expired trust,
 permission or selection, stale execution and cancellation reject
 completion. Only the current required drawing can succeed, regardless
