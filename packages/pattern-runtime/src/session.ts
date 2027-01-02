@@ -1,4 +1,4 @@
-import {demandPathSha256,decodeColdProbeReceipt} from '@nuinuicad/sdk/development'
+import {demandPathSha256,decodeColdProbeReceipt,createPolylineContourWitness} from '@nuinuicad/sdk/development'
 import type {ColdProbeIntent,ColdProbePreparation,ColdProbeReply} from './cold-probe-contract.ts'
 import {privateBetweenEvidence,privateBetweenRoster,validPrivateBetweenPlan,validPrivateBetweenFrame,verifyPrivateBetweenProposal} from './between-motion-evidence.ts'
 import {privatePolarEvidence,privatePolarRoster,validPrivatePolarFrame,validPrivatePolarPlan,verifyPrivatePolarProposal} from './polar-motion-evidence.ts'
@@ -75,6 +75,9 @@ export class PatternSession {
   private active: ExecutionTransport | undefined
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean;freshSelectiveMotion?:true}|undefined
   private runningIdentity: ExecutionIdentity | undefined
+  // Immutable module only, no accepted geometry, author code, or live
+  // verifier state survives a publication. Artifact changes replace it.
+  private contourModule:{artifact:Uint8Array;module:WebAssembly.Module}|undefined
   private get paintCache(){return paintSnapshots.get(this.paintCustody)}
   private set paintCache(value:PaintSnapshot){if(value)paintSnapshots.set(this.paintCustody,value);else paintSnapshots.delete(this.paintCustody)}
   private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectiveRanges?:CanvasRangeMembership; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; privateArtifact?:Uint8Array; privateBundle?:string; directMotion?:Readonly<{plan:SelectivePlan;predecessor:PatternSession;result:ExecutionResult;values:readonly number[]}>; computed?:readonly ComputedReveal[] } | undefined
@@ -598,8 +601,17 @@ export class PatternSession {
       }
       if(result.status==='success'&&(selective||result.demand)){
         let presentation:DrawingStyleProjection|undefined,layers:DrawingLayerProjection|undefined,layerOwners:DrawingLayerOwners|undefined,ranges:CanvasRangeMembership|undefined
+        const contourWitness=createPolylineContourWitness(()=>{
+          if(sequence!==this.sequence||!this.canRun(identity))throw Error('Retired polyline contour verification')
+          if(!this.contourModule||!sameWasm(this.contourModule.artifact,artifact))
+            this.contourModule={artifact,module:new WebAssembly.Module(Uint8Array.from(artifact))}
+          return this.contourModule.module
+        })
         if(!selective||!publication||!result.demand||!result.canvasGeometry||!consumeDemandReceipt(result,publication)
-          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p},(p,owners)=>{layers=p;layerOwners=owners},p=>{ranges=p}))
+          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p},(p,owners)=>{layers=p;layerOwners=owners},p=>{ranges=p},(points,spec)=>{
+            if(sequence!==this.sequence||!this.canRun(identity))throw Error('Retired polyline contour verification')
+            return contourWitness(points,spec)
+          }))
           return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
         if(freshSelectiveMotion){
           if(motionValues===undefined||(selective.motion?.polar?

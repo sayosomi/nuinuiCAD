@@ -240,6 +240,11 @@ enum Geometry {
         source: [WireNumber; 2],
         transform: Object<transform::Spec>,
     },
+    // Stateless trusted contour witness: one bounded call, no path tokens.
+    TransformPolylineContour {
+        points: Vec<[WireNumber; 2]>,
+        transform: Object<transform::Spec>,
+    },
     Point {
         x: WireNumber,
         y: WireNumber,
@@ -2363,6 +2368,9 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             Err("Expected a retained endpoint receipt".into())
         }
         Geometry::TransformPoint { source, transform } => transform.0.point(source),
+        Geometry::TransformPolylineContour { points, transform } => {
+            transform.0.polyline_contour(&points)
+        }
         Geometry::Point { x, y } => Ok(json!({"point":pair(wire_point([x,y])?)?})),
         Geometry::Offset { from, dx, dy } => {
             let (dx, dy) = (dx.0, dy.0);

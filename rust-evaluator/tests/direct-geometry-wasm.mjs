@@ -2410,3 +2410,36 @@ test('real wasm: tangent offset reports the same native direction for signed and
   directionOf(path,[5,7.5],0)
   assert.equal(h.call({op:'tangentOffset',line:path,base:[5,7.5],distance:1,mode:{kind:'curveSide',side:'convex',includeTangent:true}}).ok,false)
 })
+
+test('stateless native polyline contour witness agrees exactly with the canonical derived path',async()=>{
+  const drawing=await cornerHost('3790'.repeat(8)),isolated=await host()
+  const exact=g=>isolated.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const points=[[-0,-0],[-0,-0],[10,0],[15,5],[20,0],[30,0],[30,0]]
+  const source=drawing.poly(points)
+  for(const transform of [
+    {kind:'move',from:[-0,-0],to:[3,-4],angle:37,scale:1.25,mirrorX:true},
+    {kind:'reflect',axisPoint1:[2,3],axisPoint2:[7,11]},
+    {kind:'move',from:[-0,-0],to:[-0,-0],angle:-0,scale:1,mirrorX:false},
+  ]){
+    const operation={kind:'transform',source,transform}
+    const actual=drawing.run({op:'ordinaryDerive',operation})
+    drawing.run({op:'ordinaryVerifyDerived',operation,...actual})
+    const expected=[xy(actual.path.segments[0].start),...actual.path.segments.map(seg=>xy(seg.end))]
+    const before=drawing.stats()
+    const request={op:'transformPolylineContour',points,transform}
+    const separate=exact(request)
+    assert.equal(separate.ok,true,separate.error)
+    assert.deepEqual(separate.geometry.points,expected)
+    assert.deepEqual(drawing.run(request).points,expected)
+    assert.deepEqual(drawing.stats(),before)
+    drawing.release(actual)
+  }
+  for(const invalid of [
+    {points:[[0,0]],transform:{kind:'move',from:[0,0],to:[0,0],angle:0,scale:1,mirrorX:false}},
+    {points,transform:{kind:'move',from:[0,0],to:[0,0],angle:0,scale:0,mirrorX:false}},
+    {points,transform:{kind:'reflect',axisPoint1:[0,0],axisPoint2:[0,0]}},
+    {points,transform:{kind:'move',from:[0,0],to:[0,0],angle:'NaN',scale:1,mirrorX:false}},
+  ])assert.equal(exact({op:'transformPolylineContour',...invalid}).ok,false)
+  drawing.release(source)
+  drawing.dispose()
+})

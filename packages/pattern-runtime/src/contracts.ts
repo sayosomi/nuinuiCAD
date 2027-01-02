@@ -83,9 +83,20 @@ export function selectiveMotionValues(input:unknown,count:number):number[]|undef
 // Private checked count of a local dense literal array, separate from
 // ordinary binding sites where TypeScript can mutate arrays.
 export type SelectiveArrayLength = Readonly<{binding:string;count:number;access:Span;receiver:Span;producer:Span;reads:readonly Span[]}>
+// Checked authored options for the private contour witness only. Values
+// are compiler-owned, with explicit source occurrence for each Point.
+export type SelectiveContourPoint=Readonly<{site:string;x:MotionNumber;y:MotionNumber}>
+export type SelectiveContourTransform=Readonly<{
+  sourceSite:string
+}&({kind:'move';from:SelectiveContourPoint;to?:SelectiveContourPoint;angle?:MotionNumber;scale?:MotionNumber;mirrorX?:boolean}|
+    {kind:'reflect';axisPoint1:SelectiveContourPoint;axisPoint2:SelectiveContourPoint})>
+export type SelectiveContourGrounding=Readonly<
+  {kind:'polyline';points:readonly SelectiveContourPoint[]}|
+  {kind:'reverse';sourceSite:string}|
+  {kind:'endpoint';sourceSite:string;target:SelectiveContourPoint;endpoint:'start'|'end'}>
 export type SelectivePlan = Readonly<{
   identity:ExecutionIdentity
-  calls:readonly (Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>&{transformRoles?:import('./demand-operands.ts').DemandRoles;aggregateSource?:readonly import('@nuinuicad/sdk/development').AggregateSourceLeaf[];aggregateOptions?:import('./demand-operands.ts').DemandRoles;transformLocalSources?:Readonly<Record<string,string>>})[]
+  calls:readonly (Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>&{transformRoles?:import('./demand-operands.ts').DemandRoles;aggregateSource?:readonly import('@nuinuicad/sdk/development').AggregateSourceLeaf[];aggregateOptions?:import('./demand-operands.ts').DemandRoles;transformLocalSources?:Readonly<Record<string,string>>;contourTransform?:SelectiveContourTransform;contourGrounding?:SelectiveContourGrounding})[]
   slots:readonly string[]
   presentationSites?:import('./returned-parts.ts').ReturnedPartSites
   // Independent normal private plain-Part membership, never presentation or motion authority.

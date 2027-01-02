@@ -5,14 +5,15 @@ import {proveLocalDrawingGroups,type SelectiveGroupProof} from './demand-group-p
 import {proveStyleRevision} from './style-revision.ts'
 import {hasSequentialMemberSyntax,proveSequentialRecords,sequentialAccess,type SequentialRecord,type SequentialField,type SequentialFieldNode} from './sequential-record.ts'
 import ts from 'typescript'
-import {literalNumericMetadata} from './numeric-metadata-syntax.ts'
+import {literalNumericMetadata,numericLiteral} from './numeric-metadata-syntax.ts'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer,numericWrapperProofFor,admitsNumericWrapper,numericWrapperGraphCurrent } from './source-sites.ts'
 import {isTransform,privateDemandSourceOperation,privateDemandPresentationOperation,privateDemandPathMembers,privateDemandCartesianMotionGraph,sourceProducesScalar,privatePairProjections,type PrivateSourceProjection} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
 import {selectedNumericDragLiteral,selectedPolarDragLiteral,selectedStationDragLiteral,cartesianDragLiterals} from './drag-target.ts'
+import {finiteLiteral} from './finite-source-choice.ts'
 import {selectiveMotionRoles,motionNumber} from './contracts.ts'
-import type { ExecutionIdentity, SelectiveSourcePublicPath,SelectiveSourceAlias,SelectiveSourceRecordPath, SelectiveArrayLength, SelectiveMotionRequest, SelectiveMotionPlan, SelectiveMotionOperand } from './contracts.ts'
+import type { ExecutionIdentity, SelectiveSourcePublicPath,SelectiveSourceAlias,SelectiveSourceRecordPath, SelectiveArrayLength, SelectiveMotionRequest, SelectiveMotionPlan, SelectiveMotionOperand,SelectiveContourTransform,SelectiveContourPoint,SelectiveContourGrounding } from './contracts.ts'
 
 function admit(condition:unknown,node:ts.Node):asserts condition{
   if(!condition)throw Error('Unsupported selective Canvas expression at '+node.getSourceFile().fileName+':'+node.getStart())
@@ -56,6 +57,8 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const slots=new Set<string>()
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
   const aggregateTransforms=new Map<string,readonly AggregateSourceLeaf[]>()
+  const contourTransforms=new Map<string,SelectiveContourTransform>()
+  const contourGroundings=new Map<string,SelectiveContourGrounding>()
   const publicSourcePaths:SelectiveSourcePublicPath[]=[],sourceAliases:SelectiveSourceAlias[]=[],sourceRecordPaths:SelectiveSourceRecordPath[]=[]
   const sourceArrayLengths:SelectiveArrayLength[]=[]
   const groupProofs:SelectiveGroupProof[]=[]
@@ -155,6 +158,73 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         }
         return
       }
+    }
+    // Same lexical immutable authored values only. No evaluation of user
+    // expressions, no coordinate inference from a runtime summary.
+    function contourProof(root:ts.CallExpression,site:import('./source-sites.ts').CallSite):SelectiveContourTransform|SelectiveContourGrounding|undefined{
+      const lexical=(node:ts.Node)=>{while(!ts.isArrowFunction(node)&&!ts.isSourceFile(node))node=node.parent;return node}
+      function resolved(value:ts.Expression|undefined){
+        const seen=new Set<ts.Node>()
+        while(value&&!seen.has(value)){
+          seen.add(value)
+          if(lexical(value)!==lexical(root))return
+          if(ts.isParenthesizedExpression(value)){value=value.expression;continue}
+          if(ts.isIdentifier(value)){
+            const target=declaration(value)
+            if(!target||!ts.isVariableDeclaration(target)||target.getSourceFile()!==file||!ts.isVariableDeclarationList(target.parent)||!(target.parent.flags&ts.NodeFlags.Const))return
+            value=target.initializer;continue
+          }
+          return value
+        }
+      }
+      const has=(role:string)=>site.arguments.some(a=>a.role===role)
+      const argument=(role:string)=>{const row=site.arguments.find(a=>a.role===role);return row&&argumentExpression(root,row.value)}
+      function authoredPoint(expression:ts.Expression|undefined):SelectiveContourPoint|undefined{
+        const value=resolved(expression)
+        if(!value||!ts.isCallExpression(value))return
+        const owner=calls.get(value.getStart(file))
+        if(owner?.operation!=='point'||owner.call.end!==value.end)return
+        const values=['x','y'].map(role=>{
+          const slot=owner.arguments.find(a=>a.role===role),actual=slot&&resolved(argumentExpression(value,slot.value))
+          return actual&&numericLiteral(actual)
+        })
+        if(!values[0]||!values[1])return
+        return {site:owner.id,x:motionNumber(values[0].value),y:motionNumber(values[1].value)}
+      }
+      const point=(role:string)=>authoredPoint(argument(role))
+      if(site.operation==='polyline'){
+        const members=site.arguments.filter(row=>row.role!=='closed'),closed=resolved(argument('closed')),choice=closed&&finiteLiteral(closed)
+        if(members.length<2||members.length>arrayLimit||has('closed')&&choice?.value!==false)return
+        const points:SelectiveContourPoint[]=[]
+        // source-sites already owns the expanded dense literal member
+        // roster. Require each actual argument in exact authored order.
+        for(const [i,item] of members.entries()){
+          if(item.role!=='points['+i+']')return
+          const proof=authoredPoint(argumentExpression(root,item.value));if(!proof)return
+          points.push(proof)
+        }
+        return {kind:'polyline',points}
+      }
+      const operand=site.arguments.find(a=>a.role===(site.operation==='reverse'?'path':'source')),sourceSite=operand&&directLocalProducer(root,operand.value)
+      if(!sourceSite)return
+      if(site.operation==='reverse')return {kind:'reverse',sourceSite}
+      if(site.operation==='extendTrim'){
+        const target=point('target'),value=resolved(argument('endpoint')),endpoint=value&&finiteLiteral(value)
+        if(target&&(endpoint?.value==='start'||endpoint?.value==='end'))return {kind:'endpoint',sourceSite,target,endpoint:endpoint.value}
+        return
+      }
+      if(site.operation==='mirrorMove'){
+        const axisPoint1=point('axisPoint1'),axisPoint2=point('axisPoint2')
+        if(axisPoint1&&axisPoint2)return {kind:'reflect',sourceSite,axisPoint1,axisPoint2}
+        return
+      }
+      if(site.operation!=='transform')return
+      const from=point('from'),to=has('to')?point('to'):undefined
+      if(!from||has('to')&&!to)return
+      const number=(role:string)=>{const value=resolved(argument(role));return value&&numericLiteral(value)}
+      const angle=number('angle'),scale=number('scale'),mirror=resolved(argument('mirrorX')),choice=mirror&&finiteLiteral(mirror)
+      if(has('angle')&&!angle||has('scale')&&!scale||scale&&scale.value<=0||has('mirrorX')&&typeof choice?.value!=='boolean')return
+      return {kind:'move',sourceSite,from,...(to?{to}:{}),...(angle?{angle:motionNumber(angle.value)}:{}),...(scale?{scale:motionNumber(scale.value)}:{}),...(typeof choice?.value==='boolean'?{mirrorX:choice.value}:{})}
     }
     const privatePathMembers=(call:import('./source-sites.ts').CallSite)=>privateDemandPathMembers(call.operation,
       isTransform(call.operation)?demandTransformRoles(call)?.[0]?.[1]:undefined)
@@ -449,7 +519,13 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         }
         transformLocalSources.set(site.id,local)
       }
-      return helper+(aggregate?'.aggregateCall(':'.call(')+prefix+node.arguments.map(emit).join(',')+']'+(aggregate?','+JSON.stringify(aggregate):'')+')'
+      const contour=observeSource&&!motionRequest&&!aggregate&&
+        (['polyline','reverse','extendTrim'].includes(site.operation)||isTransform(site.operation)&&demandTransformRoles(site)?.[0]?.[1]==='path')&&contourProof(node,site)
+      if(contour){
+        if(contour.kind==='move'||contour.kind==='reflect')contourTransforms.set(site.id,contour)
+        else contourGroundings.set(site.id,contour)
+      }
+      return helper+(aggregate?'.aggregateCall(':'.call(')+prefix+node.arguments.map(emit).join(',')+']'+(aggregate?','+JSON.stringify(aggregate):contourTransforms.has(site.id)||contourGroundings.has(site.id)?',true':'')+')'
     }
     // Only an immutable same-lexical-scope alias of an actual supported
     // geometry constructor/member can inherit the exact Work projection. No
@@ -730,5 +806,5 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands,...(operands.some(o=>o.wrapper)?{wrapped:true as const}:{}),...(motionSite.operation==='polar'?{polar:true as const}:motionSite.operation==='between'?{between:true as const}:{}),...(motionPresentation?{presentation:true as const}:{})
   }:undefined
   if(sequentialMembers.length&&(groupProofs.length||hasLayer||motion||sequentialMembers.length>10000))throw Error('Unsupported sequential named member presentation or motion')
-  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,sourceArrayLengths,sequentialMembers,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,groupProofs,motion,styleRevision:motion||groupProofs.length||sequentialMembers.length?undefined:styleRevision}
+  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,sourceArrayLengths,sequentialMembers,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,contourTransforms,contourGroundings,hasLayer,groupProofs,motion,styleRevision:motion||groupProofs.length||sequentialMembers.length?undefined:styleRevision}
 }
