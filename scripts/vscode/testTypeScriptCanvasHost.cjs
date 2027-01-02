@@ -2289,6 +2289,222 @@ const testFillDisplay=async()=>{
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
 }
 
+const testActiveLocalBlur=async(mode)=>{
+  const doc=await open('drag-positional.ts'),initial=doc.getText(),version=doc.version
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory'),gate=(action,state)=>cmd('nuinuiCAD.testTsCanvasNumericStart',action,state)
+  const controlled=mode.startsWith('active-terminal-')
+  const modeEntry=['active-terminal-space','active-terminal-context'].includes(mode)
+  await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0);await until(canvasActive,'current active Canvas')
+  write({step:'local blur seed focus'})
+  await until(()=>fs.existsSync(path.join(root,'local-blur-seed-focused')),'actual initial native Canvas focus')
+  const initialState=(await history()).filter(o=>o.type==='numericActivationHostState').at(-1).state
+  assert.ok(initialState.active&&initialState.scope.generation===view.generation)
+  if(mode.startsWith('active-terminal'))await cmd('workbench.action.terminal.focus')
+  if(mode==='active-notification'){void vscode.window.showInformationMessage('Synthetic activation focus diagnostic','Keep');await cmd('notifications.focusToasts')}
+  write({step:'local blur target focus',mode,initialState})
+  await until(()=>fs.existsSync(path.join(root,'local-blur-observed')),'actual native workbench focus observation')
+  assert.ok(await canvasActive(),'Host panel stays active while local webview loses focus')
+  const before=(await history()).filter(o=>o.type==='numericActivationHostState').at(-1).state
+  assert.deepEqual(before,initialState)
+  const startHistory=await history(),starts=startHistory.filter(o=>o.type==='numericDragStart').length,traceCount=startHistory.filter(o=>o.type==='numericActivationTrace').length,probeCount=startHistory.filter(o=>o.type==='numericActivationOwnerObserved').length
+  const point=view.geometry.find(x=>x.path.join('.')==='hand.tip').point
+  if(controlled)assert.equal(await gate('hold-owner-receipt',before),0)
+  try{
+    write({step:'local blur direct ready',point,viewport:view.viewport,delta:{x:12,y:-8},before})
+    if(controlled){
+      await until(async()=>await gate('count-owner-receipt')===1&&(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount).some(t=>t.stage==='owner-probe'),'actual moved tentative intent awaiting read-only owner receipt')
+      assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts)
+      write({step:'local blur owner held'})
+      if(mode==='active-terminal-revision'){
+        // Actual native Source revision without moving focus or authorizing
+        // a numeric edit; the preserved old receipt must become inert.
+        await replace(doc,initial+'// changed active owner source\n')
+        const revised=await renderedAfter(view.generation)
+        assert.equal(doc.version,version+1)
+        assert.equal(doc.getText(),initial+'// changed active owner source\n')
+        write({step:'actual active owner source revision accepted',generation:revised.generation,version:doc.version})
+        assert.equal(await gate('release-owner-receipt'),1)
+        write({step:'actual old owner receipt released after revision'})
+        await until(async()=>(await history()).some(o=>o.type==='numericActivationOwnerIgnored'&&o.epoch===before.epoch),'actual stale owner receipt ignored by renderer')
+        write({step:'local blur owner retired'})
+        await until(()=>fs.existsSync(path.join(root,'local-blur-released')),'actual native pointer release after revision')
+        assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts)
+        assert.equal(doc.version,version+1);assert.equal(doc.getText(),initial+'// changed active owner source\n')
+        await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+        write({step:'active owner stale revision refused',mode,before,trace:(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount),version:doc.version})
+        return
+      }
+      if(modeEntry){
+        await until(async()=>fs.existsSync(path.join(root,'local-blur-mode-entered'))&&(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount).some(t=>t.stage==='retired'),'actual mode entry permanently retires held intent before physical up')
+        assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+        assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts)
+        assert.equal(await gate('release-owner-receipt'),1)
+        await until(async()=>(await history()).some(o=>o.type==='numericActivationOwnerIgnored'&&o.epoch===before.epoch),'actual old owner receipt ignored while original pointer remains held')
+        assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts)
+        assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+        write({step:'local blur mode receipt ignored',mode,trace:(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount),version:doc.version})
+      }
+      await until(async()=>fs.existsSync(path.join(root,'local-blur-released'))&&(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount).some(t=>t.stage==='retired'),'actual early physical release retires probe')
+      assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+      if(mode==='active-terminal-early-up'){
+        assert.equal(await gate('release-owner-receipt'),1)
+        await until(async()=>(await history()).some(o=>o.type==='numericActivationOwnerIgnored'&&o.epoch===before.epoch),'actual stale owner receipt ignored by renderer')
+        write({step:'local blur owner retired'})
+        await until(()=>fs.existsSync(path.join(root,'local-blur-receipt-observed')),'old reply delivered without new pointer')
+        assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts)
+        assert.equal(doc.version,version)
+        write({step:'active owner early release refused',mode,before,trace:(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount),version:doc.version})
+        return
+      }
+      assert.ok(mode==='active-terminal-newer'||modeEntry)
+      write({step:'local blur newer ready'})
+    }
+    const observed=await until(async()=>{
+      const rows=await history(),drag=rows.filter(o=>o.type==='numericDragStart').slice(starts).at(-1),trace=rows.filter(o=>o.type==='numericActivationTrace').slice(traceCount),probes=rows.filter(o=>o.type==='numericActivationOwnerObserved').slice(probeCount)
+      return drag?{drag,trace,probes}:undefined
+    },'actual current ordinary numeric start after same-active return')
+    assert.equal(observed.drag.epoch,before.epoch);assert.equal(observed.drag.generation,view.generation)
+    assert.equal(observed.drag.selected.path.join('.'),'hand.tip')
+    if(mode==='active-control'){assert.deepEqual(observed.trace,[]);assert.deepEqual(observed.probes,[])}
+    else if(modeEntry){
+      assert.equal(observed.probes.length,2);assert.notEqual(observed.probes[0].intent,observed.probes[1].intent)
+      assert.ok(observed.probes.every(p=>p.granted))
+      assert.equal(observed.trace.filter(t=>t.stage==='consumed').length,1)
+      assert.equal(observed.trace.filter(t=>t.stage==='retired').length,1)
+    }else if(mode==='active-terminal-newer'){
+      assert.equal(observed.probes.length,2);assert.notEqual(observed.probes[0].intent,observed.probes[1].intent)
+      assert.ok(observed.probes.every(p=>p.granted));assert.equal(await gate('release-owner-receipt'),1)
+      await until(async()=>(await history()).some(o=>o.type==='numericActivationOwnerIgnored'&&o.intent===observed.probes[0].intent),'old owner reply ignored while newer drag held')
+    }else{
+      assert.equal(observed.probes.length,1);assert.equal(observed.probes[0].granted,true)
+      assert.deepEqual(observed.trace.map(t=>t.stage),['pending','held-move','owner-probe','owner-receipt','consumed'])
+    }
+    const frame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'&&o.request===observed.drag.request&&o},'real current retained drag frame')
+    const actual=frame.geometry.find(x=>x.path.join('.')==='hand.tip').point
+    assert.ok(Math.abs(actual.x-point.x-12/view.viewport.zoom)<.05&&Math.abs(actual.y-point.y-8/view.viewport.zoom)<.05)
+    write({step:'local blur first move',observed})
+    await until(()=>fs.existsSync(path.join(root,'local-blur-final-released')),'actual released current held pointer')
+    await until(()=>doc.version===version+1,'one actual ordinary current Source commit')
+    assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts+1)
+    const final=await renderedAfter(view.generation);assert.deepEqual(final.geometry,frame.geometry)
+    const edited=doc.getText();assert.notEqual(edited,initial)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+    assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+    write({step:'active local blur direct accepted',mode,expected:actual,observed,version:doc.version})
+  }finally{await gate('discard-owner-receipt')}
+}
+const testNumericActivation=async()=>{
+  const doc=await open('drag-positional.ts'),initial=doc.getText()
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  const nativeChanges=[]
+  const listener=vscode.workspace.onDidChangeTextDocument(event=>{if(event.document===doc&&event.contentChanges.length)nativeChanges.push({version:doc.version,text:doc.getText(),reason:event.reason})})
+  const nativeSource=async(operation,expected)=>{
+    const prior=doc.version,view=(await history()).filter(o=>o.type==='rendered').at(-1)
+    await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
+    await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&panels('nuinuiCAD.tsCanvas')===1,'native Source focus while same visible Canvas retained')
+    await cmd(operation)
+    await until(()=>doc.version===prior+1&&doc.getText()===expected,'exact native '+operation)
+    const restored=await renderedAfter(view.generation)
+    await until(async()=>{const state=(await history()).filter(o=>o.type==='numericActivationHostState').at(-1)?.state;return state?.scope?.generation===restored.generation&&state.scope.revision===doc.version&&!state.active},'current accepted Source generation and actual inactive Canvas state')
+    return restored
+  }
+  const cases={
+    normal:['seed','direct','blank-control','held-positive','held-early-up'],
+    'native-repeat':['seed','held-early-up','held-blur'],
+    'fresh-blur':['seed','held-blur'],
+    'fresh-revision':['seed','held-revision','successor']
+  },mode=process.env.NUI_TS_ACTIVATION_CASE??'normal'
+  assert.ok(cases[mode],'known fixed activation diagnostic case')
+  try{
+    await cmd('nuinuiCAD.openCanvas')
+    let view=await renderedAfter(0)
+    await until(canvasActive,'native seed Canvas active')
+    for(const kind of cases[mode]){
+      const label='TS activation '+kind
+      const point=view.geometry.find(g=>g.path.join('.')==='hand.tip').point
+      const origin={x:view.size.width/2+view.viewport.panX+point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-point.y*view.viewport.zoom}
+      const delta={x:12,y:-8}
+      const priorHistory=await history(),start=priorHistory.length,priorStarts=priorHistory.filter(o=>o.type==='numericDragStart').length,version=doc.version,changedCount=nativeChanges.length
+      const inactive=(await history()).filter(o=>o.type==='numericActivationHostState').at(-1)?.state
+      assert.equal(inactive.scope.generation,view.generation);assert.equal(inactive.scope.revision,version);assert.equal(inactive.active,kind==='seed')
+      const gated=kind.startsWith('held-'),gate=(action,scope)=>cmd('nuinuiCAD.testTsCanvasNumericStart',action,scope)
+      if(gated)assert.equal(await gate('hold-activation',inactive),0)
+      write({step:label+' ready',origin,delta,viewport:view.viewport,size:view.size,geometry:view.geometry,inactive})
+      if(kind==='blank-control'){
+        const activation=await until(async()=>(await history()).slice(start).find(o=>o.type==='numericActivationHostState'&&o.activationFrom?.epoch===inactive.epoch&&o.state.active===true),'native blank point activates ordinary current Canvas')
+        assert.equal(activation.state.scope.revision,version)
+        write({step:label+' activated',activation})
+      }
+      if(gated){
+        await until(async()=>await gate('count-activation')===1&&(await history()).slice(start).some(o=>o.type==='numericActivationTrace'&&o.stage==='held-move'),'actual moved held pointer awaiting real activation receipt')
+        assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,priorStarts)
+        write({step:label+' held'})
+        if(kind==='held-early-up'){
+          await until(async()=>(await history()).slice(start).some(o=>o.type==='numericActivationTrace'&&o.stage==='retired'),'actual early pointerup retires the held intent')
+          assert.equal(await gate('release-activation'),1)
+        }else if(kind==='held-blur'){
+          // Driver presses the real native editor-group focus chord while
+          // the pointer remains held. No programmatic Canvas activation.
+          write({step:label+' focus-source'})
+          await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&(await history()).slice(start).some(o=>o.type==='numericActivationTrace'&&o.stage==='retired'),'actual Source focus retires held pointer')
+          assert.equal(await gate('release-activation'),1)
+        }else if(kind==='held-revision'){
+          // Actual native document event invalidates the still-held intent
+          // without focusing Source or changing Canvas pointer ownership.
+          await replace(doc,initial+'// new source revision\n')
+          const revised=await renderedAfter(view.generation)
+          assert.equal(doc.version,version+1)
+          view=revised
+          assert.equal(await gate('release-activation'),1)
+        }else assert.equal(await gate('release-activation'),1)
+        if(kind!=='held-positive'){
+          write({step:label+' retired'})
+          await until(()=>fs.existsSync(path.join(root,'activation-'+kind+'-up')),'native physical pointer fully released')
+          assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,priorStarts)
+          assert.equal(doc.version,version+(kind==='held-revision'?1:0))
+          assert.equal(nativeChanges.length,changedCount+(kind==='held-revision'?1:0))
+          if(kind==='held-revision')view=await nativeSource('undo',initial)
+          else if(kind==='held-early-up'&&mode==='native-repeat'){
+            // Discriminate native Source click from the earlier real DOM
+            // focus / Host activation disagreement after showTextDocument.
+            write({step:label+' click-source'})
+            await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&(await history()).filter(o=>o.type==='numericActivationHostState').at(-1)?.state.active===false,'native Source click establishes inactive Canvas')
+          }
+          assert.equal(doc.getText(),initial)
+          write({step:label+' complete',nativeWrites:nativeChanges.length-changedCount,oldStartCount:priorStarts})
+          continue
+        }
+      }
+      const frame=await until(async()=>(await history()).slice(start).findLast(o=>o.type==='numericDragFrame'&&o.generation===view.generation&&Math.abs(o.geometry?.find(g=>g.path.join('.')==='hand.tip')?.point.x-point.x-delta.x/view.viewport.zoom)<.05&&Math.abs(o.geometry?.find(g=>g.path.join('.')==='hand.tip')?.point.y-point.y+delta.y/view.viewport.zoom)<.05),'actual held first gesture frame '+kind)
+      const rows=(await history()).slice(start),starts=rows.filter(o=>o.type==='numericDragStart')
+      assert.equal(starts.length,1);assert.equal(starts[0].request,frame.request);assert.equal(starts[0].selected.path.join('.'),'hand.tip')
+      assert.ok(!rows.some(o=>o.type==='numericDragRefused'))
+      const traces=rows.filter(o=>o.type==='numericActivationTrace'),activation=rows.find(o=>o.type==='numericActivationHostState'&&o.activationFrom?.epoch===inactive.epoch)
+      if(kind==='direct'||kind==='held-positive'||kind==='successor'){
+        assert.equal(starts[0].epoch,inactive.epoch+1)
+        assert.ok(activation?.state.active&&activation.state.scope.revision===version)
+        // If the native event loop delivered the offer before pointerdown,
+        // the already-active route is valid; when down won, prove the exact
+        // pending -> grant -> consumed lifecycle (not a stale retry).
+        if(kind==='held-positive')assert.deepEqual(traces.map(t=>t.stage),['pending','held-move','offer','consumed'])
+        if(traces.length){assert.deepEqual(traces.filter(t=>t.stage!=='held-move').map(t=>t.stage),['pending','offer','consumed']);assert.equal(traces[0].epoch,inactive.epoch);assert.equal(traces.at(-1).epoch,starts[0].epoch);assert.equal(traces[0].pointerId,traces.at(-1).pointerId)}
+      }else assert.equal(traces.length,0)
+      assert.equal(doc.version,version);assert.equal(nativeChanges.length,changedCount)
+      write({step:label+' frame',request:starts[0],activation,traces,actualPoint:frame.geometry.find(g=>g.path.join('.')==='hand.tip').point})
+      await until(()=>doc.version===version+1,'one exact native Source write '+kind)
+      const edited=doc.getText(),match=/offset\(base, ([^,]+), \/\* dy \*\/ ([^)]+)\)/.exec(edited)
+      assert.ok(match);assert.equal(edited,initial.replace('offset(base, -18, /* dy */ 2)',match[0]))
+      assert.ok(Math.abs(Number(match[1])-point.x-delta.x/view.viewport.zoom)<.05&&Math.abs(Number(match[2])-point.y+delta.y/view.viewport.zoom)<.05)
+      assert.equal(nativeChanges.length,changedCount+1)
+      const current=await renderedAfter(view.generation);assert.deepEqual(current.geometry,frame.geometry)
+      view=await nativeSource('undo',initial)
+      if(kind==='direct'){await nativeSource('redo',edited);view=await nativeSource('undo',initial)}
+      assert.equal(doc.getText(),initial);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+      write({step:label+' complete',version:doc.version,request:starts[0].request,source:edited,nativeChanges:nativeChanges.slice(changedCount),restoredGeneration:view.generation})
+    }
+    write({step:'TS activation fixed native case PASS',mode})
+  }finally{await cmd('nuinuiCAD.testTsCanvasNumericStart','discard-activation');listener.dispose()}
+}
 const testNumericEpoch=async()=>{
   const doc=await open('drag-positional.ts'),initial=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0)
@@ -2338,9 +2554,9 @@ const testNumericEpoch=async()=>{
 
 const testNumericDrag=async()=>{
   const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
-  const exerciseFence=async(phase,doc)=>{
+  const exerciseFence=async(phase,doc,keys=['s','z','Shift+z','y'])=>{
     const text=doc.getText(),version=doc.version,dirty=doc.isDirty
-    for(const key of ['s','z','Shift+z','y']){
+    for(const key of keys){
       const before=await context()
       assert.equal(before.nativeEditPending,true)
       write({step:'TS native fence '+phase+' '+key})
@@ -2360,6 +2576,14 @@ const testNumericDrag=async()=>{
   ]){
     const doc=await open(file);await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);
     await until(canvasActive,'actual numeric drag Canvas active');
+    if(file==='drag-positional.ts'){
+      // Native key tests require genuine Canvas DOM focus, not merely
+      // active panel state or an inner activeElement set by a test script.
+      // Establish it by a real blank click before any held transaction.
+      write({step:'TS native fence Canvas ready for native focus'})
+      await until(()=>fs.existsSync(path.join(root,'native-fence-canvas-focused')),'actual native blank click establishes full Canvas focus')
+      assert.ok(await canvasActive())
+    }
     const initial=doc.getText(),version=doc.version,beforeHistory=await cmd('nuinuiCAD.testTsCanvasHistory'),priorDragEvents=beforeHistory.filter(o=>o.type.startsWith('numericDrag')).length,priorRenders=beforeHistory.filter(o=>o.type==='rendered').length,tip=view.geometry.find(g=>g.path.join('.')==='hand.tip').point;
     const start={x:view.size.width/2+view.viewport.panX+tip.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-tip.y*view.viewport.zoom};
     const at=(dx,dy)=>({x:start.x+dx*view.viewport.zoom,y:start.y-dy*view.viewport.zoom});
@@ -2393,7 +2617,8 @@ const testNumericDrag=async()=>{
         assert.equal(doc.getText(),initial.replace(originalCall,actualCall));assert.ok(doc.isDirty)
         await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(priorDragEvents).some(o=>
           o.type==='numericDragCommitDisplay'&&o.request===final.request&&o.generation>view.generation),'matching document change invalidated provisional drag')
-        await exerciseFence('submitted',doc)
+        // Submitted shortcut coverage uses independently focused held
+        // transactions below; no busy notice can invalidate the next key's focus.
         await cmd('workbench.action.focusFirstEditorGroup')
         await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await context()).nativeEditPending,'Source excludes held Canvas')
         assert.equal((await context()).heldResult.id,receipt.id)
@@ -2433,6 +2658,45 @@ const testNumericDrag=async()=>{
     write({step:'actual numeric drag atomic literal edit and native Undo/Redo',file,final,redone});
     await doc.save();await cmd('workbench.action.closeAllEditors');
   }
+  // Each submitted shortcut owns a distinct, natively focused transaction.
+  // The busy notification may move actual focus; never restore it while a
+  // native write is held, and never send the next key into the wrong owner.
+  for(const [index,key] of ['s','z','Shift+z','y'].entries()){
+    const doc=await open('drag-fence-'+index+'.ts'),initial=doc.getText(),version=doc.version
+    await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0);assert.ok(!view.diagnostic)
+    await until(canvasActive,'actual independent submitted fence Canvas active')
+    write({step:'TS native fence submitted '+key+' ready for native focus'})
+    await until(()=>fs.existsSync(path.join(root,'native-fence-submitted-'+index+'-focused')),'real blank click before independent held write')
+    assert.ok(await canvasActive())
+    const point=view.geometry.find(g=>g.path.join('.')==='hand.tip').point
+    const start={x:view.size.width/2+view.viewport.panX+point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-point.y*view.viewport.zoom}
+    const end={x:start.x+3*view.viewport.zoom,y:start.y-2*view.viewport.zoom}
+    const expected=initial.replace('offset(base, -18, /* dy */ 2)','offset(base, -15, /* dy */ 4)')
+    const history=await cmd('nuinuiCAD.testTsCanvasHistory'),priorStarts=history.filter(o=>o.type==='numericDragStart').length,priorPrepares=history.filter(o=>o.type==='numericDragPrepared').length
+    await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+    try{
+      await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...start})
+      await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...end})
+      const frame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'&&o.generation===view.generation&&Math.abs(o.values.dx+15)<1e-9&&Math.abs(o.values.dy-4)<1e-9&&o},'actual independent held drag before '+key)
+      await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...end})
+      const receipt=await until(async()=>(await context()).heldResult,'actual one native write held before '+key)
+      assert.equal(receipt.operation,'pointer');assert.equal(receipt.result,true);assert.equal(receipt.before,version);assert.equal(receipt.after,version+1)
+      assert.equal(doc.getText(),expected);assert.ok(doc.isDirty)
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).some(o=>o.type==='numericDragCommitDisplay'&&o.request===frame.request&&o.generation>view.generation),'exact submitted frame retained before '+key)
+      await exerciseFence('submitted',doc,[key])
+      const after=await cmd('nuinuiCAD.testTsCanvasHistory')
+      assert.equal(after.filter(o=>o.type==='numericDragStart').length,priorStarts+1)
+      assert.equal(after.filter(o=>o.type==='numericDragPrepared').length,priorPrepares+1)
+      assert.equal(doc.version,version+1);assert.equal(doc.getText(),expected)
+      write({step:'TS native fence submitted '+key+' verified',receipt,version:doc.version})
+    }finally{await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)}
+    await until(async()=>!(await context()).nativeEditPending,'independent held write owner released')
+    assert.equal(doc.getText(),expected)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+    assert.equal(doc.version,version+2);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+    await cmd('workbench.action.closeAllEditors')
+  }
+
   // A formula/reference must never become a literal. The compiler-owned
   // argument definition supplies the native Source navigation instead.
   const expressionDoc=await open('drag-expression.ts');await cmd('nuinuiCAD.openCanvas');
@@ -6847,6 +7111,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='expressionStep'){await testExpressionStep();await testNoncartExpressionStep();await testTangentBezierExpressionStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericActivation'){const mode=process.env.NUI_TS_ACTIVATION_CASE??'normal';if(mode.startsWith('active-'))await testActiveLocalBlur(mode);else await testNumericActivation();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericEpoch'){await testNumericEpoch();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='freshPick'){await testFreshPick();write({pass:true});return}

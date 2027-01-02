@@ -9,8 +9,8 @@ import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--geometry-annotations','--selective-multifile','--numeric-wrapper-drag','--numeric-metadata-source','--selective-motion','--selective-read','--preview-artifact-draft','--preview-artifact','--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--fill-interior','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--entry-discovery-reuse','--command-boundary','--command-matrix','--command-menu','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--geometry-annotations|--selective-multifile|--numeric-wrapper-drag|--numeric-metadata-source|--selective-motion|--selective-read|--nested-record|--style-nested|--layer-nested|--style-visibility|--fill-interior|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const selectedScenario=scenario[0]==='--geometry-annotations'?'geometryAnnotations':scenario[0]==='--selective-multifile'?'selectiveMultifile':scenario[0]==='--numeric-wrapper-drag'?'numericWrapperDrag':scenario[0]==='--numeric-metadata-source'?'numericMetadataSource':scenario[0]==='--selective-motion'?'selectiveMotion':scenario[0]==='--selective-read'?'selectiveRead':scenario[0]==='--preview-artifact-draft'?'previewArtifactDraft':scenario[0]==='--preview-artifact'?'previewArtifact':scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--fill-interior'?'fillInterior':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--entry-discovery-reuse'?'entryDiscoveryReuse':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--geometry-annotations','--selective-multifile','--numeric-wrapper-drag','--numeric-metadata-source','--selective-motion','--selective-read','--preview-artifact-draft','--preview-artifact','--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--fill-interior','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--entry-discovery-reuse','--command-boundary','--command-matrix','--command-menu','--numeric-activation','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--geometry-annotations|--selective-multifile|--numeric-wrapper-drag|--numeric-metadata-source|--selective-motion|--selective-read|--nested-record|--style-nested|--layer-nested|--style-visibility|--fill-interior|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-activation|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const selectedScenario=scenario[0]==='--geometry-annotations'?'geometryAnnotations':scenario[0]==='--selective-multifile'?'selectiveMultifile':scenario[0]==='--numeric-wrapper-drag'?'numericWrapperDrag':scenario[0]==='--numeric-metadata-source'?'numericMetadataSource':scenario[0]==='--selective-motion'?'selectiveMotion':scenario[0]==='--selective-read'?'selectiveRead':scenario[0]==='--preview-artifact-draft'?'previewArtifactDraft':scenario[0]==='--preview-artifact'?'previewArtifact':scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--fill-interior'?'fillInterior':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--entry-discovery-reuse'?'entryDiscoveryReuse':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-activation'?'numericActivation':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 
 const extension=join(repository,'vscode-extension');
@@ -151,13 +151,13 @@ const Drawing=definePart((_:object)=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `
-if(testScenario==='geometryAnnotations'||testScenario==='numericWrapperDrag'||testScenario==='numericMetadataSource'||testScenario==='selectiveMotion'||testScenario==='selectiveRead'||testScenario==='qualifiedMulti'||testScenario==='indexedRelative'||testScenario==='qualifiedAbsolute'||testScenario==='expressionStep'||testScenario==='numericEpoch'||testScenario==='numericDrag'||testScenario==='sourceConvert'||testScenario==='endpointConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideExtracted'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='pickMarkers'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
+if(testScenario==='geometryAnnotations'||testScenario==='numericWrapperDrag'||testScenario==='numericMetadataSource'||testScenario==='selectiveMotion'||testScenario==='selectiveRead'||testScenario==='qualifiedMulti'||testScenario==='indexedRelative'||testScenario==='qualifiedAbsolute'||testScenario==='expressionStep'||testScenario==='numericActivation'||testScenario==='numericEpoch'||testScenario==='numericDrag'||testScenario==='sourceConvert'||testScenario==='endpointConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideExtracted'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='pickMarkers'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':process.env.NUI_TS_MOTION_VECTOR_GRID==='1',
@@ -1193,6 +1193,7 @@ const Drawing=definePart((_:object)=>({hand:Hand({base:point(0,0)}),a:Sibling({}
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
 }
+if(testScenario==='numericDrag')for(let i=0;i<4;i++)writeFileSync(join(workspace,'drag-fence-'+i+'.ts'),readFileSync(join(workspace,'drag-positional.ts')))
 writeFileSync(join(workspace,'drag-overlap.ts'),`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
 const Drawing=definePart((_:object)=>{
   const base=point(0,0)
@@ -1328,7 +1329,8 @@ const Drawing=definePart({draw:()=>({drawing:{tip:point(bounded,ordinary)}})})
 export const view=canvas({draw:()=>Drawing({})})
 `)
 }
-const args=['--new-window',...(testScenario==='numericMetadataSource'?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+const fenceDiagnostic=testScenario==='numericDrag'&&process.env.NUI_TS_FENCE_DIAGNOSTIC==='1'
+const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
 // Use the actual Electron test window's focus emulation instead of
@@ -2247,18 +2249,205 @@ try{
     assert.ok(blank,'Fixture has no uncovered blank Canvas position')
     return blank
   }
+  const activeBlurMode=process.env.NUI_TS_ACTIVATION_CASE
+  if(testScenario==='numericActivation'&&activeBlurMode?.startsWith('active-')){
+    assert.ok(['active-terminal','active-notification','active-control','active-terminal-early-up','active-terminal-revision','active-terminal-newer','active-terminal-space','active-terminal-context'].includes(activeBlurMode))
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
+    const trace=async phase=>{
+      const owner=locator=>locator.evaluate(el=>({focused:el.ownerDocument.hasFocus(),active:el.ownerDocument.activeElement===el,activeTag:el.ownerDocument.activeElement?.tagName,activeClass:typeof el.ownerDocument.activeElement?.className==='string'?el.ownerDocument.activeElement.className:undefined,captured:typeof el.hasPointerCapture==='function'?el.hasPointerCapture(1):undefined,visible:el.ownerDocument.visibilityState,at:performance.timeOrigin+performance.now()}))
+      const outer=await owner(window.locator('iframe.webview')),wrapper=await owner(window.frameLocator('iframe.webview').locator('iframe#active-frame')),inner=await owner(canvas)
+      const row={phase,outer,wrapper,inner};writeFileSync(join(scratch,'active-local-blur-focus.ndjson'),JSON.stringify(row)+'\n',{flag:'a'});return row
+    }
+    await waitCommandStep('local blur seed focus')
+    await canvas.click({position:await uncoveredBlank(canvas)})
+    const initial=await trace('native seed blank click')
+    assert.ok([initial.outer,initial.wrapper,initial.inner].every(owner=>owner.active&&owner.focused))
+    writeFileSync(join(workspace,'local-blur-seed-focused'),'ok')
+    await waitCommandStep('local blur target focus')
+    if(activeBlurMode.startsWith('active-terminal'))await window.locator('.xterm-helper-textarea:focus').waitFor({state:'attached',timeout:5000})
+    if(activeBlurMode!=='active-control')await window.waitForFunction(()=>document.activeElement?.tagName!=='IFRAME',{},{timeout:5000})
+    const lost=await trace('actual same-group local focus')
+    if(activeBlurMode!=='active-control')assert.ok(!lost.outer.active&&!lost.wrapper.focused&&!lost.inner.focused)
+    writeFileSync(join(workspace,'local-blur-observed'),'ok')
+    await waitCommandStep('local blur direct ready')
+    const ready=readFileSync(log,'utf8').split('\n').filter(Boolean).map(JSON.parse).find(row=>row.step==='local blur direct ready')
+    const box=await canvas.boundingBox(),size=await canvas.evaluate(el=>({width:el.clientWidth,height:el.clientHeight}))
+    assert.ok(box)
+    const x=size.width/2+ready.viewport.panX+ready.point.x*ready.viewport.zoom,y=size.height/2+ready.viewport.panY-ready.point.y*ready.viewport.zoom
+    assert.ok(await canvas.evaluate((el,p)=>{const r=el.getBoundingClientRect();return el.ownerDocument.elementFromPoint(r.left+p.x,r.top+p.y)===el},{x,y}))
+    const begin=async()=>{await window.mouse.move(box.x+x,box.y+y);await window.mouse.down({button:'left'});await window.mouse.move(box.x+x+ready.delta.x,box.y+y+ready.delta.y);await trace('actual native held return')}
+    await begin()
+    const controlled=activeBlurMode.startsWith('active-terminal-')
+    if(controlled){
+      await waitCommandStep('local blur owner held')
+      if(activeBlurMode==='active-terminal-revision')await waitCommandStep('local blur owner retired')
+      if(['active-terminal-space','active-terminal-context'].includes(activeBlurMode)){
+        // Keep the original physical left pointer held until the exact
+        // mode entry retires it AND the preserved old receipt is delivered.
+        await canvas.evaluate(el=>{
+          const trace=[]
+          for(const type of ['keydown','keyup','contextmenu'])el.addEventListener(type,event=>trace.push({type,trusted:event.isTrusted,key:event.key,button:event.button,buttons:event.buttons}),{capture:true})
+          el.__nuiActivationModeEvents=trace
+        })
+        if(activeBlurMode==='active-terminal-space')await window.keyboard.press('Space')
+        else {await window.mouse.down({button:'right'});await window.mouse.up({button:'right'})}
+        const events=await canvas.evaluate(el=>el.__nuiActivationModeEvents)
+        writeFileSync(join(scratch,'activation-mode-entry.json'),JSON.stringify(events))
+        if(activeBlurMode==='active-terminal-space')assert.ok(events.some(e=>e.type==='keydown'&&e.trusted&&e.key===' ')&&events.some(e=>e.type==='keyup'&&e.trusted&&e.key===' '))
+        else assert.ok(events.some(e=>e.type==='contextmenu'&&e.trusted&&e.button===2),'actual native context menu while left remains held')
+        writeFileSync(join(workspace,'local-blur-mode-entered'),'ok')
+        await waitCommandStep('local blur mode receipt ignored')
+      }
+      await window.mouse.up({button:'left'})
+      await trace('actual released predecessor')
+      writeFileSync(join(workspace,'local-blur-released'),'ok')
+      if(activeBlurMode==='active-terminal-early-up'){
+        await waitCommandStep('local blur owner retired')
+        // One passive read after exact Host sends its preserved old reply.
+        await trace('late old owner reply after physical up')
+        writeFileSync(join(workspace,'local-blur-receipt-observed'),'ok')
+      }else if(['active-terminal-newer','active-terminal-space','active-terminal-context'].includes(activeBlurMode)){
+        if(activeBlurMode==='active-terminal-context'){
+          // Same supported workbench menu profile as the other real native
+          // context-menu tests. Avoid hanging the isolated macOS native popup
+          // after the functional Extension Host already exits successfully.
+          const menu=window.locator('.monaco-menu:visible').first()
+          const visible=await menu.isVisible()
+          await window.keyboard.press('Escape')
+          if(visible)await menu.waitFor({state:'hidden',timeout:5000})
+          writeFileSync(join(scratch,'activation-context-dismissed.json'),JSON.stringify({visible,dismissed:!await menu.isVisible()}))
+        }
+        await waitCommandStep('local blur newer ready')
+        await begin()
+      }
+    }
+    if(!controlled||['active-terminal-newer','active-terminal-space','active-terminal-context'].includes(activeBlurMode)){
+      await waitCommandStep('local blur first move')
+      await window.mouse.up({button:'left'})
+      await trace('actual released current')
+      writeFileSync(join(workspace,'local-blur-final-released'),'ok')
+    }
+  }
+  if(testScenario==='numericActivation'&&!activeBlurMode?.startsWith('active-')){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
+    const readStep=name=>readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step===name)
+    const assertSource=()=>window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor'),{},{timeout:5000})
+    const focusChain=async()=>{assert.ok(await frame.locator('canvas').evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el))}
+    const passiveFocus=async(label,phase)=>{
+      const observe=locator=>locator.evaluate(el=>({focused:el.ownerDocument.hasFocus(),active:el.ownerDocument.activeElement===el,activeTag:el.ownerDocument.activeElement?.tagName,visibility:el.ownerDocument.visibilityState,captured:typeof el.hasPointerCapture==='function'?el.hasPointerCapture(1):undefined,at:performance.timeOrigin+performance.now()}))
+      const outer=await observe(window.locator('iframe.webview')),wrapper=await observe(window.frameLocator('iframe.webview').locator('iframe#active-frame')),inner=await observe(canvas)
+      writeFileSync(join(scratch,'activation-focus.ndjson'),JSON.stringify({label,phase,outer,wrapper,inner})+'\n',{flag:'a'})
+    }
+    const cases={
+      normal:['seed','direct','blank-control','held-positive','held-early-up'],
+      'native-repeat':['seed','held-early-up','held-blur'],
+      'fresh-blur':['seed','held-blur'],
+      'fresh-revision':['seed','held-revision','successor']
+    },mode=process.env.NUI_TS_ACTIVATION_CASE??'normal'
+    assert.ok(cases[mode],'known fixed activation diagnostic case')
+    for(const kind of cases[mode]){
+      const label='TS activation '+kind
+      await waitCommandStep(label+' ready')
+      const stage=readStep(label+' ready')
+      if(kind==='seed'){await window.bringToFront();await canvas.focus();await focusChain()}
+      else await assertSource()
+      const box=await canvas.boundingBox();assert.ok(box)
+      if(kind==='blank-control'){
+        const points=await canvas.evaluate(el=>{const r=el.getBoundingClientRect();return [12,28,r.width-28,r.width-12].flatMap(x=>[r.height-28,r.height-12,28,12].map(y=>({x,y}))).filter(p=>el.ownerDocument.elementFromPoint(r.left+p.x,r.top+p.y)===el)})
+        const blank=points.find(p=>stage.geometry.every(g=>{const coords=g.kind==='point'?[g.point]:g.kind==='segment'?[g.start,g.end]:[];return coords.every(c=>Math.hypot(p.x-(stage.size.width/2+stage.viewport.panX+c.x*stage.viewport.zoom),p.y-(stage.size.height/2+stage.viewport.panY-c.y*stage.viewport.zoom))>80)}))
+        assert.ok(blank,'actual uncovered blank activation point distinct from fixture geometry')
+        await window.mouse.click(box.x+blank.x,box.y+blank.y)
+        await waitCommandStep(label+' activated');await focusChain()
+      }
+      const x=box.x+stage.origin.x,y=box.y+stage.origin.y
+      assert.ok(await canvas.evaluate((el,p)=>{const r=el.getBoundingClientRect();return el.ownerDocument.elementFromPoint(r.left+p.x,r.top+p.y)===el},stage.origin),'native target uncovered')
+      if(kind==='direct'||kind==='successor'||kind.startsWith('held-'))await assertSource()
+      await passiveFocus(label,'before-down')
+      // Direct path: no reveal/focus/caret operation between native down and
+      // its immediate first threshold-crossing motion. Wait only after move
+      // for actual product frame to verify functional release.
+      await window.mouse.move(x,y)
+      await window.mouse.down({button:'left'})
+      await window.mouse.move(x+stage.delta.x,y+stage.delta.y)
+      await passiveFocus(label,'after-first-move')
+      if(kind.startsWith('held-')){
+        await waitCommandStep(label+' held')
+        if(kind!=='held-positive'){
+          if(kind==='held-early-up')await window.mouse.up({button:'left'})
+          if(kind==='held-blur'){
+            await waitCommandStep(label+' focus-source')
+            await window.keyboard.press(process.platform==='darwin'?'Meta+1':'Control+1')
+            await assertSource()
+            await passiveFocus(label,'native-focus-chord')
+          }
+          await waitCommandStep(label+' retired')
+          if(kind!=='held-early-up')await window.mouse.up({button:'left'})
+          writeFileSync(join(workspace,'activation-'+kind+'-up'),'ok')
+          if(kind==='held-early-up'&&mode==='native-repeat'){
+            await waitCommandStep(label+' click-source')
+            await window.locator('.monaco-editor .view-lines').first().click({position:{x:40,y:10}})
+            await assertSource()
+            await passiveFocus(label,'native-click-source')
+          }
+          await waitCommandStep(label+' complete')
+          continue
+        }
+      }
+      await waitCommandStep(label+' frame')
+      await window.mouse.up({button:'left'})
+      await waitCommandStep(label+' complete')
+    }
+  }
   if(testScenario==='numericDrag'){
     const mod=process.platform==='darwin'?'Meta':'Control'
+    await waitCommandStep('TS native fence Canvas ready for native focus')
+    const initialFrame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),initialCanvas=initialFrame.locator('canvas')
+    await initialCanvas.click({position:await uncoveredBlank(initialCanvas)})
+    const actualFocus=async(canvas)=>{
+      const owner=el=>({focused:el.ownerDocument.hasFocus(),active:el.ownerDocument.activeElement===el})
+      return [await window.locator('iframe.webview').evaluate(owner),await window.frameLocator('iframe.webview').locator('iframe#active-frame').evaluate(owner),await canvas.evaluate(owner)]
+    }
+    assert.ok((await actualFocus(initialCanvas)).every(owner=>owner.focused&&owner.active),'actual native blank click focuses Canvas before starting a gesture')
+    writeFileSync(join(workspace,'native-fence-canvas-focused'),'ok')
     for(const phase of ['provisional','submitted']){
-      for(const key of ['s','z','Shift+z','y']){
+      for(const [index,key] of ['s','z','Shift+z','y'].entries()){
+        if(phase==='submitted'){
+          await waitCommandStep('TS native fence submitted '+key+' ready for native focus',30000)
+          const readyCanvas=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame').locator('canvas')
+          await readyCanvas.click({position:await uncoveredBlank(readyCanvas)})
+          assert.ok((await actualFocus(readyCanvas)).every(owner=>owner.focused&&owner.active),'independent actual Canvas focus before native held write')
+          writeFileSync(join(workspace,'native-fence-submitted-'+index+'-focused'),'ok')
+        }
         await waitCommandStep('TS native fence '+phase+' '+key)
         const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
         const canvas=frame.locator('canvas')
-        // Busy notices may temporarily move workbench focus. Route the
-        // next shortcut to the actual same Canvas without a pointer click.
-        await canvas.focus()
-        assert.ok(await canvas.evaluate(el=>el.ownerDocument.activeElement===el))
+        // Do not restore focus during an unclaimed gesture or a submitted
+        // native edit. A lost actual focus chain is evidence, not permission
+        // to synthesize the next keyboard route.
+        const observe=async(locator,install=false)=>locator.evaluate((el,install)=>{
+          const doc=el.ownerDocument,win=doc.defaultView
+          if(install&&!win.__nuiFenceKeys){
+            const rows=[];win.__nuiFenceKeys=rows
+            win.addEventListener('keydown',event=>{
+              if(!['s','z','y'].includes(event.key.toLowerCase())||!event.metaKey&&!event.ctrlKey)return
+              const row={at:performance.timeOrigin+performance.now(),key:event.key,code:event.code,trusted:event.isTrusted,meta:event.metaKey,ctrl:event.ctrlKey,shift:event.shiftKey,
+                focused:doc.hasFocus(),activeTag:doc.activeElement?.tagName,target:event.target?.tagName,prevented:event.defaultPrevented}
+              rows.push(row);queueMicrotask(()=>{row.prevented=event.defaultPrevented})
+            },{capture:true})
+          }
+          return {focused:doc.hasFocus(),active:doc.activeElement===el,activeTag:doc.activeElement?.tagName,activeClass:typeof doc.activeElement?.className==='string'?doc.activeElement.className:undefined,
+            visibility:doc.visibilityState,at:performance.timeOrigin+performance.now(),keys:win.__nuiFenceKeys?.slice(-12)}
+        },install)
+        const trace=async(stage,install=false)=>{
+          const outer=await observe(window.locator('iframe.webview'),install),wrapper=await observe(window.frameLocator('iframe.webview').locator('iframe#active-frame'),install),inner=await observe(canvas,install)
+          const row={phase,key,stage,outer,wrapper,inner}
+          writeFileSync(join(scratch,'native-fence-focus.ndjson'),JSON.stringify(row)+'\n',{flag:'a'})
+          return row
+        }
+        if(fenceDiagnostic)await trace('before-key',true)
+        assert.ok((await actualFocus(canvas)).every(owner=>owner.focused&&owner.active),'native fence shortcut must retain full actual Canvas focus chain')
         await window.keyboard.press(mod+'+'+key)
+        if(fenceDiagnostic)await trace('after-key')
       }
     }
   }

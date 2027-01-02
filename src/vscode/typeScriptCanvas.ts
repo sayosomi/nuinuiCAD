@@ -7,6 +7,7 @@ import type {CoordinateCreationScope} from '../../packages/pattern-runtime/src/c
 import {acceptedPointCreationArtifact} from './typeScriptPointCreationProof'
 import {PreviewArtifactReceiver,type PreviewArtifactKey,type PreviewArtifactPayload,type ResolvedPreviewArtifact} from './typeScriptPreviewArtifact'
 import {nativeDragShortcut} from './typeScriptCanvasNativeShortcut'
+import {NumericActivationLane,matchesNumericOwnerReply,canSynchronizeNumericEpoch,isCurrentNumericScope,type NumericCanvasState,type NumericCanvasScope} from './typeScriptCanvasActivation'
 import {bindVscodeWebviewEditableFocus} from './webviewEditableFocus'
 import { TypeScriptReferencePick } from './typeScriptReferencePick'
 import { acceptedPickCandidates, choicesByElement, fitPickViewport, pickPointLabels, referencePickOutputs, type PickCandidate, type PickChoice, type PickMenu, type PickShape } from './typeScriptPickCandidates'
@@ -86,7 +87,9 @@ export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|
 type DragMotionValues=NumericDragValues|PolarDragValues|BezierDragValues|CurveSideStepValues|StationDragValues
 type DragRole='curveSide'|keyof NumericDragValues|keyof PolarDragValues|keyof BezierDragValues|keyof StationDragValues
 export type PreviewHostMessage =
-  | {type:'numericInteraction';generation:number;epoch:number;enabled:boolean;claimed?:number}
+  | {type:'numericInteraction';generation:number;epoch:number;enabled:boolean;claimed?:number;canvasState?:NumericCanvasState;activationFrom?:NumericCanvasState}
+  | {type:'numericCanvasState';generation:number;state:NumericCanvasState}
+  | {type:'numericActivationOwnerReceipt';generation:number;epoch:number;intent:number;state:NumericCanvasState}
   | {type:'rangeChoice';generation:number;request:number;index?:number}
   | {type:'canvasCommand';generation:number;commandId:PreviewCanvasCommand}
   | {type:'paintMotionGrant'|'paintMotionCancel';generation:number;gesture:number}
@@ -147,6 +150,12 @@ export type PreviewViewMessage =
   | {type:'numericDragVerified';selectiveVerified?:true;uses?:readonly SourceUse[];generation:number;epoch:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];polarInspections?:PolarInspectionReceipt;geometry?:readonly CanvasGeometry[]}
   | {type:'numericDragBusy';generation:number;epoch:number;request:number}
   | {type:'numericDragCancelled';generation:number;epoch:number;request:number;diagnostic?:string}
+  | {type:'numericDragRefused';generation:number;epoch:number;request:number;reason:string}
+  | {type:'numericActivationHostState';generation:number;state:NumericCanvasState;activationFrom?:NumericCanvasState;viewStateAt?:number;computedAt?:number;testHeld?:boolean}
+  | {type:'numericActivationOwnerProbe';generation:number;epoch:number;intent:number;scope:NumericCanvasScope}
+  | {type:'numericActivationOwnerObserved';generation:number;epoch:number;intent:number;granted:boolean}
+  | {type:'numericActivationOwnerIgnored';generation:number;epoch:number;intent:number}
+  | {type:'numericActivationTrace';generation:number;epoch:number;pointerId:number;stage:'pending'|'held-move'|'owner-probe'|'owner-receipt'|'offer'|'consumed'|'retired';at:number;wallAt:number;moved:boolean;origin:CanvasPosition;latest:CanvasPosition;focus:boolean;activeElement:boolean;visible:boolean;captured:boolean}
   | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[];selectiveNativeCalls?:number;selectiveTiming?:Readonly<{inputAt:number;startedAt:number;completedAt:number;worker?:SelectiveMotionTiming}>;canvasPaintedAt?:number;paintPhases?:Readonly<Record<string,number>>;visibility?:DocumentVisibilityState;focused?:boolean;observedAt?:number} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string;paintOnly?:true;artifactReceipt?:PreviewArtifactKey} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;selectiveNativeCalls?:number;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[];selectiveNativeCalls?:number;diagnostic?:string}
   | {type:'layerNavigation';generation:number;sourceFingerprint:string;kind:'definition'|'assignment';targets:readonly CanvasSourceTarget[]}
@@ -166,7 +175,7 @@ const resolveCanvasTheme=createVSCodeCanvasThemeResolver()
 const observe=document.documentElement.dataset.previewObservation==='true'
 const observePaired=observe&&document.documentElement.dataset.previewPairedCapture==='true'
 let pairedPaintSequence=0
-const send=(m:PreviewViewMessage)=>{if(m.type==='paintLayerNavigationRetired'||m.type==='paintLayerNavigationRequest'||m.type==='paintLayerNavigationResolved'||m.type==='paintMotionRequest'||m.type==='paintMotionCandidate'||m.type==='paintMotionRetired'||m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='paintLayerNavigationRetired'||m.type==='paintLayerNavigationRequest'||m.type==='paintLayerNavigationResolved'||m.type==='paintMotionRequest'||m.type==='paintMotionCandidate'||m.type==='paintMotionRetired'||m.type==='numericDragBusy'||m.type==='numericActivationOwnerProbe'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -372,7 +381,7 @@ let activePick:ActivePick|undefined
 let keyboardRosterSequence=0
 let proofSession:PatternSession|undefined
 let activeCopy:{request:number;selection:string;claimed:boolean;privateRead?:{result:ExecutionResult;artifact:Uint8Array;data:NonNullable<typeof navigationData>;selected:SourceOutput}}|undefined
-let numericEpoch=0,numericEnabled=false
+let numericEpoch=0,numericEnabled=false,numericCanvasState:NumericCanvasState|undefined,awaitingCanvasOwner=false,activationIntentSequence=0
 type ActiveDrag={epoch:number;request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
   selected:SourceOutput;privateResult?:ExecutionResult;artifact:Uint8Array;selectiveRoles?:readonly SelectiveMotionRole[];start?:CanvasPosition;polarOperation:boolean;tangentOperation:boolean;tangent?:CertifiedTangentDragTarget;curveSide?:CertifiedCurveSideStepTarget;stationGesture?:RelativePathStationGesture;station?:CertifiedStationDragTarget;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptSelectiveCartesianDrag|TypeScriptSelectivePolarDrag|TypeScriptSelectiveBetweenDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag|TypeScriptTangentDrag|TypeScriptCurveSideStep;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
   expressionStep?:true;directMotionSession?:PatternSession;final?:{values:DragMotionValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession;verifiedPrivate?:{authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>;owner:PatternSession}}
@@ -905,6 +914,7 @@ let blankContextEligible=false
 let clearContextLane:'selection-blank'|'selection-element'|undefined
 let lastSelectionAvailability:{selected:typeof selection;generation:number;available:boolean;instanceAvailable:boolean;rangeAvailable:boolean}|undefined
 function paint(){
+  if(drag?.activationIntent&&!activationFrameCurrent(drag.activationIntent))clearPendingPointer(false)
   const phases=observe&&activeDrag?.selectiveRoles?{} as Record<string,number>:undefined
   let previous=phases?performance.now():0
   const phase=phases?(name:string)=>{const now=performance.now();phases[name]=Math.round((now-previous)*100)/100;previous=now}:undefined
@@ -982,9 +992,20 @@ chromeObserver.observe(modeChrome)
 const themeObserver=new MutationObserver(()=>{paint();refreshActiveDragFeedback()});themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
 function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number,preservePaint=false,keepPaintMotion=false){acceptedPaintOnly=undefined;temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;if(!keepPaintMotion)clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);if(preservePaint){if(authority)session.retireForPresentationRevision()}else session.stop();authority=undefined;pending=undefined;stagedPreviewArtifact=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined;layerFrame=undefined}if(!keepPaintMotion)selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){retirePaintLayer();if(drag?.paintMotion)clearPendingPointer();send({type:'previewTerminalFailure',generation});if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
+function actualAcceptedNumericScope(scope:NumericCanvasScope|undefined){
+  return isCurrentNumericScope(scope,{session:previewArtifacts.documentId,generation,fingerprint:lastDisplay?.data.sites.identity.sourceFingerprint??'',
+    ordinaryCurrent:lastDisplay?.generation===generation&&!lastDisplay.privateResult})
+}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
-  if(!message||!Number.isSafeInteger(message.generation)||message.generation!<generation)return
+  if(!message||!Number.isSafeInteger(message.generation))return
+  if(message.generation!<generation){
+    // Test-only readback of the existing global generation refusal; old
+    // owner replies never reach an operation handler or mutate live state.
+    if(observe&&message.type==='numericActivationOwnerReceipt'&&typeof message.intent==='number'&&typeof message.epoch==='number')
+      send({type:'numericActivationOwnerIgnored',generation,epoch:message.epoch,intent:message.intent})
+    return
+  }
   if(message.type==='resolvePaintLayerNavigation'){
     if(message.generation!==generation||!message.intent||!message.sourceFingerprint)return
     const prior=pendingPaintLayer;pendingPaintLayer=undefined
@@ -1008,12 +1029,63 @@ window.addEventListener('message',async event=>{
     pointer.candidate=verified;pointer.start=pointer.last;pointer.moved=false;pointer.paintQualified=true;delete pointer.paintMotion
     send({type:'paintMotionQualified',generation,gesture:gesture.id,pointerId:pointer.id});publishCurrentContext();return
   }
+  if(message.type==='numericCanvasState'){
+    const state=message.state
+    if(message.generation!==generation||!state||!Number.isSafeInteger(state.epoch)||state.epoch<numericEpoch||state.epoch<(numericCanvasState?.epoch??numericEpoch)||typeof state.active!=='boolean'||typeof state.enabled!=='boolean'||state.scope&&!actualAcceptedNumericScope(state.scope))return
+    numericCanvasState=state
+    if(state.active)awaitingCanvasOwner=false
+    // A newly accepted current ordinary state may overtake an older
+    // interaction receipt (e.g. a revision while it was in flight). This
+    // synchronizes/retire epochs, never grants a pending activation. Only a
+    // later real activation transition can admit a fresh inactive down.
+    if(canSynchronizeNumericEpoch(state,numericEpoch,{session:previewArtifacts.documentId,generation,fingerprint:navigationData?.sites.identity.sourceFingerprint??'',
+      ordinaryCurrent:!!navigationData&&lastDisplay?.generation===generation&&lastDisplay.data===navigationData&&!lastDisplay.privateResult&&!provisionalDisplay&&!commitDisplay,
+      visible:document.visibilityState==='visible',activeDrag:!!activeDrag})){
+      numericEpoch=state.epoch;numericEnabled=state.enabled;awaitingCanvasOwner=!state.active
+      if(drag?.activationIntent||drag?.candidate||drag?.paintMotion)clearPendingPointer()
+      return
+    }
+    const intent=drag?.activationIntent
+    if(intent){
+      if(!activationFrameCurrent(intent)||!intent.lane.observe(state))clearPendingPointer()
+    }
+    return
+  }
+  if(message.type==='numericActivationOwnerReceipt'){
+    const pointer=drag,held=pointer?.activationIntent
+    // A correlated read-only current-owner answer is not an epoch change
+    // and never replaces the current state or affects a newer intent.
+    if(!pointer||!held?.probeSent||message.generation!==generation||typeof message.intent!=='number'||typeof message.epoch!=='number'||
+      !matchesNumericOwnerReply(message.intent,held.id,message.epoch,numericEpoch)||numericCanvasState?.active!==true||!numericCanvasState.enabled||numericCanvasState.epoch!==numericEpoch||
+      !activationFrameCurrent(held)||!held.lane.grantCurrent(message.state)){
+      if(observe&&typeof message.intent==='number'&&typeof message.epoch==='number')send({type:'numericActivationOwnerIgnored',generation,epoch:message.epoch,intent:message.intent})
+      return
+    }
+    noteActivationPointer(pointer,'owner-receipt');tryActivatePointer(pointer)
+    return
+  }
   if(message.type==='numericInteraction'){
-    if(!Number.isSafeInteger(message.epoch)||message.epoch!<=numericEpoch||typeof message.enabled!=='boolean')return
-    numericEpoch=message.epoch!;numericEnabled=message.enabled
-    // Pointer-down precedes the movement threshold and numericDragStart.
-    if(drag?.candidate||drag?.paintMotion)clearPendingPointer()
-    if(activeDrag&&activeDrag.request!==message.claimed)resetNumericDrag(true)
+    const nextEpoch=message.epoch
+    if(typeof nextEpoch!=='number'||!Number.isSafeInteger(nextEpoch)||nextEpoch<=numericEpoch||typeof message.enabled!=='boolean')return
+    if(message.canvasState&&(message.canvasState.epoch!==nextEpoch||message.canvasState.enabled!==message.enabled||message.canvasState.scope&&!actualAcceptedNumericScope(message.canvasState.scope)))return
+    if(message.activationFrom?.scope&&!actualAcceptedNumericScope(message.activationFrom.scope))return
+    const pointer=drag,intent=pointer?.activationIntent
+    // A later authoritative state may overtake a held receipt (e.g. a
+    // second deactivation or new accepted Source). Never overwrite it with
+    // the obsolete activation state or treat it as a fresh offer.
+    const laterState=numericCanvasState&&numericCanvasState.epoch>=nextEpoch?numericCanvasState:undefined
+    const granted=!!(!laterState&&intent&&message.enabled&&message.generation===generation&&message.canvasState?.epoch===nextEpoch&&
+      activationFrameCurrent(intent)&&intent.lane.grant(message.canvasState,message.activationFrom))
+    numericEpoch=nextEpoch;numericEnabled=message.enabled
+    numericCanvasState=laterState??(message.generation===generation?message.canvasState:message.canvasState?{epoch:nextEpoch,active:message.canvasState.active,enabled:message.canvasState.enabled}:undefined)
+    awaitingCanvasOwner=numericCanvasState?.active===false
+    // A pending activation is not an old candidate or issued request. Only
+    // the exact ordinary activation offer may mint a new current candidate.
+    if(intent&&pointer&&granted&&drag===pointer){noteActivationPointer(pointer,'offer');tryActivatePointer(pointer)}
+    else{
+      if(drag?.activationIntent||drag?.candidate||drag?.paintMotion)clearPendingPointer()
+      if(activeDrag&&activeDrag.request!==message.claimed)resetNumericDrag(true)
+    }
     return
   }
   if((message.type==='startNumericStep'||message.type==='updateNumericStep'||message.type==='releaseNumericStep'
@@ -1887,8 +1959,9 @@ const rectangleAt=(start:CanvasPosition,end:CanvasPosition)=>({
   mode:end.x>=start.x?'window' as const:'crossing' as const
 })
 type RectangleGesture={update:ReturnType<typeof rectangleUpdateMode>;current:()=>boolean;fillOrigin?:readonly string[]}
+type ActivationPointer={id:number;probeSent?:true;lane:NumericActivationLane;target:SourceOutput;frame:ReturnType<typeof committedInputs>;bounds:ViewportSize;grid:CanvasGridSettings;buttons:number}
 type PaintMotionPointer={id:number;sourceGeneration:number;fingerprint:string;path:readonly string[];hit:CanvasPosition;geometry:readonly CanvasGeometry[];viewport:Viewport;bounds:ViewportSize;selectionKey:string;display:CanvasDisplayDefaults;grid:CanvasGridSettings;numericEpoch:number;buttons:number;requested:boolean;refreshGeneration?:number;candidate?:PointCandidate}
-let drag:{paintMotion?:PaintMotionPointer;paintQualified?:true;rectangle?:RectangleGesture;dismissedOverlap:boolean;clickMode?:ReturnType<typeof rectangleUpdateMode>;id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;stationSamples?:CanvasPosition[];zoom:number;shiftKey:boolean;mode:'ordinary'|'space-primary'|'middle'}|undefined
+let drag:{activationIntent?:ActivationPointer;paintMotion?:PaintMotionPointer;paintQualified?:true;rectangle?:RectangleGesture;dismissedOverlap:boolean;clickMode?:ReturnType<typeof rectangleUpdateMode>;id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;stationSamples?:CanvasPosition[];zoom:number;shiftKey:boolean;mode:'ordinary'|'space-primary'|'middle'}|undefined
 function showMixedPolarFeedback(active:ActiveDrag){
   const constraint=polarConstraint(active)
   if(!constraint)return false
@@ -1932,9 +2005,46 @@ function paintMotionCurrent(pointer:NonNullable<typeof drag>){
   return drag===pointer&&!!held&&held.buttons===1&&canvas.hasPointerCapture(pointer.id)&&document.activeElement===canvas&&document.hasFocus()&&document.visibilityState==='visible'&&
     viewport===held.viewport&&canvas.clientWidth===held.bounds.width&&canvas.clientHeight===held.bounds.height&&display===held.display&&JSON.stringify(grid)===JSON.stringify(held.grid)&&numericEpoch===held.numericEpoch&&JSON.stringify(selection.paths)===held.selectionKey
 }
+function activationFrameCurrent(intent:ActivationPointer){
+  return isCommitted(intent.frame,intent.bounds)&&grid===intent.grid&&!pointCreation&&!activePick&&!activeCopy&&!activeDrag&&!provisionalDisplay&&!commitDisplay&&!overlap.preview&&!spaceInput.held&&
+    lastDisplay?.generation===generation&&lastDisplay.data===navigationData&&!lastDisplay.privateResult&&navigationData?.sites.identity.sourceFingerprint===intent.lane.scope.fingerprint&&
+    intent.lane.scope.generation===generation&&intent.lane.scope.session===previewArtifacts.documentId
+}
+function noteActivationPointer(pointer:NonNullable<typeof drag>,stage:Extract<PreviewViewMessage,{type:'numericActivationTrace'}>['stage']){
+  if(observe)send({type:'numericActivationTrace',generation,epoch:numericEpoch,pointerId:pointer.id,stage,at:performance.now(),wallAt:performance.timeOrigin+performance.now(),moved:pointer.moved,origin:pointer.start,latest:pointer.last,focus:document.hasFocus(),activeElement:document.activeElement===canvas,visible:document.visibilityState==='visible',captured:canvas.hasPointerCapture(pointer.id)})
+}
+function tryActivatePointer(pointer:NonNullable<typeof drag>){
+  const held=pointer.activationIntent
+  if(!held||drag!==pointer)return
+  const decision=held.lane.consume(numericCanvasState,{context:activationFrameCurrent(held)&&numericEnabled,
+    captured:canvas.hasPointerCapture(pointer.id),held:held.buttons===1,visible:document.visibilityState==='visible',
+    focused:document.hasFocus()&&document.activeElement===canvas})
+  if(decision==='refuse'){clearPendingPointer();return}
+  if(decision==='wait'){
+    // Local DOM focus may return while VS Code's active editor never
+    // changed (terminal/notification). Ask only for current ownership,
+    // not focus or execution; the same held intent must still consume it.
+    if(!held.probeSent&&held.lane.canProbeCurrent&&pointer.moved&&numericCanvasState?.active===true&&numericCanvasState.epoch===numericEpoch&&
+      document.hasFocus()&&document.activeElement===canvas){
+      held.probeSent=true
+      noteActivationPointer(pointer,'owner-probe')
+      send({type:'numericActivationOwnerProbe',generation,epoch:numericEpoch,intent:held.id,scope:held.lane.scope})
+    }
+    return
+  }
+  const fresh=numericDragCandidate(pointer.start)
+  if(!fresh||fresh.handle||!sameReferenceOccurrence(fresh.output,held.target)||JSON.stringify(fresh.output.path)!==JSON.stringify(held.target.path)){clearPendingPointer();return}
+  noteActivationPointer(pointer,'consumed');awaitingCanvasOwner=false;delete pointer.activationIntent
+  pointer.candidate=fresh
+  if(pointer.moved){
+    if(beginNumericDrag(fresh.output)){viewportElement.classList.add('is-point-dragging');movePoint(pointer,pointer.last)}
+    else clearPendingPointer()
+  }
+}
 function clearPendingPointer(publish=true){
   clearDragCursor()
   const pointer=drag
+  if(pointer?.activationIntent){noteActivationPointer(pointer,'retired');pointer.activationIntent.lane.retire()}
   if(pointer?.rectangle)rectangleRoot.render(null)
   dragFeedbackRoot.render(null)
   drag=undefined
@@ -2125,7 +2235,7 @@ function publishBlankContext(event:MouseEvent){
   clearContextLane=!canClearSelection()?undefined:!hit?'selection-blank':selection.single?undefined:'selection-element'
   publishCurrentContext()
 }
-canvas.addEventListener('contextmenu',event=>{hover.clear();overlap.cancel();publishBlankContext(event)},{capture:true})
+canvas.addEventListener('contextmenu',event=>{if(drag?.activationIntent)clearPendingPointer();hover.clear();overlap.cancel();publishBlankContext(event)},{capture:true})
 canvas.addEventListener('pointerleave',()=>{hover.clear();updateReferenceHover()})
 canvas.addEventListener('pointercancel',()=>{hover.clear();updateReferenceHover()})
 canvas.addEventListener('pointerdown',event=>{
@@ -2133,7 +2243,11 @@ canvas.addEventListener('pointerdown',event=>{
   const confirmed=confirmedBezier;confirmedBezier=undefined
   const dismissedOverlap=!!overlap.preview
   overlap.cancel()
-  if(event.button===2){publishBlankContext(event);return}
+  // A genuinely new pointer supersedes a tentative admission even when its
+  // button does not enter the ordinary pointer route. A continuing pointer
+  // is not a new gesture; its context-menu entry retires the intent separately.
+  if(drag?.activationIntent&&event.isTrusted&&event.pointerId!==drag.id)clearPendingPointer()
+  if(event.button===2){if(drag?.activationIntent&&event.isTrusted)clearPendingPointer();publishBlankContext(event);return}
   if(event.button!==0&&event.button!==1)return
   blankContextEligible=false;clearContextLane=undefined;publishCurrentContext()
   if(activeDrag?.step)resetNumericDrag(true,true)
@@ -2196,6 +2310,18 @@ canvas.addEventListener('pointerdown',event=>{
       }
     }else if(visibleHandleHits.length&&!confirmedGeometry)return
   }
+  let activationIntent:ActivationPointer|undefined
+  const activationOperation=candidate&&navigationData?.sites.calls.find(call=>call.id===candidate!.output.site)?.operation
+  if(candidate&&!candidate.handle&&(activationOperation==='point'||activationOperation==='offset')&&!lastDisplay?.privateResult&&numericCanvasState&&
+    (!numericCanvasState.active||numericCanvasState.epoch!==numericEpoch||awaitingCanvasOwner||event.isTrusted&&!document.hasFocus())){
+    // No candidate/request is retained under the predecessor epoch. A real
+    // native primary down can retain only exact ordinary hit intent.
+    const scope=numericCanvasState.scope
+    if(!event.isTrusted||!event.isPrimary||event.button!==0||event.buttons!==1||!numericEnabled||!scope||scope.session!==previewArtifacts.documentId||
+      scope.generation!==generation||scope.fingerprint!==navigationData?.sites.identity.sourceFingerprint||numericCanvasState.epoch!==numericEpoch)return
+    activationIntent={id:++activationIntentSequence,lane:new NumericActivationLane({...numericCanvasState,scope}),target:candidate.output,frame:committedInputs(),bounds:size(),grid,buttons:1}
+    candidate=undefined
+  }
   let paintMotion:PaintMotionPointer|undefined
   if(mode==='ordinary'&&event.isTrusted&&event.button===0&&event.buttons===1&&event.isPrimary&&(clickMode==='replace'||clickMode==='add')&&acceptedPaintOnly?.generation===generation&&!navigationData&&!activePick&&!activeCopy&&!commitDisplay&&!provisionalDisplay&&display.showCanvasPoints){
     const bodies=canvasBodyKeys(geometry),bounds=size()
@@ -2207,7 +2333,7 @@ canvas.addEventListener('pointerdown',event=>{
     if(points.length===1)paintMotion={id:++paintMotionSequence,sourceGeneration:generation,fingerprint:acceptedPaintOnly.fingerprint,path:points[0]!.path,hit:p,geometry,viewport,bounds,selectionKey:JSON.stringify(selection.paths),display,grid,numericEpoch,buttons:1,requested:false}
   }
   let rectangle:RectangleGesture|undefined
-  if(mode==='ordinary'&&!candidate&&!paintMotion&&!event.altKey&&!activePick&&!activeCopy&&!commitDisplay&&!provisionalDisplay&&geometry.length){
+  if(mode==='ordinary'&&!candidate&&!activationIntent&&!paintMotion&&!event.altKey&&!activePick&&!activeCopy&&!commitDisplay&&!provisionalDisplay&&geometry.length){
     // The shared collector already distinguishes an ordinary non-fill hit
     // from a painted interior. Use one projection/scan, not two walks of
     // the same paths on every blank pointerdown.
@@ -2221,10 +2347,11 @@ canvas.addEventListener('pointerdown',event=>{
     }
   }
   const stationCandidate=candidate&&navigationData?.sites.calls.some(call=>call.id===candidate!.output.site&&(call.operation==='between'||call.operation==='onLine'))
-  drag={rectangle,dismissedOverlap,clickMode,id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,shiftKey:event.shiftKey,mode,...(paintMotion?{paintMotion}:{}),...(candidate?{candidate}:{}),...(stationCandidate?{stationSamples:[]}:{})}
+  drag={rectangle,dismissedOverlap,clickMode,id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,shiftKey:event.shiftKey,mode,...(activationIntent?{activationIntent}:{}),...(paintMotion?{paintMotion}:{}),...(candidate?{candidate}:{}),...(stationCandidate?{stationSamples:[]}:{})}
   publishCurrentContext()
   if(mode!=='ordinary')viewportElement.classList.add('is-panning')
   if(event.isTrusted)canvas.setPointerCapture(event.pointerId)
+  if(drag.activationIntent)noteActivationPointer(drag,'pending')
 })
 canvas.addEventListener('pointermove',event=>{
   if(!drag){
@@ -2240,6 +2367,14 @@ canvas.addEventListener('pointermove',event=>{
   if(drag?.id!==event.pointerId)return
   const p=screen(event),delta={x:p.x-drag.start.x,y:p.y-drag.start.y}
   drag.shiftKey=event.shiftKey
+  if(drag.activationIntent){
+    const held=drag.activationIntent
+    if(!event.isTrusted||event.buttons!==1||!canvas.hasPointerCapture(drag.id)||!activationFrameCurrent(held)){clearPendingPointer();return}
+    held.buttons=event.buttons;drag.last=p
+    if(!drag.moved&&Math.hypot(delta.x,delta.y)>3){drag.moved=true;noteActivationPointer(drag,'held-move')}
+    tryActivatePointer(drag)
+    return
+  }
   if(drag.paintMotion){
     const held=drag.paintMotion
     held.buttons=event.buttons;drag.last=p
@@ -2304,6 +2439,11 @@ canvas.addEventListener('pointerup',event=>{
     return
   }
   if(drag?.id!==event.pointerId)return
+  if(drag.activationIntent){
+    const held=drag.activationIntent,p=screen(event)
+    if(!activationFrameCurrent(held)||drag.moved||Math.hypot(p.x-drag.start.x,p.y-drag.start.y)>3){clearPendingPointer();return}
+    noteActivationPointer(drag,'retired');held.lane.retire();delete drag.activationIntent
+  }
   if(drag.paintMotion?.requested||drag.paintQualified&&!drag.moved){clearPendingPointer();return}
   if(drag.paintMotion)delete drag.paintMotion
   const {moved,mode,clickMode,start,dismissedOverlap,rectangle,candidate}=drag
@@ -2379,6 +2519,7 @@ const clearSpacePan=()=>{
   if(drag?.mode==='space-primary'){clearPendingPointer();reportInteraction()}
 }
 const updatePointShift=(event:KeyboardEvent)=>{
+  if(event.key==='Shift'&&drag?.activationIntent){drag.shiftKey=event.shiftKey;return}
   if(event.key!=='Shift'||!drag?.candidate||!drag.moved||!activeDrag)return
   if(drag.shiftKey!==event.shiftKey){drag.shiftKey=event.shiftKey;movePoint(drag,drag.last)}
 }
@@ -2422,9 +2563,10 @@ viewportElement.addEventListener('focusout',event=>{
   if(event.relatedTarget instanceof Element&&(event.relatedTarget===canvas||event.relatedTarget.closest('.canvas-overlap-candidate-menu--ordinary')))return
   cancelFocusedGesture()
 })
-window.addEventListener('blur',cancelFocusedGesture)
+window.addEventListener('blur',()=>{awaitingCanvasOwner=true;cancelFocusedGesture()})
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')cancelFocusedGesture();else{bezierRosterKey='';paint()}})
 canvas.addEventListener('focus',()=>{
+  if(drag?.activationIntent)tryActivatePointer(drag)
   if(activePick&&!activePick.keyboard)requestKeyboardPick('prime')
 })
 modeChrome.addEventListener('keydown',event=>{
@@ -2439,6 +2581,7 @@ canvas.addEventListener('keydown',event=>{
   if(isCanvasSpaceKey(event)&&document.activeElement===canvas){
     event.preventDefault();event.stopPropagation()
     hover.hideNames()
+    if(!spaceInput.held&&drag?.activationIntent)clearPendingPointer()
     spaceInput.press(event.repeat,!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey,pick&&!pick.claimed?{pick,menu}:null)
     return
   }
