@@ -1680,14 +1680,20 @@ try{
       await waitCommandStep(step)
       const row=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).find(row=>row.step===step)
       await canvas.click({position:{x:row.x,y:row.y}})
-      const menu=frame.locator(pick?'.reference-pick-candidate-menu':'.canvas-overlap-candidate-menu--ordinary')
+      if(pick){
+        // Only right.EndMark is accessible here. The actual native host
+        // witnesses its directly staged expression, not an artificial menu.
+        await waitCommandStep('annotation pick confirm')
+        assert.equal(await frame.locator('.reference-pick-candidate-menu').count(),0)
+        return
+      }
+      const menu=frame.locator('.canvas-overlap-candidate-menu--ordinary')
       await menu.waitFor({state:'visible'})
       if(hidden){
         const labels=await menu.locator('button').allTextContents()
         console.log('Actual annotation overlap candidates',JSON.stringify({step,labels}))
         assert.equal(await menu.getByText(/^left\.MarksDrawing\./).count(),0,'hidden marker bodies are absent from actual candidate menu')
-        if(pick)assert.equal(await menu.getByText(/^left\.(StartMark|EndMark)$/).count(),0,'hidden public marker references are absent')
-        else assert.equal(await menu.getByText('left.Base',{exact:true}).count(),1,'the left default-layer baseline remains a valid visible candidate')
+        assert.equal(await menu.getByText('left.Base',{exact:true}).count(),1,'the left default-layer baseline remains a valid visible candidate')
       }
       await menu.getByText(name,{exact:true}).first().click()
     }
