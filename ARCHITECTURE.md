@@ -1449,7 +1449,10 @@ an entry replaces the renderer, not the native tab or document history. A
 restored tab has no executable preview until the author explicitly selects a
 current entry from Source. An explicit edit targeting another file must first
 navigate to that file's own current Canvas; no pending edit is replayed across
-owners. Output Preview retains its separate WebviewPanel lifecycle.
+owners. Unsettled authoring proofs reject native history shortcuts; idle
+continuous point creation does not. Editable webview controls retain the
+browser's native text history instead of consuming the shared Source history.
+Output Preview retains its separate WebviewPanel lifecycle.
 
 ## Headless MCP
 

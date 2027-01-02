@@ -10,7 +10,7 @@ import {computedRevealAt,type ComputedReveal} from '../../packages/pattern-runti
 import type {CoordinateCreationScope} from '../../packages/pattern-runtime/src/coordinate-point-evidence'
 import {acceptedPointCreationArtifact} from './typeScriptPointCreationProof'
 import {PreviewArtifactReceiver,type PreviewArtifactKey,type PreviewArtifactPayload,type ResolvedPreviewArtifact} from './typeScriptPreviewArtifact'
-import {nativeDragShortcut} from './typeScriptCanvasNativeShortcut'
+import {nativeDragShortcut,nativeEditableHistoryShortcut} from './typeScriptCanvasNativeShortcut'
 import {NumericActivationLane,matchesNumericOwnerReply,canSynchronizeNumericEpoch,isCurrentNumericScope,type NumericCanvasState,type NumericCanvasScope} from './typeScriptCanvasActivation'
 import {bindVscodeWebviewEditableFocus} from './webviewEditableFocus'
 import { TypeScriptReferencePick } from './typeScriptReferencePick'
@@ -2695,6 +2695,15 @@ const updatePointShift=(event:KeyboardEvent)=>{
   if(event.key!=='Shift'||!drag?.candidate||!drag.moved||!activeDrag)return
   if(drag.shiftKey!==event.shiftKey){drag.shiftKey=event.shiftKey;movePoint(drag,drag.last)}
 }
+// Native custom-editor Source history must not consume editable webview
+// history. Stop propagation and invoke Chromium's own focused editor stack.
+window.addEventListener('keydown',event=>{
+  const focused=document.activeElement
+  const operation=previewInstance&&nativeEditableHistoryShortcut(event,navigator.platform.startsWith('Mac'),focused)
+  if(!operation)return
+  event.preventDefault();event.stopImmediatePropagation()
+  if(focused instanceof HTMLTextAreaElement&&!focused.readOnly&&!focused.disabled||focused instanceof HTMLInputElement&&!focused.readOnly&&!focused.disabled&&['text','search','url','tel','email','password','number'].includes(focused.type)||focused instanceof HTMLElement&&focused.isContentEditable)document.execCommand(operation)
+},{capture:true})
 // Cover the interval before the host's per-panel context reaches the workbench.
 window.addEventListener('keydown',event=>{
   if(!activeDrag||activeDrag.step||!nativeDragShortcut(event,navigator.platform.startsWith('Mac'),document.activeElement))return

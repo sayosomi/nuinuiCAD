@@ -1,5 +1,5 @@
 import {navigateForeignCanvas,createForeignNavigationLease,type NavigationOwner} from './typeScriptForeignCanvasNavigation'
-import {createTypeScriptCanvasNativeHistory} from './typeScriptCanvasNativeHistory'
+import {createTypeScriptCanvasNativeHistory,nativeHistoryTransactionPending} from './typeScriptCanvasNativeHistory'
 import {revealExistingCanvas} from './canvasCustomEditorLifecycle'
 import {continuesNativeSourceDisplay,matchesObservedNumericEdit,sameNativeSourceDisplayGraph,matchesNativeHistoryEdit,type NativeSourceDisplayScope,type ObservedNumericEditKey,type NativeHistoryChange} from '../../src/vscode/typeScriptNativeSourceDisplay'
 import type {ColdProbeIntent,ColdProbePreparation} from '../../packages/pattern-runtime/src/cold-probe-contract'
@@ -420,6 +420,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     resumeVisual:(intent:VisualIntent,expectedFingerprint?:string)=>void
     nativeEditPending:()=>boolean
     retireForReplacement?:()=>void
+    revealNativeDestination?:(editor:vscode.TextEditor)=>boolean
     pairedDragStatus?:()=>PairedNativeDragHostInteractionStatus
     testNativeHistoryFrame?:()=>{render:Extract<PreviewViewMessage,{type:'rendered'}>;scope:NumericCanvasScope}|undefined
     discoveryFor:(document:vscode.TextDocument,source:PatternSnapshot,file:string)=>RootDiscoveryReceipt|undefined
@@ -626,6 +627,24 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     if(activeEntryEditor()!==editor||editor.selections.length!==1||!vscode.window.state.focused||
       kind==='pick'&&vscode.workspace.fs.isWritableFileSystem(doc.uri.scheme)===false)return
     const visible=matching(doc)
+    if(nativeHistory&&kind==='pick'){
+      const own=sessions.get(doc.uri.toString())
+      // Pick writes the actual Source document. A visible importer cannot
+      // outrank its explicitly opened own Canvas, even for retained drafts.
+      if(own?.rootDocument===doc){
+        if(own.canReveal(doc))own.pick(editor)
+        else if(!visible.length){
+          // Ordinary hidden own-preview Pick still uses the existing exact
+          // cold visual intent rather than forcing a second user invocation.
+          if(nativeCanvasWritePermissionIsCurrent(doc)){
+            const intent=captureVisualIntent(editor,kind)
+            if(intent)own.resumeVisual(intent)
+          }
+        }else if(own.revealNativeDestination?.(editor))void vscode.window.showInformationMessage(vscode.env.language.startsWith('ja')?'編集先の Canvas で参照を選び直してください。':'Pick again in the destination Canvas.')
+        else void vscode.window.showInformationMessage(vscode.env.language.startsWith('ja')?'編集先の Canvas が現在利用できません。':'The destination Canvas is not currently available.')
+        return
+      }
+    }
     const report=()=>void vscode.window.showInformationMessage(vscode.env.language.toLowerCase().startsWith('ja')
       ?'対象の Canvas プレビューを一意に確認できません。'
       :'No unique current Canvas preview for this Source.')
@@ -1308,6 +1327,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       type DraftProof={hole:ReturnType<Compiler['inspectReferenceDraftHole']>;inserted:FreshReferenceDraft|undefined}
       let cachedDraft:{generation:number;fingerprint:string;document:vscode.TextDocument;version:number;file:string;start:number;end:number;predecessor:number;proof:DraftProof}|undefined
       let pendingPick:PickRequest|undefined
+      let nativePickSubmission=false
       let sourceEditor:vscode.TextEditor|undefined=initiatingEditor
       type CopyRequest={id:number;editor:vscode.TextEditor;version:number;offset:number;selectionStart:number;selectionEnd:number;readPlan?:SelectivePlan;
         state:'choosing'|'planning'|'verifying'|'claimed';
@@ -1324,10 +1344,15 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       // driven by the actual webview input focus messages.
       if(editable)subscriptions.push(editable)
       const writes=nativeWrites(()=>{if(!disposed)refreshPending()})
-      const nativeEditPending=()=>writes.pending()||!!pendingDrag&&!pendingDrag.step
+      // Native history can otherwise consume an earlier edit before a
+      // pending geometry transaction has even reached WorkspaceEdit. Idle
+      // point-creation mode is deliberately not busy between accepted points.
+      const nativeEditPending=()=>nativeHistory?nativeHistoryTransactionPending({write:writes.pending(),drag:!!pendingDrag,pick:!!pendingPick,
+        conversion:!!pendingPointConversion,step:!!pendingStep,commit:nativePickSubmission||!!expectedFreshWrite||!!expectedPick||!!expectedPointCommit||!!expectedDragCommit,
+        ...(pointCreation?{creation:{started:pointCreation.started,inFlight:!!pointCreation.inFlight,waiting:!!pointCreation.waiting,queued:pointCreation.queue.length}}:{})}):writes.pending()||!!pendingDrag&&!pendingDrag.step
       const submit=(operation:string,doc:vscode.TextDocument,write:()=>Thenable<boolean>)=>{
-        // This isolated experiment refuses foreign edits; it does not change
-        // the existing WebviewPanel route or retarget multi-file history.
+        // A native Canvas only submits writes to its own exact TextDocument.
+        // Explicit foreign editing must first activate the destination owner.
         if(nativeHistory&&(!nativeHistory.allowsEdit(document,doc)||!nativeCanvasWritePermissionIsCurrent(doc))){noteCommand('native-history:foreign-or-retired-write-refused');return Promise.resolve(false)}
         const gate=barrier
         if(!gate||gate.claimed||gate.owner!==sessions.get(key)||disposed)return writes.submit(write)
@@ -1400,6 +1425,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         post({...proposal,artifact})
       }
       const creationObservation=(run:number,state:string,diagnostic?:string)=>{
+        if(nativeHistory)refreshPending()
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointCreationStatus',generation,run,state,...(diagnostic?{diagnostic}:{})})
       }
       const finishPointCreation=(diagnostic?:string)=>{
@@ -1417,14 +1443,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       const finishPointConversion=(request:PointConversionRequest|undefined=pendingPointConversion,diagnostic?:string)=>{
         if(!request||pendingPointConversion!==request)return
-        pendingPointConversion=undefined
+        pendingPointConversion=undefined;refreshPending()
         if(context.extensionMode===vscode.ExtensionMode.Test)testPointConversionDecisions=[]
         for(const listener of request.listeners)listener.dispose()
         request.choose?.(undefined);request.picker?.cancel();post({type:'finishPointConversion',generation,request:request.id})
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'finished',...(diagnostic?{diagnostic}:{})})
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
       }
-      const invalidate=(retainNumericDrag?:number,retainPointCreation?:number,retainPick?:{request:number;sourceFingerprint:string},reusePointCreation?:{run:number;request:number;sourceFingerprint:string},reuseSelectiveDrag?:{request:number;sourceFingerprint:string},retainPrivateDraft?:PrivateDraftRecord,paintRefresh=false,paintMotion?:number,sourceVisual?:RetainedSourceVisual)=>{retainedSourceVisual=sourceVisual;retireColdNavigation();privateDraft=retainPrivateDraft;finishPointConversion();if(pointCreation?.run!==retainPointCreation)finishPointCreation();if(expectedPointCommit?.observed&&!reusePointCreation)expectedPointCommit=undefined;clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;numericPublication=undefined;numericCanvasState=undefined;retirePaintSourceIntent();paintSourceRefresh=undefined;rootDiscovery=undefined;previewArtifacts.invalidate();pendingPreview=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);cachedDraft=undefined;admitted=undefined;published=undefined;selectedTargets=[];selectionAvailable=false;instanceSelectionAvailable=false;rangeSelectionAvailable=false;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;refreshContext();pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;privateDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(sourceVisual?{retainNativeSource:sourceVisual.scope}:{}),...(pairedCapture&&pairedSourceChange?.version===document.version?{pairedSourceVersion:document.version}:{}),...(paintRefresh?{paintRefresh:true as const}:{}),...(paintMotion===undefined?{}:{paintMotion}),...(retainPrivateDraft?{retainPrivateDraft:retainPrivateDraft.scope}:{}),...(reuseSelectiveDrag?{reuseSelectiveDrag}:{}),...(retainPick?{retainPick}:{}),...(reusePointCreation?{reusePointCreation}:{}),...(retainNumericDrag===undefined?{}:{retainNumericDrag}),...(retainPointCreation===undefined?{}:{retainPointCreation})});clearTimeout(timer);timer=undefined}
+      const invalidate=(retainNumericDrag?:number,retainPointCreation?:number,retainPick?:{request:number;sourceFingerprint:string},reusePointCreation?:{run:number;request:number;sourceFingerprint:string},reuseSelectiveDrag?:{request:number;sourceFingerprint:string},retainPrivateDraft?:PrivateDraftRecord,paintRefresh=false,paintMotion?:number,sourceVisual?:RetainedSourceVisual)=>{retainedSourceVisual=sourceVisual;retireColdNavigation();privateDraft=retainPrivateDraft;finishPointConversion();if(pointCreation?.run!==retainPointCreation)finishPointCreation();if(expectedPointCommit?.observed&&!reusePointCreation)expectedPointCommit=undefined;clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;numericPublication=undefined;numericCanvasState=undefined;retirePaintSourceIntent();paintSourceRefresh=undefined;rootDiscovery=undefined;previewArtifacts.invalidate();pendingPreview=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);cachedDraft=undefined;admitted=undefined;published=undefined;selectedTargets=[];selectionAvailable=false;instanceSelectionAvailable=false;rangeSelectionAvailable=false;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;privateDragCommit=undefined;refreshContext();latestObservation=undefined;post({type:'invalidate',generation,...(sourceVisual?{retainNativeSource:sourceVisual.scope}:{}),...(pairedCapture&&pairedSourceChange?.version===document.version?{pairedSourceVersion:document.version}:{}),...(paintRefresh?{paintRefresh:true as const}:{}),...(paintMotion===undefined?{}:{paintMotion}),...(retainPrivateDraft?{retainPrivateDraft:retainPrivateDraft.scope}:{}),...(reuseSelectiveDrag?{reuseSelectiveDrag}:{}),...(retainPick?{retainPick}:{}),...(reusePointCreation?{reusePointCreation}:{}),...(retainNumericDrag===undefined?{}:{retainNumericDrag}),...(retainPointCreation===undefined?{}:{retainPointCreation})});clearTimeout(timer);timer=undefined}
       const privateBufferPaths=(prior:NonNullable<typeof admitted>)=>{
         const paths=new Set(prior.snapshot.files.map(file=>file.path))
         return new Map(vscode.workspace.textDocuments.filter(doc=>!doc.isClosed&&doc.uri.scheme==='file')
@@ -1971,7 +1997,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           !current()||origin&&vscode.window.activeTextEditor!==editor||editor.selections.length!==1||vscode.workspace.fs.isWritableFileSystem(editor.document.uri.scheme)===false)return
         retireColdNavigation();pendingNavigation=undefined;pendingInspection=undefined;retireStepContinuation()
         const doc=editor.document,request:PointConversionRequest={targets,canvasFocus:!origin,transition:false,listeners:[],tab:vscode.window.tabGroups.activeTabGroup.activeTab,id:++sequence,generation,editor,version:doc.version,anchor:doc.offsetAt(editor.selection.anchor),active:doc.offsetAt(editor.selection.active),to,prior:published,state:'frame'}
-        pendingPointConversion=request
+        pendingPointConversion=request;refreshPending()
         const tabs=vscode.window.tabGroups
         const observe=()=>{
           const group=tabs.activeTabGroup,tab=group.activeTab
@@ -2243,7 +2269,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }
         if(request.draft?.privateScope)privateDraft=undefined
         markers.select(request.editor)
-        pendingPick=undefined
+        pendingPick=undefined;refreshPending()
         if(expectedPick?.request!==request.id)post({type:'finishReferencePick',generation,request:request.id})
         if(restoreDraft!==undefined)showDraft(restoreDraft)
         if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation={type:'referencePickStatus',generation,request:request.id,status:'finished',diagnostic};pickHistory.push(latestObservation)}
@@ -2519,7 +2545,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const request:StepRequest={epoch:numericEpoch,id:++sequence,generation,editor,version:editor.document.version,
           anchor:editor.document.offsetAt(editor.selection.anchor),active:editor.document.offsetAt(editor.selection.active),
           site:target.site,file,role:target.literal.role,...(expressionStep?{expressionStep}:{}),...('handle' in target?{handle:target.handle}:{}),...(curveSide?{curveSideStep:true as const}:{}),delta:direction,tail:0,lastInput:Date.now(),released:false}
-        retireColdNavigation();pendingNavigation=undefined;pendingStep=request;stepObservation(request.id,'requested')
+        retireColdNavigation();pendingNavigation=undefined;pendingStep=request;refreshPending();stepObservation(request.id,'requested')
         armStepWatchdog(request)
         postStep(request,{type:'startNumericStep',...(request.expressionStep?{expression:true as const}:{}),generation,epoch:request.epoch,request:request.id,site:request.site,role:request.role,delta:request.delta,...(request.handle?{handle:request.handle}:{})})
       }
@@ -2793,7 +2819,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
           const selectionStart=editor.document.offsetAt(editor.selection.start),selectionEnd=editor.document.offsetAt(editor.selection.end)
           const accepted=current(true,selectiveRead)&&lastAccepted?.generation===generation
-          if(!accepted&&!selectiveRead&&editor.selections.length===1){
+          if(!accepted&&!selectiveRead&&editor.selections.length===1&&(!foreignHistory||file===entry.file)){
             // A decoration can speed up discovery only. Recheck the
             // accepted source table and the selection before opening Pick.
             let args=markers.current(editor)
@@ -2811,6 +2837,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             (!selectiveRead||published.readPlan?.sourceUniquePaths?.some(row=>row.site===target.call.id))){
             const prior=published,version=editor.document.version,selection=editor.selection
             void switchForeignCanvas(file,prior,()=>vscode.window.activeTextEditor===editor&&editor.document.version===version&&editor.selections.length===1&&editor.selection.isEqual(selection),()=>{},editor.document)
+            return
+          }
+          if(foreignHistory&&file!==entry.file){
+            // A retained importer draft does not establish the destination's
+            // own draw/entry proof. Refuse before staging a parent Pick, not
+            // after the user selects and confirms an unwritable proposal.
+            noteCommand('native-history:foreign-pick-needs-own-preview')
+            void vscode.window.showInformationMessage(vscode.env.language.startsWith('ja')?'編集先のファイルで Canvas を開き、参照を選び直してください。空欄の場合は元の作図を表示してから参照を空欄にしてください。':'Open the destination Canvas and pick again. For a blank reference, restore its previous drawing there before clearing the argument.')
             return
           }
           let request:PickRequest
@@ -2855,7 +2889,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             clearTimeout(timer);timer=undefined;admitted=undefined
             }
           }
-          retireColdNavigation();pendingNavigation=undefined;pendingCopy=undefined;pendingPick=request
+          retireColdNavigation();pendingNavigation=undefined;pendingCopy=undefined;pendingPick=request;refreshPending()
           markers.select(editor,request.argument)
           if(nativeHistory)revealExistingCanvas(panel,false);else panel.reveal()
           post({type:'startReferencePick',generation,request:request.id,kind:request.argument.referenceKind!,site:request.target?.id??'',role:request.argument.role,operation:request.fresh?.operation??request.target!.operation,
@@ -3033,7 +3067,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(request.fresh){freshLedger=undefined;expectedFreshWrite=undefined}
         const commit:PickCommit|undefined=!request.readPlan&&!request.draft&&edit.newText!==edit.oldText
           ?{request:request.id,generation,document:doc,version:request.version+1,edit,sites:proposal.sites}:undefined
-        expectedPick=commit
+        expectedPick=commit;nativePickSubmission=edit.newText!==edit.oldText
         finishPick(request,undefined,true)
         if(edit.newText!==edit.oldText){
           const range=new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end))
@@ -3041,6 +3075,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           try{
             applied=await submit('pick',doc,()=>editor.edit(builder=>builder.replace(range,edit.newText),{undoStopBefore:true,undoStopAfter:true}))
           }finally{
+            nativePickSubmission=false
             if(commit&&expectedPick===commit){
               expectedPick=undefined
               // A native change may be observed before the edit promise resolves.
@@ -3050,6 +3085,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
                 else if(commit.candidate)admitCandidate(commit.candidate)
               }
             }
+            refreshPending()
           }
           if(!applied){void vscode.window.showErrorMessage('The reference could not be written.');return}
         }
@@ -3195,7 +3231,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       sessions.set(key,{rootDocument:document,containsDocument:doc=>!disposed&&!retired&&!document.isClosed&&!doc.isClosed&&doc.uri.scheme==='file'&&reader.tracked.has(canonicalPath(doc.uri)),
         resumeVisual:armVisual,nativeEditPending,discoveryFor,
-        ...(nativeHistory?{retireForReplacement:()=>sessionDispose(true)}:{}),
+        ...(nativeHistory?{retireForReplacement:()=>sessionDispose(true),revealNativeDestination:(editor:vscode.TextEditor)=>{
+          if(disposed||retired||editor.document!==document||activeEntryEditor()!==editor||editor.selections.length!==1||nativeEditPending()||!nativeHistory.allowsEdit(document,document)||!nativeCanvasWritePermissionIsCurrent(document))return false
+          revealExistingCanvas(panel,false);return true
+        }}:{}),
         ...(context.extensionMode===vscode.ExtensionMode.Test&&nativeHistory?{testNativeHistoryFrame:()=>{
           const current=numericCanvasScope(),frame=testNativeHistoryFrame
           return frame&&current&&sameNumericCanvasScope(frame.scope,current)&&panel.active&&numericCanvasState?.active&&numericCanvasState.enabled?frame:undefined
@@ -3403,7 +3442,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           }else void verifyPointConversion(raw)
         }
         else if(!disposed&&raw?.type==='pointCreationStarted'){
-          if(pointCreation?.run===raw.run&&raw.generation===generation){pointCreation.started=true;pumpPointCreation()}
+          if(pointCreation?.run===raw.run&&raw.generation===generation){pointCreation.started=true;refreshPending();pumpPointCreation()}
         }else if(!disposed&&raw?.type==='pointCreationFinished'){
           if(pointCreation?.run===raw.run)finishPointCreation()
         }else if(!disposed&&raw?.type==='pointCreationClick'){
@@ -3419,9 +3458,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             if(context.extensionMode===vscode.ExtensionMode.Test&&raw.privateVerified)
               creationObservation(raw.run,'private proof response settled')
           })}
-          if(context.extensionMode===vscode.ExtensionMode.Test&&raw.privateVerified){
-            pickHistory.push(raw)
-            if(holdPickVerification){heldPickVerifications.push(apply);return}
+          if(context.extensionMode===vscode.ExtensionMode.Test){
+            if(raw.privateVerified)pickHistory.push(raw)
+            if(holdPickVerification){creationObservation(raw.run,'verification held');heldPickVerifications.push(apply);return}
           }
           apply()
         }else if(!disposed&&raw?.type==='pairedSourceReaction'){
@@ -3629,7 +3668,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           void receiveNavigation(raw)
         }
         else if(!disposed&&raw?.type==='numericStepUnavailable'){
-          if(pendingStep&&matchesNumericDrag(raw,pendingStep)){stepObservation(pendingStep.id,'unavailable');clearStepTimer(pendingStep);pendingStep=undefined;void vscode.window.showInformationMessage('No unique current geometry for this numeric literal.')}
+          if(pendingStep&&matchesNumericDrag(raw,pendingStep)){stepObservation(pendingStep.id,'unavailable');clearStepTimer(pendingStep);pendingStep=undefined;refreshPending();void vscode.window.showInformationMessage('No unique current geometry for this numeric literal.')}
         }
         else if(!disposed&&raw?.type==='numericDragBusy'){
           if(pendingDrag&&!pendingDrag.step&&matchesNumericDrag(raw,pendingDrag)&&

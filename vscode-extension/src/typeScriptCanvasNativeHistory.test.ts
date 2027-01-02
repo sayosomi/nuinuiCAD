@@ -1,6 +1,6 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import type * as vscode from 'vscode'
-import {createTypeScriptCanvasNativeHistory} from './typeScriptCanvasNativeHistory'
+import {createTypeScriptCanvasNativeHistory,nativeHistoryTransactionPending} from './typeScriptCanvasNativeHistory'
 const fake=vi.hoisted(()=>{
   class TabInputCustom {constructor(readonly uri:{toString:()=>string},readonly viewType:string){}}
   return {TabInputCustom,env:{language:'en'},window:{state:{focused:true},registerCustomEditorProvider:vi.fn()},workspace:{isTrusted:true,textDocuments:[] as unknown[],onDidCloseTextDocument:vi.fn()},commands:{executeCommand:vi.fn()}}
@@ -126,4 +126,13 @@ describe('#3852 optional isolated native history owner',()=>{
     expect(await pending).toBeUndefined()
     expect(f.native.dispose).toHaveBeenCalledOnce()
   })
+})
+
+it('rejects previous native history for every unsettled edit, but admits idle continuous creation',()=>{
+  const idle={write:false,drag:false,pick:false,conversion:false,step:false,commit:false}
+  expect(nativeHistoryTransactionPending(idle)).toBe(false)
+  for(const key of Object.keys(idle))expect(nativeHistoryTransactionPending({...idle,[key]:true})).toBe(true)
+  const creation={started:true,inFlight:false,waiting:false,queued:0}
+  expect(nativeHistoryTransactionPending({...idle,creation})).toBe(false)
+  for(const patch of [{started:false},{inFlight:true},{waiting:true},{queued:1}])expect(nativeHistoryTransactionPending({...idle,creation:{...creation,...patch}})).toBe(true)
 })

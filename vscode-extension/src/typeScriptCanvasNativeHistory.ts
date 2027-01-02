@@ -3,6 +3,18 @@
 import * as vscode from 'vscode'
 import {createCanvasCustomEditorLifecycle,revealExistingCanvas} from './canvasCustomEditorLifecycle'
 
+// A native history shortcut belongs to the previous committed document state.
+// Refuse it while an authoring transaction is unsettled, but not in idle
+// continuous creation mode between completed point transactions.
+export function nativeHistoryTransactionPending(state:Readonly<{
+  write:boolean;drag:boolean;pick:boolean;conversion:boolean;step:boolean;commit:boolean;
+  creation?:Readonly<{started:boolean;inFlight:boolean;waiting:boolean;queued:number}>
+}>){
+  const creation=state.creation
+  return state.write||state.drag||state.pick||state.conversion||state.step||state.commit||
+    !!creation&&(!creation.started||creation.inFlight||creation.waiting||creation.queued>0)
+}
+
 type Lease={readonly document:vscode.TextDocument;readonly panel:vscode.WebviewPanel;current:()=>boolean;phase:'opening'|'attached'|'inert'}
 type OpenConfig=Readonly<{current:()=>boolean;resources:readonly vscode.Uri[];title:string;holdForeignResolve?:()=>Promise<void>}>
 export function createTypeScriptCanvasNativeHistory(context:vscode.ExtensionContext,viewType:string){
