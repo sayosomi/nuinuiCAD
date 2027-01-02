@@ -1555,7 +1555,11 @@ try{
       await canvas.focus();await window.mouse.move(box.x+hit.x,box.y+hit.y);await window.mouse.down();await window.mouse.move(box.x+hit.x+10,box.y+hit.y-12);await window.mouse.up()
       await waitPaint();marker('hidden')
       await waitCommandStep('styled motion hidden refused')
-      await points.click();await waitPaint();assert.equal(await points.isChecked(),true);marker('shown')
+      await points.click();await waitPaint();assert.equal(await points.isChecked(),true)
+      const baseRing=frame.locator("[data-draggable-point='[\"base\"]']")
+      await baseRing.waitFor({state:'visible',timeout:7000})
+      const ringBox=await baseRing.boundingBox(),canvasBox=await canvas.boundingBox();assert.ok(ringBox&&canvasBox)
+      const file=join(workspace,'styled-motion-shown');writeFileSync(file+'.pending',JSON.stringify({x:ringBox.x+ringBox.width/2-canvasBox.x,y:ringBox.y+ringBox.height/2-canvasBox.y}));renameSync(file+'.pending',file)
     }
     await waitCommandStep('selective motion rings')
     await rings.first().waitFor({state:'visible',timeout:7000})

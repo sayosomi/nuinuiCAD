@@ -813,13 +813,19 @@ const testSelectiveMotion=async()=>{
     write({step:'styled motion hide point layer',x:view.size.width/2+view.viewport.panX+base.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-base.y*view.viewport.zoom})
     await until(()=>fs.existsSync(path.join(root,'styled-motion-hidden')),'actual hidden point layer pointer attempt')
     assert.deepEqual(await traffic(),before);assert.equal(doc.getText(),original);assert.equal(doc.version,version)
-    // The ordinary hidden-target pointer can pan rather than edit. Latest
-    // view coordinates, not stale initial render coordinates, locate the
-    // later deliberate positive motion against the same native geometry.
-    const interaction=await until(async()=>{const o=await observation();return o?.type==='interaction'&&o.generation===view.generation?o:undefined},'current native viewport after hidden-target pointer')
+    write({step:'styled motion hidden refused'})
+    const witness=await until(()=>{const file=path.join(root,'styled-motion-shown');if(fs.existsSync(file))return JSON.parse(fs.readFileSync(file,'utf8'))},'actual point Layer restored')
+    // Layer restore publishes the current interaction viewport. A hidden
+    // target pointer may pan, so wait for the actual visible ring center to
+    // agree with that publication, not an earlier observation at same generation.
+    const interaction=await until(async()=>{
+      const o=await observation()
+      if(o?.type!=='interaction'||o.generation!==view.generation)return
+      const x=o.size.width/2+o.viewport.panX+base.x*o.viewport.zoom,y=o.size.height/2+o.viewport.panY-base.y*o.viewport.zoom
+      return Math.abs(x-witness.x)<1&&Math.abs(y-witness.y)<1?o:undefined
+    },'actual restored ring and current native viewport agree')
     view={...view,viewport:interaction.viewport,size:interaction.size}
-    write({step:'styled motion hidden refused',viewport:view.viewport})
-    await until(()=>fs.existsSync(path.join(root,'styled-motion-shown')),'actual point Layer restored')
+    write({step:'styled motion restored actual viewport',viewport:view.viewport,ring:witness})
     assert.deepEqual(await traffic(),before)
     write({step:'styled motion view-only zero Worker/native and hidden pointer refused PASS',traffic:before})
   }
