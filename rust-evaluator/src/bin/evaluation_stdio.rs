@@ -8,6 +8,9 @@ use nuinuicad_rust_evaluator::{
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 
+#[path = "evaluation_stdio/label_session.rs"]
+mod label_session;
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EvaluationRequest {
@@ -114,6 +117,15 @@ fn process_request_line(line: &str) -> Result<String, serde_json::Error> {
 }
 
 fn main() {
+    // Explicit private mode has its own framing and can never fall through
+    // into the ordinary untagged document/export request parser.
+    if std::env::args().skip(1).eq(["--label-presentation-v1"]) {
+        if let Err(error) = label_session::run() {
+            eprintln!("label presentation session: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
 

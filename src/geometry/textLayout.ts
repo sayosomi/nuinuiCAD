@@ -1,4 +1,4 @@
-import type { LabelTextReceipt } from "./labelFontPresentation";
+import {matchesTextLayoutReceipt, type LabelTextReceipt} from "./labelFontPresentation";
 import type { TextAnchorPosition } from "@nuinuicad/nui-language";
 
 export const TEXT_LAYOUT_LINE_HEIGHT_EM = 1.2;
@@ -145,10 +145,7 @@ export const resolveLogicalTextLayout = (text: string, fontSize: number, receipt
     throw new RangeError("text layout font size must be finite and non-negative");
   }
 
-  if (receipt && (receipt.text !== text ||
-      receipt.lines.map(line => line.map(cluster => cluster.text).join("")).join("\n") !== normalizeLineEndings(text) ||
-      receipt.lines.some(line => line.some(c => c.advancesEm.length !== [...c.text].length ||
-        c.advancesEm.some(a => ![0, 0.5, 1].includes(a)))))) {
+  if (receipt && !matchesTextLayoutReceipt(text, receipt)) {
     throw new Error("The current label layout receipt does not match the source text.");
   }
   // Native receipts are revision-specific and never stored in the legacy

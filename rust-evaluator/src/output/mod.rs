@@ -8,6 +8,44 @@ use serde::Deserialize;
 use std::fs;
 
 pub use label_font::label_presentation_for_texts;
+
+/// Private native preview-session transport. The owner must enforce the
+/// first/continuation envelope and retire its process on failure. This is
+/// process-pinned qualification, NOT the authoritative current-face check
+/// performed by export_output_with_label_font.
+pub fn label_presentation_for_preview_session(
+    texts: Vec<String>,
+    expected_face: Option<&serde_json::Value>,
+) -> Result<label_font::LabelPresentation, String> {
+    let expected = expected_face
+        .map(|value| serde_json::from_value::<label_font::LabelFontIdentity>(value.clone()))
+        .transpose()
+        .map_err(|_| "Invalid qualified label face.".to_owned())?;
+    if let Some(identity) = &expected {
+        if &label_font::local_face()?.identity != identity {
+            return Err("The qualified preview label face changed.".into());
+        }
+    }
+    // Same existing native shaping and deduplication owner as ordinary
+    // document presentation. No alternative renderer or font payload.
+    let presentation = label_presentation_for_texts(texts);
+    if let Some(error) = &presentation.error {
+        return Err(error.clone());
+    }
+    let Some(face) = &presentation.face else {
+        return Err("No qualified preview label face.".into());
+    };
+    // Repeat the existing process metadata check before publishing. This
+    // deliberately does not reselect installed faces or replace export's
+    // stronger current_face_for check.
+    if &label_font::local_face()?.identity != face
+        || expected.as_ref().is_some_and(|identity| identity != face)
+    {
+        return Err("The qualified preview label face changed.".into());
+    }
+    Ok(presentation)
+}
+
 pub use payload::{ResolvedPrintOutputPayload, ResolvedSvgOutputPayload};
 
 #[derive(Debug, Deserialize)]
