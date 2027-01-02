@@ -1,12 +1,12 @@
 import { captureParts } from './capture-parts.ts'
 // Trusted test fixture, loaded in the host page, never in the author's Worker.
 import { BrowserWorkerTransport } from '../src/browser.ts'
-import { PatternSession } from '../src/session.ts'
+import { PatternSession, claimSelectiveDraftPredecessor, retireSelectiveDraftPredecessor } from '../src/session.ts'
 import {TypeScriptSelectiveCartesianDrag} from '../../../src/vscode/typeScriptNumericDrag.ts'
 import type {CanvasGeometry,NumericDragValues} from '@nuinuicad/sdk/development'
 import type { ArgumentEdit } from '../src/source-sites.ts'
 import type { SelectiveCartesianValue } from '../src/selective-motion.ts'
-import type { ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
+import type { ExecutionAuthority, PreparedPattern, PrivateDraftScope } from '../src/contracts.ts'
 
 // CDP serializing each byte as a JS number is very expensive. This is
 // exclusively test-harness delivery; the product still receives a new
@@ -99,6 +99,34 @@ const host = {
     }),10000)
     try{return {result:await independent.run(pattern,decodeFixtureArtifact(wasm),{}),blocked,frozen}}
     finally{independent.stop()}
+  },
+  selectiveDraftProbe:async(before:PreparedPattern,after:PreparedPattern,wasm:FixtureArtifact,scope:PrivateDraftScope,edit:ArgumentEdit,write:ArgumentEdit,mode:'valid'|'wrongSelection'|'wrongScope'|'wrongWrite'|'forged'|'revoked'|'wrongCandidate')=>{
+    const make=(pattern:PreparedPattern)=>new PatternSession(()=>({...pattern.selective!.identity,trusted:true}),()=>new BrowserWorkerTransport(document),5000)
+    const a=make(before),b=make(after),artifact=decodeFixtureArtifact(wasm)
+    try{
+      const first=await a.run(before,artifact,{})
+      const selected=a.selectiveReadContext(first)?.outputs.find(o=>o.path.join('.')===(mode==='wrongSelection'?'doubleOrigin':'origin'))
+      if(first.status!=='success'||!selected)throw Error(JSON.stringify(first))
+      const token=a.retainSelectiveDraftPredecessor(first,scope)
+      if(!token)throw Error('Expected actual predecessor token')
+      const duplicate=a.retainSelectiveDraftPredecessor(first,scope)
+      a.stop()
+      const retired=a.selectiveReadContext(first)===undefined
+      const next=await b.run(after,artifact,{})
+      if(next.status!=='success')throw Error(JSON.stringify(next))
+      const fake={kind:'selectiveDraftPredecessor'} as const
+      const scopeForAttempt=mode==='wrongScope'?{...scope,version:scope.version+1}:scope
+      const attemptedToken=mode==='forged'?fake:token
+      const candidate={...after.selective!.identity,trusted:true}
+      const claim=claimSelectiveDraftPredecessor(attemptedToken,scopeForAttempt,17,mode==='wrongCandidate'?{...candidate,sourceFingerprint:candidate.sourceFingerprint+'unrelated'}:candidate)
+      const duplicateClaim=claimSelectiveDraftPredecessor(attemptedToken,scopeForAttempt,18,candidate)
+      if(mode==='revoked')retireSelectiveDraftPredecessor(token)
+      const attempt=claim&&b.verifySelectiveDraftPick(attemptedToken,scopeForAttempt,17,next,edit,
+        mode==='wrongWrite'?{...write,newText:'tip'}:write,selected)
+      const reclaim=claimSelectiveDraftPredecessor(token,scope,19,candidate)
+      const replay=reclaim&&b.verifySelectiveDraftPick(token,scope,19,next,edit,write,selected)
+      return {attempt,replay,duplicateClaim,duplicate:!!duplicate,retired,counts:[first.demand?.counts.constructions,next.demand?.counts.constructions]}
+    }finally{a.stop();b.stop()}
   },
   selectiveCartesianTransition:async(before:PreparedPattern,after:PreparedPattern,motion:PreparedPattern,wasm:FixtureArtifact,edits:readonly ArgumentEdit[],operands:readonly SelectiveCartesianValue[])=>{
     const make=(pattern:PreparedPattern)=>new PatternSession(()=>({...pattern.selective!.identity,trusted:true}),()=>new BrowserWorkerTransport(document),5000)

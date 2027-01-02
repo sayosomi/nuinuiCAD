@@ -816,7 +816,7 @@ export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity,
 // A candidate is never a write. Canvas preparation can supply the checked
 // table for this exact edit instead of constructing another TS Program.
 export function argumentEditCandidate(table:SourceSites,current:ExecutionIdentity,sources:ReadonlyMap<string,string>,
-  site:string,role:string,replacement:string){
+  site:string,role:string,replacement:string,draftPadding?:Readonly<{before:string;after:string}>){
   if (!authorized({...current,trusted:true},table.identity)||current.sourceFingerprint!==sourceFingerprint(sources)) return undefined
   const call=table.calls.find(c=>c.id===site), arg=call?.arguments.find(a=>a.role===role)
   const source=call&&sources.get(call.file)
@@ -826,7 +826,11 @@ export function argumentEditCandidate(table:SourceSites,current:ExecutionIdentit
   const endpoint=isEndpointChoice(call.operation,role)
   if(!replacementExpression(replacement,endpoint))return undefined
   const oldText=source.slice(arg.value.start,arg.value.end)
-  const newText=oldText===replacement?oldText:arg.shorthand ? oldText+': '+replacement : replacement
+  // Only the exact draft layout proof supplies padding. The reference
+  // itself still goes through the same bare replacement syntax check.
+  if(draftPadding&&(arg.kind!=='reference'||arg.shorthand||!/^\s*$/u.test(draftPadding.before+draftPadding.after)))return
+  const newText=draftPadding?draftPadding.before+replacement+draftPadding.after:
+    oldText===replacement?oldText:arg.shorthand ? oldText+': '+replacement : replacement
   const candidate=new Map(sources)
   candidate.set(call.file,source.slice(0,arg.value.start)+newText+source.slice(arg.value.end))
   // The actual compiler must still resolve the same geometry operation and

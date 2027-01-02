@@ -13,14 +13,14 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, selectiveCartesianRoster, selectiveCartesianTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, selectiveCartesianRoster, selectiveCartesianTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import { createCanvasNavigation } from '../src/canvas-navigation.ts'
 import { PatternSession } from '../src/session.ts'
-import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
+import type { Entry, ExecutionAuthority, PreparedPattern, PrivateDraftScope } from '../src/contracts.ts'
 
 const root=fileURLToPath(new URL('../../../',import.meta.url))
 const location=process.env.NUI_GEOMETRY_WASM
@@ -3817,6 +3817,107 @@ test('selective complete Pick proposal uses actual demanded geometry and require
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['line'])),undefined)
   assert.equal(verifySelectiveReferenceProposal({...pattern.selective,sourceUniquePaths:[]},proposal.pattern.selective,old,candidate.demand,proposal.edit,site,'end',selected),false)
   assert.equal(verifySelectiveReferenceProposal(pattern.selective,{...proposal.pattern.selective,sourceUniquePaths:[]},old,candidate.demand,proposal.edit,site,'end',selected),false)
+}))
+
+test('private proposal-backed Copy has an actual current imported origin and only demanded construction work',()=>withSourceWorker(async page=>{
+  const baseText="import {point} from '@nuinuicad/sdk'\nexport const origin=point(3,4)"
+  const text=`import {canvas,definePart,offset,segment,point} from '@nuinuicad/sdk'
+import {origin} from './base.ts'
+const Draw=definePart({draw:()=>{
+  const tip=offset(origin,12,0)
+  const edge=segment(origin,tip)
+  const anchor=point(20,10)
+  const tail=segment(tip,anchor)
+  const cold=point(99,99)
+  return {drawing:{origin,tip,edge,tail}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'private-copy-origin',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'base.ts',text:baseText}]}
+  const authority=auth(snapshot),opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const before=await preparePattern(snapshot,entry,authority,opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  const original=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:before,wasm:wasmBase64})
+  if(original.status!=='success')assert.fail(JSON.stringify(original))
+  const old=original.demand!,sites=before.selective!.sourceObservationSites!,selected=observedSourceOutputs(old)!.find(output=>output.path.join('.')==='origin')!
+  const target=sites.calls.find(call=>call.operation==='segment'&&call.call.start===text.indexOf('segment(tip,anchor)'))!,arg=target.arguments.find(a=>a.role==='end')!
+  assert.ok(selected)
+  const choices=referenceCopyCandidates(sites,snapshot,entry,authority,'entry.ts',arg.value,selected,old.inputs,before.selective)
+  assert.equal(choices.target?.call.id,target.id)
+  assert.equal(choices.choices.find(c=>c.expression==='origin')?.requiresProposal,true,JSON.stringify(choices))
+  assert.ok(!choices.choices.some(c=>c.expression.includes('cold')))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,authority,target.id,'end','origin','hypothetical-copy',before.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const candidate=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(candidate.status!=='success')assert.fail(JSON.stringify(candidate))
+  assert.ok(verifySelectiveReferenceProposal(before.selective!,proposal.pattern.selective!,old,candidate.demand!,proposal.edit,target,'end',selected))
+  assert.equal(old.counts.constructions,5)
+  assert.equal(candidate.demand!.counts.constructions,4)
+  assert.equal(original.sourceOutputs,undefined);assert.equal(candidate.sourceOutputs,undefined)
+  const wrong=observedSourceOutputs(old)!.find(output=>output.path.join('.')==='tip')!
+  assert.equal(verifySelectiveReferenceProposal(before.selective!,proposal.pattern.selective!,old,candidate.demand!,proposal.edit,target,'end',wrong),false)
+  const proposed={...snapshot,revision:'fresh-copy-oracle',files:snapshot.files.map(file=>file.path===proposal.edit.file?{...file,
+    text:file.text.slice(0,proposal.edit.range.start)+proposal.edit.newText+file.text.slice(proposal.edit.range.end)}:file)}
+  const ordinary=await preparePattern(proposed,entry,auth(proposed),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(proposed))
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:ordinary,wasm:wasmBase64})
+  if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
+  assert.deepEqual(candidate.canvasGeometry,fresh.canvasGeometry,'hypothetical selected scene matches independent fresh ordinary geometry')
+}))
+
+test('private existing single draft hole has one detached actual predecessor and exact fresh insertion proof',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,offset,segment,point} from '@nuinuicad/sdk'
+import {origin} from './base.ts'
+const Draw=definePart({draw:()=>{
+  const tip=offset(origin,12,0)
+  const edge=segment(origin,tip)
+  const anchor=point(20,10)
+  const tail=segment(tip,anchor)
+  const doubleOrigin=point(3,4)
+  const cold=point(99,99)
+  return {drawing:{origin,doubleOrigin,tip,edge,tail}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const before:PatternSnapshot={projectId:'private-draft',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'base.ts',text:"import {point} from '@nuinuicad/sdk'\nexport const origin=point(3,4)"}]}
+  const pattern=await preparePattern(before,entry,auth(before),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const draft:PatternSnapshot={...before,revision:'2',files:[{path:'entry.ts',text:text.replace('segment(tip,anchor)','segment(tip,  )')},before.files[1]!]}
+  const plan=pattern.selective!
+  const hole=inspectPrivateReferenceDraftRemoval(plan,before,draft,entry,auth(draft),'entry.ts')
+  assert.ok(hole)
+  assert.equal(hole.argument.role,'end');assert.equal(hole.whitespace,'  ')
+  const at=hole.argument.value.start+1
+  const proposal=await preparePrivateDraftReference(plan,before,draft,entry,auth(draft),'entry.ts',at,'origin','3')
+  assert.ok(proposal?.pattern.selective)
+  assert.equal(proposal.edit.newText,' origin ')
+  assert.deepEqual(proposal.write,{file:'entry.ts',range:{start:at,end:at},oldText:'',newText:'origin'})
+  const scope:PrivateDraftScope={prior:plan.identity,draft:inspectPatternIdentity(draft,entry),predecessor:1,generation:2,version:2,file:'entry.ts',site:hole.target.id,role:'end',hole:{start:at-1,end:at+1},holeText:'  ',removed:'anchor'}
+  for(const mode of ['valid','wrongSelection','wrongScope','wrongWrite','forged','revoked','wrongCandidate'] as const){
+    const result:{attempt:boolean;replay:boolean;duplicateClaim:boolean;retired:boolean;duplicate:boolean;counts:(number|undefined)[]}=await page.evaluate(args=>window.patternTest.selectiveDraftProbe(args.pattern,args.after,args.wasm,args.scope,args.edit,args.write,args.mode),
+      {pattern,after:proposal.pattern,wasm:wasmBase64,scope,edit:proposal.edit,write:proposal.write,mode})
+    assert.equal(result.attempt,mode==='valid',mode)
+    assert.equal(result.replay,mode==='forged'||mode==='wrongScope',mode) // a failed non-owner claim never consumes the real one
+    assert.equal(result.duplicateClaim,false)
+    assert.equal(result.retired,true);assert.equal(result.duplicate,false);assert.deepEqual(result.counts,[6,5])
+  }
+  const unrelated={...draft,files:[draft.files[0]!,{...draft.files[1]!,text:draft.files[1]!.text+'\n'}]}
+  assert.equal(inspectPrivateReferenceDraftRemoval(plan,before,unrelated,entry,auth(unrelated),'entry.ts'),undefined)
+  assert.equal(await preparePrivateDraftReference(plan,before,draft,entry,auth(draft),'entry.ts',at-2,'origin','3'),undefined)
+  const extraSource={...draft,files:[{...draft.files[0]!,text:draft.files[0]!.text+'\n'},draft.files[1]!]}
+  assert.equal(inspectPrivateReferenceDraftRemoval(plan,before,extraSource,entry,auth(extraSource),'entry.ts'),undefined)
+  const repeatedText=text.replace('export const view=canvas({draw:()=>Draw({})})','const Scene=definePart({draw:()=>({drawing:{first:Draw({}),second:Draw({})}})})\nexport const view=canvas({draw:()=>Scene({})})')
+  const repeated={...before,files:[{path:'entry.ts',text:repeatedText},before.files[1]!]}
+  const repeatedDraft={...repeated,revision:'2',files:[{path:'entry.ts',text:repeatedText.replace('segment(tip,anchor)','segment(tip,)')},before.files[1]!]}
+  const repeatedPattern=await preparePattern(repeated,entry,auth(repeated),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  assert.ok(repeatedPattern.selective?.sourceObservationSites)
+  assert.equal(inspectPrivateReferenceDraftRemoval(repeatedPattern.selective,repeated,repeatedDraft,entry,auth(repeatedDraft),'entry.ts'),undefined)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(repeated))
+  const repeatedResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:repeatedPattern,wasm:wasmBase64})
+  assert.equal(repeatedResult.status,'success')
+  if(repeatedResult.status==='success'){
+    const repeatedSite=repeatedPattern.selective.sourceObservationSites.calls.find(call=>call.call.start===text.indexOf('segment(tip,anchor)'))
+    assert.ok(repeatedSite)
+    assert.equal(repeatedResult.demand?.inputs.filter(use=>use.target.site===repeatedSite.id&&use.role==='end').length,2)
+  }
 }))
 
 test('ordinary nested literal can copy exact source reference without listing the geometry twice',()=>withSourceWorker(async page=>{

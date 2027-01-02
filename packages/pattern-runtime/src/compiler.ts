@@ -791,6 +791,45 @@ export function inspectReferenceDraftHole(table:SourceSites,prior:PatternSnapsho
   return referenceDraftHole(table,old,fresh,file,cursor)
 }
 
+// One prior private publication, one pre-existing reference value removed.
+// The actual current graph must be exactly the old graph except whitespace
+// replacing that argument. No inserted call, shorthand, or partial ledger.
+export function inspectPrivateReferenceDraftRemoval(plan:SelectivePlan,prior:PatternSnapshot,current:PatternSnapshot,entry:Entry,
+  authority:ExecutionAuthority,file:string){
+  const table=plan.sourceObservationSites
+  if(!table||plan.motion||!authorized({...inspectPatternIdentity(prior,entry),trusted:true},plan.identity)||
+    !isDeepStrictEqual(table.identity,plan.identity))return
+  const old=prior.files.find(source=>source.path===file)?.text,fresh=current.files.find(source=>source.path===file)?.text
+  if(old===undefined||fresh===undefined||old===fresh)return
+  let at=0
+  while(at<old.length&&at<fresh.length&&old[at]===fresh[at])at++
+  const hole=inspectReferenceDraftHole(table,prior,current,entry,authority,file,at)
+  if(!hole||hole.argument.shorthand||!plan.sourceUniquePaths?.some(row=>row.site===hole.target.id)||table.pendingPicks?.some(row=>row.site===hole.target.id))return
+  return hole
+}
+export async function preparePrivateDraftReference(plan:SelectivePlan,prior:PatternSnapshot,draft:PatternSnapshot,entry:Entry,
+  authority:ExecutionAuthority,file:string,cursor:number,replacement:string,revision:string){
+  const removed=inspectPrivateReferenceDraftRemoval(plan,prior,draft,entry,authority,file)
+  const sites=plan.sourceObservationSites
+  if(!removed||!sites)return
+  const hole=inspectReferenceDraftHole(sites,prior,draft,entry,authority,file,cursor)
+  if(!hole||hole.target.id!==removed.target.id||hole.argument.role!==removed.argument.role||hole.whitespace!==removed.whitespace)return
+  const old=fileMap(prior.files),current=fileMap(draft.files),identity=identityFor(prior,entry,old)
+  const offset=cursor-hole.argument.value.start
+  const candidate=argumentEditCandidate(sites,identity,old,hole.target.id,hole.argument.role,replacement,
+    {before:hole.whitespace.slice(0,offset),after:hole.whitespace.slice(offset)})
+  const text=current.get(file)
+  if(!candidate||text===undefined||candidate.sources.size!==current.size||
+    [...current].some(([name,source])=>candidate.sources.get(name)!==(name===file?source.slice(0,cursor)+replacement+source.slice(cursor):source)))return
+  const proposed={...draft,revision,files:draft.files.map(({path})=>({path,text:candidate.sources.get(path)!}))}
+  const next={...identityFor(proposed,entry,candidate.sources),trusted:true}
+  const pattern=await preparePattern(proposed,entry,next,{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const after=pattern.selective?.sourceObservationSites,edit=after&&candidate.validate(after)
+  if(!edit||!pattern.selective?.sourceUniquePaths?.some(row=>row.site===hole.target.id))return
+  return {edit,write:{file,range:{start:cursor,end:cursor},oldText:'',newText:replacement},pattern,authority:next}
+}
+
+
 
 function freshDraftContext(table:SourceSites,prior:PatternSnapshot,current:PatternSnapshot,entry:Entry,authority:ExecutionAuthority){
   const previous=fileMap(prior.files),sources=fileMap(current.files),old=identityFor(prior,entry,previous),identity=identityFor(current,entry,sources)

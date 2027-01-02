@@ -19,7 +19,7 @@ import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCens
 import { literalRecordMemberKind } from './source-record-shape.ts'
 import type { SourceSites, ArgumentEdit, CallSite } from './source-sites.ts'
 import {verifySelectiveReferenceProposal} from './reference-pick.ts'
-import type {SelectivePlan} from './contracts.ts'
+import type {SelectivePlan,PrivateDraftScope} from './contracts.ts'
 import {canvasSourceLocation,createCanvasNavigation} from './canvas-navigation.ts'
 import {observedSourceOutputs,observedCenterPaths,type PrivateCenterPath} from './demand-source-observation.ts'
 import type { CanvasNavigationSelection } from './canvas-navigation.ts'
@@ -32,6 +32,28 @@ export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPa
 
 type SelectiveReadNavigation={sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections:readonly BindingInspection[];sourceInspections:readonly SourceInspection[];centerPaths:readonly PrivateCenterPath[];index?:ReturnType<typeof createCanvasNavigation>}
 type SelectiveNavigationQuery=Readonly<{path:readonly string[]}|{file:string;offset:number;previous?:Readonly<{evaluation:number;selection:CanvasNavigationSelection}>}>
+
+// Detached custody is deliberately not a PatternSession, navigation result,
+// or reusable execution receipt. Only an actual admitted predecessor can
+// mint it, and a completed verification consumes it once.
+export type SelectiveDraftPredecessor=Readonly<{kind:'selectiveDraftPredecessor'}>
+const draftPredecessorIssuances=new WeakSet<ExecutionResult>()
+const draftPredecessors=new WeakMap<SelectiveDraftPredecessor,{scope:PrivateDraftScope;plan:SelectivePlan;receipt:import('@nuinuicad/sdk/development').DemandReceipt;claim?:{request:number;candidate:ExecutionIdentity}}>()
+export function retireSelectiveDraftPredecessor(token:SelectiveDraftPredecessor|undefined){if(token)draftPredecessors.delete(token)}
+export function claimSelectiveDraftPredecessor(token:SelectiveDraftPredecessor,scope:PrivateDraftScope,request:number,candidate:ExecutionAuthority){
+  const retained=draftPredecessors.get(token)
+  if(!retained||retained.claim!==undefined||!Number.isSafeInteger(request)||!sameDraftScope(retained.scope,scope)||
+    !candidate.trusted||candidate.projectId!==scope.draft.projectId||candidate.entry.file!==scope.draft.entry.file||
+    candidate.entry.exportName!==scope.draft.entry.exportName||candidate.dependencies.length||
+    candidate.revision===scope.prior.revision||candidate.revision===scope.draft.revision)return false
+  retained.claim={request,candidate:structuredClone(candidate)}
+  return true
+}
+function sameDraftScope(a:PrivateDraftScope,b:PrivateDraftScope){
+  return authorized({...a.prior,trusted:true},b.prior)&&authorized({...a.draft,trusted:true},b.draft)
+    &&a.predecessor===b.predecessor&&a.generation===b.generation&&a.version===b.version&&a.file===b.file&&a.site===b.site
+    &&a.role===b.role&&a.hole.start===b.hole.start&&a.hole.end===b.hole.end&&a.holeText===b.holeText&&a.removed===b.removed
+}
 
 // Host-owned lifecycle. The transport is replaceable; this development
 // browser adapter starts a fresh isolation session for each requested run.
@@ -98,6 +120,47 @@ export class PatternSession {
       expected.status!=='success'||next.status!=='success'||!expected.demand||!next.demand)return false
     const currentTarget=before.selectiveReadNavigation.sites.calls.find(call=>call.id===target.id)
     return !!currentTarget&&verifySelectiveReferenceProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edit,currentTarget,role,selected)
+  }
+
+  retainSelectiveDraftPredecessor(expected:ExecutionResult,scope:PrivateDraftScope):SelectiveDraftPredecessor|undefined{
+    this.authorityChanged()
+    const prior=this.latest,plan=prior?.selectivePlan,receipt=expected.status==='success'?expected.demand:undefined
+    if(!plan||!receipt||prior?.result!==expected||!prior.selectiveReadNavigation||plan.motion||draftPredecessorIssuances.has(expected)||
+      !authorized({...scope.prior,trusted:true},plan.identity)||scope.prior.projectId!==scope.draft.projectId||
+      scope.prior.entry.file!==scope.draft.entry.file||scope.prior.entry.exportName!==scope.draft.entry.exportName||
+      scope.prior.dependencies.length||scope.draft.dependencies.length||scope.prior.sourceFingerprint===scope.draft.sourceFingerprint||
+      !Number.isSafeInteger(scope.predecessor)||scope.generation!==scope.predecessor+1||!Number.isSafeInteger(scope.version)||
+      scope.prior.revision!==String(scope.predecessor)||scope.draft.revision!==String(scope.generation))return
+    const target=prior.selectiveReadNavigation.sites.calls.find(call=>call.id===scope.site&&call.file===scope.file)
+    const argument=target?.arguments.find(arg=>arg.role===scope.role)
+    const unique=plan.sourceUniquePaths?.find(row=>row.site===scope.site)
+    const consumed=receipt.inputs.filter(use=>use.target.site===scope.site&&use.role===scope.role)
+    if(!target||!argument?.referenceKind||argument.kind!=='reference'||argument.shorthand||!unique||consumed.length!==1||!consumed[0]!.input||
+      JSON.stringify(consumed[0]!.target.frames.map(frame=>frame.site))!==JSON.stringify(unique.frames)||
+      scope.hole.start!==argument.value.start||!Number.isSafeInteger(scope.hole.end)||scope.hole.end<scope.hole.start||
+      scope.holeText.length!==scope.hole.end-scope.hole.start||!/^\s*$/u.test(scope.holeText)||scope.removed.length!==argument.value.end-argument.value.start)return
+    const token=Object.freeze({kind:'selectiveDraftPredecessor' as const})
+    draftPredecessorIssuances.add(expected)
+    draftPredecessors.set(token,{scope:structuredClone(scope),plan,receipt})
+    return token
+  }
+
+  verifySelectiveDraftPick(token:SelectiveDraftPredecessor,scope:PrivateDraftScope,request:number,next:ExecutionResult,edit:ArgumentEdit,write:ArgumentEdit,selected:SourceOutput){
+    const before=draftPredecessors.get(token)
+    retireSelectiveDraftPredecessor(token)
+    this.authorityChanged()
+    const after=this.latest
+    if(!before||before.claim?.request!==request||!sameDraftScope(before.scope,scope)||after?.result!==next||!authorized({...before.claim.candidate,trusted:true},after.identity)||!after.selectiveReadNavigation||!after.selectivePlan||
+      next.status!=='success'||!next.demand||after.selectivePlan.motion||
+      after.identity.projectId!==scope.draft.projectId||after.identity.entry.file!==scope.draft.entry.file||
+      after.identity.entry.exportName!==scope.draft.entry.exportName||after.identity.dependencies.length)return false
+    const target=before.plan.sourceObservationSites?.calls.find(call=>call.id===scope.site&&call.file===scope.file)
+    const argument=target?.arguments.find(arg=>arg.role===scope.role)
+    const offset=write.range.start-scope.hole.start
+    if(!target||!argument||edit.file!==scope.file||edit.range.start!==argument.value.start||edit.range.end!==argument.value.end||edit.oldText!==scope.removed||
+      write.file!==scope.file||write.range.start!==write.range.end||!Number.isSafeInteger(write.range.start)||offset<0||offset>scope.holeText.length||
+      write.oldText!==''||!write.newText.length||edit.newText!==scope.holeText.slice(0,offset)+write.newText+scope.holeText.slice(offset))return false
+    return verifySelectiveReferenceProposal(before.plan,after.selectivePlan,before.receipt,next.demand,edit,target,scope.role,selected)
   }
 
   verifySelectiveCartesianEdit(expected:ExecutionResult,candidate:PatternSession,next:ExecutionResult,edits:readonly ArgumentEdit[],selected:SourceOutput,operands:readonly SelectiveCartesianValue[]){
