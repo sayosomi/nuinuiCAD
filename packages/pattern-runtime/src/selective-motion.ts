@@ -5,6 +5,7 @@ import {sameReferenceOccurrence} from './source-occurrence.ts'
 import {siteAfterEdits,correspondsEdits} from './reference-pick.ts'
 import type {ArgumentEdit} from './source-sites.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
+import {privateDemandCartesianMotionOperation} from './source-operation.ts'
 
 const samePath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((key,index)=>key===b[index])
 
@@ -13,7 +14,7 @@ const samePath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a
 // and operand rather than just accepting an echoed motion value.
 export function validSelectiveMotionFrame(plan:SelectivePlan,receipt:DemandReceipt,values:readonly number[],geometry:readonly CanvasGeometry[]):boolean{
   const motion=plan.motion,sites=plan.sourceObservationSites,observation=receipt.sourceObservation
-  if(!motion||!sites||!observation||!Array.isArray(motion.operands)||values.length!==motion.operands.length||!values.every(Number.isFinite)||!Array.isArray(motion.path)||!motion.path.length)return false
+  if(!motion||!sites||sites.calls.some(call=>!privateDemandCartesianMotionOperation(call.operation))||!observation||!Array.isArray(motion.operands)||values.length!==motion.operands.length||!values.every(Number.isFinite)||!Array.isArray(motion.path)||!motion.path.length)return false
   const call=sites.calls.find(c=>c.id===motion.site&&c.file===motion.file&&(c.operation==='point'||c.operation==='offset'))
   const frame=plan.sourceUniquePaths?.find(row=>row.site===motion.site)
   if(!call||!frame||!samePath(frame.frames,motion.frames)||!canonicalMotionRoles(motion.operands.map(o=>o.role),call.operation)||

@@ -5478,9 +5478,12 @@ export const view=canvas({draw:()=>Drawing({})})`
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   assert.equal(result.sourceOutputs,undefined);assert.equal(result.demand?.counts.constructions,16)
   const old=result.demand!,sites=pattern.selective!.sourceObservationSites!,outputs=observedSourceOutputs(old)!
-  assert.deepEqual(selectiveCartesianRoster(pattern.selective!,snapshot,entry,auth(snapshot),outputs),[],'broader read-only topology must not advertise unsupported private motion')
   const mark=sites.calls.find(c=>c.operation==='point'&&c.file==='entry.ts')!
-  await assert.rejects(prepareSelectiveMotion(pattern.selective!,snapshot,entry,auth(snapshot),{site:mark.id,roles:['x','y'],path:['mark']}),/Unproven selective motion topology/)
+  const roster=selectiveCartesianRoster(pattern.selective!,snapshot,entry,auth(snapshot),outputs)
+  assert.ok(roster.some(path=>path.join('.')==='mark'))
+  assert.ok(!roster.some(path=>path[0]==='first'||path[0]==='second'),'multiple static Part instances and derived endpoints remain non-writable')
+  const motion=await prepareSelectiveMotion(pattern.selective!,snapshot,entry,auth(snapshot),{site:mark.id,roles:['x','y'],path:['mark']})
+  assert.ok(motion.selective?.motion)
   const first=outputs.find(o=>o.path.join('.')==='first.outline.end')!,second=outputs.find(o=>o.path.join('.')==='second.outline.end')!
   assert.ok(first&&second&&first.instance!==second.instance)
   const expected=result.canvasGeometry!.find(row=>row.path.join('.')==='first.outline')
@@ -7378,4 +7381,99 @@ export const view=canvas({draw:()=>Drawing({})})`
   const recomputed=await run(unproved)
   if(recomputed.status!=='success')assert.fail(JSON.stringify(recomputed))
   assert.ok(recomputed.demand);assert.equal(recomputed.presentationReuse,undefined)
+}))
+
+test('mixed passive geometry stays exact during unique Cartesian motion with cold Part omitted',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,offset,segment,polar,between,polarLine,polyline,bezier,arc,through,distance} from '@nuinuicad/sdk'
+const Cold=definePart({draw:()=>({drawing:{extra:point(99,99)}})})
+const Draw=definePart({draw:()=>{
+ const mark=point(-0,4), a=point(-4,0), b=point(6,0)
+ const t=polar(mark,25,3), mid=between(mark,t,{ratio:0.5}), ray=polarLine(mid,45,distance(mark,a))
+ const outline=polyline([a,mark,t,b]), curved=bezier(mark,b,{startAngle:0,endAngle:45,startLength:1,endLength:2})
+ const circle=arc(t,2), passed=through(a,mark,b), edge=segment(mark,b)
+ const cold=Cold({}), unused=offset(mark,50,50)
+ return {drawing:{mark,t,mid,ray,outline,curved,circle,passed,edge}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'mixed-passive-motion',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const before=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  const sites=before.selective!.sourceObservationSites!,site=sites.calls.find(c=>c.operation==='point'&&text.slice(c.call.start,c.call.end)==='point(-0,4)')!
+  assert.ok(site)
+  const motion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),{site:site.id,roles:['x','y'],path:['mark']})
+  const run=(pattern:PreparedPattern,values:unknown)=>page.evaluate(({pattern,wasm,values})=>window.patternTest.run(pattern,wasm,values),{pattern,wasm:wasmBase64,values})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const baseline=await run(before,{})
+  if(baseline.status!=='success')assert.fail(JSON.stringify(baseline))
+  const selected=observedSourceOutputs(baseline.demand!)!.find(o=>o.path.join('.')==='mark')!
+  assert.ok(selectiveCartesianTarget(before.selective!,snapshot,entry,auth(snapshot),selected,'dx'))
+  const derived=observedSourceOutputs(baseline.demand!)!.find(o=>o.path.join('.')==='t')!
+  assert.equal(selectiveCartesianTarget(before.selective!,snapshot,entry,auth(snapshot),derived),undefined)
+  const workSites=new Set(baseline.demand!.work.map(row=>row.site))
+  assert.equal(baseline.demand!.counts.parts,1)
+  for(const call of sites.calls.filter(c=>c.operation==='offset'||text.slice(c.call.start,c.call.end)==='point(99,99)'))assert.ok(!workSites.has(call.id))
+  for(const [x,y] of [[-0,4],[2,6],[0,3],[-3,8]] as const){
+    const actual=await run(motion,{values:[Object.is(x,-0)?'-0':x,y]})
+    if(actual.status!=='success')assert.fail(JSON.stringify(actual))
+    assert.deepEqual(actual.demand!.counts,baseline.demand!.counts)
+    assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['mark']})),undefined)
+    const operands=[{role:'x' as const,original:-0,value:x!},{role:'y' as const,original:4,value:y!}]
+    const edits=motion.selective!.motion!.operands.flatMap((operand,i)=>Object.is(operands[i]!.original,operands[i]!.value)?[]:[{file:'entry.ts',range:operand.range,oldText:text.slice(operand.range.start,operand.range.end),newText:Object.is(operands[i]!.value,-0)?'-0':String(operands[i]!.value)}]).sort((a,b)=>a.range.start-b.range.start)
+    const changed=[...edits].reverse().reduce((src,edit)=>src.slice(0,edit.range.start)+edit.newText+src.slice(edit.range.end),text)
+    const next={...snapshot,revision:'2',files:[{path:'entry.ts',text:changed}]}
+    const ordinary=await preparePattern(next,entry,auth(next),{canvasPreview:true})
+    const independent=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
+    if(independent.result.status!=='success')assert.fail(JSON.stringify(independent.result))
+    assert.deepEqual(actual.canvasGeometry,independent.result.canvasGeometry)
+    if(edits.length){
+      const candidate=await preparePattern(next,entry,auth(next),opts)
+      const witness=await page.evaluate(({before,after,motion,wasm,edits,operands})=>window.patternTest.selectiveCartesianTransition(before,after,motion,wasm,edits,operands),{before,after:candidate,motion,wasm:wasmBase64,edits,operands})
+      assert.equal(witness.verified,true)
+      assert.equal(witness.wrongValue,false)
+      assert.equal(witness.missingEdits,false)
+      assert.equal(witness.transientRejected,true)
+      assert.deepEqual(witness.last,actual.canvasGeometry)
+    }
+  }
+  const singular=await run(motion,{values:[1,0]})
+  assert.equal(singular.status,'error')
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['mark']})),undefined)
+  const recovered=await run(motion,{values:['-0',4]})
+  if(recovered.status!=='success')assert.fail(JSON.stringify(recovered))
+  assert.deepEqual(recovered.canvasGeometry,baseline.canvasGeometry)
+  const killed=await page.evaluate(async({pattern,wasm,authority})=>{
+    const pending=window.patternTest.run(pattern,wasm,{values:[2,9]})
+    window.patternTest.notifyAuthority({...authority,trusted:false})
+    return await pending
+  },{pattern:motion,wasm:wasmBase64,authority:auth(snapshot)})
+  assert.equal(killed.status,'cancelled')
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['mark']})),undefined)
+  console.log('mixed passive motion actual native/Part census',JSON.stringify(baseline.demand!.counts))
+}))
+
+test('mixed Cartesian admission retains explicit read-only graph families',()=>withSourceWorker(async page=>{
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  for(const [operation,expression] of [
+    ['style','style(mark,{widthPx:2})'],
+    ['transform','transform(mark,{from:a,to:b})'],
+    ['split','split(edge,mark).near'],
+    ['onLine','onLine(edge,{ratio:0.5})'],
+  ] as const){
+    const text=`import {canvas,definePart,point,segment,${operation}} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const a=point(0,0),b=point(8,0),mark=point(4,0),edge=segment(a,b)
+  return {drawing:{mark,edge,passive:${expression}}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+    const snapshot:PatternSnapshot={projectId:'held-motion-'+operation,revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+    if(result.status!=='success')assert.fail(operation+': '+JSON.stringify(result))
+    const outputs=observedSourceOutputs(result.demand!)!
+    const mark=outputs.find(o=>o.path.join('.')==='mark')!
+    assert.deepEqual(selectiveCartesianRoster(pattern.selective!,snapshot,entry,auth(snapshot),outputs),[])
+    assert.equal(selectiveCartesianTarget(pattern.selective!,snapshot,entry,auth(snapshot),mark),undefined)
+    await assert.rejects(prepareSelectiveMotion(pattern.selective!,snapshot,entry,auth(snapshot),{site:mark.site,roles:['x'],path:['mark']}),/Unproven selective motion topology/)
+  }
 }))

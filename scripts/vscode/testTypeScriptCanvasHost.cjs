@@ -783,12 +783,25 @@ const testSelectiveRead=async()=>{
 }
 const testSelectiveMotion=async()=>{
   const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1',vector=process.env.NUI_TS_MOTION_VECTOR==='1',grid=vector&&process.env.NUI_TS_MOTION_VECTOR_GRID==='1'
+  const mixed=process.env.NUI_TS_MOTION_MIXED==='1',expectedCalls=mixed?11:3
+  const checkMixed=rows=>{
+    if(!mixed)return
+    const get=name=>rows.find(g=>g.path.join('.')===name)
+    const base=get('base').point,tip=get('tip').point,p=get('p').point,mid=get('mid').point
+    const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-7)
+    near(p.x,base.x);near(p.y,base.y+8)
+    near(mid.x,(p.x+tip.x)/2);near(mid.y,(p.y+tip.y)/2)
+    assert.equal(get('outline').kind,'polyline')
+    assert.equal(get('circle').kind,'arc')
+    assert.equal(get('passed').kind,'arc')
+    assert.equal(get('curved').kind,'bezier')
+  }
   await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('selective-motion.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0)
   if(grid)assert.ok(view.grid.snapEnabled&&view.grid.spacingMm===.125)
-  assert.equal(view.selectiveNativeCalls,3)
+  assert.equal(view.selectiveNativeCalls,expectedCalls);checkMixed(view.geometry)
   assert.ok(!view.diagnostic)
   await until(canvasActive,'selective motion actual Canvas active')
   await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
@@ -805,7 +818,7 @@ const testSelectiveMotion=async()=>{
     const previousPublications=(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents.filter(e=>e==='private-drag:verified-publication').length
     write({step:name,x:view.size.width/2+view.viewport.panX+origin.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-origin.y*view.viewport.zoom})
     const frame=await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.find(o=>o.type==='numericDragFrame'&&o.geometry?.some(g=>g.path.join('.')===target&&g.point.y>origin.y))},name+' actual retained frame')
-    assert.equal(frame.selectiveNativeCalls,3)
+    assert.equal(frame.selectiveNativeCalls,expectedCalls);checkMixed(frame.geometry)
     const start=JSON.parse(fs.readFileSync(path.join(root,name.replaceAll(' ','-')+'-start'),'utf8')).sent
     write({step:name+' first actual drawn motion after pointer down',ms:frame.observedAt-start})
     const free=vector&&target==='base'
@@ -858,7 +871,7 @@ const testSelectiveMotion=async()=>{
         const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
         return h.find(o=>o.type==='numericDragFrame'&&o.observedAt>=sent&&o.geometry?.some(g=>g.path.join('.')===target&&Math.abs(g.point.y-expectedY(dy))<.01&&Math.abs(g.point.x-expectedX)<.01))
       },'actual exact frame sample '+dy)
-      assert.equal(frame.selectiveNativeCalls,3)
+      assert.equal(frame.selectiveNativeCalls,expectedCalls);checkMixed(frame.geometry)
       assert.equal(doc.getText(),before);assert.equal(doc.version,expectedVersion)
       samples.push(frame.observedAt-sent)
       const timing=frame.selectiveTiming
@@ -887,7 +900,7 @@ const testSelectiveMotion=async()=>{
     const work=finalHistory.some(o=>o.type==='previewArtifactObserved'&&o.generation===accepted.generation&&o.phase==='workerStart')
     assert.equal(work,rejectNative,rejectNative?'native rejection must rebuild actual source':'no second ordinary preview Worker after verified private edit')
     assert.equal(context.commandEvents.filter(e=>e==='private-drag:verified-publication').length,previousPublications+(rejectNative?0:1),'actual private candidate acceptance only after native success')
-    assert.equal(accepted.selectiveNativeCalls,3);assert.ok(!accepted.diagnostic)
+    assert.equal(accepted.selectiveNativeCalls,expectedCalls);checkMixed(accepted.geometry);assert.ok(!accepted.diagnostic)
     const position=accepted.geometry.find(g=>g.path.join('.')===target).point
     assert.ok(Math.abs(position.y-expectedY(36))<0.11)
     assert.ok(Math.abs(position.x-expectedX)<0.11)
@@ -949,7 +962,7 @@ const testSelectiveMotion=async()=>{
     assert.equal(frames.filter(o=>o.type==='numericDragPrepared').length,1)
     assert.equal(frames.filter(o=>o.type==='numericDragVerified'&&o.selectiveVerified===true).length,1)
     assert.deepEqual(frames.find(o=>o.type==='numericDragCommit')?.selectiveValues,[32])
-    assert.equal(view.selectiveNativeCalls,3)
+    assert.equal(view.selectiveNativeCalls,expectedCalls);checkMixed(view.geometry)
     write({step:'actual selective direct 12-key Step burst',issuedMs,elapsedMs:Date.now()-start,frames:frames.filter(o=>o.type==='numericDragFrame').length})
     await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'native result barrier owner is the visible Canvas')
     await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)

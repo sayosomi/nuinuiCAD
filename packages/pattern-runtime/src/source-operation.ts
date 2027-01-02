@@ -121,10 +121,13 @@ export function privateDemandPathMembers(operation:string,actualKind?:string):re
   return operation==='arc'||operation==='through'||(operation==='reverse'||operation==='extendTrim')&&(actualKind===undefined||actualKind==='arc')?['start','end','center']:['start','end']
 }
 
-// The separate transient Cartesian proof is currently narrower than read
-// observation. Do not advertise unsupported edit targets in a read preview.
+// Only passive computations with independently admitted source/native Work
+// may accompany the unique direct-literal point/offset target. This does not
+// grant those operations their own motion targets (or station/handle editing).
+// Pair, transform, presentation and other read-only families remain excluded
+// until their transient frame/final-publication composition is proven.
 export function privateDemandCartesianMotionOperation(operation:string):boolean{
-  return ['part','point','offset','segment'].includes(operation)
+  return sourceProducesScalar(operation)||['part','point','offset','segment','polar','between','polarLine','polyline','bezier','arc','through'].includes(operation)
 }
 
 // Pair containers have no geometry identity. The compiler can name possible
