@@ -32,11 +32,23 @@ export type PolylineInput = Readonly<{points:readonly Point[]}> & PolylineOption
 export type JoinedPath = PathBase<'joinedPath'> & Readonly<{closed:boolean}>
 export type OffsetPath = PathBase<'offsetLine'> & Readonly<{closed:boolean;warnings:readonly string[]}>
 export type Path = Segment | Bezier | Arc | Polyline | JoinedPath | OffsetPath
-export type OffsetLineOptions = Readonly<{side?:'right'|'left';closed?:boolean;suppressTrimWarnings?:boolean}>
+// Ordered typed Source choices. The SDK types and editor share this owner.
+const pathEndpoints = Object.freeze(['start','end'] as const)
+const offsetSides = Object.freeze(['right','left'] as const)
+const curveSides = Object.freeze(['convex','concave'] as const)
+const tangentKinds = Object.freeze(['external','internal'] as const)
+const tangentSides = Object.freeze(['left','right'] as const)
+const arcDirections = Object.freeze(['counterclockwise','clockwise'] as const)
+const lineTypes = Object.freeze(['solid','dashed','dotted'] as const)
+const themeColors = Object.freeze(['foreground','muted','accent','info','warning','error'] as const)
+const fillColors = Object.freeze([...themeColors,'none'] as const)
+const booleanChoices = Object.freeze([false,true] as const)
+export const finiteStepChoices = Object.freeze({pathEndpoints,offsetSides,curveSides,tangentKinds,tangentSides,arcDirections,lineTypes,themeColors,fillColors,booleanChoices})
+export type OffsetLineOptions = Readonly<{side?:typeof offsetSides[number];closed?:boolean;suppressTrimWarnings?:boolean}>
 export type OffsetLineInput = Readonly<{sources:readonly Path[];distance:number}> & OffsetLineOptions
 export type JoinOptions = Readonly<{closed?:boolean}>
 export type JoinInput = Readonly<{paths:readonly Path[]}> & JoinOptions
-export type PathEndpoint = 'start' | 'end'
+export type PathEndpoint = typeof pathEndpoints[number]
 type SplitKind<P extends Path> = P extends Segment ? Segment : P extends Bezier ? Bezier : P extends Arc ? Arc : P extends Polyline ? Polyline : P extends JoinedPath ? JoinedPath : P extends OffsetPath ? OffsetPath : Path
 export type SplitResult<P extends Path=Path> = Readonly<{near:SplitKind<P>;far:SplitKind<P>}>
 export type SplitInput<P extends Path=Path> = Readonly<{source:P;at:Point}>
@@ -53,14 +65,14 @@ export type BezierFeatureOptions = Readonly<{segmentIndex?:number}>
 export type BezierExtremeOptions = Readonly<{direction:number}> & BezierFeatureOptions
 export type BezierExtremeInput = Readonly<{source:Path}> & BezierExtremeOptions
 export type BezierBulgeInput = Readonly<{source:Path}> & BezierFeatureOptions
-export type CurveSide = 'convex' | 'concave'
+export type CurveSide = typeof curveSides[number]
 export type TangentOffsetOptions = Readonly<{distance:number} & ({angle?:number;curveSide?:never}|{curveSide:CurveSide;angle?:never})>
 export type TangentOffsetInput = Readonly<{line:Path;base:Point}> & TangentOffsetOptions
-export type TangentKind = 'external' | 'internal'
-export type TangentSide = 'left' | 'right'
+export type TangentKind = typeof tangentKinds[number]
+export type TangentSide = typeof tangentSides[number]
 export type CommonTangentOptions = Readonly<{kind:TangentKind;side:TangentSide}>
 export type CommonTangentInput = Readonly<{first:Path;second:Path}> & CommonTangentOptions
-export type ArcDirection = 'counterclockwise' | 'clockwise'
+export type ArcDirection = typeof arcDirections[number]
 export type Arc = PathBase<'arc'> & Readonly<{
   center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
   startRadiusAngleDeg:number|undefined;endRadiusAngleDeg:number|undefined
@@ -2426,7 +2438,7 @@ export const demand=createDemand({
 })
 
 /** A reusable presentation value; it is not geometry or evaluation input. */
-export type Style=Readonly<{visible?:boolean;widthPx?:number;lineType?:'solid'|'dashed'|'dotted';color?:string;fill?:string;fillOpacity?:number;background?:string}>
+export type Style=Readonly<{visible?:boolean;widthPx?:number;lineType?:typeof lineTypes[number];color?:string;fill?:string;fillOpacity?:number;background?:string}>
 /** The checked Canvas compiler supplies the authored occurrence of this
  * transparent application. Raw object identity cannot select between aliases. */
 export function style<T extends object>(target:T,properties:Style):T {

@@ -150,6 +150,9 @@ function valueDeclaration(checker: ts.TypeChecker, expression: ts.Expression, se
   return declaration
 }
 
+export function isSdkTypeAliasDeclaration(declaration:ts.Declaration|undefined):boolean{
+  return !!declaration&&ts.isTypeAliasDeclaration(declaration)&&declaration.getSourceFile().fileName===SDK_GEOMETRY
+}
 export function isSdkFunctionDeclaration(declaration:ts.Declaration|undefined):boolean{
   return !!declaration&&ts.isFunctionDeclaration(declaration)&&declaration.getSourceFile().fileName===SDK_GEOMETRY
 }

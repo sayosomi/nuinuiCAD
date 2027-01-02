@@ -101,20 +101,32 @@ function canvasSourceReader(document:vscode.TextDocument,compiler:Compiler) {
   const filename=regular(canonicalPath(document.uri),root)
   const entryFile=relative(root,filename).split(sep).join('/')
   let tracked=new Set<string>()
+  const readSource=(file:string)=>{
+    const path=resolve(root,...file.split('/'));tracked.add(path)
+    if(!inside(root,path))throw Error('Canvas module escapes the selected project')
+    const actual=regular(path,root)
+    const buffer=vscode.workspace.textDocuments.find(doc=>doc.uri.scheme==='file'&&canonicalPath(doc.uri)===path)
+    if(buffer)return buffer.getText()
+    if(statSync(actual).size>4*1024*1024)throw Error('Canvas module exceeds source size limit')
+    return readFileSync(actual,'utf8')
+  }
   const snapshot=(revision:string):PatternSnapshot=>{
     tracked=new Set<string>()
-    const files=compiler.collectCanvasSources(entryFile,file=>{
-      const path=resolve(root,...file.split('/'));tracked.add(path)
-      if(!inside(root,path))throw Error('Canvas module escapes the selected project')
-      const actual=regular(path,root)
-      const buffer=vscode.workspace.textDocuments.find(doc=>doc.uri.scheme==='file'&&canonicalPath(doc.uri)===path)
-      if(buffer)return buffer.getText()
-      if(statSync(actual).size>4*1024*1024)throw Error('Canvas module exceeds source size limit')
-      return readFileSync(actual,'utf8')
+    const files=compiler.collectCanvasSources(entryFile,readSource)
+    return {projectId:root,revision,files,dependencies:[]}
+  }
+  // For an exact previously checked Source graph, byte equality implies
+  // its import edges have not changed. Do not parse every module on a key.
+  const snapshotKnown=(revision:string,known:readonly string[]):PatternSnapshot=>{
+    let bytes=0
+    const files=known.map(path=>{
+      const text=readSource(path);bytes+=Buffer.byteLength(text)
+      if(bytes>4*1024*1024)throw Error('Canvas source graph exceeds size limit')
+      return {path,text}
     })
     return {projectId:root,revision,files,dependencies:[]}
   }
-  return {root,canonicalPath,entryFile,snapshot,get tracked(){return tracked}}
+  return {root,canonicalPath,entryFile,snapshot,snapshotKnown,get tracked(){return tracked}}
 }
 
 function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel,display?:CanvasDisplayDefaults):string {
@@ -160,7 +172,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   type NumericIndex={version:number;text:string;index:NumericSourceSyntaxIndex}
   type NumericGraph={doc:vscode.TextDocument;scope:NumericSourceScope;receipt:NumericSourceReceipt;index:NumericIndex;
-    root:string;canonicalPath:(uri:vscode.Uri)=>string;paths:ReadonlySet<string>;
+    root:string;canonicalPath:(uri:vscode.Uri)=>string;paths:ReadonlySet<string>;files:readonly string[];
     buffers:ReadonlyMap<string,{doc:vscode.TextDocument;version:number}>}
   const sourceNumericCache=new WeakMap<vscode.TextDocument,NumericIndex>()
   const numericGraphs=new Map<vscode.TextDocument,NumericGraph>()
@@ -173,11 +185,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const stepRoutingSources=new Map<string,vscode.TextDocument>()
   // One issued Source action may advance custody across its exact actual
   // literal edit. This is separate from preview debounce scheduling.
-  type StepWriteAdmission=Readonly<{index:NumericIndex;range:Readonly<{start:number;end:number}>}>
+  type StepWriteAdmission=Readonly<{index:NumericIndex;range:Readonly<{start:number;end:number}>;choice?:Extract<NumericSourceSelection,{kind:'choice'}>}>
   const stepWriteAdmissions=new WeakMap<vscode.TextDocument,StepWriteAdmission>()
   // Diagnostic/display custody only. Reuse the exact existing native
   // literal-revision proof; the quiet timer alone is not such a receipt.
-  type ObservedStepEdit=Readonly<{beforeVersion:number;version:number;beforeText:string;text:string;rangeOffset:number;rangeLength:number;replacement:string}>
+  type ObservedStepEdit=Readonly<{kind:'numeric'|'choice';beforeVersion:number;version:number;beforeText:string;text:string;rangeOffset:number;rangeLength:number;replacement:string}>
   const observedStepEdits=new WeakMap<vscode.TextDocument,ObservedStepEdit>()
   let stepSources:string[]=[],numericGraphGeneration=0,numericCompileCount=0,numericNativeCount=0,numericBoundedCount=0,numericBoundaryCount=0,numericRefusedCount=0,numericBusyRejectedCount=0,entryProgramCount=0,numericPrimeTimer:ReturnType<typeof setTimeout>|undefined
   let numericPrimeDoc:vscode.TextDocument|undefined,numericPrimeVersion:number|undefined,numericPrimeDelay=0
@@ -227,10 +239,17 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     stepWriteAdmissions.delete(doc)
     if(!owned||owned.doc!==doc||admission?.index!==owned.index||!sourceCompiler||event.contentChanges.length!==1||!change||doc.version!==owned.index.version+1)return
     const index=owned.index,next=numericIndex(doc),range={start:change.rangeOffset,end:change.rangeOffset+change.rangeLength}
-    const proof=next&&sourceCompiler.observedNumericLiteralRevision(index.index,next.index,{range,oldText:index.text.slice(range.start,range.end),newText:change.text})
-    if(!proof||!next||proof.before.start!==admission.range.start||proof.before.end!==admission.range.end)return
+    if(!next)return
+    if(admission.choice){
+      const advanced=advanceChoiceGraph(event,admission,next)
+      if(!advanced)return
+      numericGraphs.set(doc,advanced);noteCommand('sourceChoice:advance')
+    }else{
+      const proof=sourceCompiler.observedNumericLiteralRevision(index.index,next.index,{range,oldText:index.text.slice(range.start,range.end),newText:change.text})
+      if(!proof||proof.before.start!==admission.range.start||proof.before.end!==admission.range.end)return
+    }
     stepOwnedSources.set(key,{...owned,index:next})
-    const receipt={beforeVersion:index.version,version:next.version,beforeText:index.text,text:next.text,
+    const receipt:ObservedStepEdit={kind:admission.choice?'choice':'numeric',beforeVersion:index.version,version:next.version,beforeText:index.text,text:next.text,
       rangeOffset:change.rangeOffset,rangeLength:change.rangeLength,replacement:change.text}
     observedStepEdits.set(doc,receipt)
     return receipt
@@ -264,7 +283,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     const cached=numericIndex(doc)
     if(!cached)return {kind:'unavailable'}
     const provisional=sourceCompiler.selectNumericSource(cached.index,cached.text,selection,{projectId:'',file:'',revision:String(doc.version),graphGeneration:0})
-    if(provisional.kind!=='refused')return provisional
+    if(provisional.kind!=='refused'&&provisional.kind!=='choiceRefused'&&provisional.kind!=='choicePending')return provisional
     const graph=numericGraphs.get(doc)
     if(!graph)return provisional
     if(!numericGraphCurrent(graph)){numericGraphs.delete(doc);return provisional}
@@ -300,6 +319,29 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       if(nativeFlight===flight)nativeFlight=undefined
     }
   }
+  const prepareNumericGraphNow=(doc:vscode.TextDocument,version:number)=>{
+    const cached=numericIndex(doc)
+    if(!cached||cached.version!==version||doc.isClosed||activeEntryEditor()?.document!==doc||!vscode.workspace.isTrusted||!stepSourceOwned(doc)||numericGraphs.get(doc)?.index.version===version||numericAttempts.get(doc)?.version===version)return
+    let reader:ReturnType<typeof canvasSourceReader>|undefined
+    numericAttempts.set(doc,{version})
+    try{
+      const compiler=sourceCompiler
+      if(!compiler)return
+      reader=canvasSourceReader(doc,compiler);watchEntryRoot(reader.root)
+      const snapshot=reader.snapshot(String(version))
+      const scope={projectId:snapshot.projectId,file:reader.entryFile,revision:String(version),graphGeneration:++numericGraphGeneration}
+      numericCompileCount++;noteCommand('sourceNumeric:compile')
+      const receipt=compiler.inspectNumericSource(snapshot,reader.entryFile,scope.graphGeneration)
+      if(!receipt||doc.version!==version||!vscode.workspace.isTrusted||doc.isClosed)return
+      const buffers=new Map<string,{doc:vscode.TextDocument;version:number}>()
+      for(const buffer of vscode.workspace.textDocuments)if(buffer.uri.scheme==='file'&&buffer!==doc&&reader.tracked.has(reader.canonicalPath(buffer.uri)))
+        buffers.set(reader.canonicalPath(buffer.uri),{doc:buffer,version:buffer.version})
+      numericGraphs.set(doc,{doc,scope,receipt,index:cached,root:reader.root,canonicalPath:reader.canonicalPath,paths:reader.tracked,files:snapshot.files.map(file=>file.path),buffers})
+      numericAttempts.delete(doc)
+      refreshStepContext()
+    }catch{/* unresolved source graph cannot grant bounded or native fallback */}
+    finally{if(!numericGraphs.has(doc)&&reader)numericAttempts.set(doc,{version,root:reader.root,canonicalPath:reader.canonicalPath,paths:reader.tracked})}
+  }
   const primeNumericGraph=(doc:vscode.TextDocument,delay=0)=>{
     if(!sourceCompiler||!stepSourceOwned(doc)||!vscode.workspace.isTrusted||doc.isClosed)return
     const cached=numericIndex(doc),prior=numericGraphs.get(doc)
@@ -309,33 +351,24 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     const version=doc.version
     numericPrimeTimer=setTimeout(()=>{
       numericPrimeDoc=undefined;numericPrimeVersion=undefined
-      if(doc.isClosed||doc.version!==version||activeEntryEditor()?.document!==doc||!vscode.workspace.isTrusted||!stepSourceOwned(doc)||numericGraphs.get(doc)?.index.version===version)return
-      let reader:ReturnType<typeof canvasSourceReader>|undefined
-      numericAttempts.set(doc,{version})
-      try{
-        const compiler=sourceCompiler
-        if(!compiler)return
-        reader=canvasSourceReader(doc,compiler);watchEntryRoot(reader.root)
-        const snapshot=reader.snapshot(String(version))
-        const scope={projectId:snapshot.projectId,file:reader.entryFile,revision:String(version),graphGeneration:++numericGraphGeneration}
-        numericCompileCount++;noteCommand('sourceNumeric:compile')
-        const receipt=compiler.inspectNumericSource(snapshot,reader.entryFile,scope.graphGeneration)
-        if(!receipt||doc.version!==version||!vscode.workspace.isTrusted||doc.isClosed)return
-        const buffers=new Map<string,{doc:vscode.TextDocument;version:number}>()
-        for(const buffer of vscode.workspace.textDocuments)if(buffer.uri.scheme==='file'&&buffer!==doc&&reader.tracked.has(reader.canonicalPath(buffer.uri)))
-          buffers.set(reader.canonicalPath(buffer.uri),{doc:buffer,version:buffer.version})
-        numericGraphs.set(doc,{doc,scope,receipt,index:cached,root:reader.root,canonicalPath:reader.canonicalPath,paths:reader.tracked,buffers})
-        numericAttempts.delete(doc)
-        refreshStepContext()
-      }catch{/* unresolved source graph cannot grant bounded or native fallback */}
-      finally{if(!numericGraphs.has(doc)&&reader)numericAttempts.set(doc,{version,root:reader.root,canonicalPath:reader.canonicalPath,paths:reader.tracked})}
+      prepareNumericGraphNow(doc,version)
     },delay)
   }
-  const invalidateNumericGraph=(uri:vscode.Uri,observed?:vscode.TextDocumentChangeEvent)=>{
+  const advanceChoiceGraph=(event:vscode.TextDocumentChangeEvent,admission:StepWriteAdmission,next:NumericIndex)=>{
+    if(event.contentChanges.length!==1||!sourceCompiler)return
+    const doc=event.document,graph=numericGraphs.get(doc)
+    if(!graph||!admission.choice||admission.index!==graph.index||doc.version!==graph.index.version+1)return
+    const change=event.contentChanges[0]!,scope={...graph.scope,revision:String(doc.version)}
+    const range={start:change.rangeOffset,end:change.rangeOffset+change.rangeLength}
+    const receipt=next&&sourceCompiler.advanceFiniteSourceReceipt(graph.receipt,graph.index.index,next.index,graph.scope,scope,{range,oldText:graph.index.text.slice(range.start,range.end),newText:change.text},admission.choice)
+    return receipt&&next?{...graph,scope,receipt,index:next}:undefined
+  }
+  const invalidateNumericGraph=(uri:vscode.Uri,observed?:vscode.TextDocumentChangeEvent,advancedChoice?:ObservedStepEdit)=>{
     for(const [doc,attempt] of numericAttempts)if(doc.uri.toString()===uri.toString()||attempt.paths?.has(resolve(uri.fsPath))||attempt.canonicalPath&&attempt.paths?.has(attempt.canonicalPath(uri)))numericAttempts.delete(doc)
     for(const [doc,graph] of numericGraphs){
       const same=doc.uri.toString()===uri.toString()
       if(!same&&!graph.paths.has(resolve(uri.fsPath))&&!graph.paths.has(graph.canonicalPath(uri)))continue
+      if(same&&observed?.document===doc&&advancedChoice?.kind==='choice'&&graph.index.version===advancedChoice.version&&graph.index.text===advancedChoice.text)continue
       if(same&&observed?.document===doc&&sourceCompiler&&observed.contentChanges.length===1&&doc.version===graph.index.version+1){
         const change=observed.contentChanges[0]!,range={start:change.rangeOffset,end:change.rangeOffset+change.rangeLength}
         const old=graph.index,next=numericIndex(doc),scope={...graph.scope,revision:String(doc.version)}
@@ -406,14 +439,20 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     const candidates=editor&&vscode.workspace.isTrusted&&isTypeScriptCanvasSource(editor.document)?matching(editor.document):[]
     const owned=!!editor&&stepSourceOwned(editor.document)
     const numeric=editor&&owned?authoredNumericSource(editor):{kind:'unavailable' as const}
-    const native=numeric.kind==='ordinary',bounded=numeric.kind==='bounded'
+    const native=numeric.kind==='ordinary',bounded=numeric.kind==='bounded',choice=numeric.kind==='choice'
     const resource=native&&editor?editor.document.uri.toString():undefined
     if(resource!==nativeStepSource)nativeStepSource=resource
     if(editor&&(native||bounded))nativeStepProjection.set(editor.document,{version:editor.document.version,...numeric.range})
     else if(editor)nativeStepProjection.delete(editor.document)
     if(nativeStepContextAvailable!==native){nativeStepContextAvailable=native;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepNative',native)}
-    const canStep=!!editor&&(native||bounded||numeric.kind==='unavailable'&&candidates.length===1&&candidates[0]!.canStep(editor))
-    if(editor&&owned)primeNumericGraph(editor.document,numeric.kind==='ordinary'?300:0)
+    const canStep=!!editor&&(native||bounded||choice||numeric.kind==='unavailable'&&candidates.length===1&&candidates[0]!.canStep(editor))
+    if(editor&&owned){
+      // A continued finite proof covers only the exact preceding token.
+      // Other selections receive a fresh checked graph, not stale decisions.
+      const graph=numericGraphs.get(editor.document)
+      if(!nativeFlight&&((graph?.receipt.choiceContinuation&&(numeric.kind==='choiceRefused'||numeric.kind==='refused'))||(graph?.receipt.choicesStale&&numeric.kind==='choiceRefused')))numericGraphs.delete(editor.document)
+      primeNumericGraph(editor.document,numeric.kind==='ordinary'?300:0)
+    }
     if(stepContextAvailable!==canStep){stepContextAvailable=canStep;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepTarget',canStep)}
   }
   let projectedPending=false
@@ -504,9 +543,53 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       vscode.workspace.fs.isWritableFileSystem(editor.document.uri.scheme)===false)return
     const doc=editor.document,version=doc.version,selection=editor.selection
     if(nativeFlight){numericBusyRejectedCount++;noteCommand('sourceNumeric:busyRejected');return}
-    const numeric=authoredNumericSource(editor)
+    let numeric=authoredNumericSource(editor)
+    const previous=numericGraphs.get(doc)
+    const needsRecheck=!!(previous?.receipt.choiceContinuation&&(numeric.kind==='choiceRefused'||numeric.kind==='refused')||previous?.receipt.choicesStale&&numeric.kind==='choiceRefused')
+    if(needsRecheck){numericGraphs.delete(doc);numeric=authoredNumericSource(editor)}
+    if(numeric.kind==='choicePending'||needsRecheck&&numeric.kind==='refused'){
+      prepareNumericGraphNow(doc,version)
+      if(doc.version!==version||activeEntryEditor()!==editor||!editor.selection.isEqual(selection))return
+      numeric=authoredNumericSource(editor)
+    }
     if(numeric.kind==='ordinary'){
       await dispatchNativeSourceStep(editor,direction,numeric.range)
+      return
+    }
+    if(numeric.kind==='choiceRefused'||numeric.kind==='choicePending'){primeNumericGraph(doc);return}
+    if(numeric.kind==='choice'){
+      const graph=numericGraphs.get(doc),compiler=sourceCompiler,index=numericIndex(doc)
+      if(!graph||!compiler||!index||!numericGraphCurrent(graph)||!nativeCanvasWritePermissionIsCurrent(doc))return
+      const {literal,values,range}=numeric,at=values.indexOf(literal.value)
+      if(at<0||values.length<2)return
+      const value=values[(at+direction+values.length)%values.length]!
+      const next=literal.quote?literal.quote+String(value)+literal.quote:String(value)
+      if(next===literal.text)return
+      try{
+        const reader=canvasSourceReader(doc,compiler),snapshot=reader.snapshotKnown(String(version),graph.files)
+        if(!compiler.finiteSourceGraphCurrent(graph.receipt,compiler.inspectPatternIdentity(snapshot,{file:reader.entryFile,exportName:''}),graph.scope)){numericGraphs.delete(doc);primeNumericGraph(doc);return}
+      }catch{numericGraphs.delete(doc);primeNumericGraph(doc);return}
+      if(!vscode.window.state.focused||activeEntryEditor()!==editor||doc.version!==version||!editor.selection.isEqual(selection)||
+        doc.getText().slice(range.start,range.end)!==literal.text||!nativeCanvasWritePermissionIsCurrent(doc))return
+      const edit=new vscode.Range(doc.positionAt(range.start),doc.positionAt(range.end)),admission={index,range,choice:numeric}
+      const flight={editor,doc};nativeFlight=flight;stepWriteAdmissions.set(doc,admission)
+      nativeStepQuiet.set(doc,{version,start:range.start,end:range.end,until:Date.now()+160})
+      noteCommand('sourceChoice:edit')
+      const anchor=doc.offsetAt(selection.anchor),active=doc.offsetAt(selection.active)
+      try{
+        const applied=await editor.edit(builder=>builder.replace(edit,next),{undoStopBefore:true,undoStopAfter:true})
+        const end=range.start+next.length,current=editor.selection
+        // Keep the same selected token in repeated native Steps. Never
+        // restore an old caret after another document or target has won.
+        if(applied&&doc.version===version+1&&activeEntryEditor()===editor&&editor.selections.length===1&&
+          doc.getText().slice(range.start,end)===next&&anchor!==active&&
+          doc.offsetAt(current.start)>=range.start&&doc.offsetAt(current.end)<=end){
+          const inner=!!literal.quote&&Math.min(anchor,active)===range.start+1&&Math.max(anchor,active)===range.end-1
+          const first=doc.positionAt(range.start+(inner?1:0)),last=doc.positionAt(end-(inner?1:0))
+          editor.selection=anchor>active?new vscode.Selection(last,first):new vscode.Selection(first,last)
+        }
+      }
+      finally{if(stepWriteAdmissions.get(doc)===admission)stepWriteAdmissions.delete(doc);if(nativeFlight===flight)nativeFlight=undefined;refreshStepContext()}
       return
     }
     if(numeric.kind==='refused'){primeNumericGraph(doc);numericRefusedCount++;noteCommand('sourceNumeric:refused');return}
@@ -581,8 +664,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   const invalidateEntryReceipts=(uri:vscode.Uri,quiet=false,observed?:vscode.TextDocumentChangeEvent)=>{
     if(uri.scheme!=='file'||!/\.(?:ts|mts|js|mjs)$/u.test(uri.fsPath))return
+    const observedEdit=observed&&observedStepEdit(observed)
     revokeStepSource(uri,observed)
-    invalidateNumericGraph(uri,observed)
+    invalidateNumericGraph(uri,observed,observedEdit)
     const activeDoc=vscode.window.activeTextEditor?.document
     const active=activeDoc&&isTypeScriptCanvasSource(activeDoc)?activeDoc.uri.toString():undefined
     let refresh=uri.toString()===active
@@ -1237,7 +1321,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         let text:string
         if(operation==='step'){
           const edit=observedStepEdit(event)
-          if(!edit||doc.version!==edit.version||beforeText!==edit.beforeText||beforeVersion!==undefined&&beforeVersion!==edit.beforeVersion)return
+          if(!edit||edit.kind!=='numeric'||doc.version!==edit.version||beforeText!==edit.beforeText||beforeVersion!==undefined&&beforeVersion!==edit.beforeVersion)return
           beforeVersion=edit.beforeVersion;text=edit.text
         }else{
           text=doc.getText()

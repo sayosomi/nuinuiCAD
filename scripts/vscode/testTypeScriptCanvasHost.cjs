@@ -5744,80 +5744,63 @@ const testCurveSideStep=async()=>{
     await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
     write({step:'TS curve-side signed distance-only Step, pointer marker/no write, fixed formula, exact native edit and Undo/Redo PASS'})
   }else{
+    // Source-only choice Steps no longer create a staged numeric drag.
+    // Preserve the real signed distance oracle above; now prove the native
+    // edit and exact latest drawing are independently owned.
+    for(const group of vscode.window.tabGroups.all)for(const tab of [...group.tabs])if(tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))assert.ok(await vscode.window.tabGroups.close(tab))
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
-    const version=doc.version
-    const key=direction=>cmd('nuinuiCAD.stepSourceValue'+direction+'.keybinding')
-    const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
-    const select=async(name,token)=>{
+    const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext'),history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+    const select=async(name,token,mode='whole',available=true)=>{
       await cmd('workbench.action.focusActiveEditorGroup')
-      const at=text.indexOf(token,text.indexOf('const '+name+'='))
-      assert.ok(at>=0)
-      const next=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+token.length))
-      let received=editor.selection.isEqual(next)
-      const listener=vscode.window.onDidChangeTextEditorSelection(event=>{
-        if(event.textEditor===editor&&event.selections.length===1&&event.selections[0].isEqual(next))received=true
-      })
-      try{
-        editor.selection=next
-        await until(async()=>received&&vscode.window.activeTextEditor===editor&&editor.selection.isEqual(next)
-          &&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).settled===true
-          &&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===(token!=='3*5'),'current choice Source selection')
-      }finally{listener.dispose()}
+      const at=text.indexOf(token,text.indexOf('const '+name+'='));assert.ok(at>=0)
+      const start=mode==='inner'||mode==='partial'?at+1:at,end=mode==='inner'?at+token.length-1:mode==='partial'?at+token.length-2:mode==='caret'?at:at+token.length
+      const next=new vscode.Selection(doc.positionAt(start),doc.positionAt(end))
+      editor.selection=next
+      await until(async()=>vscode.window.activeTextEditor===editor&&editor.selection.isEqual(next)&&(await context()).step===available,'current finite Source selection '+name+' '+mode)
       return at
     }
-    await select('fixed','3*5')
-    const formulaCount=(await history()).length
-    await key('Forward')
-    assert.equal(doc.getText(),text);assert.equal(doc.version,version)
-    assert.ok(!(await history()).slice(formulaCount).some(o=>o.type==='numericStepStatus'&&o.state==='requested'))
-    const noWrite=async count=>{
-      await until(async()=>(await history()).slice(count).some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'choice Step retired')
-      assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    const step=async(name,token,next,direction,mode='whole',surface='key')=>{
+      const at=await select(name,token,mode),version=doc.version,prior=(await history()).length
+      const expected=text.slice(0,at)+next+text.slice(at+token.length)
+      write({step:'TS finite choice '+surface+' '+direction+' '+name,sourceOnly:panels('nuinuiCAD.tsCanvas')===0})
+      await until(()=>doc.getText()===expected,'real native finite Step '+name+' '+direction)
+      assert.equal(doc.version,version+1)
+      assert.ok(!(await history()).slice(prior).some(o=>o.type==='numericDragStart'||o.type==='numericDragPrepared'||o.type==='numericDragVerified'))
+      text=expected
+      return at
     }
-    await select('fixed','"concave"')
-    const count=(await history()).length
-    await key('Backward');await key('Backward')
-    await noWrite(count)
-    const even=(await history()).slice(count),evenRequest=even.find(o=>o.type==='numericStepStatus'&&o.state==='requested')?.request
-    assert.ok(evenRequest!==undefined)
-    assert.ok(even.some(o=>o.type==='numericStepStatus'&&o.state==='matched'&&o.request===evenRequest))
-    assert.ok(even.some(o=>o.type==='numericDragPrepared'&&o.request===evenRequest))
-    assert.ok(even.some(o=>o.type==='numericDragCommit'&&o.request===evenRequest&&o.values.curveSide==='concave'))
-    for(const cancel of [false,true]){
-      await select('fixed','"concave"')
-      const prior=(await history()).length
-      await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
-      await key('Forward')
-      await until(async()=>(await history()).slice(prior).some(o=>o.type==='numericDragVerified'&&o.outputs),'held choice proof')
-      if(cancel){
-        editor.selection=new vscode.Selection(doc.positionAt(0),doc.positionAt(0))
-        await noWrite(prior)
-      }else await key('Backward')
-      await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
-      if(cancel)view=await renderedAfter(view.generation)
-      else await noWrite(prior)
-    }
-    const states=[text.replace('distance:-1,curveSide:', 'distance:-0,curveSide:'),text]
-    for(const [name,token,next,direction,n,y] of [
-      ['convex',"'convex'","'concave'",'Forward',1,-10.5],
-      ['convex',"'concave'","'convex'",'Backward',1,25.5],
-      ['fixed','"concave"','"convex"','Forward',3,22.5],
-      ['fixed','"convex"','"concave"','Backward',3,-7.5],
-    ]){
-      const at=await select(name,token),before=doc.version
-      text=text.slice(0,at)+next+text.slice(at+token.length)
-      states.push(text)
-      for(let i=0;i<n;i++)await key(direction)
-      await until(()=>doc.getText()===text,'exact choice Step '+name)
-      view=await renderedAfter(view.generation)
-      assert.equal(doc.version,before+1)
-      assert.equal(doc.getText(editor.selection),next)
-      const point=view.geometry.find(g=>g.path.join('.')===name).point
-      assert.ok(Math.abs(point.x-5)<1e-8&&Math.abs(point.y-y)<1e-8)
-    }
-    for(const expected of states.slice(0,-1).reverse())await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
-    for(const expected of states.slice(1))await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
-    write({step:'TS curve-side distance and choice Step, pointer no-op, burst parity, stale selection and Undo/Redo PASS'})
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+    const originalChoices=text
+    await select('fixed','"concave"','partial',false)
+    const negativeVersion=doc.version
+    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    assert.equal(doc.version,negativeVersion);assert.equal(doc.getText(),text)
+    await step('fixed','"concave"','"convex"','Forward','inner')
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+    const compile=(await context()).numericStepCounts.compile
+    await step('fixed','"convex"','"concave"','Backward','inner')
+    assert.equal((await context()).numericStepCounts.compile,compile,'same current finite target reuses checked Source proof')
+    assert.equal(text,originalChoices)
+    await step('convex',"'convex'","'concave'",'Forward','whole','palette')
+    const changed=text
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===originalChoices)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===changed)
+    await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0)
+    assert.ok(!view.diagnostic)
+    const p=view.geometry.find(g=>g.path.join('.')==='convex').point
+    assert.ok(Math.abs(p.x-5)<1e-8&&Math.abs(p.y+10.5)<1e-8)
+    const normal=view.geometry.find(g=>g.path.join('.')==='normal')
+    await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await step('convex',"'concave'","'convex'",'Backward','caret','context')
+    view=await renderedAfter(view.generation)
+    const result=view.geometry.find(g=>g.path.join('.')==='convex').point
+    assert.ok(Math.abs(result.x-5)<1e-8&&Math.abs(result.y-25.5)<1e-8)
+    assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='normal'),normal)
+    assert.ok(text.includes('distance:3*5,curveSide:/* keep side */"concave"'))
+    assert.equal(text,originalChoices)
+    write({step:'TS finite choice native Source-only physical keys/Palette, inner/whole/caret selection, exact Undo/Redo and ordinary Canvas diagnostic/geometry follow-up PASS'})
+
   }
   await cmd('workbench.action.closeAllEditors')
 }

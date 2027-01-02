@@ -3091,6 +3091,31 @@ try{
         await menu.first().waitFor({state:'hidden',timeout:10000})
       }
     }
+    if(process.env.NUI_TS_CURVE_CHOICE_TEST==='1'){
+      const chord=direction=>window.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+Shift+'+(direction==='Forward'?'.':','))
+      for(const direction of ['Forward','Backward']){
+        await waitCommandStep('TS finite choice key '+direction+' fixed')
+        assert.ok(await window.evaluate(()=>!!document.activeElement?.closest('.monaco-editor')),'physical Source focus')
+        await chord(direction)
+      }
+      await waitCommandStep('TS finite choice palette Forward convex')
+      await window.keyboard.press('F1')
+      const palette=window.locator('.quick-input-widget:visible')
+      const forward='nuinuiCAD: Step Source Value Forward'
+      await palette.locator('input').fill('>'+forward)
+      await palette.getByText(forward,{exact:true}).first().waitFor({state:'visible',timeout:5000})
+      await window.keyboard.press('Enter')
+      await waitCommandStep('TS finite choice context Backward convex')
+      await window.keyboard.press('Shift+F10')
+      const menu=window.locator('.monaco-menu:visible'),group=menu.getByText('nuinuiCAD',{exact:true}).first()
+      await group.waitFor({state:'visible',timeout:10000})
+      const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      await row.hover();await row.click({delay:150})
+      const item=menu.getByText('Step Source Value Backward',{exact:true}).first()
+      await item.waitFor({state:'visible',timeout:10000})
+      await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150})
+      await menu.first().waitFor({state:'hidden',timeout:10000})
+    }
     if(process.env.NUI_TS_CURVE_CHOICE_TEST!=='1'){
       await waitCommandStep('TS Step formula native menu')
       const menu=window.locator('.monaco-menu:visible')
