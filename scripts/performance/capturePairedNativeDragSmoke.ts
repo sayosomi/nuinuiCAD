@@ -31,15 +31,16 @@ type Side=keyof typeof windowSizes;
 type Settled=NonNullable<ReturnType<PairedDragBrowserCaptureReader["settled"]>>;
 
 async function main(){
-  const [arg,executable,nativeRelease,...extra]=process.argv.slice(2);assert(arg&&executable&&nativeRelease&&!extra.length,"usage: tsx scripts/performance/capturePairedNativeDragSmoke.ts <new-output> <VSCode Electron> <release evaluation_stdio>");
+  const [arg,executable,nativeRelease,...extra]=process.argv.slice(2);assert(arg&&executable&&nativeRelease&&(extra.length===0||extra.length===1&&extra[0]==="--diagnose-typescript"),"usage: tsx scripts/performance/capturePairedNativeDragSmoke.ts <new-output> <VSCode Electron> <release evaluation_stdio> [--diagnose-typescript]");
+  const diagnostic=extra[0]==="--diagnose-typescript",schedule:readonly Side[]=diagnostic?["typescript"]:["legacy","typescript"];
   const output=resolve(arg),extension=join(root,"vscode-extension"),wasm=join(extension,"dist/pattern-runtime/geometry.wasm");
   assert.equal(process.platform,"darwin");assert.equal(git("status","--porcelain"),"","capture requires clean exact HEAD");
   const build=()=>({commit:git("rev-parse","HEAD"),extension:hashFile(join(extension,"dist/extension.js")),legacyWebview:hashFile(join(extension,"dist/webview.js")),typescriptWebview:hashFile(join(extension,"dist/pattern-webview/webview.js")),native:hashFile(nativeRelease),wasm:hashFile(wasm)});
   const pinned=build(),fixture=preparePairedDragFixture();
   const product=json<{version:string;commit:string}>(resolve(dirname(executable),"../Resources/app/product.json"));
   assert(product.version&&/^[a-f0-9]{40}$/.test(product.commit));
-  mkdirSync(output);save(join(output,"manifest.json"),{purpose:"one-trial-per-side correctness/calibration smoke only",scenario:"cartesian",build:pinned,code:product.version,codeCommit:product.commit,settingsSha256:sha(settings),fixtureSourceSha256:fixture.sourceSha256,equivalenceSha256:fixture.equivalenceSha256,surface:prescribedSurface,viewport:prescribedViewport,viewportRecipe:"native Reset View if initial transform differs",windowSizes,schedule:["legacy","typescript"]});
-  const journal:{side:Side;status:"unattempted"|"running"|"failed"|"complete"}[]=[{side:"legacy",status:"unattempted"},{side:"typescript",status:"unattempted"}];
+  mkdirSync(output);save(join(output,"manifest.json"),{purpose:diagnostic?"TypeScript cancellation diagnosis only, not a paired smoke":"one-trial-per-side correctness/calibration smoke only",scenario:"cartesian",build:pinned,code:product.version,codeCommit:product.commit,settingsSha256:sha(settings),fixtureSourceSha256:fixture.sourceSha256,equivalenceSha256:fixture.equivalenceSha256,surface:prescribedSurface,viewport:prescribedViewport,viewportRecipe:"native Reset View if initial transform differs",windowSizes,schedule});
+  const journal:{side:Side;status:"unattempted"|"running"|"failed"|"complete"}[]=schedule.map(side=>({side,status:"unattempted"}));
   const journalPath=join(output,"journal.json");save(journalPath,journal);
   for(const entry of journal){
     const side=entry.side;entry.status="running";save(journalPath,journal);
