@@ -113,6 +113,12 @@ try{
    console.log('native key focus',phase,JSON.stringify(focused))
    assert(focused.inEditor,'native Source editor must own focus before physical keys')
    if(retain&&(phase==='with-canvas'||phase==='retain-more'||historyPhases.includes(phase)||expressionPhases.includes(phase)))await beginVisual()
+   if(retain&&phase==='retain-more')await window.evaluate(()=>{
+     const events=[]
+     const record=e=>events.push({type:e.type,key:e.key,code:e.code,repeat:e.repeat,meta:e.metaKey,shift:e.shiftKey,trusted:e.isTrusted,editor:!!document.activeElement?.closest('.monaco-editor')})
+     window.addEventListener('keydown',record,true);window.addEventListener('keyup',record,true)
+     window.__nuiFinishHeldKeyWitness=()=>{window.removeEventListener('keydown',record,true);window.removeEventListener('keyup',record,true);return events}
+   })
    const start=Date.now()
    if(historyPhases.includes(phase)){
      await window.keyboard.press(phase.endsWith('-undo')?'Meta+z':'Meta+Shift+z')
@@ -132,6 +138,7 @@ try{
    }
    const receipt={start,end:Date.now(),count:historyPhases.includes(phase)?1:expressionPhases.includes(phase)?4:phase==='retain-more'?8:12}
    console.log('issued native keys',phase,JSON.stringify(receipt))
+   if(retain&&phase==='retain-more')writeFileSync(join(workspace,'held-native-keys.json'),JSON.stringify(await window.evaluate(()=>window.__nuiFinishHeldKeyWitness()),null,2))
    if(retain&&(phase==='with-canvas'||phase==='retain-more'||historyPhases.includes(phase)||expressionPhases.includes(phase)))await stopVisual(phase)
    writeFileSync(join(workspace,'keys-'+phase+'.done'),JSON.stringify(receipt))
  }

@@ -82,12 +82,12 @@ exports.run=async()=>{
    const ed=await focus();await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.step&&c.nativeStep&&c.reveal},'native repeat/held context')
    const beforeCounts=(await cmd('nuinuiCAD.testTsCanvasCommandContext')).numericStepCounts
    const changes=[],initial=Number(value());let last=initial
-   const listener=vscode.workspace.onDidChangeTextDocument(e=>{if(e.document!==doc||!e.contentChanges.length)return;const next=Number(value());changes.push({before:last,after:next,version:doc.version});last=next})
+   const listener=vscode.workspace.onDidChangeTextDocument(e=>{if(e.document!==doc||!e.contentChanges.length)return;const next=Number(value());const change={before:last,after:next,version:doc.version,contentChanges:e.contentChanges.map(c=>({start:c.rangeOffset,length:c.rangeLength,text:c.text}))};changes.push(change);write({event:'retain-more-source',...change});last=next})
    write({event:'retained-base',render:canvas.render})
    write({event:'ready',phase:'retain-more',caret:doc.offsetAt(ed.selection.active),version:doc.version})
    try{
      await wait(()=>fs.existsSync(path.join(root,'keys-retain-more.done')),'actual held and reversed native keys')
-     const expected=Number(value());assert(changes.some(c=>c.after===c.before-1)&&changes.some(c=>c.after===c.before+1),'both actual directions must write')
+     const expected=Number(value());write({event:'retain-more-observed',initial,expected,changes,beforeCounts,context:await cmd('nuinuiCAD.testTsCanvasCommandContext')});assert(changes.some(c=>c.after===c.before-1)&&changes.some(c=>c.after===c.before+1),'both actual directions must write')
      assert(changes.length<=8&&changes.every(c=>Math.abs(c.after-c.before)===1),'no replay or non-native step')
      const rendered=async(x,dx=18)=>wait(async()=>{const o=await cmd('nuinuiCAD.testTsCanvasObservation');return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='hand.tip'&&g.point.x===dx+x)?o:false},'actual current ordinary Canvas after Step',12000)
      let current=await rendered(expected);verifyFixed(current)

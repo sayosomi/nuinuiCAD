@@ -37,5 +37,8 @@ export async function finishNativeSourceVisual(canvas){
 }
 export function assertNativeSourceVisual(evidence){
   assert(evidence.rows.length>0,'actual pending Canvas frames must be observed')
-  assert(evidence.rows.every(row=>row.line>row.background),'independent shape vanished during native Source update')
+  // The grid/antialias pixels can remain brighter than background even
+  // when the independent geometry is absent. Match the actual accepted
+  // probe intensity in this fixed viewport (the unchanged shape's center).
+  assert(evidence.rows.every(row=>row.line===evidence.baseline.line&&row.line>row.background),'independent shape vanished or changed during native Source update')
 }
