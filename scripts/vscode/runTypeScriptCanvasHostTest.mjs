@@ -1324,7 +1324,9 @@ const Drawing=definePart({draw:()=>{
 }})
 export const view=canvas({draw:()=>Drawing({})})
 `)
-const numericJapanese=testScenario==='numericMetadataSource'&&process.env.NUI_TS_NUMERIC_LOCALE==='ja'
+const finiteCold=testScenario==='curveSideStep'&&process.env.NUI_TS_FINITE_COLD_TEST==='1'
+const finiteChoice=testScenario==='curveSideStep'&&(finiteCold||process.env.NUI_TS_CURVE_CHOICE_TEST==='1')
+const numericJapanese=(testScenario==='numericMetadataSource'||finiteChoice)&&process.env.NUI_TS_NUMERIC_LOCALE==='ja'
 if(numericJapanese){
   // A real localized workbench, not merely translated test labels.
   // Copy only the explicitly selected installed language pack into the
@@ -1342,6 +1344,29 @@ if(numericJapanese){
     translations:Object.fromEntries(locale.translations.map(item=>[item.id,resolve(target,item.path)]))}}))
   writeFileSync(join(profile,'User','argv.json'),JSON.stringify({locale:'ja'}))
 }
+if(finiteCold){
+  writeFileSync(join(workspace,'finite-choice-types.ts'),"export type Mode='z'|'x'|'y'\n")
+  writeFileSync(join(workspace,'finite-choice-diagnostic.ts'),`import {canvas,definePart,point,arc,commonTangent} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{const a=arc(point(0,0),10),b=arc(point(10,0),10),edge=commonTangent(a,b,{kind:'external',side:'left'});return {edge}})
+export const view=canvas({draw:()=>Drawing({})})
+`)
+  writeFileSync(join(workspace,'finite-choice-cold.ts'),`import {canvas,definePart,point,bezier,tangentOffset} from '@nuinuicad/sdk'
+import type {Mode} from './finite-choice-types.ts'
+const mode:Mode='z'
+const enabled:boolean=false
+const ordinary=0
+const free:string='abc'
+const Drawing=definePart(()=>{
+  const line=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  const base=point(5,7.5)
+  const p=tangentOffset(line,base,{distance:3*5,curveSide:'convex'})
+  const marker=point(enabled?20:10,mode==='z'?1:mode==='x'?2:3)
+  const normal=point(ordinary,80)
+  return {p,marker,normal}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`)
+}
 if(testScenario==='numericMetadataSource'){
   writeFileSync(join(workspace,'numeric-ordinary.ts'),'const unrelated=0\n')
   writeFileSync(join(workspace,'numeric-provider.ts'),"export {numeric as configured} from '@nuinuicad/sdk'\n")
@@ -1357,7 +1382,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `)
 }
 const fenceDiagnostic=testScenario==='numericDrag'&&process.env.NUI_TS_FENCE_DIAGNOSTIC==='1'
-const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1'?['--locale=en']:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'||finiteChoice?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1'?['--locale=en']:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
 // Use the actual Electron test window's focus emulation instead of
@@ -3057,7 +3082,37 @@ try{
     assert.deepEqual(await handlePositions(),beforeHandles)
     writeFileSync(join(workspace,'ts-create-palette-finished'),'ok')
   }
-  if(testScenario==='curveSideStep'){
+  if(finiteCold){
+    const chord=direction=>window.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+Shift+'+(direction==='Forward'?'.':','))
+    const physical=async(direction,name)=>{
+      await waitCommandStep('finite cold key '+direction+' '+name)
+      await window.evaluate(direction=>{
+        const events=[],listener=event=>{if(event.code===(direction==='Forward'?'Period':'Comma')&&event.shiftKey&&(event.metaKey||event.ctrlKey))events.push({at:performance.timeOrigin+performance.now(),trusted:event.isTrusted,sourceFocus:!!document.activeElement?.closest('.monaco-editor')})}
+        window.addEventListener('keydown',listener,true);window.__finiteKey={events,listener}
+      },direction)
+      await chord(direction)
+      const events=await window.evaluate(()=>{const {events,listener}=window.__finiteKey;window.removeEventListener('keydown',listener,true);delete window.__finiteKey;return events})
+      assert.equal(events.length,1);assert.ok(events[0].trusted&&events[0].sourceFocus)
+      const file=join(workspace,'finite-key-'+direction+'-'+name+'.json');writeFileSync(file+'.tmp',JSON.stringify(events));renameSync(file+'.tmp',file)
+    }
+    await physical('Forward','p');await physical('Backward','p');await physical('Forward','mode')
+    const ja=process.env.NUI_TS_NUMERIC_LOCALE==='ja',forward='nuinuiCAD: '+(ja?'ソース値を次へ進める':'Step Source Value Forward')
+    await waitCommandStep('finite cold palette Forward enabled')
+    await window.keyboard.press('F1')
+    const palette=window.locator('.quick-input-widget:visible')
+    await palette.locator('input').fill('>'+forward)
+    try{await palette.getByText(forward,{exact:true}).first().waitFor({state:'visible',timeout:5000})}catch(error){console.log('finite cold actual Palette diagnostic',JSON.stringify(await palette.evaluate(el=>({text:el.innerText,input:el.querySelector('input')?.value,focused:document.activeElement?.className}))));await window.screenshot({path:join(scratch,'finite-cold-palette-failure.png')});throw error}
+    await window.keyboard.press('Enter');await physical('Forward','ordinary')
+    await waitCommandStep('finite cold context Backward p')
+    await window.keyboard.press('Shift+F10')
+    const menu=window.locator('.monaco-menu:visible'),group=menu.getByText('nuinuiCAD',{exact:true}).first()
+    await group.waitFor({state:'visible',timeout:10000})
+    const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]');await row.hover();await row.click({delay:150})
+    const item=menu.getByText(ja?'ソース値を前へ戻す':'Step Source Value Backward',{exact:true}).first();await item.waitFor({state:'visible',timeout:10000})
+    await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150});await menu.first().waitFor({state:'hidden',timeout:10000})
+    await waitCommandStep('finite cold key Forward diagnostic');await chord('Forward')
+  }
+  if(testScenario==='curveSideStep'&&!finiteCold){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas'),rings=frame.locator('[data-draggable-point]')
     await waitCommandStep('TS curve-side rings')
@@ -3103,7 +3158,7 @@ try{
       const palette=window.locator('.quick-input-widget:visible')
       const forward='nuinuiCAD: Step Source Value Forward'
       await palette.locator('input').fill('>'+forward)
-      await palette.getByText(forward,{exact:true}).first().waitFor({state:'visible',timeout:5000})
+      try{await palette.getByText(forward,{exact:true}).first().waitFor({state:'visible',timeout:5000})}catch(error){console.log('finite actual Palette diagnostic',JSON.stringify(await palette.evaluate(el=>({text:el.innerText,input:el.querySelector('input')?.value,focused:document.activeElement?.className}))));await window.screenshot({path:join(scratch,'finite-palette-failure.png')});throw error}
       await window.keyboard.press('Enter')
       await waitCommandStep('TS finite choice context Backward convex')
       await window.keyboard.press('Shift+F10')
