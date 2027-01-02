@@ -41,6 +41,32 @@ const sourceUndoOrRedo=async(doc,operation,expected)=>{
   await cmd(operation);
   await until(expected,'actual native editor '+operation);
 };
+// Opt-in visual history regression: leave the current Canvas open and let
+// the native workbench driver deliver the actual Source key. The existing
+// default Source-only history helper above is intentionally unchanged.
+const visibleHistory=process.env.NUI_NATIVE_HISTORY_RETAIN==='1'
+const sourceVisibleUndoOrRedo=async(doc,operation,expected,tag,prior,shapePath)=>{
+  assert(visibleHistory&&panels('nuinuiCAD.tsCanvas')===1&&prior?.geometry&&prior.viewport&&prior.size)
+  const original=prior.geometry.find(g=>g.path.join('.')===shapePath)
+  assert(original,'independent shape in actual accepted Canvas')
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+  await cmd('workbench.action.focusActiveEditorGroup')
+  const selection=editor.selection;await cmd('editor.action.selectAll')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(editor.selection)===doc.getText(),'actual Source editor focus with Canvas visible')
+  editor.selection=selection
+  const before=doc.version,changes=[],id=tag+'-'+operation
+  const listener=vscode.workspace.onDidChangeTextDocument(e=>{if(e.document===doc&&e.contentChanges.length)changes.push({version:doc.version,reason:e.reason})})
+  try{
+    fs.writeFileSync(path.join(root,'history-visual-'+id+'.json'),JSON.stringify({operation,prior,shapePath,version:before}))
+    write({step:'TS visible native history '+id})
+    await until(()=>fs.existsSync(path.join(root,'history-visual-'+id+'.done')),'physical Source history and actual pending visual')
+    await until(expected,'actual native Source history content')
+    assert.ok(changes.length&&changes.every((change,index)=>change.version===before+index+1&&change.reason===(operation==='undo'?vscode.TextDocumentChangeReason.Undo:vscode.TextDocumentChangeReason.Redo)))
+    const current=await renderedAfter(prior.generation);assert.deepEqual(current.geometry.find(g=>g.path.join('.')===shapePath),original)
+    write({step:'TS visible native history verified',id,changes,prior,rendered:current})
+    return current
+  }finally{listener.dispose()}
+};
 const open=async name=>{
   const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,name)));
   await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One});return doc;
@@ -2658,10 +2684,18 @@ const testNumericDrag=async()=>{
     assert.equal(after.filter(o=>o.type==='numericDragCommit').length,1);assert.equal(after.filter(o=>o.type==='numericDragVerified').length,1);
     const applying=after.find(o=>o.type==='numericDragCommitDisplay');assert.ok(applying,'keep verified frame through the exact native source transaction');assert.deepEqual(applying.geometry,final.geometry);
     const edited=doc.getText();
-    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial);
-    await cmd('nuinuiCAD.openCanvas');const undone=await renderedAfter(0);assert.deepEqual(undone.geometry.find(g=>g.path.join('.')==='hand.tip').point,tip);
-    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===edited);
-    await cmd('nuinuiCAD.openCanvas');const redone=await renderedAfter(0);assert.deepEqual(redone.geometry,final.geometry);
+    let undone,redone
+    if(visibleHistory&&file==='drag-positional.ts'){
+      undone=await sourceVisibleUndoOrRedo(doc,'undo',()=>doc.getText()===initial,'drag',view,'a.marker')
+      assert.deepEqual(undone.geometry.find(g=>g.path.join('.')==='hand.tip').point,tip)
+      redone=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===edited,'drag',undone,'a.marker')
+    }else{
+      await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+      await cmd('nuinuiCAD.openCanvas');undone=await renderedAfter(0);assert.deepEqual(undone.geometry.find(g=>g.path.join('.')==='hand.tip').point,tip)
+      await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===edited)
+      await cmd('nuinuiCAD.openCanvas');redone=await renderedAfter(0)
+    }
+    assert.deepEqual(redone.geometry,final.geometry);
     write({step:'actual numeric drag atomic literal edit and native Undo/Redo',file,final,redone});
     await doc.save();await cmd('workbench.action.closeAllEditors');
   }
@@ -2938,6 +2972,12 @@ const testNoncartExpressionStep=async()=>{
     assert.ok(source.includes(formula));ed.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+leaf.length))
     await until(()=>vscode.window.activeTextEditor===ed&&doc.offsetAt(ed.selection.start)===at,'exact non-Cartesian leaf selection')
     const expected=source.slice(0,at)+next+source.slice(at+leaf.length),before=view
+    const checkVisual=visibleHistory&&name==='anglePoint'
+    if(checkVisual){
+      fs.writeFileSync(path.join(root,'certified-expression-visual.json'),JSON.stringify(before))
+      write({step:'TS certified expression visual ready'})
+      await until(()=>fs.existsSync(path.join(root,'certified-expression-visual-started')),'actual certified Step visual observer')
+    }
     await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
     await until(()=>doc.getText()===expected,'one native non-Cartesian expression Step '+name)
     assert.equal(doc.version,version+1)
@@ -2945,9 +2985,16 @@ const testNoncartExpressionStep=async()=>{
     const target=view.geometry.find(item=>item.path.join('.')===name).point
     assert.ok(Math.abs(target.x-x)<1e-8&&Math.abs(target.y-y)<1e-8,JSON.stringify(target))
     assert.deepEqual(view.geometry.filter(g=>g.path.join('.')!==name),before.geometry.filter(g=>g.path.join('.')!==name))
-    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===source)
-    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
-    await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic)
+    if(checkVisual){
+      write({step:'TS certified expression visual accepted'})
+      await until(()=>fs.existsSync(path.join(root,'certified-expression-visual-done')),'actual certified Step pending bitmap')
+      view=await sourceVisibleUndoOrRedo(doc,'undo',()=>doc.getText()===source,'expression',view,'fixed')
+      view=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===expected,'expression',view,'fixed')
+    }else{
+      await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===source)
+      await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+      await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic)
+    }
   }
   write({step:'TS non-Cartesian expression Step exact angle, distance, path station and ratio leaves, other geometry unchanged; one native edit and Undo/Redo'})
   await doc.save();await cmd('workbench.action.closeAllEditors')
@@ -4673,8 +4720,13 @@ const testSourceConvert=async()=>{
   await until(()=>doc.getText()===expected,'approximation accepted exact source')
   assert.equal(doc.version,version+1);view=await renderedAfter(view.generation)
   assert.deepEqual(view.geometry,originalGeometry)
-  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===before)
-  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+  if(visibleHistory){
+    view=await sourceVisibleUndoOrRedo(doc,'undo',()=>doc.getText()===before,'convert',view,'probeEdge')
+    view=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===expected,'convert',view,'probeEdge')
+  }else{
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===before)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
+  }
   await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'reopened conversion Canvas')
   const editor=await select('a'),oldVersion=doc.version,oldText=doc.getText(),selected=editor.selection
   const heldHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
@@ -5089,9 +5141,11 @@ const testPointCreate=async()=>{
   write({step:'TS creation three accepted'});await barrier('finished')
   await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'Enter ends creation')
   assert.equal(doc.getText(),text);assert.equal(doc.version,initialVersion+3)
-  await sourceUndoOrRedo(doc,'undo',()=>!doc.getText().includes('const P4 ='))
+  if(visibleHistory)view=await sourceVisibleUndoOrRedo(doc,'undo',()=>!doc.getText().includes('const P4 ='),'create',view,'anchor')
+  else await sourceUndoOrRedo(doc,'undo',()=>!doc.getText().includes('const P4 ='))
   assert.ok(doc.getText().includes('const P2 =')&&doc.getText().includes('const P3 ='))
-  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
+  if(visibleHistory)view=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===text,'create',view,'anchor')
+  else await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
   await cmd('workbench.action.closeAllEditors')
   const expression=await open('point-create-expression.ts'),before=expression.getText(),version=expression.version
   await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'expression Canvas active')

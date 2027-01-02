@@ -89,13 +89,70 @@ exports.run=async()=>{
      await wait(()=>fs.existsSync(path.join(root,'keys-retain-more.done')),'actual held and reversed native keys')
      const expected=Number(value());assert(changes.some(c=>c.after===c.before-1)&&changes.some(c=>c.after===c.before+1),'both actual directions must write')
      assert(changes.length<=8&&changes.every(c=>Math.abs(c.after-c.before)===1),'no replay or non-native step')
-     const rendered=async(x)=>wait(async()=>{const o=await cmd('nuinuiCAD.testTsCanvasObservation');return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='hand.tip'&&g.point.x===18+x)?o:false},'actual current ordinary Canvas after Step',12000)
-     verifyFixed(await rendered(expected))
+     const rendered=async(x,dx=18)=>wait(async()=>{const o=await cmd('nuinuiCAD.testTsCanvasObservation');return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='hand.tip'&&g.point.x===dx+x)?o:false},'actual current ordinary Canvas after Step',12000)
+     let current=await rendered(expected);verifyFixed(current)
      write({event:'retain-more-result',initial,expected,changes,offered:8,beforeCounts,afterCounts:(await cmd('nuinuiCAD.testTsCanvasCommandContext')).numericStepCounts})
      listener.dispose()
-     await cmd('undo');await wait(()=>Number(value())!==expected,'actual native Undo changes Source');const undone=Number(value());verifyFixed(await rendered(undone))
-     await cmd('redo');await wait(()=>Number(value())===expected,'actual native Redo restores Source');verifyFixed(await rendered(expected))
+     const history=async(name,prior,expectedText,dx)=>{
+       const focused=await focus(),before=doc.getText(),version=doc.version,changes=[]
+       const observer=vscode.workspace.onDidChangeTextDocument(e=>{if(e.document===doc&&e.contentChanges.length)changes.push({reason:e.reason,version:doc.version,text:doc.getText()})})
+       write({event:'retained-base',render:prior})
+       write({event:'ready',phase:name,caret:doc.offsetAt(focused.selection.active),version})
+       try{
+         await wait(()=>fs.existsSync(path.join(root,'keys-'+name+'.done')),'actual physical history key')
+         await wait(()=>doc.version>version&&doc.getText()!==before,'actual native history Source change')
+         assert(changes.length>0&&changes.every((change,index)=>change.version===version+index+1&&change.reason===(name.endsWith('-undo')?vscode.TextDocumentChangeReason.Undo:vscode.TextDocumentChangeReason.Redo)),'native history reason')
+         if(expectedText!==undefined)assert.equal(doc.getText(),expectedText,'exact native history restored text')
+         const latest=await rendered(Number(value()),dx);verifyFixed(latest)
+         write({event:'history-result',phase:name,version:doc.version,changes,render:latest})
+         return latest
+       }finally{observer.dispose()}
+     }
+     const afterStep=doc.getText()
+     current=await history('retain-step-undo',current,undefined,18)
+     const undone=Number(value())
+     current=await history('retain-step-redo',current,afterStep,18)
+     assert.equal(Number(value()),expected)
      write({event:'retain-undo-redo',expected,undone,redo:Number(value())})
+     // Independent ordinary non-Step native editor edit, then physical
+     // history keys against the now fully accepted Source/Canvas state.
+     const ordinary=await focus(),ordinaryBefore=doc.getText(),at=ordinaryBefore.indexOf('dx: 18')+'dx: '.length
+     assert.equal(ordinaryBefore.slice(at,at+2),'18')
+     assert(await ordinary.edit(builder=>builder.replace(new vscode.Range(doc.positionAt(at),doc.positionAt(at+2)),'21'),{undoStopBefore:true,undoStopAfter:true}))
+     const ordinaryAfter=doc.getText()
+     current=await rendered(expected,21);verifyFixed(current)
+     current=await history('retain-history-undo',current,ordinaryBefore,18)
+     current=await history('retain-history-redo',current,ordinaryAfter,21)
+     assert.equal(Number(value()),expected)
+     // The reported non-Cartesian expression literals are ordinary native
+     // Source Step targets in the current public gateway, not the hidden
+     // certified expression-Step test command.
+     for(const group of vscode.window.tabGroups.all)for(const tab of [...group.tabs])if(tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))assert(await vscode.window.tabGroups.close(tab))
+     const expr=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'noncart.ts')))
+     await vscode.window.showTextDocument(expr,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+     await cmd('nuinuiCAD.openCanvas')
+     let exprRender=await wait(async()=>{const o=await cmd('nuinuiCAD.testTsCanvasObservation');return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='ratioPoint')?o:false},'expression Canvas accepted')
+     for(const [name,fragment,offset,shape,expectedPoint] of [
+       ['angle','88 + 1',5,'anglePoint',n=>({x:10*Math.cos((88+n)*Math.PI/180),y:10*Math.sin((88+n)*Math.PI/180)})],
+       ['ratio','(1 + 1) / 10',5,'ratioPoint',n=>({x:2*(1+n),y:0})],
+     ]){
+       const active=await vscode.window.showTextDocument(expr,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+       const at=expr.getText().indexOf(fragment)+offset;assert.equal(expr.getText().slice(at,at+1),'1')
+       active.selection=new vscode.Selection(expr.positionAt(at),expr.positionAt(at+1))
+       await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.nativeStep&&c.step&&c.reveal},'actual ordinary expression numeric context')
+       verifyFixed(exprRender);write({event:'retained-base',render:exprRender})
+       const phase='retain-expression-'+name,changes=[]
+       const changed=vscode.workspace.onDidChangeTextDocument(e=>{if(e.document===expr&&e.contentChanges.length)changes.push({version:expr.version,text:expr.getText()})})
+       write({event:'ready',phase,version:expr.version})
+       try{
+         await wait(()=>fs.existsSync(path.join(root,'keys-'+phase+'.done')),'physical expression key burst')
+         assert(changes.length>0&&changes.length<=4,'actual accepted native expression keys')
+         const n=Number(expr.getText().slice(at,at+1));assert.equal(n,1+changes.length)
+         const target=expectedPoint(n)
+         exprRender=await wait(async()=>{const o=await cmd('nuinuiCAD.testTsCanvasObservation');const g=o?.geometry?.find(g=>g.path.join('.')===shape);return o?.type==='rendered'&&g?.kind==='point'&&Math.hypot(g.point.x-target.x,g.point.y-target.y)<1e-8?o:false},'actual expression geometry')
+         verifyFixed(exprRender);write({event:'retain-expression-result',phase,offered:4,changes,render:exprRender})
+       }finally{changed.dispose()}
+     }
    }finally{listener.dispose()}
  }
  assert(canvas.changes.length>0,'Canvas associated source key did not edit')

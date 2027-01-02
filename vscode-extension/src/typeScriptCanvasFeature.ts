@@ -1,4 +1,4 @@
-import {continuesNativeStepDisplay,matchesObservedNumericEdit,sameNativeStepDisplayGraph,type NativeStepDisplayScope} from '../../src/vscode/typeScriptStepDisplay'
+import {continuesNativeSourceDisplay,matchesObservedNumericEdit,sameNativeSourceDisplayGraph,matchesNativeHistoryEdit,type NativeSourceDisplayScope} from '../../src/vscode/typeScriptNativeSourceDisplay'
 import type {ColdProbeIntent,ColdProbePreparation} from '../../packages/pattern-runtime/src/cold-probe-contract'
 import type {ComputedReveal} from '../../packages/pattern-runtime/src/computed-reveal'
 import {privateCreationPlan} from '../../packages/pattern-runtime/src/selective-point-creation'
@@ -217,6 +217,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   // The cached positive belongs only to these exact document/version/bytes.
   const observedStepEdit=(event:vscode.TextDocumentChangeEvent):ObservedStepEdit|undefined=>{
     const doc=event.document,change=event.contentChanges[0]
+    if(event.reason!==undefined){
+      observedStepEdits.delete(doc);stepWriteAdmissions.delete(doc);return
+    }
     const cached=observedStepEdits.get(doc)
     if(cached&&matchesObservedNumericEdit(cached,doc.version,change,event.contentChanges.length))return cached
     observedStepEdits.delete(doc)
@@ -998,8 +1001,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const clearStepTimer=(step:StepRequest|undefined)=>{if(step?.timer!==undefined){clearTimeout(step.timer);delete step.timer}clearStepWatchdog(step)}
       let stepResyncOnShow=false
       let retainedDragDisplay:{request:number;fingerprint:string}|undefined
-      type RetainedStepVisual=Readonly<{scope:NativeStepDisplayScope;document:vscode.TextDocument;text:string;file:string;files:PatternSnapshot['files']}>
-      let retainedStepVisual:RetainedStepVisual|undefined
+      type RetainedSourceVisual=Readonly<{scope:NativeSourceDisplayScope;document:vscode.TextDocument;text:string;file:string;files:PatternSnapshot['files']}>
+      let retainedSourceVisual:RetainedSourceVisual|undefined
       type NativeDragCommit={request:number;generation:number;document:vscode.TextDocument;version:number;edits:readonly ArgumentEdit[];fingerprint:string;
         privateReuse?:{sites:SourceSites;plan:SelectivePlan};nativeDone?:true;candidate?:Extract<PreviewViewMessage,{type:'candidate'}>}
       let expectedDragCommit:NativeDragCommit|undefined
@@ -1023,7 +1026,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const post=(m:PreviewHostMessage)=>{
         if(disposed||!ready)return
         if(m.type==='invalidate'&&m.diagnostic){
-          retainedStepVisual=undefined
+          retainedSourceVisual=undefined
           pendingPreview=undefined
           if(retired||!vscode.workspace.isTrusted){rootDiscovery=undefined;previewArtifacts.retire();m={...m,retireArtifact:true}}
           else previewArtifacts.invalidate()
@@ -1069,7 +1072,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'finished',...(diagnostic?{diagnostic}:{})})
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
       }
-      const invalidate=(retainNumericDrag?:number,retainPointCreation?:number,retainPick?:{request:number;sourceFingerprint:string},reusePointCreation?:{run:number;request:number;sourceFingerprint:string},reuseSelectiveDrag?:{request:number;sourceFingerprint:string},retainPrivateDraft?:PrivateDraftRecord,paintRefresh=false,paintMotion?:number,stepVisual?:RetainedStepVisual)=>{retainedStepVisual=stepVisual;retireColdNavigation();privateDraft=retainPrivateDraft;finishPointConversion();if(pointCreation?.run!==retainPointCreation)finishPointCreation();if(expectedPointCommit?.observed&&!reusePointCreation)expectedPointCommit=undefined;clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;numericPublication=undefined;numericCanvasState=undefined;retirePaintSourceIntent();paintSourceRefresh=undefined;rootDiscovery=undefined;previewArtifacts.invalidate();pendingPreview=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);cachedDraft=undefined;admitted=undefined;published=undefined;selectedTargets=[];selectionAvailable=false;instanceSelectionAvailable=false;rangeSelectionAvailable=false;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;refreshContext();pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;privateDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(stepVisual?{retainNativeStep:stepVisual.scope}:{}),...(pairedCapture&&pairedSourceChange?.version===document.version?{pairedSourceVersion:document.version}:{}),...(paintRefresh?{paintRefresh:true as const}:{}),...(paintMotion===undefined?{}:{paintMotion}),...(retainPrivateDraft?{retainPrivateDraft:retainPrivateDraft.scope}:{}),...(reuseSelectiveDrag?{reuseSelectiveDrag}:{}),...(retainPick?{retainPick}:{}),...(reusePointCreation?{reusePointCreation}:{}),...(retainNumericDrag===undefined?{}:{retainNumericDrag}),...(retainPointCreation===undefined?{}:{retainPointCreation})});clearTimeout(timer);timer=undefined}
+      const invalidate=(retainNumericDrag?:number,retainPointCreation?:number,retainPick?:{request:number;sourceFingerprint:string},reusePointCreation?:{run:number;request:number;sourceFingerprint:string},reuseSelectiveDrag?:{request:number;sourceFingerprint:string},retainPrivateDraft?:PrivateDraftRecord,paintRefresh=false,paintMotion?:number,sourceVisual?:RetainedSourceVisual)=>{retainedSourceVisual=sourceVisual;retireColdNavigation();privateDraft=retainPrivateDraft;finishPointConversion();if(pointCreation?.run!==retainPointCreation)finishPointCreation();if(expectedPointCommit?.observed&&!reusePointCreation)expectedPointCommit=undefined;clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;numericPublication=undefined;numericCanvasState=undefined;retirePaintSourceIntent();paintSourceRefresh=undefined;rootDiscovery=undefined;previewArtifacts.invalidate();pendingPreview=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);cachedDraft=undefined;admitted=undefined;published=undefined;selectedTargets=[];selectionAvailable=false;instanceSelectionAvailable=false;rangeSelectionAvailable=false;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;refreshContext();pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;privateDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(sourceVisual?{retainNativeSource:sourceVisual.scope}:{}),...(pairedCapture&&pairedSourceChange?.version===document.version?{pairedSourceVersion:document.version}:{}),...(paintRefresh?{paintRefresh:true as const}:{}),...(paintMotion===undefined?{}:{paintMotion}),...(retainPrivateDraft?{retainPrivateDraft:retainPrivateDraft.scope}:{}),...(reuseSelectiveDrag?{reuseSelectiveDrag}:{}),...(retainPick?{retainPick}:{}),...(reusePointCreation?{reusePointCreation}:{}),...(retainNumericDrag===undefined?{}:{retainNumericDrag}),...(retainPointCreation===undefined?{}:{retainPointCreation})});clearTimeout(timer);timer=undefined}
       const privateBufferPaths=(prior:NonNullable<typeof admitted>)=>{
         const paths=new Set(prior.snapshot.files.map(file=>file.path))
         return new Map(vscode.workspace.textDocuments.filter(doc=>!doc.isClosed&&doc.uri.scheme==='file')
@@ -1125,7 +1128,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(!freshLedger)cachedDraft={generation,fingerprint:identity.sourceFingerprint,document:editor.document,version:editor.document.version,file,start,end,predecessor:prior.generation,proof}
         return proof
       }
-      const showDraft=(predecessor:number)=>{retainedStepVisual=undefined;post({type:'showReferenceDraft',generation,predecessor})}
+      const showDraft=(predecessor:number)=>{retainedSourceVisual=undefined;post({type:'showReferenceDraft',generation,predecessor})}
       const showVerifiedDraft=(fresh:PatternSnapshot,identity:ReturnType<Compiler['inspectPatternIdentity']>)=>{
         const editor=sourceEditor,prior=lastAccepted
         if(privateDraft&&privateDraftCurrent()&&identity.sourceFingerprint===privateDraft.scope.draft.sourceFingerprint){
@@ -1202,25 +1205,44 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           }else refuse()
         }
       }
-      const nativeStepVisualFor=(event:vscode.TextDocumentChangeEvent|undefined):RetainedStepVisual|undefined=>{
+      const nativeSourceVisualFor=(event:vscode.TextDocumentChangeEvent|undefined):RetainedSourceVisual|undefined=>{
         if(!event||!ready||retired||disposed||!panel.visible||!vscode.workspace.isTrusted||selectiveRead||pendingDrag||pendingStep||pendingPick||pendingCopy||
-          pointCreation||pendingPointConversion||paintSourceRefresh||paintSourceIntent||privateDraft||freshLedger||expectedFreshWrite)return
-        const doc=event.document,edit=observedStepEdit(event)
-        if(!edit||doc.isClosed||doc.version!==edit.version||event.reason||!event.contentChanges.length)return
-        const old=retainedStepVisual
-        if(old){
-          if(old.document!==doc||old.text!==edit.beforeText)return
-          const scope:NativeStepDisplayScope={...old.scope,generation:generation+1,beforeVersion:edit.beforeVersion,version:edit.version}
-          if(continuesNativeStepDisplay(scope,generation,old.scope))return {...old,scope,text:edit.text}
-          return
-        }
-        const prior=published
-        if(!prior?.sites||prior.paintOnly||lastAccepted!==prior||prior.generation!==generation)return
+          pointCreation||pendingPointConversion||paintSourceRefresh||paintSourceIntent||privateDraft||freshLedger||expectedFreshWrite||writes.pending())return
+        const doc=event.document
+        if(doc.isClosed||!event.contentChanges.length)return
+        const operation=event.reason===undefined?'step':event.reason===vscode.TextDocumentChangeReason?.Undo?'undo':
+          event.reason===vscode.TextDocumentChangeReason?.Redo?'redo':undefined
+        if(!operation)return
+        const old=retainedSourceVisual,prior=published
         const file=relative(root,canonicalPath(doc.uri)).split(sep).join('/')
-        if(prior.snapshot.files.find(source=>source.path===file)?.text!==edit.beforeText)return
-        const scope:NativeStepDisplayScope={predecessor:generation,generation:generation+1,sourceFingerprint:prior.sourceFingerprint,
-          documentUri:doc.uri.toString(),beforeVersion:edit.beforeVersion,version:edit.version}
-        return continuesNativeStepDisplay(scope,generation)?{scope,document:doc,text:edit.text,file,files:prior.snapshot.files}:undefined
+        let beforeText:string,beforeVersion:number|undefined
+        if(old){
+          if(old.document!==doc||old.file!==file)return
+          beforeText=old.text;beforeVersion=old.scope.version
+        }else{
+          if(!prior?.sites||prior.paintOnly||lastAccepted!==prior||prior.generation!==generation)return
+          const source=prior.snapshot.files.find(source=>source.path===file)
+          if(!source)return
+          beforeText=source.text
+          // Reuse the already admitted exact open-buffer observation. The
+          // native history event is not itself proof of the preceding
+          // document instance or version, especially across ABA changes.
+          const buffer=numericPublication?.prior===prior&&numericPublication.scope.generation===generation?numericPublication.buffers.get(file):undefined
+          if(buffer?.doc===doc)beforeVersion=buffer.version
+        }
+        let text:string
+        if(operation==='step'){
+          const edit=observedStepEdit(event)
+          if(!edit||doc.version!==edit.version||beforeText!==edit.beforeText||beforeVersion!==undefined&&beforeVersion!==edit.beforeVersion)return
+          beforeVersion=edit.beforeVersion;text=edit.text
+        }else{
+          text=doc.getText()
+          if(beforeVersion===undefined||doc.version!==beforeVersion+1||!text.trim()||!matchesNativeHistoryEdit(beforeText,text,event.contentChanges))return
+        }
+        const scope:NativeSourceDisplayScope={operation,predecessor:old?.scope.predecessor??generation,generation:generation+1,
+          sourceFingerprint:old?.scope.sourceFingerprint??prior!.sourceFingerprint,documentUri:doc.uri.toString(),beforeVersion:beforeVersion!,version:doc.version}
+        if(!continuesNativeSourceDisplay(scope,generation,old?.scope))return
+        return old?{...old,scope,text}:{scope,document:doc,text,file,files:prior!.snapshot.files}
       }
       const schedule=(retainNumericDrag?:number,retainPointCreation?:number,sourceQuietUntil?:number,sourceEvent?:vscode.TextDocumentChangeEvent)=>{
         if(privateDraftCurrent())return
@@ -1234,8 +1256,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           try{if(compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===pointCreation.waiting.fingerprint)retainPointCreation=pointCreation.run}catch{/* normal external invalidation */}
         }
         const retainedDraft=privateDraftRemoval(sourceEvent)
-        const stepVisual=retainNumericDrag===undefined&&retainPointCreation===undefined&&!retainedDraft?nativeStepVisualFor(sourceEvent):undefined
-        invalidate(retainNumericDrag,retainPointCreation,undefined,undefined,undefined,retainedDraft,false,undefined,stepVisual);if(!ready||retired)return
+        const sourceVisual=retainNumericDrag===undefined&&retainPointCreation===undefined&&!retainedDraft?nativeSourceVisualFor(sourceEvent):undefined
+        invalidate(retainNumericDrag,retainPointCreation,undefined,undefined,undefined,retainedDraft,false,undefined,sourceVisual);if(!ready||retired)return
         if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
         if(freshLedger&&ledgerCurrent(freshLedger)){showDraft(freshLedger.predecessor);return}
         const id=generation;timer=setTimeout(()=>{void run(id)},Math.max(50,(sourceQuietUntil??0)-Date.now()))
@@ -2670,7 +2692,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               ownStepSource(doc,{root,canonicalPath,paths:reader.tracked})
             }
           }
-          retainedStepVisual=undefined;published=raw.paintOnly?{...admitted,sites:undefined,readSites:undefined,readPlan:undefined,paintOnly:true}:admitted;admitted=undefined;post({type:'accept',generation,restorePaths,...(pairedDragCapture?{pairedDragSourceVersion:document.version}:{})});refreshContext()
+          retainedSourceVisual=undefined;published=raw.paintOnly?{...admitted,sites:undefined,readSites:undefined,readPlan:undefined,paintOnly:true}:admitted;admitted=undefined;post({type:'accept',generation,restorePaths,...(pairedDragCapture?{pairedDragSourceVersion:document.version}:{})});refreshContext()
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
       let numericVisible=panel.visible,numericActive=panel.active,numericFocused=vscode.window.state.focused
@@ -3119,8 +3141,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(!focused&&privateDraft){privateDraft=undefined;schedule()}
       }))
       subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor=>{
-        if(retainedStepVisual&&editor&&editor.document!==retainedStepVisual.document){
-          retainedStepVisual=undefined;post({type:'retireNativeStepDisplay',generation})
+        if(retainedSourceVisual&&editor&&editor.document!==retainedSourceVisual.document){
+          retainedSourceVisual=undefined;post({type:'retireNativeSourceDisplay',generation})
         }
         if(coldNavigation&&(editor?editor!==coldNavigation.request.editor:!coldNavigation.displayed))retireColdNavigation()
         if(paintSourceIntent&&(paintSourceIntent.editor?editor!==paintSourceIntent.editor:!!editor))retirePaintSourceIntent()
@@ -3161,16 +3183,16 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(request&&event.textEditor===request.editor&&!pickCurrent(request))finishPick(request)
         if(event.textEditor===vscode.window.activeTextEditor)refreshStepContext()
       }))
-      const stepVisualGraphUnchanged=()=>{
-        const stepVisual=retainedStepVisual
-        if(stepVisual?.scope.generation===generation&&vscode.workspace.isTrusted&&!stepVisual.document.isClosed&&stepVisual.document.version===stepVisual.scope.version&&
-          stepVisual.document.getText()===stepVisual.text){
+      const sourceVisualGraphUnchanged=()=>{
+        const sourceVisual=retainedSourceVisual
+        if(sourceVisual?.scope.generation===generation&&vscode.workspace.isTrusted&&!sourceVisual.document.isClosed&&sourceVisual.document.version===sourceVisual.scope.version&&
+          sourceVisual.document.getText()===sourceVisual.text){
           // Auto-save and watcher notifications for the exact same pending
           // graph must not erase its display or restart the existing run.
           // This reads on the already existing notification, not per key.
           try{
             const actual=snapshot(String(generation)).files
-            return sameNativeStepDisplayGraph(stepVisual.files,stepVisual.file,stepVisual.text,actual)
+            return sameNativeSourceDisplayGraph(sourceVisual.files,sourceVisual.file,sourceVisual.text,actual)
           }catch{/* changed/unavailable source retires normally */}
         }
         return false
@@ -3181,7 +3203,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         // Save/disk notifications with identical actual source content do
         // not require another publication after the current Canvas has
         // already been accepted. Real modifications still invalidate.
-        if(stepVisualGraphUnchanged())return
+        if(sourceVisualGraphUnchanged())return
         const retained=published??(admitted?.creation!==undefined?admitted:undefined)
         if(!pendingPick&&!freshLedger&&!expectedDragCommit&&retained?.generation===generation&&vscode.workspace.isTrusted){
           try{if(compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===retained.sourceFingerprint)return}catch{/* normal invalidation */}
@@ -3190,7 +3212,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       subscriptions.push(vscode.workspace.onDidChangeTextDocument(event=>{
         if(!relevant(event.document.uri))return
-        if(!event.contentChanges.length&&stepVisualGraphUnchanged())return
+        if(!event.contentChanges.length&&sourceVisualGraphUnchanged())return
         if(pairedCapture&&event.document===document&&event.contentChanges.length)pairedSourceChange={version:document.version}
         if(pairedDragCapture&&event.document===document&&event.contentChanges.length)post({type:'pairedDragSource',generation,version:document.version,text:document.getText()})
         if(event.contentChanges.length){queuedMarker=undefined;retirePaintSourceIntent()}

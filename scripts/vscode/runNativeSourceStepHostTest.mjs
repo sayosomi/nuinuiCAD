@@ -2,6 +2,7 @@
 // The test observer establishes current editor state only; no CAD input command
 // is injected for the 12-key sequences. Cold discovery is covered separately.
 import assert from 'node:assert/strict'
+import {beginNativeSourceVisual,finishNativeSourceVisual,assertNativeSourceVisual} from './nativeSourceVisualProof.mjs'
 import { createHash } from 'node:crypto'
 import { _electron } from 'playwright'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
@@ -53,6 +54,18 @@ export const drawing = canvas({ draw: () => Drawing({}) })
 `
 
 writeFileSync(file,original)
+if(retain)writeFileSync(join(workspace,'noncart.ts'),`import {canvas,definePart,point,segment,polar,onLine,between} from '@nuinuicad/sdk'
+const Fixed=definePart(()=>{const a=point(80,40),b=point(140,40);return {a,b,line:segment(a,b)}})
+const Root=definePart(()=>{
+ const A=point(0,0), B=point(20,0), L=segment(A,B)
+ const anglePoint=polar(A,88 + 1,10)
+ const distancePoint=polar(A,0,2 + 3)
+ const stationPoint=onLine(L,{distance:4 + 3})
+ const ratioPoint=between(A,B,{ratio:(1 + 1) / 10})
+ return {anglePoint,distancePoint,stationPoint,ratioPoint,fixed:Fixed({})}
+})
+export const drawing=canvas({draw:()=>Root({})})
+`)
 writeFileSync(join(workspace,'plain.ts'),'function ordinary(){\n  const a = 1\n  return { a }\n}\n')
 cpSync(join(repository,'packages/sdk/src'),join(workspace,'sdk'),{recursive:true})
 writeFileSync(join(workspace,'tsconfig.json'),JSON.stringify({compilerOptions:{target:'ES2023',module:'ESNext',moduleResolution:'Bundler',strict:true,noEmit:true,allowImportingTsExtensions:true,types:[],paths:{'@nuinuicad/sdk':['./sdk/index.ts']}},include:['return.ts','sdk/*.ts']}))
@@ -68,32 +81,17 @@ try{
    const rows=readFileSync(log,'utf8').trim().split('\n').map(row=>JSON.parse(row))
    const base=rows.filter(row=>row.event==='retained-base').at(-1)?.render
    assert(base?.geometry.some(g=>g.path.join('.')==='fixed.line')&&base.viewport&&base.size)
-   await canvas.waitFor({state:'visible',timeout:5000})
-   return canvas.evaluate((el,{viewport,size})=>{
-     assertCanvas(el)
-     function assertCanvas(node){if(!(node instanceof HTMLCanvasElement))throw Error('Missing actual Canvas')}
-     const view=el.ownerDocument.defaultView,ctx=el.getContext('2d'),scale=el.width/el.clientWidth
-     if(!view||!ctx||el.clientWidth!==size.width||el.clientHeight!==size.height)throw Error('Wrong actual Canvas dimensions')
-     const x=Math.round((size.width/2+viewport.panX+110*viewport.zoom)*scale),y=Math.round((size.height/2+viewport.panY-40*viewport.zoom)*scale)
-     const radius=Math.max(2,Math.round(2*scale)),gap=Math.max(radius+2,Math.round(8*scale))
-     const brightness=(x,y)=>Math.max(...Array.from(ctx.getImageData(x-radius,y-radius,2*radius+1,2*radius+1).data).filter((_,i)=>i%4!==3))
-     const sample=()=>({status:el.ownerDocument.querySelector('header [role=status]')?.textContent,line:brightness(x,y),background:Math.max(brightness(x,y-gap),brightness(x,y+gap))})
-     const baseline=sample();if(baseline.line<=baseline.background)throw Error('Independent rendered line contrast not established')
-     const rows=[];let tick
-     const record=()=>{const frame=sample();if(frame.status==='Updating Canvas…')rows.push(frame);tick=view.requestAnimationFrame(record)}
-     tick=view.requestAnimationFrame(record)
-     view.__nuiStepVisualStop=()=>{view.cancelAnimationFrame(tick);delete view.__nuiStepVisualStop;return {baseline,rows}}
-     return baseline
-   },{viewport:base.viewport,size:base.size})
+   return beginNativeSourceVisual(canvas,base,'fixed.line')
  }
  const stopVisual=async(phase)=>{
-   const evidence=await canvas.evaluate(el=>el.ownerDocument.defaultView.__nuiStepVisualStop())
+   const evidence=await finishNativeSourceVisual(canvas)
    writeFileSync(join(workspace,'visual-'+phase+'.json'),JSON.stringify(evidence,null,2))
-   assert(evidence.rows.length>0,'actual Updating Canvas frames must be observed')
-   assert(evidence.rows.every(row=>row.line>row.background),'independent line vanished during native Step')
+   assertNativeSourceVisual(evidence)
    console.log('actual pending independent line continuity',phase,evidence.rows.length)
  }
- for(const phase of ['before-canvas','ordinary-switch','with-canvas',...(retain?['retain-more']:[])]){
+ const historyPhases=['retain-step-undo','retain-step-redo','retain-history-undo','retain-history-redo']
+ const expressionPhases=['retain-expression-angle','retain-expression-ratio']
+ for(const phase of ['before-canvas','ordinary-switch','with-canvas',...(retain?['retain-more',...historyPhases,...expressionPhases]:[])]){
    const deadline=Date.now()+30000
    while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"event":"ready","phase":"'+phase+'"')))await new Promise(r=>setTimeout(r,50))
    assert(existsSync(log)&&readFileSync(log,'utf8').includes('"event":"ready","phase":"'+phase+'"'),'ready '+phase)
@@ -114,9 +112,13 @@ try{
    const focused=await window.evaluate(()=>({tag:document.activeElement?.tagName,className:String(document.activeElement?.className),inEditor:!!document.activeElement?.closest('.monaco-editor')}))
    console.log('native key focus',phase,JSON.stringify(focused))
    assert(focused.inEditor,'native Source editor must own focus before physical keys')
-   if(retain&&(phase==='with-canvas'||phase==='retain-more'))await beginVisual()
+   if(retain&&(phase==='with-canvas'||phase==='retain-more'||historyPhases.includes(phase)||expressionPhases.includes(phase)))await beginVisual()
    const start=Date.now()
-   if(phase==='retain-more'){
+   if(historyPhases.includes(phase)){
+     await window.keyboard.press(phase.endsWith('-undo')?'Meta+z':'Meta+Shift+z')
+   }else if(expressionPhases.includes(phase)){
+     for(let i=0;i<4;i++){await window.keyboard.press('Meta+Shift+.');await new Promise(resolve=>setTimeout(resolve,70))}
+   }else if(phase==='retain-more'){
      await window.keyboard.down('Meta');await window.keyboard.down('Shift')
      // Actual repeated keydown with the modifier/primary key held, then
      // reverse direction. Count each offered key separately from writes.
@@ -128,9 +130,9 @@ try{
      await new Promise(r=>setTimeout(r,500))
      for(let i=1;i<12;i++){await window.keyboard.press('Meta+Shift+.');await new Promise(r=>setTimeout(r,50))}
    }
-   const receipt={start,end:Date.now(),count:phase==='retain-more'?8:12}
+   const receipt={start,end:Date.now(),count:historyPhases.includes(phase)?1:expressionPhases.includes(phase)?4:phase==='retain-more'?8:12}
    console.log('issued native keys',phase,JSON.stringify(receipt))
-   if(retain&&(phase==='with-canvas'||phase==='retain-more'))await stopVisual(phase)
+   if(retain&&(phase==='with-canvas'||phase==='retain-more'||historyPhases.includes(phase)||expressionPhases.includes(phase)))await stopVisual(phase)
    writeFileSync(join(workspace,'keys-'+phase+'.done'),JSON.stringify(receipt))
  }
  const until=Date.now()+25000

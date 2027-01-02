@@ -1,3 +1,4 @@
+import {beginNativeSourceVisual,finishNativeSourceVisual,assertNativeSourceVisual} from './nativeSourceVisualProof.mjs'
 // Local, isolated, automated real product Extension Host verification.
 import { _electron } from 'playwright';
 import assert from 'node:assert/strict';
@@ -305,8 +306,8 @@ const Root=definePart(()=>{
   const anglePoint=polar(A,88 + 1,10)
   const distancePoint=polar(A,0,2 + 3)
   const stationPoint=onLine(L,{distance:4 + 3})
-  const ratioPoint=between(A,B,{ratio:(1 + 1) / 10})
-  return {anglePoint,distancePoint,stationPoint,ratioPoint}
+  const ratioPoint=between(A,B,{ratio:(1 + 1) / 10})${process.env.NUI_NATIVE_HISTORY_RETAIN==='1'?"\n  const fixed=segment(point(80,40),point(140,40))":""}
+  return {anglePoint,distancePoint,stationPoint,ratioPoint${process.env.NUI_NATIVE_HISTORY_RETAIN==='1'?",fixed":""}}
 })
 export const drawing=canvas({draw:()=>Root({})})
 `)
@@ -1412,6 +1413,39 @@ try{
     }
     throw Error('Native command matrix stage did not arrive: '+name)
   }
+  // Explicit opt-in only: the default native history helper remains
+  // Source-only. These representative transactions keep their actual
+  // accepted Canvas visible, route physical keys to Source, and read bitmap.
+  const visibleHistoryPair=async tag=>{
+    if(process.env.NUI_NATIVE_HISTORY_RETAIN!=='1')return
+    for(const operation of ['undo','redo']){
+      const id=tag+'-'+operation
+      await waitCommandStep('TS visible native history '+id,30000)
+      const request=JSON.parse(readFileSync(join(workspace,'history-visual-'+id+'.json'),'utf8'));assert.equal(request.operation,operation)
+      const canvas=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame').locator('canvas')
+      await beginNativeSourceVisual(canvas,request.prior,request.shapePath)
+      const focused=await window.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))
+      assert(focused,'actual Source editor focus for native history with Canvas visible')
+      await window.keyboard.press(process.platform==='darwin'?(operation==='undo'?'Meta+z':'Meta+Shift+z'):(operation==='undo'?'Control+z':'Control+y'))
+      const evidence=await finishNativeSourceVisual(canvas)
+      writeFileSync(join(workspace,'history-visual-'+id+'-evidence.json'),JSON.stringify(evidence,null,2))
+      assertNativeSourceVisual(evidence)
+      writeFileSync(join(workspace,'history-visual-'+id+'.done'),'ok')
+    }
+  }
+  if(testScenario==='expressionStep'&&process.env.NUI_NATIVE_HISTORY_RETAIN==='1'){
+    await waitCommandStep('TS certified expression visual ready',60000)
+    const prior=JSON.parse(readFileSync(join(workspace,'certified-expression-visual.json'),'utf8'))
+    const canvas=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame').locator('canvas')
+    await beginNativeSourceVisual(canvas,prior,'fixed',['Preparing drag…','Dragging…','Verifying drag…','Applying drag…','Updating Canvas…'])
+    writeFileSync(join(workspace,'certified-expression-visual-started'),'ok')
+    await waitCommandStep('TS certified expression visual accepted',30000)
+    const evidence=await finishNativeSourceVisual(canvas)
+    writeFileSync(join(workspace,'certified-expression-visual-evidence.json'),JSON.stringify(evidence,null,2))
+    assertNativeSourceVisual(evidence)
+    writeFileSync(join(workspace,'certified-expression-visual-done'),'ok')
+    await visibleHistoryPair('expression')
+  }
   if(testScenario==='numericMetadataSource'){
     const chord=(direction='Forward')=>window.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+Shift+'+(direction==='Forward'?'.':','))
     // Observe the actual trusted keydown at the workbench boundary, not
@@ -2467,6 +2501,7 @@ try{
         await window.keyboard.press(mod+'+'+key)
         if(fenceDiagnostic)await trace('after-key')
       }
+      if(phase==='provisional')await visibleHistoryPair('drag')
     }
   }
   if(testScenario==='bezierDrag'){
@@ -2761,6 +2796,7 @@ try{
     await window.keyboard.press(process.platform==='darwin'?'Control+Shift+y':'Control+Shift+Alt+y')
     await waitCommandStep('TS conversion c key')
     await window.keyboard.press(process.platform==='darwin'?'Control+Shift+p':'Control+Shift+Alt+p')
+    await visibleHistoryPair('convert')
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas')
     const clickPoint=async(name,modifiers=[],button='left')=>{
@@ -2926,6 +2962,7 @@ try{
     await window.mouse.move(box.x+p.x,box.y+p.y);await window.mouse.down();await window.mouse.move(box.x+p.x+25,box.y+p.y+15,{steps:5});await window.mouse.up()
     await window.keyboard.press('Enter');await mode.waitFor({state:'detached',timeout:5000})
     writeFileSync(join(workspace,'ts-create-finished'),'ok')
+    await visibleHistoryPair('create')
     await waitCommandStep('TS creation expression ready')
     await mode.waitFor({state:'attached',timeout:5000})
     const expBox=await canvas.boundingBox();assert.ok(expBox)
