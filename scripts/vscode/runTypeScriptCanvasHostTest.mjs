@@ -1343,7 +1343,7 @@ if(testScenario==='namedObjectAssist'){
   }}))
   const paths=Array.from({length:120},(_,index)=>' const edge'+String(index).padStart(3,'0')+'=segment(base,point('+String(index+1)+',20))').join('\n')
   writeFileSync(join(workspace,'named-object-assist.ts'),`import {canvas,definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
-const Draw=definePart({draw:()=>{
+export const Draw=definePart({draw:()=>{
  const base=point(0,0)
 ${paths}
  const cutting={edge000} satisfies Named<Path>
@@ -1351,6 +1351,17 @@ ${paths}
  return {drawing:{cutting,other},refs:{cutting}}
 }})
 export const view=canvas({draw:()=>Draw({})})
+`)
+  writeFileSync(join(workspace,'named-local-base.ts'),"import {point} from '@nuinuicad/sdk';export const anchor=point(0,0)\n")
+  writeFileSync(join(workspace,'named-local-public.ts'),`import {canvas,definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
+import {anchor} from './named-local-base.ts'
+const Local=definePart({draw:()=>{
+ const side=segment(anchor,point(10,0))
+ const upper=segment(anchor,point(0,10))
+ const cutting={side,upper} satisfies Named<Path>
+ return {drawing:{cutting},refs:{cutting}}
+}})
+export const view=canvas({draw:()=>Local({})})
 `)
 }
 if(testScenario==='namedPublicReference'){
@@ -2040,6 +2051,10 @@ try{
     await waitCommandStep('Named member edit stale changed')
     await picker.waitFor({state:'hidden',timeout:5000})
     writeFileSync(join(workspace,'named-member-stale-dismissed'),'ok')
+    await openMembership('Named local public edit')
+    await status('side',true);await status('upper',true);await focusList()
+    await focusedLabel('side');await window.keyboard.press('Space');await status('side',false);await window.keyboard.press('Enter')
+    await waitCommandStep('Named local public undo');await sourceFocus();await window.keyboard.press(modifier+'+z')
   }
   if(testScenario==='namedSource'){
     const sourceFocus=async()=>{

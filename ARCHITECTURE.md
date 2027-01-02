@@ -306,7 +306,9 @@ keys and available declarations share one compiler-owned snapshot receipt.
 Source edits preserve retained property text, order and lexical bindings;
 removal changes only literal membership, never the underlying declaration.
 Public references without a proved reverse-consumer boundary, inline bindings
-and ambiguous comment ownership are locked against removal. New diagnostics
+and ambiguous comment ownership are locked against removal. A nonexported
+local Part with only direct opaque SDK Canvas-entry consumers has a closed
+local reference boundary; exported Parts and other escapes remain protected. New diagnostics
 are compared by mapped source position and identity. The native editor applies
 one Undo transaction; neither candidate discovery nor editing opens Canvas.
 

@@ -8211,6 +8211,23 @@ const testNamedObjectAssist=async(extension)=>{
   assert.equal(panels('nuinuiCAD.tsCanvas'),0)
   assert.ok(!(await history()).some(row=>row.type==='rendered'),'no Canvas/Worker render during Source-only roster')
   write({step:'actual cold keyboard Named object add selected declarations / target roster / Undo Redo / Escape / stale PASS',locale})
+  const local=await open('named-local-public.ts'),localText=local.getText(),localVersion=local.version
+  const base=vscode.Uri.file(path.join(root,'named-local-base.ts')),baseText=fs.readFileSync(base.fsPath,'utf8')
+  const localEditor=vscode.window.activeTextEditor,localAt=localText.indexOf('const cutting=')
+  assert.ok(localEditor&&localEditor.document===local&&localAt>=0)
+  localEditor.selection=new vscode.Selection(local.positionAt(localAt),local.positionAt(localAt))
+  await cmd('workbench.action.focusActiveEditorGroup')
+  await until(async()=>vscode.window.activeTextEditor===localEditor&&(await context()).namedMemberEditAvailable,'actual local public member target')
+  write({step:'Named local public edit'})
+  await until(()=>local.getText()===localText.replace('cutting={side,upper}','cutting={upper}'),'actual local nonescaping public member removal')
+  assert.equal(local.version,localVersion+1)
+  assert.equal(fs.readFileSync(base.fsPath,'utf8'),baseText)
+  await vscode.window.showTextDocument(local,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  await cmd('workbench.action.focusActiveEditorGroup');write({step:'Named local public undo'})
+  await until(()=>local.getText()===localText,'actual local public removal native Undo')
+  assert.equal(local.version,localVersion+2);assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  assert.ok(!(await history()).some(row=>row.type==='rendered'),'no Canvas/Worker during local public member editing')
+  write({step:'local Canvas-only Part public member removal with imported geometry and standard Undo PASS',locale})
   await cmd('workbench.action.closeAllEditors')
 }
 const testNamedSource=async()=>{
