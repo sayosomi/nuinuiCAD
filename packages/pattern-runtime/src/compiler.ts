@@ -68,6 +68,7 @@ self.addEventListener('message', async (event) => {
   const close = port.close.bind(port);
   const stringify = JSON.stringify.bind(JSON);
   const selective = __NUI_SELECTIVE__;
+  const strictNamedDrawing = __NUI_STRICT_NAMED_DRAWING__;
   const motion = __NUI_SELECTIVE_MOTION__;
   const selectivePresentation = __NUI_SELECTIVE_PRESENTATION__;
   const selectivePartRanges = __NUI_SELECTIVE_PART_RANGES__;
@@ -98,7 +99,7 @@ self.addEventListener('message', async (event) => {
         : {value:canvasPreview ? runCanvas(entry) : recording ? traceSourceCall('selected-entry',entry,[input]) : entry(input)};
       // Preserve ordinary JS entry completion in both paths, including
       // promise/thenable assimilation after non-data proof fallback.
-      const value = selective ? demand.project(evaluation.value) : await evaluation.value;
+      const value = selective ? demand.project(evaluation.value,strictNamedDrawing) : await evaluation.value;
       const geometry = [];
       const capture = (recording || selectivePresentation) && canvasPreview && !dragTarget && publication ? canvasGroupCapture() : undefined;
       let geometryChars = 0;
@@ -571,6 +572,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
     .replace('__NUI_MOTION_IMPORT__',motionAuthor?"import {createSelectiveAuthor} from 'nui:motion-author';":'')
     .replace('__NUI_SELECTIVE_MOTION__',demandPlan?.motion?JSON.stringify(demandPlan.motion):'undefined')
     .replace('__NUI_SELECTIVE__',String(!!demandPlan))
+    .replace('__NUI_STRICT_NAMED_DRAWING__',String(!!demandPlan?.sequentialMembers.length))
     .replace('__NUI_SELECTIVE_PRESENTATION__',String(selectivePresentation))
     .replace('__NUI_SELECTIVE_PART_RANGES__',String(selectivePartRanges))
     .replace('__NUI_SELECTIVE_OBSERVE_SOURCE__',String(options.selectiveObserveSource===true))
@@ -660,7 +662,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const executableInputs=motionAuthor?.executableInputs??new Set(Object.values(result.metafile?.outputs??{}).flatMap(output=>Object.entries(output.inputs).filter(([,entry])=>entry.bytesInOutput>0).map(([input])=>input)))
   const selectiveRootLayers=demandPlan?.sites.calls.filter(call=>call.operation==='layer'&&call.layerDeclaration&&!call.layerDeclaration.part&&executableInputs.has('pattern:'+call.file)).map(call=>call.id)
   const presentationSites=demandPlan&&selectivePresentation?{identity:demandPlan.sites.identity,...(selectiveRootLayers?.length?{rootLayerSites:Object.freeze(selectiveRootLayers)}:{}),...(demandPlan.sites.layerPublications?{layerPublications:demandPlan.sites.layerPublications}:{}),calls:demandPlan.sites.calls.map(({id,operation,file,call,presentation,definition,layerDeclaration,layerOperand})=>({id,operation,file,call,...(presentation?{presentation}:{}),...(definition?{definition}:{}),...(layerDeclaration?{layerDeclaration}:{}),...(layerOperand?{layerOperand}:{})}))}:undefined
-  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.motion?{motion:demandPlan.motion}:{}),...(selectivePartRanges?{partRanges:true as const}:{}),...(demandPlan.groupProofs.length?{sourceGroups:demandPlan.groupProofs}:{}),...(options.selectiveObserveSource?{sourceObservationSites:demandPlan.sites,sourcePublicPaths:demandPlan.publicSourcePaths,sourceAliases:demandPlan.sourceAliases,sourceRecordPaths:demandPlan.sourceRecordPaths,...(demandPlan.sequentialMembers.length?{sequentialMembers:demandPlan.sequentialMembers}:{}),sourceUniquePaths:[...demandPlan.uniqueSourceGeometryPaths].map(([site,frames])=>({site,frames}))}:{}),...(demandPlan.hasLayer?{layerPresentation:true as const}:{}),...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle,(demandPlan.hasLayer||options.selectiveObserveSource)?presentationSites:undefined)}:{}),...(presentationSites?{presentationSites}:{}),calls:demandPlan.sites.calls.map(
+  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.sequentialMembers.length?{strictNamedDrawing:true as const}:{}),...(demandPlan.motion?{motion:demandPlan.motion}:{}),...(selectivePartRanges?{partRanges:true as const}:{}),...(demandPlan.groupProofs.length?{sourceGroups:demandPlan.groupProofs}:{}),...(options.selectiveObserveSource?{sourceObservationSites:demandPlan.sites,sourcePublicPaths:demandPlan.publicSourcePaths,sourceAliases:demandPlan.sourceAliases,sourceRecordPaths:demandPlan.sourceRecordPaths,...(demandPlan.sequentialMembers.length?{sequentialMembers:demandPlan.sequentialMembers}:{}),sourceUniquePaths:[...demandPlan.uniqueSourceGeometryPaths].map(([site,frames])=>({site,frames}))}:{}),...(demandPlan.hasLayer?{layerPresentation:true as const}:{}),...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle,(demandPlan.hasLayer||options.selectiveObserveSource)?presentationSites:undefined)}:{}),...(presentationSites?{presentationSites}:{}),calls:demandPlan.sites.calls.map(
     site=>{const {id,operation,definition}=site,transformRoles=demandTransformRoles(site),aggregateSource=demandPlan.aggregateTransforms.get(id);return {id,operation,...(definition?{definition}:{}),...(transformRoles?{transformRoles,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:aggregateSource?{aggregateSource,aggregateOptions:demandTransformOptions(site)!,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:{})}})}
   // A type-only import may be in the TS Program without executing its
   // module. The actual bundled input graph is the independent root Layer

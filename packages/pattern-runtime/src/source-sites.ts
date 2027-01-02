@@ -61,6 +61,11 @@ function containsComment(text: string): boolean {
 }
 const range = (node: ts.Node): Span => ({ start: node.getStart(), end: node.getEnd() })
 export const authorPath = (file: string) => file.startsWith(AUTHOR) ? file.slice(AUTHOR.length) : undefined
+// Type-only author shorthand. Like the value constructors, admission must
+// use the actual installed SDK declaration, never an author's same spelling.
+export function isSdkNamedType(declaration:ts.Declaration):boolean{
+  return ts.isTypeAliasDeclaration(declaration)&&declaration.getSourceFile().fileName===SDK_INDEX&&declaration.name.text==='Named'
+}
 
 // The compiler's sealed module snapshots are the only author inputs. The
 // standard TypeScript library is loaded from this installed compiler, not

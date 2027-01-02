@@ -2526,11 +2526,12 @@ export const view=canvas({draw:()=>Draw({})})`
 })
 
 test('sequential named members share canonical literal demand, exact original slots and actual occurrence identity',async()=>{
-  const sequential=`type Paths=Record<string,Path>
+  const sequential=`import type {Named} from '@nuinuicad/sdk'
+  type Paths=Named<Path>
   const Hand=definePart({draw:()=>{
-    const anchors:Record<string,Point>={}
+    const anchors:Named<Point>={}
     const cutting={} as Paths
-    const nested={marks:{} as Record<string,Point>}
+    const nested={marks:{} as Named<Point>}
     anchors.base=point(0,0)
     const corner=offset(anchors.base,5,7)
     cutting.sideLine=segment(anchors.base,corner)
@@ -2653,8 +2654,73 @@ test('sequential named member proof refuses dynamic or ambiguous mutation, escap
     'const missing=cutting.never;',
     'cutting.__proto__=segment(a,b);',
     'const identity=(x:Record<string,Path>)=>x;const escape=identity(cutting);',
-    'const numbers:Record<string,number>={};numbers.value=1;',
+    'const strings:Record<string,string>={};strings.value="unsupported";',
+    'type Fake<T>=Record<string,T>;const fake={} as Fake<Path>;fake.value=segment(a,b);',
     'const fake={} as unknown as Record<string,Path>;fake.value=segment(a,b);',
     'const nonempty={x:segment(a,b)} as Record<string,Path>;nonempty.y=segment(a,b);'
   ])await assert.rejects(fixture('Hand.ts',true,{'Hand.ts':prefix+extra+suffix},true),/Unsupported selective|Unsupported sequential/)
+})
+
+test('Named numeric data is needed-only outside selected drawing; mixed selected paths fail explicitly',async()=>{
+  const part=`import type {Named} from '@nuinuicad/sdk'
+const Body=definePart({draw:()=>{
+  const values:Named<number>={}
+  const anchors:Named<Point>={}
+  const geometry:Named<Path>={}
+  const mixed:Named<Point|Path|number>={}
+  values.base=3
+  values.width=values.base+7
+  values.cold=1/0
+  anchors.base=point(0,0)
+  geometry.line=segment(anchors.base,point(values.width,values.base))
+  mixed.tip=point(77,77)
+  mixed.width=values.width
+  return {drawing:{geometry},refs:{geometry,values,width:values.width,mixed}}
+}})`
+  const entry=(drawing:string)=>`
+const Drawing=definePart({draw:()=>{
+  const body=Body({})
+  return {drawing:{${drawing}}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const selected=part+entry('line:body.geometry.line,marker:point(body.width,body.values.base??0)')
+  const prepared=await fixture('Hand.ts',true,{'Hand.ts':selected},true),r=await run(prepared)
+  assert.equal(r.status,'success',r.diagnostic)
+  const plan=prepared.selective!,receipt=r.demand!
+  const value=JSON.parse(r.json)
+  assert.ok(plan.strictNamedDrawing&&validDemand(plan,receipt,'test',r.canvasGeometry,value))
+  assert.equal(validDemand(plan,receipt,'test',r.canvasGeometry,{...value,unexpected:12}),false,'a forged successful receipt cannot conceal a scalar drawing leaf')
+  assert.equal(validDemand(plan,receipt,'test',r.canvasGeometry,{...value,nested:{unexpected:12}}),false)
+  assert.deepEqual(r.calls.map(c=>c.op),['point','point','segment','point'])
+  assert.deepEqual(r.canvasGeometry.filter(row=>row.kind==='segment'),[{kind:'segment',path:['line'],start:{x:0,y:0},end:{x:10,y:3}}])
+  assert.deepEqual(r.canvasGeometry.find(row=>row.path.join('.')==='marker'),{kind:'point',path:['marker'],point:{x:10,y:3}})
+  const numeric=plan.sequentialMembers!.filter(m=>m.kind==='number')
+  const width=numeric.find(row=>row.members.join('.')==='width'&&
+    (fixtureHeader+selected).slice(row.initializer.start,row.initializer.end)==='values.base+7')!
+  const cold=numeric.find(row=>row.members.join('.')==='cold')!
+  assert.ok(receipt.reads.some(row=>row.slot===width.slot))
+  assert.equal(receipt.reads.some(row=>row.slot===cold.slot),false)
+  assert.ok(receipt.sourceObservation!.inspections.some(row=>row.role==='x'&&row.value.kind==='number'&&row.value.value===10))
+  const oracle=await run(await fixture('Hand.ts',false,{'Hand.ts':selected.replace('values.cold=1/0','values.cold=123')}))
+  assert.equal(oracle.status,'success',oracle.diagnostic);assert.deepEqual(oracle.canvasGeometry,r.canvasGeometry)
+  assert.equal((await run(await fixture('Hand.ts',false,{'Hand.ts':selected}))).status,'error')
+  // A valid data field is not a drawable. Neither an entire mixed record
+  // nor a direct selected data leaf may silently disappear from the result.
+  for(const [drawing,path] of [
+    ['mixed:body.mixed',['mixed','width']],
+    ['nested:{mixed:body.mixed}',['nested','mixed','width']],
+    ['literal:{width:body.width,line:body.geometry.line}',['literal','width']],
+    ['width:body.values.width',['width']]
+  ] as const){
+    for(const observe of [false,true]){
+      const failed=await run(await fixture('Hand.ts',true,{'Hand.ts':part+entry(drawing)},observe))
+      assert.equal(failed.status,'error')
+      assert.equal(failed.diagnostic,'Non-drawable selected member: '+JSON.stringify(path))
+      assert.equal(failed.demand,undefined)
+      assert.equal(failed.calls.some(call=>call.site.startsWith('Hand.ts:'+(fixtureHeader+part+entry(drawing)).indexOf('point(0,0)'))),false)
+    }
+  }
+  // A required *invalid* scalar is not rescued by selective execution.
+  const required=await run(await fixture('Hand.ts',true,{'Hand.ts':selected.replace('values.width=values.base+7','values.width=1/0')},true))
+  assert.equal(required.status,'error');assert.equal(required.demand,undefined)
 })

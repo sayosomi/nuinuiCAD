@@ -23,7 +23,7 @@ export type SelectiveSourceRecordPath=Readonly<{binding:string;members:readonly 
 // Original checked member names, independent of the geometry RHS site. This
 // private compiler evidence is not ordinary navigation or author edit authority.
 export type SequentialSourceMember=Readonly<{file:string;binding:import('./source-sites.ts').Span;members:readonly string[];
-  key:import('./source-sites.ts').Span;initializer:import('./source-sites.ts').Span;slot:string;kind:'point'|'path'|'record';
+  key:import('./source-sites.ts').Span;initializer:import('./source-sites.ts').Span;slot:string;kind:'point'|'path'|'number'|'record';
   reads:readonly Readonly<{file:string;range:import('./source-sites.ts').Span}>[]}>
 export type SelectiveSourceAlias=Readonly<{binding:string;site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[];fieldSlots?:readonly string[]}>
 // Separate private transient lanes for bounded 1–2 canonical numeric
@@ -93,6 +93,7 @@ export type SelectivePlan = Readonly<{
   sourceAliases?:readonly SelectiveSourceAlias[]
   sourceRecordPaths?:readonly SelectiveSourceRecordPath[]
   sequentialMembers?:readonly SequentialSourceMember[]
+  strictNamedDrawing?:true
   sourceGroups?:readonly import('./demand-group-proof.ts').SelectiveGroupProof[]
   sourceUniquePaths?:readonly Readonly<{site:string;frames:readonly string[]}>[]
   motion?:SelectiveMotionPlan

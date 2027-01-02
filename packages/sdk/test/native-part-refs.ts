@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {canvas,definePart,group,point,segment,transform,mirrorMove,type Path,type Point} from '@nuinuicad/sdk'
+import {canvas,definePart,group,point,segment,transform,mirrorMove,type Path,type Point,type Named} from '@nuinuicad/sdk'
 import {initializeGeometryWasm,beginSourceEvaluation,endSourceEvaluation,runCanvas,runReusableEvaluation,serializeSourceResult,canvasGeometry} from '@nuinuicad/sdk/development'
 const file=process.env.NUI_GEOMETRY_WASM
 if(!file)throw Error('Expected locked geometry WASM')
@@ -100,5 +100,28 @@ try{
  let observed:unknown
  serializeSourceResult(runCanvas(canvas({draw:()=>snapshot})),JSON.stringify,(value,path)=>{if(path.join('.')==='outline.edge')observed=value},undefined,undefined,true)
  assert.equal(observed,root.top)
+}finally{endSourceEvaluation()}
+// A standalone consumer still uses ordinary objects and standard eager TS.
+// Named<T> is no runtime factory, and only the explicit drawing is serialized.
+const NamedPiece=definePart({draw:()=>{
+  const dimensions:Named<number>={}
+  const cutting:Named<Path>={}
+  const mixed:Named<Point|Path>={}
+  dimensions.width=10
+  mixed.base=point(0,0)
+  cutting.side=segment(mixed.base,point(dimensions.width,5))
+  mixed.side=cutting.side
+  return {drawing:{cutting},refs:{cutting,mixed,dimensions}}
+}})
+const named=NamedPiece({})
+assert.ok(named.cutting.side&&named.mixed.side===named.cutting.side)
+assert.equal(named.dimensions.width,10)
+assert.equal(named.cutting.side.length,Math.hypot(10,5))
+beginSourceEvaluation()
+try{
+ const result=serializeSourceResult(runCanvas(canvas({draw:()=>named})),JSON.stringify,undefined,undefined,undefined,true)
+ assert.deepEqual(Object.keys(JSON.parse(result.json!)),['cutting'])
+ assert.deepEqual(Object.keys(JSON.parse(result.json!).cutting),['side'])
+ assert.equal(JSON.parse(result.json!).cutting.side.end.x,10)
 }finally{endSourceEvaluation()}
 console.log('PASS native explicit Part reference projection')

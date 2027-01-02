@@ -8495,12 +8495,14 @@ export const view=canvas({draw:()=>Draw({})})`
 }))
 
 test('private sequential named box authenticates selected nested leaf and branch in actual Browser Worker, without ordinary or write authority',()=>withSourceWorker(async page=>{
-  const piece=`import {definePart,point,offset,segment,type Path} from '@nuinuicad/sdk'
-type Paths=Record<string,Path>
+  const piece=`import {definePart,point,offset,segment,type Path,type Named} from '@nuinuicad/sdk'
+type Paths=Named<Path>
 export const Piece=definePart({draw:()=>{
-  const cutting={outline:{} as Paths,notches:{} as Paths}
+  const cutting={outline:{} as Paths,notches:{} as Named<Path>,data:{} as Named<number>}
+  cutting.data.width=10
+  cutting.data.unused=1/0
   const base=point(0,0)
-  const tip=offset(base,10,5)
+  const tip=offset(base,cutting.data.width,5)
   cutting.outline.sideLine=segment(base,tip)
   const upper=offset(cutting.outline.sideLine.end,-3,7)
   cutting.outline.upperLine=segment(cutting.outline.sideLine.end,upper)
@@ -8543,9 +8545,16 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['branch','sideLine'])),undefined)
   await page.evaluate(a=>window.patternTest.notifyAuthority(a),{...auth(snapshot),trusted:false})
   assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['branch','sideLine']})),undefined)
+  const badSnapshot={...snapshot,revision:'mixed data selected',files:[{path:'entry.ts',text:text.replace('leaf:first.cutting.outline.sideLine,branch:second.cutting.outline','data:first.cutting.data')},{path:'piece.ts',text:piece}]}
+  const badPattern=await preparePattern(badSnapshot,entry,auth(badSnapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(badSnapshot))
+  const badResult=await run(badPattern)
+  assert.equal(badResult.status,'error')
+  if(badResult.status==='error')assert.equal(badResult.diagnostic,'Non-drawable selected member: '+JSON.stringify(['data','width']))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['data','width']})),undefined)
   // Independent ordinary eager computation with the cold-only invalid value
   // replaced: the actually selected native geometry must be identical.
-  const ordinarySource={...snapshot,revision:'fresh oracle',files:[{path:'entry.ts',text},{path:'piece.ts',text:piece.replace('point(1/0,0)','point(2,0)')}]}
+  const ordinarySource={...snapshot,revision:'fresh oracle',files:[{path:'entry.ts',text},{path:'piece.ts',text:piece.replace('point(1/0,0)','point(2,0)').replace('cutting.data.unused=1/0','cutting.data.unused=123')}]}
   const ordinary=await preparePattern(ordinarySource,entry,auth(ordinarySource),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(ordinarySource))
   const fresh=await run(ordinary)

@@ -10,7 +10,7 @@ const operations=new Set(['part','point','offset','segment'])
 // No presentation cache, Group/Layer metadata, transient motion or
 // broad native operations can enter this first private creation scope.
 export function privateCreationPlan(plan:SelectivePlan){
-  return !!plan.sourceObservationSites&&!plan.sequentialMembers?.length&&!plan.motion&&!plan.presentationSites&&!plan.sourceGroups?.length&&!plan.styleRevision&&
+  return !!plan.sourceObservationSites&&!plan.strictNamedDrawing&&!plan.sequentialMembers?.length&&!plan.motion&&!plan.presentationSites&&!plan.sourceGroups?.length&&!plan.styleRevision&&
     !!plan.sourceUniquePaths&&plan.calls.every(call=>operations.has(call.operation))
 }
 function matchingIdentity(expected:ExecutionIdentity,actual:ExecutionIdentity){

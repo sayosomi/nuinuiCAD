@@ -1,12 +1,12 @@
 import ts from 'typescript'
 import {posix} from 'node:path'
 import {nameIsSafe} from './reuse-proof.ts'
-import {referenceType} from './source-sites.ts'
+import {referenceType,isSdkNamedType} from './source-sites.ts'
 
 export type SequentialFieldNode=ts.PropertyAssignment|ts.ShorthandPropertyAssignment|ts.BinaryExpression
 export type SequentialField=Readonly<{
   name:ts.Identifier;node:SequentialFieldNode;value:ts.Expression
-  kind:'point'|'path'|'record';children?:readonly SequentialField[]
+  kind:'point'|'path'|'number'|'record';children?:readonly SequentialField[]
 }>
 export type SequentialRecord=Readonly<{
   declaration:ts.VariableDeclaration;initializer:ts.Expression;fields:readonly SequentialField[]
@@ -73,6 +73,9 @@ export function proveSequentialRecords(checker:ts.TypeChecker,callback:ts.ArrowF
   // geometry proof: only a checked canonical Record of SDK leaf types on
   // a real empty object is admitted. All later leaves still need proof.
   const standardRecordFile=posix.join(posix.dirname(ts.getDefaultLibFilePath({target:ts.ScriptTarget.ES2023})),'lib.es5.d.ts')
+  function admittedLeafType(type:ts.Type):boolean{
+    return (type.isUnion()?type.types:[type]).every(leaf=>!!referenceType(checker,leaf)||!!(leaf.flags&ts.TypeFlags.NumberLike))
+  }
   function typedRecord(node:ts.TypeNode,seen=new Set<ts.Declaration>()):boolean{
     if(seen.size>=16||!ts.isTypeReferenceNode(node)||!ts.isIdentifier(node.typeName))return false
     let symbol=checker.getSymbolAtLocation(node.typeName)
@@ -82,9 +85,10 @@ export function proveSequentialRecords(checker:ts.TypeChecker,callback:ts.ArrowF
     const definition=declared[0]!
     if(definition.getSourceFile().fileName===standardRecordFile){
       if(definition.name.text!=='Record'||node.typeArguments?.length!==2||node.typeArguments[0]!.kind!==ts.SyntaxKind.StringKeyword)return false
-      const type=checker.getTypeFromTypeNode(node.typeArguments[1]!)
-      const leaves=type.isUnion()?type.types:[type]
-      return leaves.every(leaf=>!!referenceType(checker,leaf))
+      return admittedLeafType(checker.getTypeFromTypeNode(node.typeArguments[1]!))
+    }
+    if(isSdkNamedType(definition)){
+      return node.typeArguments?.length===1&&admittedLeafType(checker.getTypeFromTypeNode(node.typeArguments[0]!))
     }
     // A named non-generic shorthand such as type Paths=Record<string,Path>.
     // This follows the checked type symbol, not the spelling of an assertion.
@@ -100,7 +104,8 @@ export function proveSequentialRecords(checker:ts.TypeChecker,callback:ts.ArrowF
     if(++budget>1024||depth>16||(!nameIsSafe(name.text)||Object.hasOwn(Object.prototype,name.text)))return invalid(node)
     const record=plainLiteral(value)
     if(record)return {name,node,value,kind:'record',children:literal(record,depth+1)}
-    const kind=referenceType(checker,checker.getTypeAtLocation(value))
+    const type=checker.getTypeAtLocation(value)
+    const kind=referenceType(checker,type)??((type.isUnion()?type.types:[type]).every(leaf=>!!(leaf.flags&ts.TypeFlags.NumberLike))?'number':undefined)
     if(!kind)return invalid(value)
     return {name,node,value,kind}
   }
