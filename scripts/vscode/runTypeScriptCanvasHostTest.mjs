@@ -2315,7 +2315,7 @@ try{
       normal:['seed','direct','blank-control','held-positive','held-early-up'],
       'native-repeat':['seed','held-early-up','held-blur'],
       'fresh-blur':['seed','held-blur'],
-      'fresh-revision':['seed','held-revision']
+      'fresh-revision':['seed','held-revision','successor']
     },mode=process.env.NUI_TS_ACTIVATION_CASE??'normal'
     assert.ok(cases[mode],'known fixed activation diagnostic case')
     for(const kind of cases[mode]){
@@ -2334,7 +2334,7 @@ try{
       }
       const x=box.x+stage.origin.x,y=box.y+stage.origin.y
       assert.ok(await canvas.evaluate((el,p)=>{const r=el.getBoundingClientRect();return el.ownerDocument.elementFromPoint(r.left+p.x,r.top+p.y)===el},stage.origin),'native target uncovered')
-      if(kind==='direct'||kind.startsWith('held-'))await assertSource()
+      if(kind==='direct'||kind==='successor'||kind.startsWith('held-'))await assertSource()
       await passiveFocus(label,'before-down')
       // Direct path: no reveal/focus/caret operation between native down and
       // its immediate first threshold-crossing motion. Wait only after move

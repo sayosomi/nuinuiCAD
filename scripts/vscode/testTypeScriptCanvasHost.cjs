@@ -2396,7 +2396,7 @@ const testNumericActivation=async()=>{
     normal:['seed','direct','blank-control','held-positive','held-early-up'],
     'native-repeat':['seed','held-early-up','held-blur'],
     'fresh-blur':['seed','held-blur'],
-    'fresh-revision':['seed','held-revision']
+    'fresh-revision':['seed','held-revision','successor']
   },mode=process.env.NUI_TS_ACTIVATION_CASE??'normal'
   assert.ok(cases[mode],'known fixed activation diagnostic case')
   try{
@@ -2464,7 +2464,7 @@ const testNumericActivation=async()=>{
       assert.equal(starts.length,1);assert.equal(starts[0].request,frame.request);assert.equal(starts[0].selected.path.join('.'),'hand.tip')
       assert.ok(!rows.some(o=>o.type==='numericDragRefused'))
       const traces=rows.filter(o=>o.type==='numericActivationTrace'),activation=rows.find(o=>o.type==='numericActivationHostState'&&o.activationFrom?.epoch===inactive.epoch)
-      if(kind==='direct'||kind==='held-positive'){
+      if(kind==='direct'||kind==='held-positive'||kind==='successor'){
         assert.equal(starts[0].epoch,inactive.epoch+1)
         assert.ok(activation?.state.active&&activation.state.scope.revision===version)
         // If the native event loop delivered the offer before pointerdown,
