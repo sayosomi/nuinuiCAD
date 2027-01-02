@@ -34,6 +34,13 @@ export const printPaperOptions = [
 export const printPaperValues = printPaperOptions.map(option => option.id);
 export const printOrientationValues = ["portrait", "landscape"] as const;
 
+/** Physical settings are inert, shared by both output plan owners. */
+export function printPaperDimensions(paper:unknown,orientation:unknown){
+  const base=printPaperOptions.find(option=>option.id===paper);
+  if(!base||!printOrientationValues.some(value=>value===orientation))return undefined;
+  return orientation==="landscape"?{paperWidthMm:base.heightMm,paperHeightMm:base.widthMm}:{paperWidthMm:base.widthMm,paperHeightMm:base.heightMm};
+}
+
 export const outputChoiceOptions = (kind: "place" | "print", key: string | null): readonly string[] | null =>
   kind === "place" ? (key === placeMirrorAttrKey ? placeMirrorValues : null)
     : key === "paper" ? printPaperValues : key === "orientation" ? printOrientationValues : null;

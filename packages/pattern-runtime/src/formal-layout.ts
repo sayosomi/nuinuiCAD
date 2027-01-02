@@ -1,17 +1,21 @@
 import {captureFormalPreparation} from './formal-preparation-seal.ts'
 import type {CanvasGeometry,SourceOccurrence} from '@nuinuicad/sdk/development'
+import {printPaperDimensions,type printPaperOptions,type printOrientationValues} from '@nuinuicad/nui-language/output-settings'
 import type {ExecutionIdentity} from './contracts.ts'
 
 // Host-private fixture designation, not saved author Layout syntax. The
 // numeric settings are supplied explicitly by this internal owner, never
 // presented as authored placement values or editable source spans.
-export type FormalLayoutDescriptor=Readonly<{
-  kind:'private-svg-layout'
+type FormalLayoutSelection=Readonly<{
   selection:readonly string[]
   origin?:readonly string[]
   placements:readonly Readonly<{id:string;at:Readonly<{x:number;y:number}>;scale:number;angleDeg:number;mirror:boolean|'both'}>[]
-  marginMm:number
 }>
+export type FormalSvgLayoutDescriptor=FormalLayoutSelection&Readonly<{kind:'private-svg-layout';marginMm:number}>
+export type FormalPrintLayoutDescriptor=FormalLayoutSelection&Readonly<{
+  kind:'private-print-layout';paper:(typeof printPaperOptions)[number]['id'];orientation:(typeof printOrientationValues)[number];overlapMm:number
+}>
+export type FormalLayoutDescriptor=FormalSvgLayoutDescriptor|FormalPrintLayoutDescriptor
 export type FormalLayoutLeaf=Readonly<{
   slot:string;publicPath:readonly string[];drawingPath?:readonly string[];site:string
   childPublicPath?:readonly string[];receiverSite?:string
@@ -44,20 +48,31 @@ function path(value:unknown):readonly string[]{
 // bounds and cycles before we evaluate any descriptor field.
 export function normalizeFormalLayout(input:FormalLayoutDescriptor):FormalLayoutDescriptor{
   const {owned}=captureFormalPreparation(input)
-  if(!owned||typeof owned!=='object'||!ownKeys(owned,['kind','selection','placements','marginMm'],['origin'])||
-    owned.kind!=='private-svg-layout'||typeof owned.marginMm!=='number'||owned.marginMm<0||
-    !Array.isArray(owned.placements)||!owned.placements.length)throw Error('Invalid private SVG Layout designation')
+  if(!owned||typeof owned!=='object'||!Array.isArray(owned.placements)||!owned.placements.length)
+    throw Error('Invalid private Layout designation')
+  const common=['kind','selection','placements']
+  if(owned.kind==='private-svg-layout'){
+    if(!ownKeys(owned,[...common,'marginMm'],['origin'])||typeof owned.marginMm!=='number'||owned.marginMm<0)
+      throw Error('Invalid private SVG Layout designation')
+  }else if(owned.kind==='private-print-layout'){
+    const dimensions=printPaperDimensions(owned.paper,owned.orientation)
+    if(!ownKeys(owned,[...common,'paper','orientation','overlapMm'],['origin'])||!dimensions||
+      typeof owned.overlapMm!=='number'||owned.overlapMm<0||
+      !(dimensions.paperWidthMm-2*owned.overlapMm>0&&dimensions.paperHeightMm-2*owned.overlapMm>0))
+      throw Error('Invalid private print Layout designation')
+  }else throw Error('Invalid private Layout designation')
   const ids=new Set<string>()
   const placements=owned.placements.map(p=>{
     if(!p||typeof p!=='object'||!ownKeys(p,['id','at','scale','angleDeg','mirror'])||typeof p.id!=='string'||!p.id||ids.has(p.id)||
       !p.at||typeof p.at!=='object'||!ownKeys(p.at,['x','y'])||typeof p.at.x!=='number'||typeof p.at.y!=='number'||
       typeof p.scale!=='number'||!(p.scale>0)||typeof p.angleDeg!=='number'||(typeof p.mirror!=='boolean'&&p.mirror!=='both'))
-      throw Error('Invalid private SVG placement')
+      throw Error('Invalid private Layout placement')
     ids.add(p.id)
     return Object.freeze({id:p.id,at:Object.freeze({x:p.at.x,y:p.at.y}),scale:p.scale,angleDeg:p.angleDeg,mirror:p.mirror})
   })
-  return Object.freeze({kind:'private-svg-layout',selection:path(owned.selection),
-    ...(owned.origin===undefined?{}:{origin:path(owned.origin)}),placements:Object.freeze(placements),marginMm:owned.marginMm})
+  const selection={selection:path(owned.selection),...(owned.origin===undefined?{}:{origin:path(owned.origin)}),placements:Object.freeze(placements)}
+  return Object.freeze(owned.kind==='private-svg-layout'?{...selection,kind:owned.kind,marginMm:owned.marginMm}:
+    {...selection,kind:owned.kind,paper:owned.paper,orientation:owned.orientation,overlapMm:owned.overlapMm})
 }
 export function sameFormalLayout(a:FormalLayoutDescriptor|undefined,b:FormalLayoutDescriptor|undefined):boolean{
   if(!a||!b)return a===b

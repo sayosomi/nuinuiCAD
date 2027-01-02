@@ -14,7 +14,7 @@ import {discoverFormalOutput,prepareFormalComputation,currentFormalComputation,f
 import type {FormalHostState,FormalOutputDeclaration,PreparedFormalComputation} from '../src/formal-output.ts'
 import type {FormalDrawingResult} from '../src/formal-execution.ts'
 import {captureFormalPreparation,formalPreparationSeal} from '../src/formal-preparation-seal.ts'
-import {layoutSource,assertLayoutPhysicalOracle} from './formal-layout-oracle.ts'
+import {layoutSource,assertLayoutPhysicalOracle,printCases,assertPrintPhysicalOracle} from './formal-layout-oracle.ts'
 import {createHash} from 'node:crypto'
 import {MAX_CANVAS_GEOMETRY_ITEMS} from '../src/canvas-geometry.ts'
 import {formalLayoutInputs} from '../src/formal-layout-evidence.ts'
@@ -121,7 +121,7 @@ test('formal selection refuses applicable static errors, unresolved or unsaved d
 })
 
 type BrowserMode='cancel'|'stale'|'cloned'|'abort'|'no-dispatch'|'revoke-seal'|'mutate-candidate'|'mutate-wasm'|'mutate-layout'|'mutate-layout-shared'|'changed-layout-authority'
-type PhysicalMode='normal'|'stale-after'|'stale-during'|'abort-after'
+type PhysicalMode='normal'|'stale-after'|'stale-during'|'abort-after'|'wrong-format'|'last-print-page'
 type PhysicalWitness=Readonly<{drawing:FormalDrawingResult;copied:unknown;physical:unknown;repeated:unknown}>
 type BrowserRun=(prepared:PreparedFormalComputation,authority:ReturnType<typeof formalComputationAuthority>,mode?:BrowserMode)=>Promise<FormalDrawingResult>
 type PhysicalRun=(prepared:PreparedFormalComputation,authority:ReturnType<typeof formalComputationAuthority>,mode?:BrowserMode,project?:PhysicalMode)=>Promise<PhysicalWitness>
@@ -129,7 +129,7 @@ async function actualBrowser(check:(run:BrowserRun,physical:PhysicalRun)=>Promis
   const js=(await build({stdin:{contents:`
     import { runFormalDrawing } from './packages/pattern-runtime/src/formal-execution.ts'
     import { BrowserWorkerTransport } from './packages/pattern-runtime/src/browser.ts'
-    import { computeFormalPhysicalSvg } from './src/output/formalPhysicalSvg.ts'
+    import { computeFormalPhysicalSvg,computeFormalPhysicalPrint } from './src/output/formalPhysicalLayout.ts'
     globalThis.formalRun=async (prepared,initial,encoded,mode,project)=>{
       let authority=initial,projecting=false,projectionChecks=0
       // A caller-only mutation differs from changing the live authority's
@@ -164,10 +164,28 @@ async function actualBrowser(check:(run:BrowserRun,physical:PhysicalRun)=>Promis
       if(!project)return drawing
       if(project==='stale-after')authority=undefined
       if(project==='abort-after')signal.abort()
-      const copied=computeFormalPhysicalSvg({...drawing})
+      const isPrint=prepared.declaration.layout?.kind==='private-print-layout'
+      const compute=isPrint?computeFormalPhysicalPrint:computeFormalPhysicalSvg
+      const copied=compute({...drawing})
       projecting=true
-      const physical=computeFormalPhysicalSvg(drawing)
-      const repeated=computeFormalPhysicalSvg(drawing)
+      if(project==='wrong-format'){
+        const physical=(isPrint?computeFormalPhysicalSvg:computeFormalPhysicalPrint)(drawing)
+        return {drawing,copied,physical,repeated:compute(drawing)}
+      }
+      let physical=compute(drawing)
+      if(isPrint&&physical.status==='physical-computed'){
+        const grid=physical.physical.print.grid
+        if('pages' in grid||'rustPayload' in physical.physical)throw Error('Unexpected eager private print result')
+        // Only the known tiny independent matrix is materialized by this
+        // test observer, each page obtained through the exact lazy API.
+        const {pageAt,...summary}=grid
+        const requested=project==='last-print-page'?[grid.pageCount-1]:
+          grid.pageCount<=16?Array.from({length:grid.pageCount},(_,i)=>i):[]
+        if(!requested.length)throw Error('Unexpected print fixture size')
+        physical={...physical,physical:{...physical.physical,print:{...physical.physical.print,grid:summary,
+          observedPages:requested.map(pageAt)}}}
+      }
+      const repeated=compute(drawing)
       return {drawing,copied,physical,repeated}
     }`,resolveDir:root,loader:'ts'},bundle:true,write:false,platform:'browser',format:'iife',target:'es2022',define:{'import.meta.env.VITE_EVALUATION_ENGINE':'undefined'}})).outputFiles[0]!.text
   const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
@@ -405,11 +423,11 @@ test('formal saved-source bytes belong to one opened inode under deterministic t
   }
 })
 
-const layoutDeclaration:FormalOutputDeclaration={...declaration,layout:{kind:'private-svg-layout',selection:['cutting'],origin:['origin'],placements:[
+const layoutDeclaration={...declaration,layout:{kind:'private-svg-layout',selection:['cutting'],origin:['origin'],placements:[
   {id:'one',at:{x:40,y:226},scale:2,angleDeg:90,mirror:'both'},
   {id:'two',at:{x:400,y:30},scale:1,angleDeg:0,mirror:true}
-],marginMm:4}}
-function layoutHost(text=layoutSource,selected=layoutDeclaration){
+],marginMm:4}} satisfies FormalOutputDeclaration
+function layoutHost(text=layoutSource,selected:FormalOutputDeclaration=layoutDeclaration){
   const contents=new Map([['entry.ts',text]])
   let state:FormalHostState={projectId:'private-layout',revision:'1',trusted:true,permitted:true,selectedOutput:selected,read:file=>{
     const source=contents.get(file);if(source===undefined)throw Error('Missing saved file')
@@ -621,7 +639,7 @@ export const Hand=definePart({draw:({base}:{base:Point})=>{
   const cold=segment(point(1/0,0),b),notDrawn=segment(a,c)
   return {drawing:{cutting,cold},refs:{cutting,base,notDrawn}}
 }})`
-function parameterHost(caller=parameterCaller,hand=parameterHand,selected=layoutDeclaration){
+function parameterHost(caller=parameterCaller,hand=parameterHand,selected:FormalOutputDeclaration=layoutDeclaration){
   const files=new Map([['entry.ts',caller],['hand.ts',hand]])
   return {current:():FormalHostState=>({projectId:'saved-parameter',revision:'1',trusted:true,permitted:true,selectedOutput:selected,read:file=>{
     const text=files.get(file);if(text===undefined)throw Error('Missing saved dependency')
@@ -742,3 +760,113 @@ test('parameterized formal SVG refuses opaque caller inputs, decoy re-export and
     assert.throws(()=>discoverFormalOutput(layoutDeclaration,h.current()),/Unproven formal public drawing selection|static errors/)
   }
 })
+
+test('private selected print uses exact saved native receipt, separate format and canonical lazy physical pages',()=>actualBrowser(async(_run,project)=>{
+  const {selection:paths,origin,placements}=layoutDeclaration.layout
+  const selection={selection:paths,origin,placements}
+  const projectRoot=mkdtempSync(join(tmpdir(),'nui-private-print-saved-')),entry=join(projectRoot,'entry.ts')
+  const printSource=layoutSource+'\nexport const Ignored=definePart({draw:()=>({drawing:{bad:point(1/0,0)}})})'
+  writeFileSync(entry,printSource)
+  try{
+  for(const settings of printCases){
+    const layout={...selection,kind:'private-print-layout' as const,paper:settings.paper,orientation:settings.orientation,overlapMm:10}
+    const selected:FormalOutputDeclaration={...declaration,id:'chosen-print',layout}
+    let selectedOutput=selected
+    const workspace={isTrusted:true,textDocuments:[]}
+    const owner={projectRoot,workspace,selection:()=>({revision:'print-saved',permitted:true,selectedOutput})}
+    const saved=await prepareSavedFormalSelection(owner,compiler)
+    const {prepared}=saved,authority=saved.authority()
+    assert(authority)
+    const result=await project(prepared,authority)
+    assert.equal(result.drawing.status,'drawing-computed')
+    if(result.drawing.status!=='drawing-computed')assert.fail()
+    const demand=result.drawing.drawing.demand!
+    assert.equal(demand.counts.dispatches,13)
+    assert.equal(demand.frames.filter(f=>f.site===prepared.layoutProof?.rootCallSite).length,1)
+    for(const cold of ['segment(point(1/0,0)','point(1/0,0)','segment(a,c)'])
+      assert.equal(demand.work.some(w=>w.site==='entry.ts:'+printSource.indexOf(cold)),false)
+    assert.equal(demand.work.some(w=>w.site==='entry.ts:'+printSource.lastIndexOf('point(1/0,0)')),false)
+    const physical=result.physical as {status:string;exportEligible:boolean;artifactFingerprint:string;preparationSeal:string;placements:Parameters<typeof assertPrintPhysicalOracle>[0];physical:Parameters<typeof assertPrintPhysicalOracle>[1]&{print:{observedPages:Parameters<typeof assertPrintPhysicalOracle>[3];grid:{pageCount:number}}}}
+    assert.equal(physical.status,'physical-computed',JSON.stringify(physical))
+    assert.equal(physical.exportEligible,false);assert.equal(physical.preparationSeal,authority.preparationSeal)
+    assert.equal(physical.artifactFingerprint,createHash('sha256').update(wasm).digest('hex'))
+    assertPrintPhysicalOracle(physical.placements,physical.physical,settings,physical.physical.print.observedPages)
+    assert.equal(physical.physical.print.grid.pageCount,settings.columns*settings.rows)
+    assert.deepEqual(result.copied,{status:'cancelled',exportEligible:false})
+    assert.deepEqual(result.repeated,{status:'cancelled',exportEligible:false})
+    if(settings.paper==='a4'&&settings.orientation==='portrait'){
+      for(const mode of ['stale-after','stale-during','abort-after'] as const)
+        assert.deepEqual((await project(prepared,authority,undefined,mode)).physical,{status:'cancelled',exportEligible:false})
+      const wrong=await project(prepared,authority,undefined,'wrong-format')
+      assert.deepEqual(wrong.physical,{status:'error',diagnostic:'Formal Layout format mismatch.',exportEligible:false})
+      assert.deepEqual(wrong.repeated,{status:'cancelled',exportEligible:false})
+      selectedOutput=layoutDeclaration
+      assert.equal(saved.authority(),undefined)
+      assert.equal((await project(prepared,saved.authority(),'no-dispatch')).drawing.status,'cancelled')
+      selectedOutput=selected
+      assert.equal(saved.authority(),undefined,'format selection cannot revive retired custody')
+      const current=await prepareSavedFormalSelection(owner,compiler)
+      writeFileSync(entry,printSource+'\n// changed saved print source')
+      assert.equal(current.authority(),undefined)
+      writeFileSync(entry,printSource)
+      assert.equal(current.authority(),undefined)
+      const wrongKind={...prepared,declaration:{...prepared.declaration,layout:layoutDeclaration.layout}}
+      assert.equal((await project(wrongKind,authority,'no-dispatch')).drawing.status,'cancelled')
+      selectedOutput=layoutDeclaration
+      const svg=await prepareSavedFormalSelection(owner,compiler)
+      const wrongSvg=await project(svg.prepared,svg.authority(),undefined,'wrong-format')
+      assert.deepEqual(wrongSvg.physical,{status:'error',diagnostic:'Formal Layout format mismatch.',exportEligible:false})
+      assert.deepEqual(wrongSvg.repeated,{status:'cancelled',exportEligible:false})
+      selectedOutput=selected
+      writeFileSync(entry,printSource.replace('point(17,6)','point(1/0,6)'))
+      const invalid=await prepareSavedFormalSelection(owner,compiler)
+      assert.equal((await project(invalid.prepared,invalid.authority())).drawing.status,'error')
+      writeFileSync(entry,printSource)
+    }
+    console.log(JSON.stringify({settings,counts:demand.counts,pageCount:physical.physical.print.grid.pageCount}))
+  }
+  }finally{rmSync(projectRoot,{recursive:true,force:true})}
+}))
+
+test('private print rejects foreign format, paper, orientation, empty or unusable settings before native computation',()=>{
+  const {selection:paths,origin,placements}=layoutDeclaration.layout
+  const selection={selection:paths,origin,placements}
+  const base={...selection,kind:'private-print-layout' as const,paper:'a4' as const,orientation:'portrait' as const,overlapMm:10}
+  for(const layout of [{...base,marginMm:4},{...base,paper:'letter'},{...base,orientation:'sideways'},{...base,overlapMm:105},{...base,overlapMm:-1},{...base,overlapMm:NaN},{...base,selection:[]},{...base,selection:['notDrawn']}]) {
+    const selected={...declaration,id:'chosen-print',layout} as FormalOutputDeclaration
+    assert.throws(()=>discoverFormalOutput(selected,layoutHost(layoutSource,selected).current()))
+  }
+})
+
+test('private print fails closed on geometric overflow; extreme representable page uses one exact lazy index',()=>actualBrowser(async(_run,project)=>{
+  const {selection:paths,origin,placements}=layoutDeclaration.layout
+  const selection={selection:paths,origin,placements}
+  const base={...selection,kind:'private-print-layout' as const,paper:'a4' as const,orientation:'portrait' as const,overlapMm:10}
+  async function compute(placements:typeof base.placements,mode:PhysicalMode='normal'){
+    const selected={...declaration,id:'chosen-print-bounds',layout:{...base,placements}}
+    const h=layoutHost(layoutSource,selected)
+    const prepared=await prepareFormalComputation(discoverFormalOutput(selected,h.current()),h.current)
+    const result=await project(prepared,formalComputationAuthority(prepared,h.current()),undefined,mode)
+    assert.equal(result.drawing.status,'drawing-computed')
+    if(result.drawing.status!=='drawing-computed')assert.fail()
+    assert.equal(result.drawing.drawing.demand!.counts.dispatches,13)
+    return result.physical
+  }
+  const placement=base.placements[0]!
+  const impossible=await compute([{...placement,scale:Number.MAX_VALUE}])
+  assert.equal((impossible as {status:string}).status,'error')
+  const outside=await compute([{...placement,at:{x:-40,y:226}}])
+  assert.equal((outside as {status:string}).status,'physical-computed')
+  assert.deepEqual((outside as {physical:{print:{warning:unknown}}}).physical.print.warning,{kind:'physical-paper-overflow'})
+  // Shift the same selected finite shape to a far page. No array of pages
+  // is created. Page count is fixed analytically by x/y extent.
+  const farColumns=10_000_000,farRows=10_000_000
+  const far=await compute([{...placement,at:{x:farColumns*190-100,y:farRows*277-100}}],'last-print-page')
+  const physical=far as {status:string;physical:{print:{grid:{columns:number;rows:number;pageCount:number};observedPages:{index:number;row:number;column:number;origin:{x:number;y:number}}[]}}}
+  assert.equal(physical.status,'physical-computed',JSON.stringify(physical))
+  const grid=physical.physical.print.grid
+  assert.deepEqual([grid.columns,grid.rows,grid.pageCount],[farColumns,farRows,farColumns*farRows])
+  assert.equal(physical.physical.print.observedPages.length,1)
+  const page=physical.physical.print.observedPages[0]!
+  assert.deepEqual([page.index,page.row,page.column,page.origin],[grid.pageCount-1,farRows-1,farColumns-1,{x:(farColumns-1)*190-10,y:(farRows-1)*277-10}])
+}))

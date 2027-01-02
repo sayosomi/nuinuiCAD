@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./document": "./src/document-entry.ts",
-    "./workspace": "./src/workspace-entry.ts"
+    "./workspace": "./src/workspace-entry.ts",
+    "./output-settings": "./src/dsl/dslPrintLayoutAttributes.ts"
   }
 }

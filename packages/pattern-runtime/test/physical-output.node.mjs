@@ -12,7 +12,7 @@ import { buildEvaluationOptions } from '../../../src/geometry/productionEvaluati
 import { prepareRustEvaluation } from '../../../src/geometry/rustEvaluationRunner.ts'
 import { evaluationPayloadToResult } from '../../../src/geometry/evaluationPayload.ts'
 import { buildOutputPlan, placeResolvedPathRecipe, placementSides, resolvePhysicalOutput } from '../../../src/output/outputCore.ts'
-import {legacyLayoutSource,assertLayoutPhysicalOracle} from './formal-layout-oracle.ts'
+import {legacyLayoutSource,assertLayoutPhysicalOracle,printCases,assertPrintPhysicalOracle} from './formal-layout-oracle.ts'
 
 const source = [
   'nui 1',
@@ -261,4 +261,13 @@ test('strict canonical SVG analytic preflight refuses hidden invalid grouped pri
   const zero=placeResolvedPathRecipe({kind:'paths',segments:[{kind:'line',start:{x:0,y:0},end:{x:0,y:0}}]},
     'zero','zero',stroke,undefined,{origin:{x:0,y:0},at:{x:0,y:0},scale:1,angleDeg:0,mirror:false},true)
   equalGeometry(resolvePhysicalOutput(svgSettings,zero,true),resolvePhysicalOutput(svgSettings,zero))
+})
+
+test('independent legacy native print plan agrees with all private selected physical page oracle formats',()=>{
+  for(const settings of printCases){
+    const source=legacyLayoutSource.replace('svg S(layout: L, layers: [default], margin: 4)',`print P(layout: L, layers: [default], paper: ${settings.paper}, orientation: ${settings.orientation}, overlap: 10)`)
+    const {doc,plan}=evaluateLegacyFixture(source)
+    const result=plan(doc.document.printOutputs[0])
+    assertPrintPhysicalOracle(result.placements,result,settings,result.print.pages)
+  }
 })
