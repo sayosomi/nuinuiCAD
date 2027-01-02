@@ -5220,6 +5220,8 @@ const testStationDrag=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 const testPolarDrag=async()=>{
+  const privateRead=process.env.NUI_TS_PRIVATE_POLAR==='1'
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('polar-drag.ts'),initial=doc.getText();await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0),text=initial
   assert.ok(!view.diagnostic);await until(canvasActive,'polar Canvas active')
@@ -5249,6 +5251,7 @@ const testPolarDrag=async()=>{
       return rows.findLast(o=>o.type==='numericDragFrame'&&Math.abs(o.values.angle-expected.angle)<1e-7&&Math.abs(o.values.distance-expected.distance)<1e-7)
     },'actual polar Worker projected frame '+name)
     assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    if(privateRead)assert.equal(frame.selectiveNativeCalls,9,'only demanded native constructions')
     const moved=frame.geometry.find(g=>g.path.join('.')===name).point
     close(moved.x,10+expected.distance*Math.cos(expected.angle*Math.PI/180));close(moved.y,10+expected.distance*Math.sin(expected.angle*Math.PI/180))
     write({step:'TS polar '+name+' frame'});await barrier(name)
@@ -5296,8 +5299,9 @@ const testPolarDrag=async()=>{
   const backward=stepped.replace(ray[0],ray[0].replace('distance:'+ray[1],'distance:'+String(Number(ray[1])-1)))
   await until(()=>doc.getText()===backward,'polar distance Step backward with fixed formula')
   assert.equal(doc.version,distanceVersion+1)
-  write({step:'TS polar free and signed ray/circle motion, fixed formulas, grid/Shift, cancel/blur and one native Step edit with Undo/Redo PASS'})
+  write({step:'TS polar free and signed ray/circle motion, fixed formulas, grid/Shift, cancel/blur and one native Step edit with Undo/Redo PASS',privateRead})
   await cmd('workbench.action.closeAllEditors')
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
 const testCartesian=async()=>{
   const doc=await open('cartesian.ts'),initial=doc.getText()

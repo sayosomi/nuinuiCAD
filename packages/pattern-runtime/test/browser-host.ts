@@ -33,12 +33,13 @@ const host = {
   selectivePolarTarget:async(pattern:PreparedPattern,wasm:FixtureArtifact,path:readonly string[])=>{
     const actual=await session.run(pattern,decodeFixtureArtifact(wasm),{})
     const evidence=session.selectivePolarEvidence(actual,path)
+    const roster=session.selectivePolarRoster(actual)
     const wrongPath=session.selectivePolarEvidence(actual,['not-present'])
     const clone=session.selectivePolarEvidence(structuredClone(actual),path)
     const signedZero=evidence&&Object.is(evidence.original.angle,-0)
     authority={...authority,trusted:false}
     const revoked=session.selectivePolarEvidence(actual,path)
-    return {actual,evidence,wrongPath,clone,signedZero,revoked}
+    return {actual,evidence,roster,wrongPath,clone,signedZero,revoked}
   },
   selectivePolarFrames:async(before:PreparedPattern,motion:PreparedPattern,after:PreparedPattern,ordinary:readonly PreparedPattern[],wasm:FixtureArtifact,edits:readonly ArgumentEdit[],vectors:readonly (readonly (number|'-0')[])[])=>{
     const make=(pattern:PreparedPattern)=>new PatternSession(()=>({...pattern.selective?.identity??pattern,trusted:true}),()=>new BrowserWorkerTransport(document),5000)

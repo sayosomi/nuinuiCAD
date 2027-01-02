@@ -171,6 +171,15 @@ export function selectedTangentDragLiteral(table:SourceSites,file:string,text:st
   const literal=selected?.call.operation==='tangentOffset'&&numericLiteral(text,selected.argument)
   return literal&&!/\/\/|\/\*/u.test(literal.text)?{site:selected.call.id,literal:literal as PolarLiteral}:undefined
 }
+// Static bare-literal projection used by the private compiler target;
+// never accepts the ordinary wrapper proof or a fixed expression.
+export function privatePolarDragLiteral(call:CallSite,text:string,role:'angle'|'distance'){
+  const argument=call.operation==='polar'?call.arguments.find(a=>a.role===role):undefined
+  if(!argument||argument.kind!=='literal'||argument.numericMetadata)return
+  const literal=numericLiteral(text,argument)
+  return literal?.role===role?literal as PolarLiteral:undefined
+}
+
 export function selectedPolarDragLiteral(table:SourceSites,file:string,text:string,selection:Span){
   const selected=selectedNumericDragArgument(table,file,text,selection,true)
   const literal=selected?.call.operation==='polar'&&numericLiteral(text,selected.argument)

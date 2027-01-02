@@ -755,6 +755,20 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+if(process.env.NUI_TS_PRIVATE_POLAR==='1')writeFileSync(join(workspace,'polar-drag.ts'),`import {canvas,definePart,point,polar} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const origin=point(10,10),anchor=point(110,80),cold=point(1/0,0)
+  const free=polar(origin,30,30)
+  const ray=polar({from:origin,angle:90+0,distance:30})
+  const circle=polar(origin,0,-18*2)
+  const negative=polar(origin,0+0,-20)
+  const locked=polar(origin,45+0,12+0)
+  const signed=polar(origin,-0,60)
+  const signRay=polar({from:origin,angle:-0*2,distance:-60})
+  return {drawing:{origin,anchor,free,ray,circle,negative,locked,signed,signRay}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'cartesian.ts'),`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const origin=point(0,0),anchor=point(100,80)

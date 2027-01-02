@@ -1,4 +1,4 @@
-import {privatePolarEvidence,validPrivatePolarFrame,validPrivatePolarPlan,verifyPrivatePolarProposal} from './polar-motion-evidence.ts'
+import {privatePolarEvidence,privatePolarRoster,validPrivatePolarFrame,validPrivatePolarPlan,verifyPrivatePolarProposal} from './polar-motion-evidence.ts'
 import {acceptComputedReveals,type ComputedReveal} from './computed-reveal.ts'
 import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence, invocationOccurrenceKey as occurrenceKey } from './source-occurrence.ts'
@@ -74,7 +74,7 @@ export class PatternSession {
   private runningIdentity: ExecutionIdentity | undefined
   private get paintCache(){return paintSnapshots.get(this.paintCustody)}
   private set paintCache(value:PaintSnapshot){if(value)paintSnapshots.set(this.paintCustody,value);else paintSnapshots.delete(this.paintCustody)}
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectiveRanges?:CanvasRangeMembership; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; polarMotion?:Readonly<{plan:SelectivePlan;predecessor:PatternSession;result:ExecutionResult;values:readonly number[]}>; computed?:readonly ComputedReveal[] } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectiveRanges?:CanvasRangeMembership; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; privateArtifact?:Uint8Array; polarMotion?:Readonly<{plan:SelectivePlan;predecessor:PatternSession;result:ExecutionResult;values:readonly number[]}>; computed?:readonly ComputedReveal[] } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number,private readonly paintCustody=new StylePaintCustody()) {
@@ -145,6 +145,13 @@ export class PatternSession {
     if(current?.result!==expected||!current.selectivePlan||!current.selectiveReadNavigation||expected.status!=='success'||!expected.demand||!expected.canvasGeometry)return
     const evidence=privatePolarEvidence(current.selectivePlan,expected.demand,expected.canvasGeometry,path)
     return evidence?structuredClone(evidence):undefined
+  }
+
+  selectivePolarRoster(expected:ExecutionResult){
+    this.authorityChanged()
+    const current=this.latest
+    if(current?.result!==expected||!current.selectivePlan||!current.selectiveReadNavigation||expected.status!=='success'||!expected.demand||!expected.canvasGeometry)return []
+    return structuredClone(privatePolarRoster(current.selectivePlan,expected.demand,expected.canvasGeometry))
   }
 
   // Complete reference replacement requires two live, separately admitted
@@ -235,7 +242,7 @@ export class PatternSession {
     this.authorityChanged();transient.authorityChanged();candidate.authorityChanged()
     const before=this.latest,moving=transient.latest,after=candidate.latest,proof=moving?.polarMotion
     if(this===transient||this===candidate||transient===candidate||before?.result!==expected||moving?.result!==frame||after?.result!==next||
-      !before.selectivePlan||!after.selectivePlan||!before.selectiveReadNavigation||!after.selectiveReadNavigation||!proof||proof.predecessor!==this||proof.result!==expected||
+      !before.selectivePlan||!after.selectivePlan||!before.selectiveReadNavigation||!after.selectiveReadNavigation||!before.privateArtifact||!moving.privateArtifact||!after.privateArtifact||!sameWasm(before.privateArtifact,moving.privateArtifact)||!sameWasm(before.privateArtifact,after.privateArtifact)||!proof||proof.predecessor!==this||proof.result!==expected||
       expected.status!=='success'||frame.status!=='success'||next.status!=='success'||!expected.demand||!frame.demand||!next.demand||!expected.canvasGeometry||!frame.canvasGeometry||!next.canvasGeometry)return false
     return verifyPrivatePolarProposal(before.selectivePlan,proof.plan,after.selectivePlan,expected.demand,frame.demand,next.demand,expected.canvasGeometry,frame.canvasGeometry,next.canvasGeometry,proof.values,edits)
   }
@@ -378,7 +385,7 @@ export class PatternSession {
       const owner=motionPredecessor.session
       owner.authorityChanged()
       const prior=owner.latest,plan=prior?.selectivePlan
-      if(!prior||prior.result!==motionPredecessor.result||prior.result.status!=='success'||!prior.result.demand||!prior.result.canvasGeometry||!prior.selectiveReadNavigation||!plan||
+      if(!prior||prior.result!==motionPredecessor.result||prior.result.status!=='success'||!prior.result.demand||!prior.result.canvasGeometry||!prior.selectiveReadNavigation||!plan||!prior.privateArtifact||!sameWasm(prior.privateArtifact,artifact)||
         !authorized({...identity,trusted:true},prior.identity)||JSON.stringify(plan.sourceObservationSites)!==JSON.stringify(selective.sourceObservationSites)||
         JSON.stringify(plan.sourceUniquePaths)!==JSON.stringify(selective.sourceUniquePaths))return
       return privatePolarEvidence(plan,prior.result.demand,prior.result.canvasGeometry,selective.motion.path)
@@ -498,7 +505,7 @@ export class PatternSession {
             return {status:'error',diagnostic:'Selective motion presentation changed or predecessor retired'}
           // Motion never grants ordinary Source sites, read navigation or
           // Pick proof authority. Only a fresh final source run can do so.
-          this.latest={identity,result,...(selective.motion?.polar&&motionPredecessor?{polarMotion:{plan:selective,predecessor:motionPredecessor.session,result:motionPredecessor.result,values:motionValues}}:{})}
+          this.latest={identity,result,...(selective.motion?.polar&&motionPredecessor?{privateArtifact:artifact,polarMotion:{plan:selective,predecessor:motionPredecessor.session,result:motionPredecessor.result,values:motionValues}}:{})}
           this.retained={transport,identity,bundle,wasm:artifact,transientCanvas,freshSelectiveMotion}
           keep=true
           return result
@@ -512,7 +519,7 @@ export class PatternSession {
         // Keep shared rows; make a single detached projection at the read boundary.
         const observation=result.demand.sourceObservation
         const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:observedSourceOutputs(result.demand)!,uses:result.demand.inputs,inspections:observation.bindingInspections,sourceInspections:observation.inspections,centerPaths:observedCenterPaths(result.demand)}:undefined
-        this.latest={identity,result,...(ranges?{selectiveRanges:ranges}:{}),...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective}:{})}
+        this.latest={identity,result,...(ranges?{selectiveRanges:ranges}:{}),...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective,privateArtifact:artifact}:{})}
         return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){

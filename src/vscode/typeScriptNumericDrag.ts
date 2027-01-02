@@ -23,12 +23,13 @@ class DragController<V extends DragValues> {
   private started=false
   private busy=false
   private released=false
+  private retainedCompletion=false
   private pending:V
   private pendingAt=0
   private last:DragFrame<V>|undefined
   constructor(private readonly session:DragSession,private readonly pattern:PreparedPattern,
     private readonly wasm:Uint8Array,private readonly originalGeometry:readonly CanvasGeometry[],private readonly callbacks:Callbacks<V>,
-    private readonly original:V,private readonly same:(a:V,b:V)=>boolean,private readonly finite:(values:V)=>boolean){
+    private readonly original:V,private readonly same:(a:V,b:V)=>boolean,private readonly finite:(values:V)=>boolean,private readonly retainCompleted=false){
     this.pending=original
   }
   start():void{
@@ -49,8 +50,8 @@ class DragController<V extends DragValues> {
     this.pump()
   }
   cancel():void{
-    if(this.stopped)return
-    this.stopped=true
+    if(this.stopped&&!this.retainedCompletion)return
+    this.stopped=true;this.retainedCompletion=false
     this.session.stop()
   }
   private fail(diagnostic:string):void{
@@ -63,7 +64,7 @@ class DragController<V extends DragValues> {
     if(!this.same(this.pending,this.last.values)){void this.run(this.pending,false,this.pendingAt);return}
     if(this.released){
       const frame=this.last
-      this.cancel()
+      if(this.retainCompleted){this.stopped=true;this.retainedCompletion=true}else this.cancel()
       this.callbacks.complete(frame)
     }
   }
@@ -72,7 +73,7 @@ class DragController<V extends DragValues> {
     try{
       const motion=this.pattern.selective?.motion
       const startedAt=motion?Date.now():0
-      const input=motion&&'dx' in values&&'dy' in values?{values:motion.operands.map(o=>motionNumber(values[cartesianRole(o.role)]))}:values
+      const input=motion?.polar&&'angle' in values&&'distance' in values?{values:motion.operands.map(o=>motionNumber(values[o.role as 'angle'|'distance']))}:motion&&'dx' in values&&'dy' in values?{values:motion.operands.map(o=>motionNumber(values[cartesianRole(o.role)]))}:values
       const result=await this.session.run(this.pattern,this.wasm,input)
       if(this.stopped)return
       if(result.status!=='success'||!result.canvasGeometry||(motion?!result.demand:!result.trace)||result.reuseFallback||result.sourceOutputs||result.sourceUses){
@@ -105,6 +106,17 @@ export class TypeScriptSelectiveCartesianDrag extends DragController<NumericDrag
     const roles=motion.operands.map(o=>cartesianRole(o.role))
     if(motion.operands.some(o=>!Object.is(original[cartesianRole(o.role)],observedMotionNumber(o.original)))||!Number.isFinite(original.dx)||!Number.isFinite(original.dy))throw Error('Selective motion baseline mismatch')
     super(session,pattern,wasm,geometry,callbacks,original,sameCartesian,values=>(['dx','dy'] as const).every(role=>Number.isFinite(values[role])&&(roles.includes(role)||Object.is(values[role],original[role]))))
+  }
+}
+// Use the ordinary polar gesture math and scheduler, but keep the exact
+// admitted last native frame alive only until the separate final proof.
+export class TypeScriptSelectivePolarDrag extends DragController<PolarDragValues>{
+  constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],original:PolarDragValues,callbacks:Callbacks<PolarDragValues>){
+    const motion=pattern.selective?.motion
+    if(!motion?.polar||motion.operands.some(o=>o.role!=='angle'&&o.role!=='distance')||pattern.dragTarget||pattern.polarDragTarget||pattern.bezierDragTarget||pattern.stationDragTarget||pattern.tangentDragTarget||pattern.curveSideStepTarget)throw Error('Selective polar motion requires a private artifact')
+    const roles=motion.operands.map(o=>o.role)
+    if(motion.operands.some(o=>!Object.is(original[o.role as 'angle'|'distance'],observedMotionNumber(o.original))))throw Error('Selective polar baseline mismatch')
+    super(session,pattern,wasm,geometry,callbacks,original,samePolar,values=>(['angle','distance'] as const).every(role=>Number.isFinite(values[role])&&(roles.includes(role)||Object.is(values[role],original[role]))),true)
   }
 }
 export class TypeScriptPolarDrag extends DragController<PolarDragValues>{

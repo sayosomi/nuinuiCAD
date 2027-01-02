@@ -1,6 +1,6 @@
 import type {CanvasGeometry,DemandReceipt,SourceInspection,SourceOutput,SourceOccurrence} from '@nuinuicad/sdk/development'
 import {canonicalMotionRoles,observedMotionNumber,type SelectivePlan} from './contracts.ts'
-import {sameReferenceOccurrence} from './source-occurrence.ts'
+import {sameReferenceOccurrence,exactOccurrenceKey} from './source-occurrence.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 import {privateDemandCartesianMotionGraph} from './source-operation.ts'
 import {fixedOperand} from './station-drag.ts'
@@ -24,36 +24,38 @@ export function consumedPolar(rows:readonly SourceInspection[],site:string,outpu
 
 const samePath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((key,i)=>key===b[i])
 const samePoint=(a:{x:number;y:number},b:{x:number;y:number})=>Object.is(a.x,b.x)&&Object.is(a.y,b.y)
-const unique=(plan:SelectivePlan,origin:SourceOccurrence)=>{
-  const frame=plan.sourceUniquePaths?.find(row=>row.site===origin.site)
-  return !!frame&&origin.ordinal===0&&origin.frames.length===frame.frames.length&&origin.frames.every((f,i)=>f.ordinal===0&&f.site===frame.frames[i])
-}
 export type PrivatePolarOperand=Readonly<{role:'angle'|'distance';range:Span;value:number}>
 
 // Internal read-only target evidence. The owning PatternSession must first
 // admit the actual normal demand receipt. This does not mint a drag target,
 // compiler motion plan, source edit, or transferable navigation authority.
-function readPolarEvidence(plan:SelectivePlan,receipt:DemandReceipt,geometry:readonly CanvasGeometry[],path:readonly string[]){
+function polarEvidenceResolver(plan:SelectivePlan,receipt:DemandReceipt,geometry:readonly CanvasGeometry[]){
   const sites=plan.sourceObservationSites,packet=receipt.sourceObservation
-  if(!sites||!packet||plan.presentationSites||plan.sourceGroups?.length||plan.styleRevision||
-    !privateDemandCartesianMotionGraph(sites,false)||receipt.identity!==JSON.stringify(plan.identity)||!path.length||path.length>128||path.some(key=>typeof key!=='string'||key.length>1024))return
-  const outputs=observedSourceOutputs(receipt)
-  const selectedRows=outputs?.filter(row=>samePath(row.path,path))
+  if(!sites||!packet||!sites.calls.some(call=>call.operation==='polar')||plan.presentationSites||plan.sourceGroups?.length||plan.styleRevision||
+    !privateDemandCartesianMotionGraph(sites,false)||receipt.identity!==JSON.stringify(plan.identity))return
+  const by=<T>(items:readonly T[],key:(item:T)=>string)=>{const out=new Map<string,T[]>();for(const item of items){const group=out.get(key(item))??[];group.push(item);out.set(key(item),group)}return out}
+  const outputs=observedSourceOutputs(receipt)??[],byPath=by(outputs,row=>JSON.stringify(row.path)),byOccurrence=by(outputs,exactOccurrenceKey)
+  const callBySite=new Map(sites.calls.map(c=>[c.id,c])),workBySite=by(receipt.work,row=>row.site),inspectionsBySite=by(packet.inspections,row=>row.target.site),usesBySite=by(receipt.inputs,row=>row.target.site),geometryByPath=by(geometry,row=>JSON.stringify(row.path))
+  const uniquePaths=new Map(plan.sourceUniquePaths?.map(row=>[row.site,row.frames]))
+  const unique=(origin:SourceOccurrence)=>{const frame=uniquePaths.get(origin.site);return !!frame&&origin.ordinal===0&&origin.frames.length===frame.length&&origin.frames.every((f,i)=>f.ordinal===0&&f.site===frame[i])}
+  return (path:readonly string[])=>{
+  if(!path.length||path.length>128||path.some(key=>typeof key!=='string'||key.length>1024))return
+  const selectedRows=byPath.get(JSON.stringify(path))
   const selected=selectedRows?.[0]
-  if(selectedRows?.length!==1||!selected||selected.projection!=='result'||!unique(plan,selected)||outputs?.some(row=>row!==selected&&sameReferenceOccurrence(row,selected)))return
-  const call=sites.calls.find(row=>row.id===selected.site&&row.operation==='polar')
-  if(!call||call.arguments.length!==3)return
-  const work=receipt.work.filter(row=>row.site===call.id)
-  const actual=consumedPolar(packet.inspections,call.id,selected)
-  const drawn=geometry.filter(row=>samePath(row.path,path))
+  if(selectedRows?.length!==1||!selected||selected.projection!=='result'||!unique(selected)||byOccurrence.get(exactOccurrenceKey(selected))?.length!==1)return
+  const call=callBySite.get(selected.site)
+  if(call?.operation!=='polar'||call.arguments.length!==3)return
+  const work=workBySite.get(call.id)??[]
+  const actual=consumedPolar(inspectionsBySite.get(call.id)??[],call.id,selected)
+  const drawn=geometryByPath.get(JSON.stringify(path))??[]
   if(work.length!==1||!sameReferenceOccurrence(work[0]!.origin,selected)||!actual||drawn.length!==1||drawn[0]?.kind!=='point'||!samePoint(drawn[0].point,actual.result))return
-  const uses=receipt.inputs.filter(row=>row.target.site===call.id)
+  const uses=usesBySite.get(call.id)??[]
   const use=uses[0],origin=use?.input
-  const from=packet.inspections.find(row=>row.target.site===call.id&&row.role==='from')?.value
-  if(uses.length!==1||use?.role!=='from'||!sameReferenceOccurrence(use.target,selected)||!origin||!unique(plan,origin)||origin.site===call.id||
+  const from=inspectionsBySite.get(call.id)?.find(row=>row.role==='from')?.value
+  if(uses.length!==1||use?.role!=='from'||!sameReferenceOccurrence(use.target,selected)||!origin||!unique(origin)||origin.site===call.id||
     !['result','start','end'].includes(origin.projection)||origin.member!==undefined||origin.splitId!==undefined||
-    from?.kind!=='point'||!fixedOperand(origin,from,site=>packet.inspections.filter(row=>row.target.site===site)))return
-  const producer=receipt.work.filter(row=>row.site===origin.site)
+    from?.kind!=='point'||!fixedOperand(origin,from,site=>inspectionsBySite.get(site)??[]))return
+  const producer=workBySite.get(origin.site)??[]
   if(producer.length!==1||!sameReferenceOccurrence({...origin,projection:'result'},producer[0]!.origin))return
   const roles=['angle','distance'] as const,operands:PrivatePolarOperand[]=[]
   for(const role of roles){
@@ -63,10 +65,17 @@ function readPolarEvidence(plan:SelectivePlan,receipt:DemandReceipt,geometry:rea
   }
   if(!operands.length||operands.length===2&&operands[0]!.range.start<operands[1]!.range.end&&operands[1]!.range.start<operands[0]!.range.end)return
   return {selected,origin,from:actual.from,result:actual.result,original:{angle:actual.angle,distance:actual.distance},operands}
+  }
 }
 
 export function privatePolarEvidence(plan:SelectivePlan,receipt:DemandReceipt,geometry:readonly CanvasGeometry[],path:readonly string[]){
-  return plan.motion?undefined:readPolarEvidence(plan,receipt,geometry,path)
+  const evidence=plan.motion?undefined:polarEvidenceResolver(plan,receipt,geometry)?.(path)
+  return evidence&&!(evidence.operands.length===1&&evidence.operands[0]!.role==='angle'&&evidence.original.distance===0)?evidence:undefined
+}
+export function privatePolarRoster(plan:SelectivePlan,receipt:DemandReceipt,geometry:readonly CanvasGeometry[]){
+  if(plan.motion)return []
+  const resolve=polarEvidenceResolver(plan,receipt,geometry)
+  return resolve?receipt.outputs.filter(output=>{const evidence=resolve(output.path);return !!evidence&&!(evidence.operands.length===1&&evidence.operands[0]!.role==='angle'&&evidence.original.distance===0)}).map(output=>output.path):[]
 }
 export type PrivatePolarEvidence=NonNullable<ReturnType<typeof privatePolarEvidence>>
 
@@ -85,7 +94,7 @@ export function validPrivatePolarPlan(plan:SelectivePlan,prior:PrivatePolarEvide
 export function validPrivatePolarFrame(plan:SelectivePlan,receipt:DemandReceipt,geometry:readonly CanvasGeometry[],values:readonly number[],prior:PrivatePolarEvidence){
   const motion=plan.motion
   if(!motion||!validPrivatePolarPlan(plan,prior)||motion.operands.length!==values.length||!values.every(Number.isFinite))return
-  const current=readPolarEvidence(plan,receipt,geometry,motion.path)
+  const current=polarEvidenceResolver(plan,receipt,geometry)?.(motion.path)
   if(!current||!sameReferenceOccurrence(current.selected,prior.selected)||!sameReferenceOccurrence(current.origin,prior.origin)||!samePoint(current.from,prior.from))return
   for(const role of ['angle','distance'] as const){
     const index=motion.operands.findIndex(o=>o.role===role)

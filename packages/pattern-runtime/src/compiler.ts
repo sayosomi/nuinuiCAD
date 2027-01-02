@@ -1,3 +1,4 @@
+import {consumedPolar} from './polar-motion-evidence.ts'
 import { proveDemand } from './demand-proof.ts'
 import { inspectFormalPartRoot } from './formal-source.ts'
 import {sealStyleRevision} from './style-revision.ts'
@@ -28,7 +29,7 @@ import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal,verifySelectiveReferenceProposal,verifyPrivateReferenceTransportProposal} from './reference-pick.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import type { BezierSelection } from './bezier-drag.ts'
-import { stepOf, certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, producerKey, instrumentDragTarget, cartesianDragLiterals } from './drag-target.ts'
+import { stepOf, certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, producerKey, instrumentDragTarget, cartesianDragLiterals, privatePolarDragLiteral } from './drag-target.ts'
 export type { CurveSideStepValues, StationDragValues, PolarDragValues, PolarEvidence, BezierDragValues, BezierEvidence, BezierHandle } from '@nuinuicad/sdk/development'
 export type { CertifiedCurveSideStepTarget, CertifiedTangentDragTarget, CertifiedStationDragTarget, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
 export {authoredNumericSourceRanges,selectedAuthoredNumericSourceRange} from './expression-step.ts'
@@ -591,6 +592,43 @@ export function selectiveCartesianTarget(plan:SelectivePlan,snapshot:PatternSnap
 }
 export function selectiveCartesianRoster(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,outputs:readonly SourceOutput[]){
   const resolve=selectiveCartesianResolver(plan,snapshot,entry,authority)
+  return resolve?outputs.filter(output=>!!resolve(output)).map(output=>output.path):[]
+}
+
+// Static source half of the private polar candidate. The webview owns the
+// actual admitted normal receipt and rechecks it before dispatch; neither
+// these detached inspections nor this shape grants ordinary drag authority.
+function selectivePolarResolver(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,inspections:readonly SourceInspection[],onlyRole?:'angle'|'distance'){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources),sites=plan.sourceObservationSites
+  if(!sites||plan.motion||plan.presentationSites||plan.styleRevision||plan.sourceGroups?.length||!privateDemandCartesianMotionGraph(sites,false)||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
+  const framesBySite=new Map(plan.sourceUniquePaths?.map(row=>[row.site,row.frames])),calls=new Map(sites.calls.filter(call=>call.operation==='polar').map(call=>[call.id,call])),rows=new Map<string,SourceInspection[]>(),hashes=new Map<string,string>()
+  for(const row of inspections){const group=rows.get(row.target.site)??[];group.push(row);rows.set(row.target.site,group)}
+  return (selected:SourceOutput)=>{
+  const frames=framesBySite.get(selected.site)
+  if(!frames||selected.projection!=='result'||selected.ordinal!==0||selected.frames.length!==frames.length||selected.frames.some((f,i)=>f.site!==frames[i]||f.ordinal!==0)||!selected.path.length||selected.path.length>128)return
+  const call=calls.get(selected.site),text=call&&sources.get(call.file)
+  if(!call||text===undefined)return
+  const hash=hashes.get(call.file)??createHash('sha256').update(text).digest('hex');hashes.set(call.file,hash)
+  if(hash!==call.fileHash)return
+  const actual=consumedPolar(rows.get(call.id)??[],call.id,selected)
+  if(!actual)return
+  const literal=(role:'angle'|'distance')=>{
+    if(onlyRole&&role!==onlyRole)return
+    const chosen=privatePolarDragLiteral(call,text,role)
+    return chosen&&Object.is(chosen.value,actual[role])?chosen:undefined
+  }
+  const angle=literal('angle'),distance=literal('distance')
+  if(!angle&&!distance||angle&&!distance&&actual.distance===0)return
+  const roles=(['angle','distance'] as const).filter(role=>role==='angle'?!!angle:!!distance)
+  const target:import('./drag-target.ts').CertifiedPolarDragTarget={operation:'polar',site:call.id,path:frames,outputPath:[...selected.path],writable:roles,original:{angle:actual.angle,distance:actual.distance},file:call.file,fileHash:call.fileHash,occurrence:selected,call:call.call,from:actual.from,...(angle?{angle}:{}),...(distance?{distance}:{})}
+  return {request:{site:call.id,roles,path:[...selected.path]},target}
+  }
+}
+export function selectivePolarTarget(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,selected:SourceOutput,inspections:readonly SourceInspection[],onlyRole?:'angle'|'distance'){
+  return selectivePolarResolver(plan,snapshot,entry,authority,inspections,onlyRole)?.(selected)
+}
+export function selectivePolarRoster(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,outputs:readonly SourceOutput[],inspections:readonly SourceInspection[]){
+  const resolve=selectivePolarResolver(plan,snapshot,entry,authority,inspections)
   return resolve?outputs.filter(output=>!!resolve(output)).map(output=>output.path):[]
 }
 
