@@ -60,6 +60,16 @@ const Drawing=definePart({draw:()=>{
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+if(['transform','mirrorMove'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX))writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,offset,segment,transform,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const base=point(0,0),tip=offset(base,40,0),alt=point(20,20),unused=point(70,80)
+  const initial=segment(base,tip),alternative=segment(tip,alt)
+  ${process.env.NUI_TS_SELECTIVE_COMPLEX==='transform'?'const dest=point(0,-20)':'const axis1=point(0,-10),axis2=point(40,-10)'}
+  const line=${process.env.NUI_TS_SELECTIVE_COMPLEX==='transform'?'transform(initial,{from:base,to:dest})':'mirrorMove(initial,axis1,axis2)'}
+  return {drawing:{base,tip,alt,initial,alternative,line}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter')writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,arc,extendTrim,split,between} from '@nuinuicad/sdk'
 const Drawing=definePart({draw:()=>{
   const a=point(0,0),b=point(40,0),other=point(100,0),end=point(0,5),cut=point(3,4)
