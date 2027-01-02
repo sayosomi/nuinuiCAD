@@ -300,6 +300,16 @@ ordered membership of a source-only drawable set. Fresh candidate compilation
 checks stable member identities and their selector/composition provenance, not
 equal names or coordinates. Static namespace ownership is independent of runtime parent depth.
 
+TypeScript finite Named-object membership is edited through the checked Source
+authoring roster, not a Canvas geometry or mutable collection. Existing selected
+keys and available declarations share one compiler-owned snapshot receipt.
+Source edits preserve retained property text, order and lexical bindings;
+removal changes only literal membership, never the underlying declaration.
+Public references without a proved reverse-consumer boundary, inline bindings
+and ambiguous comment ownership are locked against removal. New diagnostics
+are compared by mapped source position and identity. The native editor applies
+one Undo transaction; neither candidate discovery nor editing opens Canvas.
+
 The same source interpretation reaches the registered Canvas and Output
 Preview Source replacement path. Canonical edits, history fallback, and graph-backed
 Source editing retain exact source ownership rather than guessing from displayed shapes.

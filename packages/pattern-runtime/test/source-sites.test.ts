@@ -3,7 +3,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import { readFileSync } from 'node:fs'
 import { analyzeCanvasSourceSites, analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
-import { inspectNamedObjectAddition, proposeNamedObjectAddition, namedObjectContextSpans, inspectNamedMember, sequentialMemberAt, type SequentialMemberDiscovery, selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
+import { inspectNamedObjectMemberEdit, proposeNamedObjectMemberEdit, inspectNamedObjectAddition, proposeNamedObjectAddition, namedObjectContextSpans, sourceRosterContextSpans, inspectNamedMember, sequentialMemberAt, type SequentialMemberDiscovery, selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
 import type { Span } from '../src/source-sites.ts'
 
 const sdk = new Map(['binding.ts','geometry.ts','index.ts','development.ts','part-reuse.ts','demand.ts','demand-wire.ts','demand-path-data.ts','named-target.ts'].map(name =>
@@ -1501,4 +1501,95 @@ export const view=canvas({draw:()=>Draw({})})`
     assert.equal(proposeNamedObjectAddition(current,file,[{start:outside,end}],valid!.targets[0]!.id,['side']),undefined)
   }
   assert.equal(inspectNamedObjectAddition(current,file,[{start,end},{start:text.indexOf('foreign=segment'),end:text.indexOf('foreign=segment')}]),undefined)
+})
+
+
+function membershipFixture(members:string,returned='return {drawing:{cutting},refs:{base}}'){
+  return `import {canvas,definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const base=point(0,0)
+ const side=segment(base,point(10,0))
+ const upper=segment(base,point(0,10))
+ const lower=segment(base,point(0,-10))
+ const extra=segment(base,point(20,10))
+ const cutting={${members}} satisfies Named<Path>
+ ${returned}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+}
+function membership(text:string){
+  const file='entry.ts',current=snapshot(text),start=text.indexOf('const cutting'),selection={start,end:start}
+  const inspection=inspectNamedObjectMemberEdit(current,file,selection)
+  const propose=(selected:string[])=>inspection&&proposeNamedObjectMemberEdit(current,file,selection,selected,inspection)
+  const patch=(selected:string[])=>{const edits=propose(selected);return edits?.reduceRight((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text)}
+  return {current,file,selection,inspection,propose,patch}
+}
+test('Named membership offers selected and unselected rows, preserves declarations and rejects stale authority',()=>{
+  const text=membershipFixture('side, top: upper, lower')
+  const edit=membership(text)
+  const spans=sourceRosterContextSpans(text)
+  assert.ok(spans.members.some(span=>span.start<=edit.selection.start&&span.end>=edit.selection.end))
+  assert.equal(spans.members.some(span=>span.start<=text.indexOf('const side')&&span.end>=text.indexOf('const side')),false)
+  assert.deepEqual(edit.inspection?.rows.map(row=>[row.name,row.selected,row.sourceName]),[['side',true,'side'],['top',true,'upper'],['lower',true,'lower'],['extra',false,undefined]])
+  assert.deepEqual(edit.propose(['side','top','lower']),[])
+  assert.equal(edit.patch(['top','extra']),text.replace('{side, top: upper, lower}','{top: upper, extra}'))
+  assert.equal(edit.propose(['side','side']),undefined)
+  assert.equal(edit.propose(['unknown']),undefined)
+  assert.equal(proposeNamedObjectMemberEdit(snapshot(text+'\n'),edit.file,edit.selection,['top'],edit.inspection!),undefined)
+  assert.equal(proposeNamedObjectMemberEdit(edit.current,edit.file,edit.selection,['top'],structuredClone(edit.inspection!)),undefined)
+})
+test('Named membership preserves exact retained property text and trailing style for removal runs',()=>{
+  for(const [members,keep,expected] of [
+    ['side, upper, lower',['upper'],'upper'],
+    ['side, upper, lower,',['side'],'side, '],
+    ['side, upper, lower',['side','lower'],'side, lower'],
+    ['side, upper, lower',[],''],
+    ['side, upper, lower,',[],''],
+  ] as const){
+    const text=membershipFixture(members)
+    assert.equal(membership(text).patch([...keep]),membershipFixture(expected),members+' -> '+keep)
+  }
+  const text=membershipFixture('\n   side,\n   upper,\n   lower,\n ').replaceAll('\n','\r\n')
+  const patched=membership(text).patch(['side','lower','extra'])
+  assert.ok(patched)
+  assert.ok(patched.includes('side,\r\n   lower,\r\n   extra,\r\n'))
+  assert.equal(patched.replaceAll('\r\n','').includes('\n'),false)
+})
+test('Named membership locks public, inline and comment-adjacent rows and rejects local broken reference',()=>{
+  for(const body of ['return {drawing:{cutting},refs:{cutting}}','return {cutting}','const refs={base};return {drawing:{cutting},refs}']){
+    const edit=membership(membershipFixture('side, upper',body))
+    assert.deepEqual(edit.inspection?.rows.filter(row=>row.selected).map(row=>row.locked),['public','public'])
+    assert.equal(edit.propose(['upper']),undefined)
+    if(body!=='return {cutting}')assert.ok(edit.propose(['side','upper','extra']),body)
+  }
+  const comments=membership(membershipFixture('side, /* keep */ upper, lower'))
+  assert.equal(comments.inspection?.rows.find(row=>row.name==='side')?.locked,'comment')
+  assert.equal(comments.propose(['upper','lower']),undefined)
+  const inline=membership(membershipFixture('side, direct: segment(base, point(5,2))'))
+  assert.equal(inline.inspection?.rows.find(row=>row.name==='direct')?.locked,'binding')
+  assert.equal(inline.propose(['side']),undefined)
+  const referenced=membership(membershipFixture('side, upper','const n=cutting.side.length;return {drawing:{cutting},refs:{base,n}}'))
+  assert.ok(referenced.inspection,'the reference is admitted; semantic recheck must block its removal')
+  assert.equal(referenced.propose(['upper']),undefined)
+  const dynamic=membership(membershipFixture('side, upper','const keys=Object.keys(cutting);return {drawing:{cutting},refs:{base}}'))
+  assert.equal(dynamic.inspection,undefined)
+})
+
+
+test('Named membership rejects unsafe existing property keys and preserves full-replacement trailing comma style',()=>{
+  for(const key of ['__proto__','constructor','prototype','toJSON','valueOf','toString','hasOwnProperty']){
+    for(const property of [key,JSON.stringify(key)]){
+      const text=membershipFixture(property+': side, upper')
+      const checked=membership(text)
+      assert.equal(checked.inspection,undefined,property)
+      assert.equal(inspectNamedObjectAddition(checked.current,checked.file,[checked.selection]),undefined,property)
+    }
+  }
+  const inline=membershipFixture('side, upper,')
+  assert.equal(membership(inline).patch(['extra']),membershipFixture(' extra, '))
+  const multiline=membershipFixture('\n       side,\n       upper,\n ').replaceAll('\n','\r\n')
+  const patched=membership(multiline).patch(['extra'])
+  assert.ok(patched)
+  assert.ok(patched.includes('       extra,\r\n '),'original member indent and trailing comma preserved')
+  assert.equal(patched.replaceAll('\r\n','').includes('\n'),false)
 })

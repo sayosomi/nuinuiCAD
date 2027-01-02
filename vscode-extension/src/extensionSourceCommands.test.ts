@@ -6927,7 +6927,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Canvas menu mutation": "webview.duplicateAsSnapshot",
     "Single proof": "copyCanvasReference goToSourceDefinition",
     "Selection": "clearCanvasSelection selectParentGroup selectInstance",
-    "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences moveElementToGroup convertPointToCoordinate shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber copySourceGeometryReference addReturnGeometry addNamedObjectGeometry",
+    "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences moveElementToGroup convertPointToCoordinate shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber copySourceGeometryReference addReturnGeometry addNamedObjectGeometry editNamedObjectMembers",
     "Open/find": "openCanvas findUnusedItems",
     "Output": "exportSewingJson showSeamLengths openOutputPreview revealInOutputPreview outputPreviewUndo outputPreviewRedo resetOutputPreviewView fitOutputPreview clearOutputPreviewFocus exportCurrentOutput",
     "Canvas history/view/create": "zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasDirectionArrows toggleCanvasFills toggleCanvasDraggableTargets toggleCanvasElementNames toggleCanvasPoints toggleCanvasGridSnap toggleCanvasGrid configureCanvasGrid createFreePointAtPointer",
@@ -6939,8 +6939,8 @@ it("#2161 classifies every native and hidden command registration", async () => 
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
   };
-  expect(manifestIds).toHaveLength(71);
-  expect(new Set(manifestIds).size).toBe(71);
+  expect(manifestIds).toHaveLength(72);
+  expect(new Set(manifestIds).size).toBe(72);
   expect(manifest.contributes.commands.map(item => item.command).sort()).toEqual([...manifestIds].sort());
   setup(false);
   const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));

@@ -275,6 +275,10 @@
           "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)"
         },
         {
+          "command": "nuinuiCAD.editNamedObjectMembers",
+          "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)"
+        },
+        {
           "command": "nuinuiCAD.addReturnGeometry",
           "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)"
         },
@@ -787,6 +791,11 @@
           "group": "2_reference@3"
         },
         {
+          "command": "nuinuiCAD.editNamedObjectMembers",
+          "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsNamedMemberEditAvailable",
+          "group": "2_reference@4"
+        },
+        {
           "command": "nuinuiCAD.addReturnGeometry",
           "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable",
           "group": "2_reference@2"
@@ -839,6 +848,12 @@
         "title": "%command.addNamedObjectGeometry.title%",
         "category": "nuinuiCAD",
         "enablement": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsNamedObjectAvailable"
+      },
+      {
+        "command": "nuinuiCAD.editNamedObjectMembers",
+        "title": "%command.editNamedObjectMembers.title%",
+        "category": "nuinuiCAD",
+        "enablement": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsNamedMemberEditAvailable"
       },
       {
         "command": "nuinuiCAD.addReturnGeometry",

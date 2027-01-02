@@ -282,7 +282,8 @@ function reference(expression: ts.Expression): boolean {
       && ts.isNumericLiteral(expression.argumentExpression) && reference(expression.expression)
 }
 
-function propertyKey(name: ts.PropertyName) {
+function propertyKey(name: ts.PropertyName|undefined) {
+  if(!name)return undefined
   return ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined
 }
 
@@ -1627,8 +1628,8 @@ function namedObjectTargets(source:ts.SourceFile){
 function namedObjectContextRange(source:ts.SourceFile,target:NamedObjectTarget){
   return target.statement.declarationList.declarations.length===1?returnStatementContextRange(source,target.statement):range(target.declaration)
 }
-function namedObjectSpansFromSource(source:ts.SourceFile):readonly Span[]{
-  const targets=namedObjectTargets(source),spans:Span[]=[]
+function namedObjectSpansFromSource(source:ts.SourceFile,targets=namedObjectTargets(source)):readonly Span[]{
+  const spans:Span[]=[]
   for(const target of targets){
     spans.push(namedObjectContextRange(source,target))
     if(!ts.isBlock(target.callback.body))continue
@@ -1644,7 +1645,8 @@ export function namedObjectContextSpans(text:string):readonly Span[]{
 }
 export function sourceRosterContextSpans(text:string){
   const source=ts.createSourceFile('source.ts',text,ts.ScriptTarget.Latest,true)
-  return {returns:returnGeometrySpansFromSource(source),named:namedObjectSpansFromSource(source)}
+  const targets=namedObjectTargets(source)
+  return {returns:returnGeometrySpansFromSource(source),named:namedObjectSpansFromSource(source,targets),members:targets.map(target=>namedObjectContextRange(source,target))}
 }
 function checkedNamedLeaf(checker:ts.TypeChecker,target:NamedObjectTarget){
   const reference=target.annotation
@@ -1798,7 +1800,7 @@ function geometryAuthoringAnalysis(program:ts.Program,source:ts.SourceFile,targe
   for(const property of object.properties){
     if(!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property))return undefined
     const key=propertyKey(property.name)
-    if(key===undefined||existing.has(key))return undefined
+    if(key===undefined||existing.has(key)||expected&&(!nameIsSafe(key)||Object.hasOwn(Object.prototype,key)))return undefined
     existing.add(key)
     if(ts.isShorthandPropertyAssignment(property)&&property.objectAssignmentInitializer)return undefined
     const symbol=ts.isShorthandPropertyAssignment(property)?checker.getShorthandAssignmentValueSymbol(property):returnedSymbol(property.initializer)
@@ -1838,14 +1840,23 @@ function geometryAuthoringAnalysis(program:ts.Program,source:ts.SourceFile,targe
     return result?{kind:result,leaves}:undefined
   }
   const explicitReturned=new Set<ts.Expression>()
+  const existingMembers:{name:string;kind:ReturnGeometryCandidate['kind'];property:ts.PropertyAssignment|ts.ShorthandPropertyAssignment;binding?:ts.VariableDeclaration}[]=[]
   let opaqueDrawing=false
   if(owner.explicit)for(const property of object.properties){
     if(!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property))return undefined
     const evidence=explicitGeometry(ts.isPropertyAssignment(property)?property.initializer:property.name)
     // Existing opaque drawing values cannot establish duplicate exclusion
     // for a new container. Keep the existing direct authoring scope only.
-    if(evidence)for(const leaf of evidence.leaves)explicitReturned.add(leaf)
-    else opaqueDrawing=true
+    if(evidence){
+      for(const leaf of evidence.leaves)explicitReturned.add(leaf)
+      if(expected){
+        const name=propertyKey(property.name),value=ts.isPropertyAssignment(property)?property.initializer:property.name
+        const ref=ts.isShorthandPropertyAssignment(property)?checker.getShorthandAssignmentValueSymbol(property):ts.isIdentifier(value)?checker.getSymbolAtLocation(value):undefined
+        const binding=ref&&canonical(ref)?local.get(ref):undefined
+        if(name===undefined)return undefined
+        existingMembers.push({name,kind:evidence.kind,property,...(binding?{binding}:{})})
+      }
+    }else opaqueDrawing=true
   }
   if(expected&&opaqueDrawing)return undefined
   const selectedLeaves=new Map<string,ReadonlySet<ts.Expression>>()
@@ -1865,7 +1876,7 @@ function geometryAuthoringAnalysis(program:ts.Program,source:ts.SourceFile,targe
       if(explicit)selectedLeaves.set(name,explicit.leaves)
     }
   }
-  return {source,object,candidates,program,selectedLeaves,declarations}
+  return {source,object,candidates,program,selectedLeaves,declarations,existingMembers}
 }
 export function returnGeometryCandidates(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number):readonly ReturnGeometryCandidate[]|undefined{
   return returnGeometryAnalysis(sources,sdk,file,offset)?.candidates
@@ -1918,8 +1929,8 @@ function namedObjectScope(source:ts.SourceFile,checker:ts.TypeChecker,target:Nam
     objectSymbol?.declarations?.length===1&&objectSymbol.valueDeclaration===target.declaration
   return {scopeLine,...(scopeName===undefined?{}:{scopeName}),...(stable?{preferenceKey:JSON.stringify([scopeName,target.declaration.name.getText(source)])}:{})}
 }
-type NamedObjectAdditionAnalysis=Readonly<{route:'object'|'source';targets:readonly {info:NamedObjectAdditionTarget;analysis:NonNullable<ReturnType<typeof geometryAuthoringAnalysis>>}[]}>
-function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[],onRefusal?:(reason:NamedObjectAdditionRefusal)=>void):NamedObjectAdditionAnalysis|undefined{
+type NamedObjectAdditionAnalysis=Readonly<{route:'object'|'source';targets:readonly {info:NamedObjectAdditionTarget;analysis:NonNullable<ReturnType<typeof geometryAuthoringAnalysis>>;target:NamedObjectTarget}[]}>
+function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[],onRefusal?:(reason:NamedObjectAdditionRefusal)=>void,memberEdit=false):NamedObjectAdditionAnalysis|undefined{
   const invalid=()=>{onRefusal?.({kind:'invalid-selection'});return undefined}
   if(!sources.has(file)||!selections.length||selections.length>64)return invalid()
   const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file),checker=program.getTypeChecker()
@@ -1931,6 +1942,7 @@ function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:Read
   const priority:Record<NamedObjectAdditionRefusal['kind'],number>={'no-target':0,scope:1,'invalid-selection':2,'not-preceding':3,'not-complete':4,ineligible:5,duplicate:5,incompatible:6}
   const reject=(reason:NamedObjectAdditionRefusal)=>{if(priority[reason.kind]>priority[refusal.kind])refusal=reason}
   const route=objectHits.length?'object':'source'
+  if(memberEdit&&route!=='object')return invalid()
   const results:NamedObjectAdditionAnalysis['targets'][number][]=[]
   const literalUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
   for(const target of objectHits.length?objectHits:targets){
@@ -1939,7 +1951,7 @@ function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:Read
     // Existing keys must be plain and exact, with no opaque member whose
     // identity would make duplicate exclusion impossible.
     const analysis=geometryAuthoringAnalysis(program,source,target,expected)
-    if(!analysis?.candidates.length)continue
+    if(!analysis||!analysis.candidates.length&&!memberEdit)continue
     const selected=new Set<string>()
     if(route==='source'){
       if(!ts.isBlock(target.callback.body))continue
@@ -1985,7 +1997,7 @@ function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:Read
     }
     const name=target.declaration.name.getText(source)
     results.push({info:{id:target.range.start,name,line:source.getLineAndCharacterOfPosition(target.range.start).line+1,...namedObjectScope(source,checker,target),
-      candidates:analysis.candidates,selected:analysis.candidates.filter(c=>selected.has(c.name)).map(c=>c.name)},analysis})
+      candidates:analysis.candidates,selected:analysis.candidates.filter(c=>selected.has(c.name)).map(c=>c.name)},analysis,target})
   }
   if(!results.length){onRefusal?.(refusal);return undefined}
   return {route,targets:results}
@@ -2012,9 +2024,177 @@ export function planNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:R
   return planGeometryRosterAddition(target.analysis,sources,sdk,file,names,undefined,true)
 }
 
+
+// Edit the membership of one exact finite Named literal. Existing geometry
+// declarations remain untouched. Until reverse caller ownership is known,
+// public records and ambiguous/comment-bearing properties are locked for
+// removal, while safe additions use the same canonical authoring analysis.
+export type NamedObjectMemberEditRow=Readonly<{name:string;kind:ReturnGeometryCandidate['kind'];selected:boolean;sourceName?:string;locked?:'public'|'binding'|'comment'}>
+export type NamedObjectMemberEditInspection=Readonly<{target:number;name:string;rows:readonly NamedObjectMemberEditRow[]}>
+const memberEditReceipts=new WeakMap<NamedObjectMemberEditInspection,Readonly<{
+  target:NamedObjectAdditionAnalysis['targets'][number];file:string;selection:Span;sources:ReadonlyMap<string,string>
+}>>()
+function memberEditPublic(target:NamedObjectTarget,checker:ts.TypeChecker){
+  // The explicit return envelope is the public/reference boundary. The
+  // current forward source graph cannot prove unseen reverse callers of
+  // a record exposed under refs. Do not infer privacy from missing uses.
+  if(!ts.isBlock(target.callback.body))return true
+  const statements=target.callback.body.statements.filter(ts.isReturnStatement)
+  const statement=statements.length===1?statements[0]:undefined
+  if(!statement?.expression||!singleCallbackReturn(target.callback,statement))return true
+  const returned=unwrapReturnExpression(statement.expression)
+  if(!ts.isObjectLiteralExpression(returned)||returned.properties.some(p=>!ts.isPropertyAssignment(p)&&!ts.isShorthandPropertyAssignment(p)))return true
+  const symbol=checker.getSymbolAtLocation(target.declaration.name)
+  if(!symbol)return true
+  const drawings=returned.properties.filter(p=>propertyKey(p.name)==='drawing')
+  const refs=returned.properties.filter(p=>propertyKey(p.name)==='refs')
+  if(drawings.length!==1||refs.length>1||returned.properties.some(p=>!['drawing','refs'].includes(propertyKey(p.name)??'')))return true
+  const root=refs[0]
+  if(!root)return false
+  // A shorthand or nonliteral public envelope cannot establish privacy.
+  if(!ts.isPropertyAssignment(root)||!ts.isObjectLiteralExpression(unwrapReturnExpression(root.initializer)))return true
+  // A record whose own exact identifier occurs in refs is public; a read
+  // of one of its members is conservatively public in this first slice.
+  function refers(node:ts.Node):boolean{
+    if(ts.isIdentifier(node)){
+      const actual=ts.isShorthandPropertyAssignment(node.parent)&&node.parent.name===node?checker.getShorthandAssignmentValueSymbol(node.parent):checker.getSymbolAtLocation(node)
+      if(actual===symbol)return true
+    }
+    return ts.forEachChild(node,refers)===true
+  }
+  return refers(root)
+}
+function namedMemberCommas(source:ts.SourceFile,object:ts.ObjectLiteralExpression){
+  const list=object.getChildren(source).find(child=>child.kind===ts.SyntaxKind.SyntaxList)
+  if(!list)return undefined
+  const commas=list.getChildren(source).filter(child=>child.kind===ts.SyntaxKind.CommaToken)
+  return commas.length===Math.max(0,object.properties.length-1)+(object.properties.hasTrailingComma?1:0)?commas:undefined
+}
+function hasComment(text:string){
+  const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)
+  for(let token=scanner.scan();token!==ts.SyntaxKind.EndOfFileToken;token=scanner.scan())if(token===ts.SyntaxKind.SingleLineCommentTrivia||token===ts.SyntaxKind.MultiLineCommentTrivia)return true
+  return false
+}
+function memberRows(entry:NamedObjectAdditionAnalysis['targets'][number]):readonly NamedObjectMemberEditRow[]|undefined{
+  const {analysis,target}=entry,{source,object,existingMembers}=analysis,checker=analysis.program.getTypeChecker()
+  const commas=namedMemberCommas(source,object)
+  if(!commas||existingMembers.length!==object.properties.length)return undefined
+  const publicRecord=memberEditPublic(target,checker)
+  const rows:NamedObjectMemberEditRow[]=existingMembers.map((member,index)=>{
+    const {property,binding}=member,next=object.properties[index+1]
+    // Adjacent comment trivia stays anchored to its author-written member.
+    // Do not guess whether a leading/trailing comment belongs to the next row.
+    const trivia=source.text.slice(property.getFullStart(),next?.getStart(source)??object.end-1)
+    const sourceName=binding?.name.getText(source)
+    const locked=publicRecord?'public':!binding?'binding':hasComment(trivia)?'comment':undefined
+    return {name:member.name,kind:member.kind,selected:true,...(sourceName?{sourceName}:{}),...(locked?{locked}: {})}
+  })
+  for(const candidate of analysis.candidates)rows.push({...candidate,selected:false})
+  return rows
+}
+export function inspectNamedObjectMemberEdit(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selection:Span):NamedObjectMemberEditInspection|undefined{
+  const result=namedObjectAdditionAnalysis(sources,sdk,file,[selection],undefined,true),target=result?.targets[0]
+  if(result?.route!=='object'||result.targets.length!==1||!target)return undefined
+  const rows=memberRows(target)
+  if(!rows?.length)return undefined
+  const inspection:NamedObjectMemberEditInspection=Object.freeze({target:target.info.id,name:target.info.name,rows:Object.freeze(rows.map(row=>Object.freeze(row)))})
+  memberEditReceipts.set(inspection,{target,file,selection:{...selection},sources:new Map(sources)})
+  return inspection
+}
+function removeNamedMemberRuns(source:ts.SourceFile,object:ts.ObjectLiteralExpression,remove:ReadonlySet<string>):string|undefined{
+  const commas=namedMemberCommas(source,object),properties=[...object.properties]
+  if(!commas)return undefined
+  const ranges:Span[]=[]
+  for(let i=0;i<properties.length;){
+    const key=propertyKey(properties[i]!.name)
+    if(key===undefined)return undefined
+    if(!remove.has(key)){i++;continue}
+    const first=i
+    while(i+1<properties.length&&remove.has(propertyKey(properties[i+1]!.name)??''))i++
+    const last=i++,following=properties[last+1]
+    const start=following||object.properties.hasTrailingComma||first===0?properties[first]!.getStart(source):commas[first-1]!.getStart(source)
+    const end=following?following.getStart(source):object.properties.hasTrailingComma?commas[last]!.end:properties[last]!.end
+    if(start>=end||hasComment(source.text.slice(start,end)))return undefined
+    ranges.push({start,end})
+  }
+  return ranges.length?[...ranges].reverse().reduce((text,span)=>text.slice(0,span.start)+text.slice(span.end),source.text):source.text
+}
+function noNewMappedAuthorDiagnostics(before:ts.Program,after:ts.Program,file:string,edit:ArgumentEdit){
+  const key=(d:ts.Diagnostic,start:number|undefined)=>JSON.stringify([d.code,d.category,ts.flattenDiagnosticMessageText(d.messageText,'\n'),start,d.length])
+  const delta=edit.newText.length-(edit.range.end-edit.range.start)
+  for(const current of after.getSourceFiles()){
+    const path=authorPath(current.fileName)
+    if(!path)continue
+    const old=before.getSourceFile(current.fileName)
+    if(!old)return false
+    const diagnostics=[...before.getSyntacticDiagnostics(old),...before.getSemanticDiagnostics(old)],remaining=new Map<string,number>()
+    for(const diagnostic of diagnostics){
+      let start=diagnostic.start
+      if(path===file&&start!==undefined){
+        const end=start+(diagnostic.length??0)
+        if(start>=edit.range.end)start+=delta
+        else if(end>edit.range.start)continue // no unproven remapping inside the edited literal
+      }
+      const k=key(diagnostic,start);remaining.set(k,(remaining.get(k)??0)+1)
+    }
+    for(const diagnostic of [...after.getSyntacticDiagnostics(current),...after.getSemanticDiagnostics(current)]){
+      const k=key(diagnostic,diagnostic.start),count=remaining.get(k)??0
+      if(!count)return false
+      remaining.set(k,count-1)
+    }
+  }
+  return true
+}
+export function planNamedObjectMemberEdit(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selection:Span,selected:readonly string[],inspection:NamedObjectMemberEditInspection):readonly ArgumentEdit[]|undefined{
+  const receipt=memberEditReceipts.get(inspection)
+  if(!receipt||receipt.file!==file||receipt.selection.start!==selection.start||receipt.selection.end!==selection.end||receipt.sources.size!==sources.size||[...sources].some(([key,text])=>receipt.sources.get(key)!==text)||!programInputsCurrent(receipt.target.analysis.program,sources,sdk))return undefined
+  const {analysis}=receipt.target,rows=memberRows(receipt.target)
+  if(!rows||new Set(selected).size!==selected.length||selected.some(key=>!rows.some(row=>row.name===key))||rows.some(row=>row.locked&&!selected.includes(row.name)))return undefined
+  const remove=new Set(rows.filter(row=>row.selected&&!selected.includes(row.name)).map(row=>row.name)),add=analysis.candidates.filter(row=>selected.includes(row.name)).map(row=>row.name)
+  if(!remove.size&&!add.length)return []
+  const addedLeaves=new Set<ts.Expression>()
+  for(const name of add)for(const leaf of analysis.selectedLeaves.get(name)??[]){if(addedLeaves.has(leaf))return undefined;addedLeaves.add(leaf)}
+  const {source,object,program}=analysis,original=source.text,removed=removeNamedMemberRuns(source,object,remove)
+  if(removed===undefined)return undefined
+  const parse=(text:string)=>ts.createSourceFile(source.fileName,text,ts.ScriptTarget.Latest,true)
+  const retained=analysis.existingMembers.filter(row=>!remove.has(row.name)),originalStart=object.getStart(source)
+  const intermediate=parse(removed),intermediateTarget=namedObjectTargets(intermediate).find(t=>t.object.getStart(intermediate)===originalStart)
+  if(!intermediateTarget||intermediateTarget.object.properties.map(p=>propertyKey(p.name)).join('\0')!==retained.map(r=>r.name).join('\0'))return undefined
+  // A complete replacement still belongs to the original literal. Preserve
+  // its explicit trailing-comma preference and authored member indentation.
+  const firstStart=object.properties[0]?.getStart(source)
+  const firstIndent=firstStart===undefined?undefined:source.text.slice(source.text.lastIndexOf('\n',firstStart-1)+1,firstStart)
+  const emptyStyle=!retained.length&&object.properties.length?{trailingComma:object.properties.hasTrailingComma,memberIndent:firstIndent!==undefined&&/^[\t ]*$/u.test(firstIndent)?firstIndent:undefined}:undefined
+  const additions=add.length?returnMemberEdits(intermediate,intermediateTarget.object,file,add,emptyStyle):[]
+  if(!additions)return undefined
+  const proposed=[...additions].reverse().reduce((text,edit)=>text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end),removed)
+  const finalParse=parse(proposed),finalTarget=namedObjectTargets(finalParse).find(t=>t.object.getStart(finalParse)===originalStart)
+  if(!finalTarget)return undefined
+  const expectedNames=[...retained.map(row=>row.name),...add]
+  if(finalTarget.object.properties.map(p=>propertyKey(p.name)).join('\0')!==expectedNames.join('\0')||retained.some((row,index)=>row.property.getText(source)!==finalTarget.object.properties[index]?.getText(finalParse)))return undefined
+  const edit:ArgumentEdit={file,range:{start:originalStart,end:object.end},oldText:object.getText(source),newText:finalTarget.object.getText(finalParse)}
+  if(original.slice(0,edit.range.start)+edit.newText+original.slice(edit.range.end)!==proposed)return undefined
+  const patched=new Map(sources);patched.set(file,proposed)
+  const checked=createProgram(patched,sdk,file,program),next=checked.getSourceFile(source.fileName)
+  if(!next||!noNewMappedAuthorDiagnostics(program,checked,file,edit))return undefined
+  const checkedTarget=namedObjectTargets(next).find(t=>t.object.getStart(next)===originalStart),checker=checked.getTypeChecker()
+  if(!checkedTarget||!checkedNamedLeaf(checker,checkedTarget))return undefined
+  // All original declarations are before the literal. Resolve each retained
+  // bound member and new candidate back to the same declaration, not merely
+  // a key or compatible type. Removal never deletes its underlying declaration.
+  const sameBinding=(property:ts.ObjectLiteralElementLike,binding:ts.VariableDeclaration)=>{
+    const ref=ts.isShorthandPropertyAssignment(property)?checker.getShorthandAssignmentValueSymbol(property):ts.isPropertyAssignment(property)&&ts.isIdentifier(property.initializer)?checker.getSymbolAtLocation(property.initializer):undefined
+    const actual=ref?.valueDeclaration
+    return !!actual&&actual.getSourceFile().fileName===binding.getSourceFile().fileName&&actual.getStart()===binding.getStart()&&actual.getText()===binding.getText()
+  }
+  for(const [index,row] of retained.entries())if(row.binding&&!sameBinding(checkedTarget.object.properties[index]!,row.binding))return undefined
+  for(const [index,name] of add.entries()){const binding=analysis.declarations.get(name);if(!binding||!sameBinding(checkedTarget.object.properties[retained.length+index]!,binding))return undefined}
+  return [edit]
+}
+
 // Internal compiler helpers shared with explicit coordinate creation.
 export {createProgram, analyzeProgramSites, AUTHOR, collectReturnGeometryTargets, authoringReturnTargets, returnPartCall, sdkValue, valueDeclaration, unwrapReturnExpression}
-export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralExpression,file:string,names:readonly string[]){
+export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralExpression,file:string,names:readonly string[],emptyStyle?:Readonly<{trailingComma:boolean;memberIndent?:string}>){
   const text=source.text,last=object.properties.at(-1),close=object.end-1
   if(text[close]!=='}')return undefined
   const edits:ArgumentEdit[]=[]
@@ -2028,9 +2208,9 @@ export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralEx
   if(lineStart>object.getStart(source)&&/^[\t ]*$/u.test(closeIndent)){
     const first=object.properties[0],firstStart=first?.getStart(source)
     const firstIndent=firstStart===undefined?'':text.slice(text.lastIndexOf('\n',firstStart-1)+1,firstStart)
-    const indent=firstStart!==undefined&&/^[\t ]*$/u.test(firstIndent)?firstIndent:closeIndent+(closeIndent.includes('\t')?'\t':'  ')
+    const indent=firstStart!==undefined&&/^[\t ]*$/u.test(firstIndent)?firstIndent:emptyStyle?.memberIndent??(closeIndent+(closeIndent.includes('\t')?'\t':'  '))
     if(last&&!object.properties.hasTrailingComma)add(last.end,',')
-    add(lineStart,indent+names.join(','+newline+indent)+(object.properties.hasTrailingComma?',':'')+newline)
+    add(lineStart,indent+names.join(','+newline+indent)+(object.properties.hasTrailingComma||!last&&emptyStyle?.trailingComma?',':'')+newline)
   }else if(last){
     const suffix=text.slice(last.end,close)
     if(!/^[\s,]*$/u.test(suffix)){
@@ -2046,7 +2226,7 @@ export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralEx
   }else{
     const inside=text.slice(object.getStart(source)+1,close)
     if(!/^\s*$/u.test(inside))return undefined
-    add(close,(inside?'':' ')+names.join(', ')+' ')
+    add(close,(inside?'':' ')+names.join(', ')+(emptyStyle?.trailingComma?',':'')+' ')
   }
   return edits
 }
