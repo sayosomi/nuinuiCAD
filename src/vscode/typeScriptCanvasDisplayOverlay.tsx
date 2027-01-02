@@ -12,7 +12,7 @@ export type TypeScriptDisplayPath = {
   id:string;name:string;points:readonly ScreenPoint[];runs?:readonly (readonly ScreenPoint[])[];width?:number
 };
 export type TypeScriptDisplayHandle = {id:string;anchor:ScreenPoint;control:ScreenPoint;draggable?:boolean;highlighted?:boolean};
-export type TypeScriptDisplayPoint = {id:string;name:string;screen:ScreenPoint};
+export type TypeScriptDisplayPoint = {id:string;name:string;screen:ScreenPoint;persistentName?:boolean};
 
 /** Present only actual accepted TS paths; no legacy document or selection is synthesized. */
 export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,selected,selectionIds,obscuredPointNames,rangeFrame,hovered,transient,draggablePoints=[],bezierHandles=[],testBezierRosterGeneration,testRosterGeneration}:{
@@ -38,7 +38,7 @@ export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,
     const identities=[
       ...paths.filter(p=>(display.showCanvasGeometryNames||p.id===selected)&&p.points.length>0)
         .map(p=>({id:p.id,name:p.name,anchor:screenSpaceCumulativeLengthMidpoint(p.points)})),
-      ...points.filter(p=>display.showCanvasPointNames||p.id===selected).map(p=>({id:p.id,name:p.name,anchor:p.screen}))
+      ...points.filter(p=>p.id===selected||display.showCanvasPointNames&&p.persistentName!==false).map(p=>({id:p.id,name:p.name,anchor:p.screen}))
     ].filter(p=>p.name.trim());
     const primary=identities.find(p=>p.id===selected);
     const others=identities.filter(p=>p!==primary);

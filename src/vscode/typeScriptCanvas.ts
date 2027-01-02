@@ -1,4 +1,5 @@
 import type {ColdProbeIntent,ColdProbePreparation,ColdProbeReply} from '../../packages/pattern-runtime/src/cold-probe-contract'
+import {continuesNativeSourceDisplay,type NativeSourceDisplayScope} from './typeScriptNativeSourceDisplay'
 import { installPairedDragBrowserObserver,pairedDragFocusEvidence } from "../performance/pairedDragBrowserInstall";
 import { typescriptPairedDragPaintGeometry } from "../performance/pairedDragGeometry";
 import {typescriptPairedCanvasGeometry,type PairedCanvasGeometry} from "../performance/pairedCanvasGeometry";
@@ -19,6 +20,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { CanvasHoverIdentityMenu } from '../components/CanvasHoverIdentityMenu'
 import { CanvasModeStatus } from '../components/CanvasModeStatus'
 import { createCanvasHover, obscuredNamesAtSelection, pointCursor } from './typeScriptCanvasHover'
+import {structuralPathPointIds} from './typeScriptCanvasPointNames'
 import { canvasSelection, clickSelection, rectangleBodyPaths, rectangleSelection } from './typeScriptCanvasSelection'
 import { canvasRectangleMemberIds, RECTANGLE_DRAG_THRESHOLD_PX, rectangleUpdateMode, screenSelectionRectangleBetween } from '../components/canvasRectangleSelection'
 import { CanvasSelectionRectangle } from '../components/CanvasSelectionRectangle'
@@ -99,6 +101,7 @@ export type PreviewHostMessage =
   | {type:'numericActivationOwnerReceipt';generation:number;epoch:number;intent:number;state:NumericCanvasState}
   | {type:'rangeChoice';generation:number;request:number;index?:number}
   | {type:'canvasCommand';generation:number;commandId:PreviewCanvasCommand}
+  | {type:'retireNativeSourceDisplay';generation:number}
   | {type:'paintMotionGrant'|'paintMotionCancel';generation:number;gesture:number}
   | {type:'resolvePaintLayerNavigation';generation:number;intent:PaintLayerNavigationIntent;sourceFingerprint:string}
   | {type:'canvasGrid';generation:number;grid:CanvasGridSettings}
@@ -119,7 +122,7 @@ export type PreviewHostMessage =
   | {type:'finishNumericDrag';generation:number;epoch:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;operation:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;selectiveEdit?:ArgumentEdit;selectiveDraft?:{scope:PrivateDraftScope;write:ArgumentEdit}}
   | ({type:'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority}&({wasm:number[];selective?:never}|{wasm?:never;selective:{edit:ArgumentEdit;site:string;role:string}}))
-  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;paintRefresh?:true;paintMotion?:number;diagnostic?:string;retireArtifact?:true;retainPrivateDraft?:PrivateDraftScope;pairedSourceVersion?:number;retainNumericDrag?:number;reuseSelectiveDrag?:{request:number;sourceFingerprint:string};retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[];pairedDragSourceVersion?:number} |
+  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;retainNativeSource?:NativeSourceDisplayScope;paintRefresh?:true;paintMotion?:number;diagnostic?:string;retireArtifact?:true;retainPrivateDraft?:PrivateDraftScope;pairedSourceVersion?:number;retainNumericDrag?:number;reuseSelectiveDrag?:{request:number;sourceFingerprint:string};retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[];pairedDragSourceVersion?:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;freshSource?:true;artifact:PreviewArtifactPayload}
 export type PreviewViewMessage =
   | {type:'coldProbeRequest';generation:number;request:number;intent:ColdProbeIntent;sourceFingerprint:string}
@@ -321,6 +324,10 @@ let navigation:ReturnType<typeof createCanvasNavigation>|undefined
 let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];admittedKind?:ReturnType<typeof privateObservedReferenceKind>;centerPaths?:readonly PrivateCenterPath[]}|undefined
 let computedReveals:readonly ComputedReveal[]|undefined
 let provisionalDisplay=false,commitDisplay=false,commitDisplayRequest:number|undefined
+// Deliberately only painter inputs. Never retain the prior SourceSites,
+// navigation data, Worker/session, or execution authority in this lane.
+type NativeSourceVisual=Readonly<{scope:NativeSourceDisplayScope;geometry:readonly CanvasGeometry[];presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined}>
+let sourcePendingVisual:NativeSourceVisual|undefined
 let presentation:TypeScriptDrawingPresentation|undefined
 let layerFrame:TypeScriptLayerViewFrame|undefined,lastAcceptedLayerFrame:TypeScriptLayerViewFrame|undefined
 const layerPanelRoot=createRoot(document.createDocumentFragment())
@@ -845,6 +852,13 @@ function isCommitted(frame:ReturnType<typeof committedInputs>,bounds:ViewportSiz
     bounds.width===canvas.clientWidth&&bounds.height===canvas.clientHeight
 }
 let displayFrame:ReturnType<typeof createDisplayFrame>|undefined
+let structuralNamesFrame:{geometry:readonly CanvasGeometry[];ids:ReadonlySet<string>}|undefined
+function structuralPointNames(){
+  // Use the complete accepted/retained geometry, not just visible Layers.
+  // Cache by the existing immutable frame identity, including drag frames.
+  if(structuralNamesFrame?.geometry!==geometry)structuralNamesFrame={geometry,ids:structuralPathPointIds(geometry)}
+  return structuralNamesFrame.ids
+}
 function refreshBezierRoster(){
   if(pointCreation||activeDrag||bezierAcceptedGeneration!==generation)return
   if(!navigationData||activePick||activeCopy||provisionalDisplay||commitDisplay){
@@ -894,10 +908,17 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
   const pathIds=selectionIds??(selected?new Set([selected]):undefined)
   const paths=allPaths?displayPaths(ordinary()):pathIds?.size?displayPaths(screenPaths(d,toScreen,pathIds)):[]
   const referencePick=!!activePick
-  const pointLabels=d.points.filter(p=>display.showCanvasPointNames||p.elementId===selected||selectionIds?.has(p.elementId)).map(p=>({id:p.elementId,name:p.name,screen:toScreen(p)}))
+  const structural=referencePick||!display.showCanvasPointNames?undefined:structuralPointNames()
+  const pointLabels=d.points.filter(p=>display.showCanvasPointNames||p.elementId===selected||selectionIds?.has(p.elementId))
+    .map(p=>({id:p.elementId,name:p.name,screen:toScreen(p),persistentName:!structural?.has(p.elementId)}))
   const points=referencePick?pickPointLabels(pointLabels,selected):pointLabels
-  const obscuredPointNames=display.showCanvasPointNames&&selectionIds?.size
-    ?obscuredNamesAtSelection(points,selectionIds,selected):undefined
+  const hiddenNames=display.showCanvasPointNames&&!referencePick
+    ?new Set(points.filter(p=>!p.persistentName&&p.id!==selected).map(p=>p.id)):undefined
+  const obscuredPointNames=(display.showCanvasPointNames&&selectionIds?.size
+    ?obscuredNamesAtSelection(points.filter(p=>!hiddenNames?.has(p.id)),selectionIds,selected):undefined)??new Set<string>()
+  // Hover menu needs to know which normally hidden point captions can be
+  // shown transiently. Keep every hit/selection/measurement row unchanged.
+  for(const id of hiddenNames??[])obscuredPointNames.add(id)
   const resolver=draggable&&navigationData?createNumericDragCandidates(d,s,navigationData,true):undefined
   const draggablePoints=resolver&&draggable?d.points.flatMap(p=>{
     if(!draggable.has(p.elementId))return []
@@ -918,8 +939,9 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
     if(!byId){
       byId=new Map()
       if(!frame.display.showCanvasGeometryNames)for(const path of allPaths?paths:displayPaths(ordinary()))byId.set(path.id,path)
-      if(!frame.display.showCanvasPointNames)for(const {point,screen} of ordinary().points)
-        byId.set(point.elementId,{id:point.elementId,name:point.name,screen})
+      if(!frame.display.showCanvasPointNames||hiddenNames?.size)for(const {point,screen} of ordinary().points)
+        if(!frame.display.showCanvasPointNames||hiddenNames?.has(point.elementId))
+          byId.set(point.elementId,{id:point.elementId,name:point.name,screen})
     }
     return byId.get(id)
   }
@@ -1040,8 +1062,8 @@ const chromeObserver=new ResizeObserver(()=>{
 })
 chromeObserver.observe(modeChrome)
 const themeObserver=new MutationObserver(()=>{paint();refreshActiveDragFeedback()});themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number,preservePaint=false,keepPaintMotion=false){retireColdReveal();acceptedPaintOnly=undefined;temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;if(!keepPaintMotion)clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);if(preservePaint){if(authority)session.retireForPresentationRevision()}else session.stop();authority=undefined;pending=undefined;stagedPreviewArtifact=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined;layerFrame=undefined}if(!keepPaintMotion)selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
-function report(error:string){retirePaintLayer();if(drag?.paintMotion)clearPendingPointer();send({type:'previewTerminalFailure',generation});if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number,preservePaint=false,keepPaintMotion=false,keepNativeSource=false){if(!keepNativeSource)sourcePendingVisual=undefined;retireColdReveal();acceptedPaintOnly=undefined;temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;if(!keepPaintMotion)clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);if(preservePaint){if(authority)session.retireForPresentationRevision()}else session.stop();authority=undefined;pending=undefined;stagedPreviewArtifact=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined;layerFrame=undefined}if(!keepPaintMotion)selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function report(error:string){const sourceVisual=sourcePendingVisual;sourcePendingVisual=undefined;if(sourceVisual){presentation=undefined;fillProjection=undefined;layerFrame=undefined}retirePaintLayer();if(drag?.paintMotion)clearPendingPointer();send({type:'previewTerminalFailure',generation});if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 function actualAcceptedNumericScope(scope:NumericCanvasScope|undefined){
   return isCurrentNumericScope(scope,{session:previewArtifacts.documentId,generation,fingerprint:lastDisplay?.data.sites.identity.sourceFingerprint??'',
     ordinaryCurrent:lastDisplay?.generation===generation&&!lastDisplay.privateResult})
@@ -1348,10 +1370,17 @@ window.addEventListener('message',async event=>{
     if(action==='zoom')reportInteraction()
     return
   }
+  if(message.type==='retireNativeSourceDisplay'){
+    if(message.generation!==generation||!sourcePendingVisual)return
+    sourcePendingVisual=undefined;commitDisplay=false;commitDisplayRequest=undefined
+    geometry=[];presentation=undefined;fillProjection=undefined;layerFrame=undefined
+    paint();return
+  }
   if(message.type==='showReferenceDraft'){
     const retained=lastDisplay
     if(message.generation!==generation||activePick||navigationData||!retained||retained.generation!==message.predecessor||
       retained.privateResult&&(retainedPrivateDraft?.display!==retained||retainedPrivateDraft.scope.generation!==generation))return
+    if(sourcePendingVisual){sourcePendingVisual=undefined;commitDisplay=false;commitDisplayRequest=undefined}
     provisionalDisplay=true;geometry=retained.geometry;presentation=retained.presentation;layerFrame=retained.layer;viewport=retained.viewport;selection=canvasSelection()
     diagnostic.textContent='';status.textContent='Draft · previous Canvas · Option+Enter to pick';paint()
     send({type:'referenceDraftDisplay',generation,predecessor:retained.generation,geometry,viewport,size:size(),status:status.textContent});return
@@ -1566,6 +1595,10 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='startReferencePick'){
     if(pointCreation)return
+    if(sourcePendingVisual){
+      if(message.generation===generation&&Number.isSafeInteger(message.request))send({type:'referencePickCancelled',generation,request:message.request!})
+      return
+    }
     if(message.generation!==generation||!Number.isSafeInteger(message.request)
       ||(message.kind!=='point'&&message.kind!=='path')||typeof message.site!=='string'||typeof message.role!=='string')return
     if(activeDrag)return
@@ -1776,10 +1809,25 @@ window.addEventListener('message',async event=>{
     const keepPaintMotion=!!held&&message.paintRefresh===true&&message.paintMotion===held.id&&message.generation===generation+1&&held.requested&&!!drag&&paintMotionCurrent(drag)&&!message.diagnostic&&!message.retireArtifact&&!reuse&&!privateReuse&&!creation&&!keepCreation&&!nextDraft
     if(observe&&held&&drag)send({type:'paintMotionTrace',generation,gesture:held.id,stage:'invalidate:'+keepPaintMotion,capture:canvas.hasPointerCapture(drag.id),focused:document.activeElement===canvas&&document.hasFocus(),scope:paintMotionCurrent(drag)})
     if(keepPaintMotion&&held)held.refreshGeneration=message.generation!
-    const retained=keepPaintMotion?geometry:request!==undefined?(activeDrag?.request===request?activeDrag.final?.geometry:commitDisplayRequest===request?geometry:undefined):keepCreation?geometry:undefined
+    // Only an explicitly certified native Step or history edit may carry the last
+    // accepted *visual* frame across the next generation. A new unrelated
+    // invalidation (or any existing drag/Pick/creation lane) retires it.
+    const sourceScope=message.retainNativeSource
+    let sourceVisual:NativeSourceVisual|undefined
+    if(sourceScope&&!message.diagnostic&&!message.retireArtifact&&!message.paintRefresh&&!reuse&&!privateReuse&&!creation&&!keepCreation&&!nextDraft&&request===undefined&&!keepPaintMotion&&
+      !activeDrag&&!activePick&&!activeCopy&&!pointCreation&&message.generation===sourceScope.generation&&continuesNativeSourceDisplay(sourceScope,generation,sourcePendingVisual?.scope)){
+      if(sourcePendingVisual)sourceVisual={...sourcePendingVisual,scope:sourceScope}
+      else if(display?.generation===generation&&display.data===navigationData&&!display.privateResult&&!commitDisplay&&!provisionalDisplay&&
+        display.data.sites.identity.sourceFingerprint===sourceScope.sourceFingerprint){
+        sourceVisual={scope:sourceScope,geometry:display.geometry,presentation:display.presentation,layer:display.layer}
+      }
+    }
+    sourcePendingVisual=sourceVisual
+    if(sourceVisual){presentation=sourceVisual.presentation;layerFrame=sourceVisual.layer}
+    const retained=sourceVisual?.geometry??(keepPaintMotion?geometry:request!==undefined?(activeDrag?.request===request?activeDrag.final?.geometry:commitDisplayRequest===request?geometry:undefined):keepCreation?geometry:undefined)
     if(pointCreation&&!keepCreation)endPointCreation()
     const sourceReactionPaint=pairedPaintSequence
-    generation=message.generation!;awaitingPaintSource=message.paintRefresh===true;startedGeneration=undefined;clear(keepCreation?pointCreationText():retained?'Applying drag…':undefined,retained,request,!message.diagnostic&&!message.retireArtifact&&!reuse&&!privateReuse&&!creation&&!keepCreation&&!retained&&!nextDraft,keepPaintMotion)
+    generation=message.generation!;awaitingPaintSource=message.paintRefresh===true;startedGeneration=undefined;clear(sourceVisual?'Updating Canvas…':keepCreation?pointCreationText():retained?'Applying drag…':undefined,retained,request,!message.diagnostic&&!message.retireArtifact&&!reuse&&!privateReuse&&!creation&&!keepCreation&&!retained&&!nextDraft,keepPaintMotion,!!sourceVisual)
     if(observePaired&&message.pairedSourceVersion!==undefined&&pairedPaintSequence>sourceReactionPaint&&document.visibilityState==='visible')
       send({type:'pairedSourceReaction',generation,documentId:previewArtifacts.documentId,sourceVersion:message.pairedSourceVersion})
     retainedPrivateDraft=nextDraft
@@ -1841,7 +1889,7 @@ window.addEventListener('message',async event=>{
     stagedPreviewArtifact=undefined
     if(current.result.status==='cancelled')return
     if(current.result.status==='error'){report(current.result.diagnostic);return}
-    commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections}),...(current.result.bindingInspections===undefined?{}:{bindingInspections:current.result.bindingInspections})}:current.readOnly?{...current.readOnly,admittedKind:privateObservedReferenceKind(current.readOnly.sites,current.readOnly.outputs,current.readOnly.uses,current.readOnly.bindingInspections)}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
+    sourcePendingVisual=undefined;commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections}),...(current.result.bindingInspections===undefined?{}:{bindingInspections:current.result.bindingInspections})}:current.readOnly?{...current.readOnly,admittedKind:privateObservedReferenceKind(current.readOnly.sites,current.readOnly.outputs,current.readOnly.uses,current.readOnly.bindingInspections)}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
     if(message.restorePaths?.length&&navigationData){
       const paths=new Set(navigationData.outputs.map(o=>JSON.stringify(o.path)))
       if(message.restorePaths.every(path=>paths.has(JSON.stringify(path))))selection=canvasSelection(message.restorePaths)
@@ -1920,16 +1968,24 @@ window.addEventListener('message',async event=>{
   }
   retirePrivateDraft()
   startedGeneration=generation
+  const keepNativeSource=sourcePendingVisual?.scope.generation===generation&&commitDisplay&&commitDisplayRequest===undefined
   const retained=commitDisplay?geometry:undefined
   const held=drag?.paintMotion
   const keepPaintMotion=!!held&&!!drag&&held.refreshGeneration===generation&&held.fingerprint===sourceFingerprint&&message.freshSource===true&&paintMotionCurrent(drag)
   if(observe&&held&&drag)send({type:'paintMotionTrace',generation,gesture:held.id,stage:'preview:'+keepPaintMotion,capture:canvas.hasPointerCapture(drag.id),focused:document.activeElement===canvas&&document.hasFocus(),scope:paintMotionCurrent(drag)})
-  clear(pointCreation?pointCreationText():retained?'Applying drag…':undefined,retained,commitDisplayRequest,!!message.pattern.selective?.styleRevision&&!retained&&!message.freshSource,keepPaintMotion);authority=message.authority
+  clear(keepNativeSource?'Updating Canvas…':pointCreation?pointCreationText():retained?'Applying drag…':undefined,retained,commitDisplayRequest,!!message.pattern.selective?.styleRevision&&!retained&&!message.freshSource,keepPaintMotion,keepNativeSource);authority=message.authority
   previewWasm=resolution.artifact.bytes
   observedPreviewTransport=undefined
   const result=await session.run(message.pattern,previewWasm,{}, {freshSource:message.freshSource===true})
   if(current!==generation)return
-  if(result.status==='cancelled'){send({type:'previewTerminalFailure',generation});return}
+  if(result.status==='cancelled'){
+    // A terminal cancellation of this current execution cannot leave an
+    // old native Source frame pending forever. A newer generation was
+    // already excluded above, so its visual custody is never affected.
+    if(sourcePendingVisual?.scope.generation===generation)report('Canvas preview was cancelled.')
+    else send({type:'previewTerminalFailure',generation})
+    return
+  }
   if(observe&&observedPreviewTransport)send({type:'previewArtifactObserved',generation,phase:'worker',...observedPreviewTraffic()})
   pending=displayCandidate(session,result,message.pattern,resolution.artifact.bytes)
   stagedPreviewArtifact={display:pending,artifact:resolution.artifact}

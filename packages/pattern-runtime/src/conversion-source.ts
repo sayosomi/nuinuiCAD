@@ -10,9 +10,13 @@ type Pair=readonly [number,number]
 const roles={point:['x','y'],offset:['dx','dy'],polar:['angle','distance']} as const
 const spelling=(n:number)=>Object.is(n,-0)?'-0':String(n)
 
-// Same signed-component and absolute tolerance as the legacy polar proof.
+// Same absolute tolerance as the legacy polar proof. Other conversion
+// owners must still apply their own signed-component/occurrence proof.
+export function withinConversionTolerance(a:number,b:number){
+  return Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=1e-9
+}
 export function admissible(a:number,b:number){
-  return Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=1e-9&&
+  return withinConversionTolerance(a,b)&&
     (Object.is(a,b)||b!==0&&(a===0?Object.is(a,-0)?b<0:b>0:Math.sign(a)===Math.sign(b)))
 }
 

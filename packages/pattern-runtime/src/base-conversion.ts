@@ -5,7 +5,7 @@ import { rootCall } from './coordinate-point.ts'
 import type { PatternSnapshot } from './compiler.ts'
 import type { BaseProjection, PointConversionEvidence } from './point-conversion.ts'
 import { conversionOrigin, originPublication, evidenceFor, exclusiveConversionOwners, selectedCall, verifyConversionRoster } from './point-conversion.ts'
-import { admissible, applyConversionEdits, conversionOperands, qualifiedReferences, destinationName, expressionAt, literal, polarChange, rewritePointCall } from './conversion-source.ts'
+import { admissible, withinConversionTolerance, applyConversionEdits, conversionOperands, qualifiedReferences, destinationName, expressionAt, literal, polarChange, rewritePointCall } from './conversion-source.ts'
 import type { ArgumentEdit, CallSite, SourceSites, Span } from './source-sites.ts'
 import { AUTHOR, analyzeProgramSites, createProgram, programReferenceExpressions, sdkValue } from './source-sites.ts'
 import { sameReferenceOccurrence, siteAfterEdits } from './reference-pick.ts'
@@ -161,7 +161,17 @@ function displacement(point:Change['point'],base:{x:number;y:number},to:Destinat
   const polar=to==='polar'&&module?polarChange(xy,false,module,true):undefined
   if(to==='polar'&&!polar)return
   const result=polar?{x:base.x+polar.proposed[0],y:base.y+polar.proposed[1]}:point
-  if(!admissible(point.x,result.x)||!admissible(point.y,result.y))return
+  // The already exact XY displacement can cancel a nonzero base to
+  // authored +0. A certified approximate polar reconstruction may instead
+  // have a tiny negative residual at that absolute coordinate. Keep the
+  // signed displacement proof and existing tolerance; never admit a
+  // different authored -0, a nonzero sign crossing or an exact claim.
+  // The existing returned-only/no-consumer/exclusive-owner confirmation
+  // gate below must independently allow every approximate target.
+  const absolute=(original:number,base:number,offset:number,actual:number)=>
+    admissible(original,actual)||!!polar?.requiresConfirmation&&Object.is(original,0)&&
+    base!==0&&Object.is(offset,-base)&&Object.is(base+offset,0)&&actual<0&&withinConversionTolerance(original,actual)
+  if(!absolute(point.x,base.x,xy[0],result.x)||!absolute(point.y,base.y,xy[1],result.y))return
   return {xy,polar,point:result,operands:polar?[polar.angle,polar.distance]:xy}
 }
 

@@ -37,3 +37,25 @@ it('skips an unnamed front hit and does not republish the same single label on m
     expect(cursor).toHaveBeenLastCalledWith([])
   }finally{raf.mockRestore()}
 })
+
+it('keeps a normally hidden projection inspectable in coincident hover without suppressing its hit or named point',()=>{
+  const callbacks:FrameRequestCallback[]=[]
+  const raf=vi.spyOn(window,'requestAnimationFrame').mockImplementation(cb=>callbacks.push(cb))
+  const labels=vi.fn(),menu=vi.fn(),cursor=vi.fn()
+  const projection={elementId:'endpoint',name:'edge.start',kind:'point' as const}
+  const named={elementId:'anchor',name:'Anchor',kind:'point' as const}
+  const hover=createCanvasHover(()=>({
+    current:()=>true,display:DEFAULT_CANVAS_DISPLAY,primary:null,
+    obscuredPointNames:new Set([projection.elementId]),
+    paths:new Map([['endpoint',['edge','start']],['anchor',['Anchor']]]),
+    hits:()=>[projection,named]
+  }),labels,menu,cursor)
+  try{
+    hover.move({x:4,y:5});callbacks[0]!(0)
+    expect(cursor).toHaveBeenLastCalledWith([projection,named])
+    expect(labels).toHaveBeenLastCalledWith(new Set(['endpoint','anchor']),false)
+    expect(menu.mock.lastCall![0]?.candidates.map((p:{elementId:string})=>p.elementId)).toEqual(['endpoint'])
+    hover.clear()
+    expect(menu).toHaveBeenLastCalledWith(null)
+  }finally{raf.mockRestore()}
+})

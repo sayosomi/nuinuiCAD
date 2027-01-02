@@ -48,4 +48,23 @@ describe("TypeScript Canvas display overlays",()=>{
       paths={[{...paths[0]!,points:[...paths[0]!.points].reverse()}]} points={points} selected={null}/>);
     expect(view.container.querySelector("[data-canvas-direction-arrow='line']")).not.toHaveAttribute("points",forward);
   });
+  it("suppresses structural captions only in persistent names while preserving primary and transient labels and markers",()=>{
+    const projected={id:"edge.end",name:"edge.end",screen:{x:70,y:0},persistentName:false};
+    const namedAlias={id:"alias",name:"alias",screen:projected.screen};
+    const all=[...points,projected,namedAlias];
+    const props={size,theme:LEGACY_CANVAS_THEME,display:{...DEFAULT_CANVAS_DISPLAY,showCanvasGeometryNames:true},paths,points:all,selected:null};
+    const view=render(<TypeScriptCanvasDisplayOverlay {...props}/>);
+    const names=()=>[...view.container.querySelectorAll("[data-element-identity]")].map(label=>label.textContent);
+    expect(names()).toEqual(["line","base","tip","alias"]);
+    view.rerender(<TypeScriptCanvasDisplayOverlay {...props} hovered={new Set([projected.id])} transient={projected}/>);
+    expect(names()).toEqual(["line","base","tip","alias","edge.end"]);
+    view.rerender(<TypeScriptCanvasDisplayOverlay {...props} selected={projected.id} selectionIds={new Set([projected.id,namedAlias.id])}/>);
+    expect(names()).toEqual(["line","base","tip","alias","edge.end"]);
+    expect(view.container.querySelectorAll(".overlay-selected-point")).toHaveLength(2);
+    view.rerender(<TypeScriptCanvasDisplayOverlay {...props} selected={projected.id} display={{...props.display,showCanvasPointNames:false}}/>);
+    expect(names()).toEqual(["line","edge.end"]);
+    // Pick's explicit admitted caption uses the same marker and name owner.
+    view.rerender(<TypeScriptCanvasDisplayOverlay {...props} points={[{...projected,persistentName:true}]}/>);
+    expect(names()).toEqual(["line","edge.end"]);
+  });
 });

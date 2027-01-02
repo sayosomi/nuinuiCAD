@@ -1820,3 +1820,85 @@ test('shared direct Point parameter preserves native negative zero and rejects s
   Object.assign(proposal.snapshot.files[0]!,{text})
   assert.equal(verifyPointConversion(proposal,sites,evidence),undefined)
 })
+
+// Independent synthetic endpoint geometry, using the actual compiled Worker.
+// Positive zero is mathematically produced by cancellation of nonzero
+// opposite components; the existing absolute tolerance is not expanded.
+function cancellationSnapshot(p='point(0,-10)',extra='',returned='edge,p,q',exported=false):PatternSnapshot{
+  const text=[
+    "import {canvas,definePart,point,segment,offset,polar} from '@nuinuicad/sdk'",
+    (exported?'export ':'')+'const Drawing=definePart(()=>{',
+    '  const hidden=segment(point(-40,-10),point(-10,-10))',
+    '  const edge=segment(point(-20,20),point(10,20))',
+    '  const p='+p,
+    '  const q=point(45,20)',
+    extra,'  return {'+returned+'}','})','export const view=canvas({draw:()=>Drawing({})})'
+  ].join('\n')
+  return {projectId:'3853',revision:'1',dependencies:[],files:[{path:entry.file,text}]}
+}
+
+test('positive zero cancellation preserves the same hidden and visible polar base roster with explicit confirmation',async()=>{
+  const snapshot=cancellationSnapshot(),{authority,sites,evidence}=await publication(snapshot)
+  const text=snapshot.files[0]!.text,selected=evidence.outputs.find(o=>o.path.join('.')==='p')!
+  const start=text.indexOf('point(0,-10)')
+  const expectNames=['hidden.start','hidden.end','edge.start','edge.end']
+  const expectPaths=[undefined,undefined,['edge','start'],['edge','end']]
+  for(const to of ['offset','polar'] as const){
+    const search=(selection:import('../src/compiler.ts').BaseSelection)=>pointConversionBaseCandidates(sites,snapshot,entry,authority,evidence,selection,to,wasm)
+    const source=search({file:entry.file,selection:{start,end:start}}),canvas=search({outputs:[selected]})
+    assert.ok(source&&canvas)
+    assert.deepEqual(source.candidates.map(c=>c.expression),expectNames)
+    assert.deepEqual(source.candidates.map(c=>c.path),expectPaths)
+    assert.deepEqual(source.candidates,canvas.candidates)
+    for(const [index,candidate] of canvas.candidates.entries()){
+      const plan=planBaseConversion(candidate)
+      assert.ok(plan)
+      assert.equal(plan.requiresConfirmation,to==='polar'&&index>=2)
+      const fresh=await publication(plan.snapshot)
+      const point=fresh.evidence.geometry.find(row=>row.path.join('.')==='p')
+      assert.ok(point?.kind==='point')
+      assert.ok(Math.abs(point.point.x)<=1e-9&&Math.abs(point.point.y+10)<=1e-9)
+      if(!plan.requiresConfirmation)assert.deepEqual(point.point,{x:0,y:-10})
+      if(plan.requiresConfirmation){
+        assert.equal(verifyBaseConversion(plan,fresh.sites,fresh.evidence),undefined)
+        assert.equal(verifyBaseConversion(plan,fresh.sites,fresh.evidence,false),undefined)
+        // A rounded-looking coordinate is not the exact witnessed native
+        // candidate. The actual fresh native output must be verified.
+        const rounded=fresh.evidence.geometry.map(row=>row===point?{...row,point:{x:0,y:-10}}:row)
+        assert.notDeepEqual(point.point,{x:0,y:-10})
+        assert.equal(verifyBaseConversion(plan,fresh.sites,{...fresh.evidence,geometry:rounded},true),undefined)
+      }
+      assert.deepEqual(verifyBaseConversion(plan,fresh.sites,fresh.evidence,true)?.map(o=>o.path),[['p']])
+      assert.equal(verifyBaseConversion(plan,sites,fresh.evidence,true),undefined)
+      assert.equal(verifyBaseConversion({...plan},fresh.sites,fresh.evidence,true),undefined)
+    }
+    assert.equal(pointConversionBaseCandidates(sites,snapshot,entry,{...authority,revision:'stale'},evidence,{outputs:[selected]},to,wasm),undefined)
+  }
+})
+
+test('positive zero cancellation does not weaken signed zero, nonzero crossing, tolerance, readers or shared ownership',async()=>{
+  for(const [snapshot,offsetRequired] of [
+    [cancellationSnapshot('point(-0,-10)'),false],
+    [cancellationSnapshot('point(3.552713678800501e-15,-10)'),true],
+    [cancellationSnapshot(undefined,'  const read=offset(p,1,2)','edge,p,q,read'),true],
+    [cancellationSnapshot(undefined,'  const alias=p','edge,p,q,alias'),false],
+    [cancellationSnapshot(undefined,'','edge,p,q',true),false]
+  ] as const){
+    const {authority,sites,evidence}=await publication(snapshot)
+    const p=evidence.outputs.find(o=>o.path.join('.')==='p')!
+    const search=(to:'offset'|'polar')=>pointConversionBaseCandidates(sites,snapshot,entry,authority,evidence,{outputs:[p]},to,wasm)
+    if(offsetRequired)assert.ok(search('offset')?.candidates.some(c=>c.expression==='edge.start'),snapshot.files[0]!.text)
+    assert.equal(search('polar')?.candidates.some(c=>c.expression==='edge.start')??false,false)
+  }
+  // An exact common XY displacement in multiple instances is not enough
+  // to admit an approximate polar rewrite of a shared source literal.
+  const multi=await shared('point(0,-10)',s=>s.replace('x:10,y:20','x:-20,y:20').replace('x:30,y:40','x:-20,y:20'))
+  for(const selected of multi.old.evidence.outputs.filter(o=>o.path[1]==='B')){
+    const offset=multi.search('offset',{outputs:[selected]})
+    assert.ok(offset?.candidates.some(c=>c.expression==='A'))
+    assert.equal(multi.search('polar',{outputs:[selected]})?.candidates.some(c=>c.expression==='A')??false,false)
+  }
+  const large=await absolute('  const A=pt(-20000000,30000000), P=pt(0,-10000000)','A,P')
+  assert.ok(large.search('offset',large.select('P'))?.candidates.some(c=>c.expression==='A'))
+  assert.equal(large.search('polar',large.select('P'))?.candidates.some(c=>c.expression==='A')??false,false)
+})
