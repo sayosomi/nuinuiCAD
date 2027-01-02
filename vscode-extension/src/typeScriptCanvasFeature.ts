@@ -1,6 +1,7 @@
 import type {ColdProbeIntent,ColdProbePreparation} from '../../packages/pattern-runtime/src/cold-probe-contract'
 import type {ComputedReveal} from '../../packages/pattern-runtime/src/computed-reveal'
 import {privateCreationPlan} from '../../packages/pattern-runtime/src/selective-point-creation'
+import { pairedNativeDragCaptureEnabled,type PairedNativeDragHostRequestInput,type PairedNativeDragHostInteractionStatus } from "./pairedNativeDragHostObservation";
 import {privateDemandCartesianMotionGraph} from '../../packages/pattern-runtime/src/source-operation'
 import {cartesianRole,motionNumber,selectiveMotionValues} from '../../packages/pattern-runtime/src/contracts'
 import type {SelectivePlan,SelectiveMotionRequest,PrivateDraftScope} from '../../packages/pattern-runtime/src/contracts'
@@ -121,14 +122,16 @@ function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel,d
   const css=panel.webview.asWebviewUri(vscode.Uri.joinPath(root,'webview.css'))
   const nonce=randomBytes(16).toString('hex')
   const displayAttribute=display?` ${canvasDisplayDefaultsDataAttribute}="${encodeCanvasDisplayDefaults(display)}"`:''
+  const pairedDragCapture=pairedNativeDragCaptureEnabled(context)
+  const pairedDragAttributes=pairedDragCapture?' data-paired-native-drag-capture="true"'+(process.env.NUINUICAD_VSCODE_PAIRED_DRAG_LEAN_CAPTURE==='1'?' data-paired-native-drag-lean="true"':''):''
   // New TS surface only. The opaque child srcdoc inherits this nonce and its
   // own stricter policy. Author code exists only in its bounded Blob Worker.
-  return `<!doctype html><html${displayAttribute} data-preview-nonce="${nonce}" data-preview-observation="${context.extensionMode===vscode.ExtensionMode.Test}" data-preview-paired-capture="${context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_CAPTURE==='1'}"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}' blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><link rel="stylesheet" href="${css}"></head><body class="vscode-canvas-webview"><header><span role="status">Loading Canvas…</span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-display-root></div><div data-ribbon-root></div></div><script nonce="${nonce}" src="${js}"></script></body></html>`
+  return `<!doctype html><html${displayAttribute} data-preview-nonce="${nonce}" data-preview-observation="${context.extensionMode===vscode.ExtensionMode.Test}" data-preview-paired-capture="${context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_CAPTURE==='1'}"${pairedDragAttributes}><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}' blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><link rel="stylesheet" href="${css}"></head><body class="vscode-canvas-webview"><header><span role="status">Loading Canvas…</span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-display-root></div><div data-ribbon-root></div></div><script nonce="${nonce}" src="${js}"></script></body></html>`
 }
 
 type RibbonPresentation = {positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
 type RibbonHost = {get:()=>RibbonPresentation;commit:(ribbonId:string,x:number,y:number)=>Promise<void>}
-export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,getGrid:()=>CanvasGridSettings=()=>DEFAULT_CANVAS_GRID_SETTINGS,ribbonHost?:RibbonHost,focus?:WebviewEditableFocusContext,busy?:()=>void) {
+export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,getGrid:()=>CanvasGridSettings=()=>DEFAULT_CANVAS_GRID_SETTINGS,ribbonHost?:RibbonHost,focus?:WebviewEditableFocusContext,busy?:()=>void,observePairedDragHost?:(request:PairedNativeDragHostRequestInput)=>void) {
   let runtime:Promise<{compiler:Compiler;wasm:number[];artifactId:string}>|undefined
   let sourceCompiler:Compiler|undefined
   // Coalesce ordinary Canvas recompilation during a burst of native Source
@@ -327,6 +330,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   type RootDiscoveryReceipt=Readonly<{generation:number;version:number;data:CanvasSourceDiscovery}>
   type PreviewSession={
     nativeEditPending:()=>boolean
+    pairedDragStatus?:()=>PairedNativeDragHostInteractionStatus
     discoveryFor:(document:vscode.TextDocument,source:PatternSnapshot,file:string)=>RootDiscoveryReceipt|undefined
     live:()=>boolean
     command:(commandId:PreviewCanvasCommand)=>void
@@ -857,6 +861,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const creationAnchorSession={}
       const entry={file:entryFile,exportName:selected}
       const pairedCapture=context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_CAPTURE==='1'
+      const pairedDragCapture=pairedNativeDragCaptureEnabled(context)
       const pairedPanelOpenedAt=pairedCapture?performance.now():undefined
       let pairedSourceChange:{version:number;firstResponseAt?:number}|undefined
       let pairedReadyAt:number|undefined,pairedDocumentId:string|undefined,pairedAccepted:{generation:number;fingerprint:string;version:number;buffers:Map<string,{doc:vscode.TextDocument;version:number}>}|undefined
@@ -2030,6 +2035,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const receiveDragCommit=async(raw:Extract<PreviewViewMessage,{type:'numericDragCommit'}>)=>{
         const request=pendingDrag,target=request?.target,doc=request?.document
         if(!request||!target||!doc||request.state!=='moving'||!matchesNumericDrag(raw,request)||!dragCurrent(request))return
+        if(!request.step&&!request.selectiveMotion&&request.version!==undefined)observePairedDragHost?.({side:'typescript',documentUri:doc.uri.toString(),version:request.version,operationId:request.id})
         let values='curveSide' in target?'distance' in raw.values&&!('angle' in raw.values)?restoreCurveSideStepMotion(raw.values,raw.curveSideNegativeZero):undefined:target.operation==='bezier'?'length' in raw.values?restoreBezierMotionZeros(raw.values,raw.bezierZeros):undefined:(target.operation==='polar'||target.operation==='tangentOffset')?'angle' in raw.values&&'distance' in raw.values?restoreMotionZeros(raw.values,raw.polarZeros):undefined:target.operation==='onLine'||target.operation==='between'?'station' in raw.values?restoreStationMotion(raw.values,raw.stationNegativeZero):undefined:raw.values
         if(!values){finishDrag(request);return}
         if(request.selectiveMotion){
@@ -2567,6 +2573,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         post({type:'canvasRibbonPresentation',generation,...data})
       }
       sessions.set(key,{nativeEditPending,discoveryFor,
+        ...(pairedDragCapture?{pairedDragStatus:()=>({documentUri:document.uri.toString(),documentVersion:document.version,generation,numericEpoch,focused:vscode.window.state.focused,visible:panel.visible,active:panel.active,numericActive,scope:numericCanvasScope(),ordinaryCurrent:!!published?.sites&&published.generation===generation&&lastAccepted===published&&!published.paintOnly&&!retired&&!disposed,pendingNativeEdit:nativeEditPending()||!!expectedDragCommit})}:{}),
         live:()=>ready&&!retired&&panel.visible&&vscode.workspace.isTrusted,
         command:commandId=>post({type:'canvasCommand',generation,commandId}),
         canClearSelection:()=>selectionAvailable&&!!published&&published.generation===generation,canConvertPoints,canStep,
@@ -2622,7 +2629,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               ownStepSource(doc,{root,canonicalPath,paths:reader.tracked})
             }
           }
-          published=raw.paintOnly?{...admitted,sites:undefined,readSites:undefined,readPlan:undefined,paintOnly:true}:admitted;admitted=undefined;post({type:'accept',generation,restorePaths});refreshContext()
+          published=raw.paintOnly?{...admitted,sites:undefined,readSites:undefined,readPlan:undefined,paintOnly:true}:admitted;admitted=undefined;post({type:'accept',generation,restorePaths,...(pairedDragCapture?{pairedDragSourceVersion:document.version}:{})});refreshContext()
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
       let numericVisible=panel.visible,numericActive=panel.active,numericFocused=vscode.window.state.focused
@@ -2716,6 +2723,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const recreated=ready,priorGeneration=generation
           ready=true
           numericSession=raw.documentId;numericPublication=undefined
+          // The canonical post gate requires ready; seed the exact current
+          // native Source only after that transition, including recreated views.
+          if(pairedDragCapture)post({type:'pairedDragSource',generation,version:document.version,text:document.getText()})
           syncNumericInteraction(vscode.window.state.focused,recreated)
           if(!expectedDragCommit&&generation===priorGeneration)schedule()
           grid(getGrid());ribbon()
@@ -3122,6 +3132,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       subscriptions.push(vscode.workspace.onDidChangeTextDocument(event=>{
         if(!relevant(event.document.uri))return
         if(pairedCapture&&event.document===document&&event.contentChanges.length)pairedSourceChange={version:document.version}
+        if(pairedDragCapture&&event.document===document&&event.contentChanges.length)post({type:'pairedDragSource',generation,version:document.version,text:document.getText()})
         if(event.contentChanges.length){queuedMarker=undefined;retirePaintSourceIntent()}
         // A verified frame is private until the exact native change, native
         // success and the normal candidate admission have all been observed.
@@ -3223,7 +3234,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {cancelPaintSourceIntent,testPaintRefreshFailure:(kind:unknown)=>{if(context.extensionMode===vscode.ExtensionMode.Test&&(kind==='compiler'||kind==='worker'))testFailPaintRefresh=kind},reportBusy,setHoldNativeResult,setHoldNativeSourceStep,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,paintSourceIntentPending:!!cancelActivePaintSourceIntent,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,entrySources:[...entrySources],pickSources:[...pickSources],reveal:revealContextAvailable,step:stepContextAvailable,nativeStep:nativeStepContextAvailable,nativeStepSources:nativeStepSource?[nativeStepSource]:[],stepSources:[...stepSources],nativeSourcePending:!!nativeFlight,nativeSourceHeld:!!nativeSourceHold?.release,numericStepCounts:{compile:numericCompileCount,native:numericNativeCount,busyRejected:numericBusyRejectedCount,bounded:numericBoundedCount,boundary:numericBoundaryCount,refused:numericRefusedCount,entryPrograms:entryProgramCount},clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents],entryDiscoveryCounts:{shared:sharedDiscoveryCount,independent:independentDiscoveryCount,lastShared:lastSharedDiscovery}}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),testSelectiveRead:(enabled:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test)testSelectiveRead=enabled===true},testCertifiedStep:(direction:1|-1)=>{
+  return {pairedDragStatus:()=>activeCanvas()?.pairedDragStatus?.(),cancelPaintSourceIntent,testPaintRefreshFailure:(kind:unknown)=>{if(context.extensionMode===vscode.ExtensionMode.Test&&(kind==='compiler'||kind==='worker'))testFailPaintRefresh=kind},reportBusy,setHoldNativeResult,setHoldNativeSourceStep,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,paintSourceIntentPending:!!cancelActivePaintSourceIntent,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,entrySources:[...entrySources],pickSources:[...pickSources],reveal:revealContextAvailable,step:stepContextAvailable,nativeStep:nativeStepContextAvailable,nativeStepSources:nativeStepSource?[nativeStepSource]:[],stepSources:[...stepSources],nativeSourcePending:!!nativeFlight,nativeSourceHeld:!!nativeSourceHold?.release,numericStepCounts:{compile:numericCompileCount,native:numericNativeCount,busyRejected:numericBusyRejectedCount,bounded:numericBoundedCount,boundary:numericBoundaryCount,refused:numericRefusedCount,entryPrograms:entryProgramCount},clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents],entryDiscoveryCounts:{shared:sharedDiscoveryCount,independent:independentDiscoveryCount,lastShared:lastSharedDiscovery}}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),testSelectiveRead:(enabled:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test)testSelectiveRead=enabled===true},testCertifiedStep:(direction:1|-1)=>{
       if(context.extensionMode!==vscode.ExtensionMode.Test||(direction!==1&&direction!==-1))return
       const editor=vscode.window.activeTextEditor
       if(editor)stepGeometry(editor,direction)

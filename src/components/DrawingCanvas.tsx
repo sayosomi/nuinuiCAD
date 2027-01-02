@@ -1,3 +1,4 @@
+import type { LegacyPairedDragInputObservation, LegacyPairedDragPaintObservation } from "../performance/pairedDragGeometry";
 import { hoverPopupFor } from "./canvasHoverIdentity";
 import { CanvasSpaceInput, isCanvasSpaceKey } from "./canvasSpaceInput";
 import type { LockedBezierDrawing } from "../vscode/lockedBezierStartLengthClient";
@@ -154,6 +155,8 @@ type DrawingCanvasProps = {
   }) => void;
   /** Lightweight signal for a successful, current, non-projected Canvas frame. */
   onCanvasFrameDrawn?: () => void;
+  onPairedDragPaint?: (observation:LegacyPairedDragPaintObservation)=>void;
+  onPairedDragInput?: (observation:LegacyPairedDragInputObservation)=>void;
   onProjectedReleaseDraw?: () => void;
   /** Active only in the isolated native release capture. */
   onNativeReleasePointerObservation?: (observation: NativeReleaseCanvasPointerObservation) => void;
@@ -614,6 +617,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   evaluationState,
   onProductionDrawCompleted,
   onCanvasFrameDrawn,
+  onPairedDragPaint,onPairedDragInput,
   onProjectedReleaseDraw,
   onNativeReleasePointerObservation,
   canvasFocusRef,
@@ -1186,6 +1190,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     selectStaleReference, selectionEligibleElementIds, showCanvasDraggableTargets]);
 
   const visualDragAction = activeVisualDrag ?? (releaseVisible ? releasedDrag?.action ?? null : null);
+  const pairedObservedAction=onPairedDragPaint?visualDragAction:null;
   const discardReleasedDrag = useCallback(() => {
     if (!releasedDrag) return;
     onDiscardReleasedDrag?.(releasedDrag.receipt);
@@ -1707,6 +1712,21 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             isProjectedDraw: Boolean(projectedDrawing || lockedBezierDrawing)
           });
         }
+        if(onPairedDragPaint){
+          // Exact production painter arguments (including projected points and
+          // curves), not evaluation/store snapshots. No admission or mutation.
+          const primitives={points:lockedCandidateEvaluation?lockedOverlay.points:projectedDrawing?.points??points,
+            lines:lockedCandidateEvaluation?lockedOverlay.lines:projectedDrawing?.lines??lines,
+            curves:lockedCandidateEvaluation?lockedOverlay.curves:projectedDrawing?.curves??curves,
+            visibleElementIds:paintVisibleElementIds,
+            otherVisiblePrimitives:[...(lockedCandidateEvaluation?lockedOverlay.arcs:arcs),...(lockedCandidateEvaluation?lockedOverlay.offsetLines:offsetLines),
+              ...(lockedCandidateEvaluation?lockedOverlay.joinedPaths:joinedPaths),...(lockedCandidateEvaluation?lockedOverlay.polylines:polylines)].filter(p=>paintVisibleElementIds.has(p.elementId)).length+
+              displayOverlayTexts.length+(lockedCandidateEvaluation?lockedOverlay.overlayImages:overlayImages).length+(paintEvaluation.mirrorCopyPreviews?.size??0)};
+          onPairedDragPaint({primitives,viewport:canvasViewport,
+            surface:{cssWidthPx:viewportSize.width,cssHeightPx:viewportSize.height,backingWidthPx:canvas.width,backingHeightPx:canvas.height,devicePixelRatio:ratio},
+            kind:lockedBezierDrawing?"preview":projectedDrawing?"projected":isCurrent?"formal":"unavailable",
+            ...(projectedDrawing&&pairedObservedAction&&!isVisualBezierDrag(pairedObservedAction)?{action:{elementId:pairedObservedAction.elementId,dx:pairedObservedAction.dx,dy:pairedObservedAction.dy}}:{})});
+        }
         if (projectedDrawing) onProjectedReleaseDraw?.();
         if (isCurrent && !projectedDrawing) onCanvasFrameDrawn?.();
         return result;
@@ -1738,7 +1758,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     evaluationState,
     onProductionDrawCompleted,
     onCanvasFrameDrawn,
-    onProjectedReleaseDraw,
+    onProjectedReleaseDraw,onPairedDragPaint,pairedObservedAction,
     imageRenderVersion,
     offsetLines,
     joinedPaths,
@@ -1843,13 +1863,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         cancelGeometryDrag(drag.pointerId);
         return;
       }
+      onPairedDragInput?.({pointerId:drag.pointerId,elementId:action.elementId,dx:action.dx,dy:action.dy});
       setVisualDragAction({ ...action, baseEvaluation: drag.visualBaseEvaluation });
       if (drag.mixedPolar || !cancelHostDragPreview) return;
     }
     const result = hostAdapter.movePointElementByDelta(action);
     if (isRejectedDocumentMutation(result)) cancelGeometryDrag(drag.pointerId);
     return result;
-  }, [cancelGeometryDrag, cancelHostDragPreview, canvasGridSettings.snapEnabled, canvasGridSettings.spacingMm, dragIsCurrent, hostAdapter, renderDragProjection]);
+  }, [cancelGeometryDrag, cancelHostDragPreview, canvasGridSettings.snapEnabled, canvasGridSettings.spacingMm, dragIsCurrent, hostAdapter, renderDragProjection,onPairedDragInput]);
 
   const moveBezierHandleDragAt = useCallback((
     drag: BezierHandleDragState,

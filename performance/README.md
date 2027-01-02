@@ -395,3 +395,91 @@ failed, wrong-version, wrong-geometry or reused-frame resets invalidate the
 forward result even when the forward writes alone appear correct. This does
 not measure native keyboard repeat, drag, Pick, part switches or the remaining
 practical comparison.
+
+### Paired native Cartesian drag cohort
+
+This is a separate ordinary Canvas operation, not the private selective
+motion route or a synthetic DOM drag. It uses the same imported 256-Panel
+background plus a root-authored Cartesian point, dependent line/Bezier,
+curve station and distant dependent shapes (1,031 named geometry rows).
+Both sides use the same independent coordinate/curve oracle and actual
+canonical Source document. The setup verifies the exact same rendered
+surface and viewport, the real per-renderer focus owner and its workbench
+and Webview focus chain. TypeScript additionally requires the existing
+accepted current ordinary Source scope and active interaction epoch
+at both real owners, with no pending local activation ownership. This is
+ready-state measurement, not a claim about first-gesture focus recovery.
+Fractional DOM layout bounds are retained separately from the renderer's
+logical client size. No focus is restored while a
+native pointer is held.
+
+```text
+./node_modules/.bin/tsx scripts/performance/capturePairedVscodeNativeDrag.ts \
+  <new-output-directory> <VSCode executable> <verified release evaluation_stdio> \
+  --smoke-cycles
+```
+
+The candidate cycle smoke uses one persistent isolated Host per engine,
+one actual Escape control each, then one warm-up and two measured-role
+correctness cycles per engine; it emits no statistics. The no-flag smoke
+runs only one native release/Undo per engine; `--diagnose-typescript` is a
+one-side correctness diagnostic, not a paired result. The previous
+`capturePairedNativeDragSmoke.ts` entry point calls the same owner.
+
+For representative measurement, use `--measure-cartesian` on the exact
+current protected `main` with the verified release artifacts and otherwise
+idle Mac requirements above. The predeclared schedule is two independent
+native Escape controls (legacy then TS) followed by 3 warm-up and 21
+measured release/Undo cycles per side, alternating AB/BA order. Both
+persistent Hosts retain the same actual Webview and canonical native Source
+document throughout. Each persistent gesture offers 60 native Chromium `Input.dispatchMouseEvent`
+commands on one isolated workbench CDP session, at absolute 50ms driver
+intervals without awaiting earlier acknowledgments. This is the underlying
+Playwright Mouse native input route, not DOM event synthesis. The driver's
+physical CSS coordinates are the actual page-space Canvas rect origin plus
+the renderer's exact logical viewport transform; native pointer observations
+must match the ordered planned stream and final position. The driver awaits
+all known acknowledgments before a fixed 1s hold and actual end-position
+release, never replaying uncertain transport. The single diagnostic/smoke
+entry keeps the original sequential Playwright Mouse transport. Both engines
+receive the same intended offered recipe, **not an assumption of equal
+realized input delivery**. Actual offered span, renderer-delivered span,
+coalesced moves, planned-to-send/ack and send-to-ack lag are retained and
+reported separately. There is no product evaluation wait per movement, no
+replacement of refused input and no performance threshold. Release requires
+one exact native Source write, current formal next-rAF and exact native
+Undo restoration before the next slot. Escape is a separate zero-write
+control with actual current restored geometry and a 1s post-restoration
+observation window, never a measured latency sample.
+
+The raw evidence distinguishes a complete dependent advancing paint from
+partial projections, duplicates and unbound stationary redraws. No later
+pointer may relabel an earlier Worker result. A genuine release-phase
+projection is not the final current source frame; stale or regressing
+publication refuses the cohort. First advance and longest movement gap use the first delivered move as
+origin; in-stream vs post-last-move hold advances are separate. Actual
+last-move-to-matching-motion-frame (stream/hold/late preview), release-to-Source notification and
+release-to-current formal frame use the Webview clock; Host request-to-write
+uses only the Host clock. No cross-clock subtraction or physical scanout
+claim is made. Zero complete advances is an observed outcome, not a zero
+latency; unavailable first/last-match metrics stay null with separate
+availability counts. Per-trial and pooled offered-dispatch lag summaries
+explicitly name their sample units. The test-only passive painter/geometry
+normalization and evidence overhead remains instrumentation; no claim of
+uninstrumented operation throughput is made. TS motion-frame Part trace and retained Worker
+request/response counts are actual observations; unobserved legacy Rust,
+native construction and IPC-byte counters stay unavailable. In persistent
+capture, redundant test-only full-frame IPC is suppressed (the ordinary
+product does not send it), while actual painter and Worker receipts remain.
+
+`manifest.json`, `journal.json`, per-slot Host/Source/browser/focus evidence
+and `completed-results.json` are retained. The manifest pins the exact
+offered pointer count, interval, hold, target and world displacement, and
+predeclared warmup/measured attempt counts. Geometry is stored as lossless
+ordered content-addressed chunks, retaining every observed distinct byte
+sequence and verifying reconstruction before any distribution. A failed,
+refused or unattempted slot, wrong panel/version/geometry, failed Undo,
+changed build or evidence digest prevents statistics. Only complete
+protected measurement emits `statistics.json`; candidate smoke does not.
+This cohort is Cartesian drag only, not the separate locked-angle Bezier,
+part switch, Pick or practical-pattern comparisons.

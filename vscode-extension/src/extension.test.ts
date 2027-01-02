@@ -17473,6 +17473,26 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.html).toContain('<html lang="en" data-nuinui-surface="canvas">');
   });
 
+  it.each([
+    { mode:vscode.ExtensionMode.Production,flag:"1",capture:false },
+    { mode:vscode.ExtensionMode.Development,flag:"1",capture:false },
+    { mode:vscode.ExtensionMode.Test,flag:"0",capture:false },
+    { mode:vscode.ExtensionMode.Test,flag:"1",capture:true }
+  ])("isolates paired native drag bootstrap and Host observation (mode $mode, flag $flag)", ({mode,flag,capture}) => {
+    vi.stubEnv("NUINUICAD_VSCODE_PAIRED_DRAG_CAPTURE",flag);
+    vi.stubEnv("NUINUICAD_VSCODE_PAIRED_DRAG_LEAN_CAPTURE","1");
+    try {
+      setup(false,editorFor(),undefined,undefined,undefined,(context,focus,analysis)=>activate({...context,extensionMode:mode},focus,analysis));
+      const canvasPanel=openPanelFor(),outputPanel=openOutputPreviewPanelFor();
+      expect(canvasPanel.webview.html).toContain(capture
+        ? '<html lang="en" data-nuinui-surface="canvas" data-paired-native-drag-capture="true">'
+        : '<html lang="en" data-nuinui-surface="canvas">');
+      expect(outputPanel.webview.html).toContain('<html lang="en" data-nuinui-surface="outputPreview">');
+      expect(outputPanel.webview.html).not.toContain("data-paired-native-drag-capture");
+      expect(mocks.commandHandlers.has("nuinuiCAD.testPairedNativeDragHostRequests")).toBe(capture);
+    } finally {vi.unstubAllEnvs();}
+  });
+
   it("attaches the production Canvas Webview to the shared editable-focus owner", () => {
     const attachment = disposable();
     const webviewEditableFocusContext = {

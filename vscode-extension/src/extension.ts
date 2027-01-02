@@ -1,3 +1,4 @@
+import { createPairedNativeDragHostObservation,pairedNativeDragCaptureEnabled } from "./pairedNativeDragHostObservation";
 import { readPairedSourceOracle, verifyImportedPairGeometry } from "../../src/performance/pairedNamedGeometryOracle.cjs";
 import { isPairedNativeSourceCycleConfig, pairedNativeSourceCycleSlots } from "../../src/performance/pairedNativeSourceCycles";
 import { registerTypeScriptPointConversionRefactor } from "./typeScriptPointConversionRefactor";
@@ -568,8 +569,9 @@ const webviewHtml = (
   const displayBootstrap = surfaceKind === "canvas" && initialCanvasDisplay
     ? ` ${canvasDisplayDefaultsDataAttribute}="${encodeCanvasDisplayDefaults(initialCanvasDisplay)}"`
     : "";
+  const pairedDragAttribute=surfaceKind==="canvas"&&pairedNativeDragCaptureEnabled(context)?' data-paired-native-drag-capture="true"':"";
   return `<!doctype html>
-<html lang="${presentation.locale}" ${vscodeWebviewSurfaceDataAttribute}="${surfaceKind}">
+<html lang="${presentation.locale}" ${vscodeWebviewSurfaceDataAttribute}="${surfaceKind}"${pairedDragAttribute}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -831,10 +833,12 @@ export const activate = (
 ): void => {
   activeCanvasThemeGeneration = 0;
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
+  const pairedDragHost=pairedNativeDragCaptureEnabled(context)
+    ?createPairedNativeDragHostObservation(()=>performance.now()):undefined;
   const typeScriptCanvas = createTypeScriptCanvasFeature(context, normalizedCanvasGridConfiguration, {
     get:()=>({positions:canvasRibbonPositions(),presentation:webviewPresentationFor(extensionDisplayLanguage()),display:resolveCanvasDisplayDefaults(setting=>canvasConfiguration()?.get<unknown>(setting))}),
     commit:(ribbonId,x,y)=>commitCanvasRibbonPosition(ribbonId,x,y)
-  },webviewEditableFocusContext,()=>reportNativeEditBusy());
+  },webviewEditableFocusContext,()=>reportNativeEditBusy(),pairedDragHost?.observe);
   context.subscriptions.push(typeScriptCanvas);
   context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.addReturnGeometry",typeScriptCanvas.addReturnGeometry),
     vscode.commands.registerCommand("nuinuiCAD.cancelTypeScriptPaintSourceIntent",typeScriptCanvas.cancelPaintSourceIntent));
@@ -857,6 +861,7 @@ export const activate = (
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasKeyboardRoster", typeScriptCanvas.testKeyboardRoster),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasDraggableRoster", typeScriptCanvas.testDraggableRoster));
   }
+  if(pairedDragHost)context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testPairedNativeDragHostRequests",(kind?:unknown)=>kind==="interaction"?typeScriptCanvas.pairedDragStatus():pairedDragHost.read()));
   const openDocumentAnalysis = sharedOpenDocumentAnalysis ?? createOpenDocumentAnalysisRegistry();
   // The Host registry owns interpretation for the entire session, including
   // provisional/fatal Source. The Webview never infers a mode from syntax.
@@ -5816,6 +5821,7 @@ export const activate = (
         } else if (message.nativeReleaseCapture?.purpose === "reset") {
           nativeReleaseHostTimelines.delete(session);
         }
+        if(pairedDragHost&&message.dragOrigin&&message.operationId!==undefined)pairedDragHost.observe({side:"legacy",documentUri:session.document.uri.toString(),version:message.expectedDocumentVersion,operationId:message.operationId});
         await applyCanvasCommit(session, message);
         return;
       }

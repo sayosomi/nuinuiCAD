@@ -1,3 +1,4 @@
+import type { LegacyPairedDragInputObservation, LegacyPairedDragPaintObservation } from "../performance/pairedDragGeometry";
 import {equalFinite as sameRangeLayerOverrides} from "../geometry/runtimePublicationEquality";
 import {belongingRangeFrameBounds} from "./belongingRangeFrame";
 import type {BelongingRangeSubject} from "../model/belongingRangeSelection";
@@ -172,6 +173,8 @@ type VSCodeDrawingCanvasProps = {
   onCanvasLayerViewFrameEligible?: (frame: VscodeCanvasFrameIdentity, drawn: boolean) => void;
   onNativeReleaseFormalDraw?: (identity: VscodeCanvasFrameIdentity, evaluation: EvaluationResult) => void;
   onNativeReleasePointerObservation?: (observation: NativeReleaseCanvasPointerObservation) => void;
+  onPairedDragPaint?: (observation:LegacyPairedDragPaintObservation)=>void;
+  onPairedDragInput?: (observation:LegacyPairedDragInputObservation)=>void;
   onProductionDrawCompleted?: (draw: {
     drawablePrimitiveCount: number;
     isCurrentDraw: boolean;
@@ -306,7 +309,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     onCanvasLayerViewFrameEligible,
     onNativeReleaseFormalDraw,
     onNativeProjectedReleaseDraw,
-    onNativeReleasePointerObservation,
+    onNativeReleasePointerObservation,onPairedDragPaint,onPairedDragInput,
     canvasUpdateProgress = null,
     surfaceFeedbackIncarnationId = VSCODE_SURFACE_FEEDBACK_INCARNATION_ID,
     canvasUpdateTerminal = null,
@@ -3627,6 +3630,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           onCanvasFrameDrawn={frameIdentity ? onCanvasFrameDrawn : undefined}
           onProjectedReleaseDraw={onNativeProjectedReleaseDraw}
           onNativeReleasePointerObservation={onNativeReleasePointerObservation}
+          onPairedDragPaint={onPairedDragPaint}
+          onPairedDragInput={onPairedDragInput}
           canvasFocusRef={canvasFocusRef}
           hostAdapter={hostAdapter}
           retainedImageSourceUrl={graphFramePinned ? canvasPresentation.resolveImageSourceUrl : undefined}
