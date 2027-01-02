@@ -839,6 +839,7 @@ export const activate = (
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldNativeResult", typeScriptCanvas.setHoldNativeResult),
       vscode.commands.registerCommand("nuinuiCAD.testTsSourceStepHold", typeScriptCanvas.setHoldNativeSourceStep),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldPick", typeScriptCanvas.setHoldPickVerification),
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasPaintRefreshFailure",typeScriptCanvas.testPaintRefreshFailure),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasNumericStart", typeScriptCanvas.testNumericStart),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasCertifiedStep", typeScriptCanvas.testCertifiedStep),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasKeyboardRoster", typeScriptCanvas.testKeyboardRoster),
