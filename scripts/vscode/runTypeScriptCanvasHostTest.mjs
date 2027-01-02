@@ -4802,7 +4802,7 @@ try{
       await primary.waitFor({state:'detached'})
       return fill
     }
-    const passiveHover=async viewport=>{
+    const passiveHover=async (viewport,legacyProjection)=>{
       const marker=name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
       const position=name=>marker(name).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
       const base=await position('base'),tip=await position('tip')
@@ -4821,7 +4821,9 @@ try{
       await hovered.filter({hasText:/^tip$/}).waitFor()
       assert.equal(await cursorAt(viewport,tip),'grab')
       await popup.waitFor()
-      assert.deepEqual(await popup.locator('[role=option] strong').allTextContents(),['edgeLine'])
+      // #3857 suppresses structural endpoints only as persistent captions;
+      // TypeScript's explicit structural reference stays inspectable on hover.
+      assert.deepEqual(await popup.locator('[role=option] strong').allTextContents(),legacyProjection?['edgeLine']:['edgeLine.end','edgeLine'])
       const appearance=await popup.evaluate(el=>{
         const c=getComputedStyle(el)
         return [c.backgroundColor,c.color,c.borderTopColor,c.pointerEvents]
@@ -4842,7 +4844,7 @@ try{
     }
     const legacyRectangleStyles=await rectangles(legacy,true)
     await modifierClicks(legacy,true)
-    const legacyHover=await passiveHover(legacy)
+    const legacyHover=await passiveHover(legacy,true)
     let oldAppearance
     for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear]){
       await clickNamed(legacy,'tip');await ordinaryPopup.waitFor({state:'visible'})
@@ -4870,7 +4872,7 @@ try{
     const canvas=frame.locator('canvas'),tsSelected=frame.locator('.overlay-element-identity-primary-selected')
     assert.deepEqual(await rectangles(canvas,false),legacyRectangleStyles,'legacy/TS live rectangle styles')
     await modifierClicks(canvas,false)
-    assert.deepEqual(await passiveHover(canvas),legacyHover,'legacy/TS passive hover appearance')
+    assert.deepEqual(await passiveHover(canvas,false),legacyHover,'legacy/TS passive hover appearance')
     for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear,()=>nativeClear(canvas)]){
       await chooseTip();await tsSelected.first().waitFor({state:'visible'})
       await clear();await tsSelected.first().waitFor({state:'detached'})
