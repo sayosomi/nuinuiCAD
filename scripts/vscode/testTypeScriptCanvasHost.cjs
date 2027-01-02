@@ -2450,9 +2450,9 @@ const testNumericEpoch=async()=>{
 
 const testNumericDrag=async()=>{
   const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
-  const exerciseFence=async(phase,doc)=>{
+  const exerciseFence=async(phase,doc,keys=['s','z','Shift+z','y'])=>{
     const text=doc.getText(),version=doc.version,dirty=doc.isDirty
-    for(const key of ['s','z','Shift+z','y']){
+    for(const key of keys){
       const before=await context()
       assert.equal(before.nativeEditPending,true)
       write({step:'TS native fence '+phase+' '+key})
@@ -2513,7 +2513,8 @@ const testNumericDrag=async()=>{
         assert.equal(doc.getText(),initial.replace(originalCall,actualCall));assert.ok(doc.isDirty)
         await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(priorDragEvents).some(o=>
           o.type==='numericDragCommitDisplay'&&o.request===final.request&&o.generation>view.generation),'matching document change invalidated provisional drag')
-        await exerciseFence('submitted',doc)
+        // Submitted shortcut coverage uses independently focused held
+        // transactions below; no busy notice can invalidate the next key's focus.
         await cmd('workbench.action.focusFirstEditorGroup')
         await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await context()).nativeEditPending,'Source excludes held Canvas')
         assert.equal((await context()).heldResult.id,receipt.id)
@@ -2553,6 +2554,45 @@ const testNumericDrag=async()=>{
     write({step:'actual numeric drag atomic literal edit and native Undo/Redo',file,final,redone});
     await doc.save();await cmd('workbench.action.closeAllEditors');
   }
+  // Each submitted shortcut owns a distinct, natively focused transaction.
+  // The busy notification may move actual focus; never restore it while a
+  // native write is held, and never send the next key into the wrong owner.
+  for(const [index,key] of ['s','z','Shift+z','y'].entries()){
+    const doc=await open('drag-fence-'+index+'.ts'),initial=doc.getText(),version=doc.version
+    await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0);assert.ok(!view.diagnostic)
+    await until(canvasActive,'actual independent submitted fence Canvas active')
+    write({step:'TS native fence submitted '+key+' ready for native focus'})
+    await until(()=>fs.existsSync(path.join(root,'native-fence-submitted-'+index+'-focused')),'real blank click before independent held write')
+    assert.ok(await canvasActive())
+    const point=view.geometry.find(g=>g.path.join('.')==='hand.tip').point
+    const start={x:view.size.width/2+view.viewport.panX+point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-point.y*view.viewport.zoom}
+    const end={x:start.x+3*view.viewport.zoom,y:start.y-2*view.viewport.zoom}
+    const expected=initial.replace('offset(base, -18, /* dy */ 2)','offset(base, -15, /* dy */ 4)')
+    const history=await cmd('nuinuiCAD.testTsCanvasHistory'),priorStarts=history.filter(o=>o.type==='numericDragStart').length,priorPrepares=history.filter(o=>o.type==='numericDragPrepared').length
+    await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+    try{
+      await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...start})
+      await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...end})
+      const frame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'&&o.generation===view.generation&&Math.abs(o.values.dx+15)<1e-9&&Math.abs(o.values.dy-4)<1e-9&&o},'actual independent held drag before '+key)
+      await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...end})
+      const receipt=await until(async()=>(await context()).heldResult,'actual one native write held before '+key)
+      assert.equal(receipt.operation,'pointer');assert.equal(receipt.result,true);assert.equal(receipt.before,version);assert.equal(receipt.after,version+1)
+      assert.equal(doc.getText(),expected);assert.ok(doc.isDirty)
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).some(o=>o.type==='numericDragCommitDisplay'&&o.request===frame.request&&o.generation>view.generation),'exact submitted frame retained before '+key)
+      await exerciseFence('submitted',doc,[key])
+      const after=await cmd('nuinuiCAD.testTsCanvasHistory')
+      assert.equal(after.filter(o=>o.type==='numericDragStart').length,priorStarts+1)
+      assert.equal(after.filter(o=>o.type==='numericDragPrepared').length,priorPrepares+1)
+      assert.equal(doc.version,version+1);assert.equal(doc.getText(),expected)
+      write({step:'TS native fence submitted '+key+' verified',receipt,version:doc.version})
+    }finally{await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)}
+    await until(async()=>!(await context()).nativeEditPending,'independent held write owner released')
+    assert.equal(doc.getText(),expected)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+    assert.equal(doc.version,version+2);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+    await cmd('workbench.action.closeAllEditors')
+  }
+
   // A formula/reference must never become a literal. The compiler-owned
   // argument definition supplies the native Source navigation instead.
   const expressionDoc=await open('drag-expression.ts');await cmd('nuinuiCAD.openCanvas');

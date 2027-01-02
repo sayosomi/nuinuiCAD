@@ -1193,6 +1193,7 @@ const Drawing=definePart((_:object)=>({hand:Hand({base:point(0,0)}),a:Sibling({}
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
 }
+if(testScenario==='numericDrag')for(let i=0;i<4;i++)writeFileSync(join(workspace,'drag-fence-'+i+'.ts'),readFileSync(join(workspace,'drag-positional.ts')))
 writeFileSync(join(workspace,'drag-overlap.ts'),`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
 const Drawing=definePart((_:object)=>{
   const base=point(0,0)
@@ -2330,7 +2331,14 @@ try{
     assert.ok((await actualFocus(initialCanvas)).every(owner=>owner.focused&&owner.active),'actual native blank click focuses Canvas before starting a gesture')
     writeFileSync(join(workspace,'native-fence-canvas-focused'),'ok')
     for(const phase of ['provisional','submitted']){
-      for(const key of ['s','z','Shift+z','y']){
+      for(const [index,key] of ['s','z','Shift+z','y'].entries()){
+        if(phase==='submitted'){
+          await waitCommandStep('TS native fence submitted '+key+' ready for native focus',30000)
+          const readyCanvas=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame').locator('canvas')
+          await readyCanvas.click({position:await uncoveredBlank(readyCanvas)})
+          assert.ok((await actualFocus(readyCanvas)).every(owner=>owner.focused&&owner.active),'independent actual Canvas focus before native held write')
+          writeFileSync(join(workspace,'native-fence-submitted-'+index+'-focused'),'ok')
+        }
         await waitCommandStep('TS native fence '+phase+' '+key)
         const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
         const canvas=frame.locator('canvas')
