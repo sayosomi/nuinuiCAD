@@ -921,9 +921,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasPaintSourceIntentPending',false)
         }
       }
-      const terminalPaintFailure=(id:number)=>{
-        if(id!==generation||paintSourceRefresh?.generation!==id)return
-        retirePaintSourceIntent();paintSourceRefresh=undefined
+      const terminalPreviewFailure=(id:number)=>{
+        if(id!==generation)return
+        const sourceVisual=retainedSourceVisual?.scope.generation===id
+        const paint=paintSourceRefresh?.generation===id
+        if(!sourceVisual&&!paint)return
+        if(sourceVisual)retainedSourceVisual=undefined
+        if(paint){retirePaintSourceIntent();paintSourceRefresh=undefined}
         if(admitted?.generation===id)admitted=undefined
         if(published?.generation===id)published=undefined
         if(pendingPreview?.generation===id){pendingPreview=undefined;previewArtifacts.retire()}
@@ -1153,7 +1157,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         let attempted:{snapshot:PatternSnapshot;identity:ReturnType<Compiler['inspectPatternIdentity']>}|undefined
         try{
           if(disposed||!ready||id!==generation||retired||pendingPick?.draft||freshLedger)return
-          if(!vscode.workspace.isTrusted){retired=true;terminalPaintFailure(id);post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
+          if(!vscode.workspace.isTrusted){retired=true;terminalPreviewFailure(id);post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
           const sourceVersion=document.version,current=snapshot(String(id))
           refreshPickSources()
           const identity=compiler.inspectPatternIdentity(current,entry)
@@ -1172,7 +1176,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           }})
           const pattern=failure==='worker'?{...prepared,bundle:prepared.bundle+'\n!@'}:prepared
           if(disposed||id!==generation||pendingPick?.draft||freshLedger)return
-          if(!vscode.workspace.isTrusted){retired=true;terminalPaintFailure(id);post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
+          if(!vscode.workspace.isTrusted){retired=true;terminalPreviewFailure(id);post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
           // Close the await gap using the actual buffers and disk contents,
           // even if a watcher or change event has not been delivered yet.
           const fresh=compiler.inspectPatternIdentity(snapshot(String(id)),entry)
@@ -1186,7 +1190,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }catch(error){
           const refuse=()=>{
             if(disposed||retired||id!==generation||pendingPick?.draft||freshLedger)return
-            if(!vscode.workspace.isTrusted){retired=true;terminalPaintFailure(id);post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
+            if(!vscode.workspace.isTrusted){retired=true;terminalPreviewFailure(id);post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
             // The selection can enter a genuine blank while asynchronous
             // compilation is rejecting. Recheck the exact same source and
             // latest selection on the failure path too.
@@ -1197,7 +1201,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
                 if(showVerifiedDraft(attempted.snapshot,attempted.identity))return
               }catch{/* Actual source collection failure is a diagnostic. */}
             }
-            terminalPaintFailure(id);retireStepContinuation();post({type:'invalidate',generation:id,diagnostic:message(error)})
+            terminalPreviewFailure(id);retireStepContinuation();post({type:'invalidate',generation:id,diagnostic:message(error)})
           }
           if(context.extensionMode===vscode.ExtensionMode.Test&&holdCandidate&&attempted&&!disposed&&id===generation){
             heldCandidates.push(refuse)
@@ -2794,7 +2798,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           grid(getGrid());ribbon()
         }
         else if(!disposed&&raw?.type==='paintSourceCancelled'){if(raw.generation===generation)retirePaintSourceIntent()}
-        else if(!disposed&&raw?.type==='previewTerminalFailure'){terminalPaintFailure(raw.generation)}
+        else if(!disposed&&raw?.type==='previewTerminalFailure'){terminalPreviewFailure(raw.generation)}
         else if(!disposed&&raw?.type==='previewArtifactObserved'){if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)}
         else if(!disposed&&(raw?.type==='previewArtifactMissing'||raw?.type==='previewArtifactRejected')){
           const proposal=pendingPreview
@@ -2802,7 +2806,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             ||admitted.sourceFingerprint!==raw.sourceFingerprint||proposal.pattern.sourceFingerprint!==raw.sourceFingerprint
             ||!previewArtifacts.admits(raw,raw.key))return
           if(raw.type==='previewArtifactRejected'){
-            previewArtifacts.rejected(raw,raw.key);pendingPreview=undefined;admitted=undefined;terminalPaintFailure(raw.generation);return
+            previewArtifacts.rejected(raw,raw.key);pendingPreview=undefined;admitted=undefined;terminalPreviewFailure(raw.generation);return
           }
           const artifact=previewArtifacts.missing(raw,raw.key)
           if(!artifact)return

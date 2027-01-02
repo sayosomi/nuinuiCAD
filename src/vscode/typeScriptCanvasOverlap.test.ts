@@ -1199,3 +1199,90 @@ it('admits ordinary interior only from the current painted visible frame, withou
     paint.mockReset()
   }
 })
+
+it('keeps native Source pending geometry visual-only, ignores obsolete cancellation and retires on current terminal cancellation',async()=>{
+  // Use the real renderer admission and artifact lifecycle; only Worker
+  // completion and paint output are controlled by this existing UI fixture.
+  const fingerprint='a'.repeat(64),sourceSites={...sites,identity:{...sites.identity,sourceFingerprint:fingerprint}}
+  generation++;host({type:'invalidate'});await publishPreview(sourceSites)
+  const predecessor=generation,documentUri='file:///synthetic/native.ts'
+  const painted=()=>paint.mock.lastCall![0].points.length+paint.mock.lastCall![0].lines.length
+  const complete=painted();expect(complete).toBeGreaterThan(0)
+  const scope=(operation:'step'|'undo',version:number)=>({operation,predecessor,generation,sourceFingerprint:fingerprint,documentUri,beforeVersion:version-1,version})
+  generation++;host({type:'invalidate',retainNativeSource:scope('step',2)})
+  expect(painted()).toBe(complete)
+  const start=messages.length
+  host({type:'requestReferenceCopy',request:1})
+  host({type:'startReferencePick',request:2,kind:'point',site:outputs[0]!.site,role:'from',provisionalGeneration:predecessor})
+  host({type:'startNumericStep',request:3,site:outputs[0]!.site,role:'dx',delta:1,epoch})
+  host({type:'revealSource',request:4,file:'sample',offset:0})
+  host({type:'inspectSource',request:5,file:'sample',offset:0,selectionStart:0,selectionEnd:0})
+  click()
+  expect(messages.slice(start)).toContainEqual(expect.objectContaining({type:'referenceCopyChoice',request:1,selected:undefined,uses:[]}))
+  expect(messages.slice(start)).toContainEqual(expect.objectContaining({type:'referencePickCancelled',request:2}))
+  expect(messages.slice(start)).toContainEqual(expect.objectContaining({type:'navigation',request:4,target:undefined}))
+  expect(messages.slice(start).filter(m=>['numericDragStart','numericDragCommit','referencePickChoice','referenceCopyVerified','revealApplied','inspectionResult'].includes(m.type)||m.type==='navigation'&&m.target!==undefined)).toEqual([])
+  expect(painted()).toBe(complete)
+  let resolveOld!:(result:{status:'cancelled'})=>void
+  run.mockImplementationOnce(()=>new Promise(resolve=>{resolveOld=resolve}))
+  const begin=async()=>{
+    const request={generation,sourceFingerprint:'b'.repeat(64)}
+    artifactSender.invalidate();const artifact=artifactSender.offer(request)!
+    const count=run.mock.calls.length
+    await act(async()=>{
+      window.dispatchEvent(new MessageEvent('message',{data:{...request,type:'preview',
+        pattern:{entry:sourceSites.identity.entry,sourceFingerprint:request.sourceFingerprint,sourceSites},authority:{},artifact}}))
+      await waitFor(()=>expect(run.mock.calls.length).toBe(count+1))
+    })
+  }
+  await begin()
+  generation++;host({type:'invalidate',retainNativeSource:scope('undo',3)})
+  await act(async()=>{resolveOld({status:'cancelled'})})
+  expect(messages.slice(start).filter(m=>m.type==='previewTerminalFailure')).toEqual([])
+  expect(painted()).toBe(complete)
+  host({type:'retireNativeSourceDisplay',generation:generation-1})
+  expect(painted()).toBe(complete)
+  run.mockResolvedValueOnce({status:'cancelled'})
+  await begin()
+  await waitFor(()=>expect(messages.slice(start)).toContainEqual(expect.objectContaining({type:'previewTerminalFailure',generation})))
+  expect(painted()).toBe(0)
+  expect(screen.getByRole('status')).toHaveTextContent('Canvas unavailable')
+  // The retired predecessor cannot be revived by a continuing claim.
+  generation++;host({type:'invalidate',retainNativeSource:scope('step',4)})
+  expect(painted()).toBe(0)
+})
+
+it('retires a native history display on current editor retirement, compiler diagnostic and artifact rejection without promoting old source',async()=>{
+  const fingerprint='c'.repeat(64),sourceSites={...sites,identity:{...sites.identity,sourceFingerprint:fingerprint}}
+  const painted=()=>paint.mock.lastCall![0].points.length+paint.mock.lastCall![0].lines.length
+  const begin=async()=>{
+    generation++;host({type:'invalidate'});await publishPreview(sourceSites)
+    expect(painted()).toBeGreaterThan(0)
+    const predecessor=generation
+    generation++;host({type:'invalidate',retainNativeSource:{operation:'undo',predecessor,generation,sourceFingerprint:fingerprint,
+      documentUri:'file:///synthetic/native.ts',beforeVersion:2,version:3}})
+    expect(painted()).toBeGreaterThan(0)
+  }
+  await begin()
+  host({type:'retireNativeSourceDisplay',generation:generation-1})
+  expect(painted()).toBeGreaterThan(0)
+  host({type:'retireNativeSourceDisplay'})
+  expect(painted()).toBe(0)
+  await begin()
+  host({type:'invalidate',diagnostic:'Current compiler diagnostic'})
+  expect(painted()).toBe(0)
+  expect(screen.getByRole('status')).toHaveTextContent('Canvas unavailable')
+  await begin()
+  const request={generation,sourceFingerprint:'d'.repeat(64)}
+  artifactSender.invalidate();const artifact=artifactSender.offer(request)!
+  const count=run.mock.calls.length,start=messages.length
+  await act(async()=>{
+    window.dispatchEvent(new MessageEvent('message',{data:{...request,type:'preview',pattern:{entry:sourceSites.identity.entry,
+      sourceFingerprint:request.sourceFingerprint,sourceSites},authority:{},artifact:{key:artifact.key,seed:[255]}}}))
+    await waitFor(()=>expect(messages.slice(start)).toContainEqual(expect.objectContaining({type:'previewArtifactRejected',generation})))
+  })
+  expect(run.mock.calls).toHaveLength(count)
+  expect(painted()).toBe(0)
+  expect(screen.getByRole('status')).toHaveTextContent('Canvas unavailable')
+  expect(messages.slice(start)).toContainEqual(expect.objectContaining({type:'previewTerminalFailure',generation}))
+})

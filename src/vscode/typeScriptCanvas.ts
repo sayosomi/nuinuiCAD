@@ -1978,7 +1978,14 @@ window.addEventListener('message',async event=>{
   observedPreviewTransport=undefined
   const result=await session.run(message.pattern,previewWasm,{}, {freshSource:message.freshSource===true})
   if(current!==generation)return
-  if(result.status==='cancelled'){send({type:'previewTerminalFailure',generation});return}
+  if(result.status==='cancelled'){
+    // A terminal cancellation of this current execution cannot leave an
+    // old native Source frame pending forever. A newer generation was
+    // already excluded above, so its visual custody is never affected.
+    if(sourcePendingVisual?.scope.generation===generation)report('Canvas preview was cancelled.')
+    else send({type:'previewTerminalFailure',generation})
+    return
+  }
   if(observe&&observedPreviewTransport)send({type:'previewArtifactObserved',generation,phase:'worker',...observedPreviewTraffic()})
   pending=displayCandidate(session,result,message.pattern,resolution.artifact.bytes)
   stagedPreviewArtifact={display:pending,artifact:resolution.artifact}
