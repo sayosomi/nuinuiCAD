@@ -24,7 +24,7 @@ export function reconcileSelectedLayer(witness:StaticWitness,metadata:Metadata,s
   const own=(call:CallSite|undefined)=>!!call&&call.file===owner.file&&call.call.start>=witness.ownerRange.start&&call.call.end<=witness.ownerRange.end
   const sameDef=(a:Definition,b:Definition)=>a.file===b.file&&a.range.start===b.range.start&&a.range.end===b.range.end
   required(metadata.declarations.length===witness.declarations.length&&metadata.declarationCells.length===metadata.declarations.length&&
-    metadata.counts.layerDeclarations===metadata.declarations.length,'declaration census')
+    (metadata.counts.layerDeclarations??0)===metadata.declarations.length,'declaration census')
   for(const [index,actual] of metadata.declarations.entries()){
     const expected=witness.declarations[index]!,field=metadata.declarationCells[index]!
     required(actual.site===expected.id&&actual.name===expected.layerDeclaration?.name&&actual.instance===instance&&actual.ordinal===0&&

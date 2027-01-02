@@ -17,7 +17,7 @@ type Witness=ReturnType<typeof inspectFormalLayerMembership>
 export type SavedLayerResearchPlan=Readonly<{
   kind:'saved-layer-research';declaration:FormalOutputDeclaration;selector:FormalStaticLayerSelector|undefined
   identity:ExecutionIdentity;executionIdentity:ExecutionIdentity;rootSite:string;witness:Witness;selection:Selection
-  plan:SelectivePlan;modules:readonly Readonly<{path:string;text:string}>[];exportEligible:false
+  plan:SelectivePlan;modules:readonly Readonly<{path:string;text:string}>[];sdkModules:readonly Readonly<{path:string;text:string}>[];exportEligible:false
 }>
 export type PreparedSavedLayerResearch=Readonly<{plan:SavedLayerResearchPlan;seal:string}>
 const preparations=new WeakMap<PreparedSavedLayerResearch,()=>SavedLayerResearchState>()
@@ -62,6 +62,8 @@ function selected(witness:Witness,program:ts.Program):Selection{
     witness.drawingLeaves.filter(row=>contains(body.application!.path,row.drawingPath)).length===1,'selected public body or complete one-leaf record')
   const segment=calls.get(leaf.site)
   required(own(segment)&&segment?.operation==='segment'&&segment.arguments.length===2&&segment.arguments.every(arg=>arg.kind==='reference'&&arg.referenceKind==='point'&&arg.definition),'direct selected segment')
+  const startRole=segment.arguments.find(row=>row.role==='start'),endRole=segment.arguments.find(row=>row.role==='end')
+  required(startRole&&endRole&&!startRole.key&&!endRole.key&&!startRole.shorthand&&!endRole.shorthand&&startRole.value.start<endRole.value.start,'ordered positional Segment roles')
   const file=program.getSourceFile(AUTHOR+owner.file)
   required(file,'checked source file')
   // Reuse the original checked Program and canonical numeric literal owner.
@@ -86,7 +88,7 @@ function selected(witness:Witness,program:ts.Program):Selection{
     const point=calls.get(binding.computed.site)
     required(point&&own(point)&&point.operation==='point'&&point.arguments.length===2&&binding.initializer.start===point.call.start&&binding.initializer.end===point.call.end&&point.call.end<segment.call.start,'prior direct Point')
     const x=point.arguments.find(a=>a.role==='x'),y=point.arguments.find(a=>a.role==='y')
-    required(x&&y,'Point coordinates')
+    required(x&&y&&!x.key&&!y.key&&!x.shorthand&&!y.shorthand,'positional Point coordinates')
     return {role,site:point.id,slot:point.id+'-'+point.call.end,x:literal(x),y:literal(y)}
   })
   required(new Set(points.map(row=>row.site)).size===2,'distinct Point producers')
@@ -119,7 +121,7 @@ export async function prepareSavedLayerResearch(declaration:FormalOutputDeclarat
   const selection=selected(witness,proof.program)
   const plan:SelectivePlan={identity:executionIdentity,slots:proof.slots,calls:proof.sites.calls.map(({id,operation,definition})=>({id,operation,...(definition?{definition}:{})}))}
   const captured=captureFormalPreparation({kind:'saved-layer-research' as const,declaration:selectedDeclaration,selector,identity,executionIdentity,rootSite:rootCalls[0]!.id,witness,selection,plan,
-    modules:[...proof.files].map(([path,text])=>({path,text})),exportEligible:false as const})
+    modules:[...proof.files].map(([path,text])=>({path,text})),sdkModules:[...sdk].map(([path,text])=>({path,text})),exportEligible:false as const})
   const seal=await formalPreparationSeal(captured.canonical)
   currentSnapshot(selectedDeclaration,identity,selector,current)
   const result=Object.freeze({plan:captured.owned,seal})

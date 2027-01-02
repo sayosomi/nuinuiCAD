@@ -38,11 +38,116 @@ test('saved Layer research refuses named omission or unsupported checked selecte
  for(const [source,selector,reason] of [
   [fixture(false),undefined,/omission/],
   [fixture(false).replace('point(-0,1)','point(0+0,1)'),named,/literal/],
+  [fixture(false).replace('point(-0,1)','point({x:-0,y:1})'),named,/positional Point coordinates/],
+  [fixture(false).replace('segment(a,b)','segment({end:b,start:a})'),named,/ordered positional Segment roles/],
+  [fixture(false).replace('segment(a,b)','segment({start:a,end:b})'),named,/ordered positional Segment roles/],
   [fixture(false).replace('cutting:inLayer({edge:selected},cut)','cutting:inLayer({edge:selected,also:excluded},cut)').replace('excluded:inLayer(excluded,defaultLayer)',''),named,/selection|geometry|public body/]
  ]){
   const h=host(source,selector)
   await assert.rejects(prepareSavedLayerResearch(declaration,h.state,sdk),reason)
  }
+ const implicit=fixture(true,true).replace('inLayer(selected,defaultLayer)','selected')
+ const missing=host(implicit,undefined)
+ await assert.rejects(prepareSavedLayerResearch(declaration,missing.state,sdk),/complete one-leaf record/)
+ const pendingHost=host(fixture(false),named),pending=prepareSavedLayerResearch(declaration,pendingHost.state,sdk);pendingHost.source(fixture(false)+'\n')
+ await assert.rejects(pending,/changed/)
  const h=host(fixture(false),named);h.dirty()
  await assert.rejects(prepareSavedLayerResearch(declaration,h.state,sdk),/saved source/)
+})
+
+import {existsSync} from 'node:fs'
+import {fileURLToPath} from 'node:url'
+import {createServer} from 'node:http'
+import {build} from 'esbuild'
+import {chromium} from 'playwright'
+import {prepareSavedLayerExecutable,beginSavedLayerExecutable} from './formal-layer-saved-executable-research.ts'
+import {preparePattern,inspectPatternIdentity} from '../src/compiler.ts'
+const root=fileURLToPath(new URL('../../../',import.meta.url))
+async function actualBrowser(check){
+ const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM)
+ const js=(await build({stdin:{contents:`
+   import {SavedLayerResearchSession} from './packages/pattern-runtime/test/formal-layer-saved-browser-research.ts'
+   import {BrowserWorkerTransport} from './packages/pattern-runtime/src/browser.ts'
+   import {PatternSession} from './packages/pattern-runtime/src/session.ts'
+   globalThis.runSavedLayer=async (executable,authority,encoded,mode)=>{
+     const artifact=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)),signal=new AbortController()
+     let checks=0,appended=0
+     const observer=new MutationObserver(records=>{
+       for(const row of records)for(const node of row.addedNodes)if(node instanceof HTMLIFrameElement){appended++;if(mode==='abort')signal.abort()}
+     })
+     observer.observe(document.body,{childList:true})
+     const session=new SavedLayerResearchSession(document)
+     const current=()=>mode==='stale'&&++checks>=3?undefined:authority
+     try{
+       const result=await session.run(executable,current,artifact,signal.signal)
+       const repeated=await session.run(executable,current,artifact)
+       const newSession=await new SavedLayerResearchSession(document).run(executable,()=>authority,artifact)
+       return {result,repeated,newSession,appended,remaining:document.querySelectorAll('iframe').length}
+     }finally{observer.disconnect()}
+   }
+   globalThis.runOrdinary=async (pattern,encoded)=>{
+     const artifact=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))
+     const session=new PatternSession(()=>({...pattern,trusted:true}),()=>new BrowserWorkerTransport(document),10000)
+     try{return await session.run(pattern,artifact,{})}finally{session.stop()}
+   }
+ `,resolveDir:root,loader:'ts'},bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0].text
+ const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(path=>path&&existsSync(path))
+ assert(executable)
+ const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+ let browser
+ try{
+  browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
+  const page=await browser.newPage();await page.goto('http://127.0.0.1:'+server.address().port);await page.addScriptTag({content:js})
+  const encoded=wasm.toString('base64')
+  await check(wasm,(executable,authority,mode='normal')=>page.evaluate(({executable,authority,encoded,mode})=>globalThis.runSavedLayer(executable,authority,encoded,mode),{executable,authority,encoded,mode}),
+    pattern=>page.evaluate(({pattern,encoded})=>globalThis.runOrdinary(pattern,encoded),{pattern,encoded}))
+ }finally{await browser?.close();await new Promise(resolve=>server.close(resolve))}
+}
+test('actual saved named/default Layer research terminal owns exact native geometry and retires normal stale/cancelled completion',async()=>{
+ await actualBrowser(async(wasm,run,ordinary)=>{
+  const pendingHost=host(fixture(false),named),pendingSource=await prepareSavedLayerResearch(declaration,pendingHost.state,sdk)
+  const pendingExecutable=prepareSavedLayerExecutable(pendingSource,wasm);pendingHost.select(defaults)
+  await assert.rejects(pendingExecutable,/changed|unavailable/)
+  for(const [source,selector] of [[fixture(false),named],[fixture(true),defaults],[fixture(true,true),undefined]]){
+   const h=host(source,selector),prepared=await prepareSavedLayerResearch(declaration,h.state,sdk),executable=await prepareSavedLayerExecutable(prepared,wasm)
+   const lease=beginSavedLayerExecutable(executable);assert(lease);assert(!beginSavedLayerExecutable(executable))
+   const actual=await run(executable,lease.current())
+   assert.equal(actual.result.status,'selected-layer-research',JSON.stringify(actual))
+   assert.equal(actual.result.exportEligible,false);assert.equal(actual.repeated.status,'cancelled');assert.equal(actual.newSession.status,'cancelled');assert.equal(actual.appended,1);assert.equal(actual.remaining,0)
+   const {geometry,evidence,metadata}=actual.result.proof
+   assert(Object.is(geometry.start.x,-0));assert.equal(evidence.counts.dispatches,3);assert.equal(evidence.excludedExecutions,0);assert.equal(metadata.counts.dispatches,0)
+   assert(!('outputs' in evidence)&&!('presentation' in evidence));assert(lease.current());lease.retire();assert(!lease.current())
+   const valid=source.replace('point(1/0,4)','point(100,4)')+'\nimport {canvas} from "@nuinuicad/sdk"\nexport const view=canvas({draw:()=>Selected({})})\n'
+   const ordinarySnapshot={projectId:'ordinary-layer-oracle',revision:'1',files:[{path:'entry.ts',text:valid}],dependencies:[]},entry={file:'entry.ts',exportName:'view'},identity=inspectPatternIdentity(ordinarySnapshot,entry)
+   const oracle=await preparePattern(ordinarySnapshot,entry,{...identity,trusted:true},{canvasPreview:true,selective:true,selectiveObserveSource:true})
+   const normal=await ordinary(oracle)
+   assert.equal(normal.status,'success',JSON.stringify(normal))
+   assert.deepEqual(normal.canvasGeometry.find(row=>row.kind==='segment'&&JSON.stringify(row.path)===JSON.stringify(geometry.path)),geometry)
+   assert.equal(normal.demand.counts.dispatches,selector===undefined?3:6)
+   const actualApplication=normal.demand.presentation.returned.layer.applications.rows.find(row=>row.site===evidence.application.site)
+   assert(actualApplication);assert.deepEqual(actualApplication.path,evidence.application.path);assert.equal(actualApplication.kind,evidence.application.kind)
+   if(selector?.kind==='refs'){
+    const actualDeclaration=normal.demand.presentation.returned.layer.declarations.find(row=>row.id===actualApplication.properties.layer)
+    const observedDeclaration=metadata.declarations.find(row=>row.id===evidence.application.properties.layer)
+    assert(actualDeclaration&&observedDeclaration)
+    assert.equal(actualDeclaration.site,observedDeclaration.site);assert.equal(actualDeclaration.name,observedDeclaration.name)
+    assert.equal(actualDeclaration.instance,actualApplication.owner.instance);assert.equal(observedDeclaration.instance,evidence.application.owner.instance)
+   }else assert.deepEqual(actualApplication.properties,evidence.application.properties)
+   if(selector===undefined){assert.equal(metadata.declarations.length,0);assert.equal(metadata.declarationCells.length,0);assert.equal(evidence.counts.layerDeclarations,undefined)}
+   if(source.includes('1/0')){
+    const poison={...ordinarySnapshot,files:[{path:'entry.ts',text:source+'\nimport {canvas} from "@nuinuicad/sdk"\nexport const view=canvas({draw:()=>Selected({})})\n'}]}
+    const poisonIdentity=inspectPatternIdentity(poison,entry),ordinaryInvalid=await preparePattern(poison,entry,{...poisonIdentity,trusted:true},{canvasPreview:true,selective:true,selectiveObserveSource:true})
+    const refused=await ordinary(ordinaryInvalid);assert.equal(refused.status,'error');assert.match(refused.diagnostic,/finite number/)
+   }
+   console.log(JSON.stringify({selector:selector?.kind??'omitted',native:evidence.counts,ordinary:normal.demand.counts,excluded:evidence.excludedExecutions,actualReads:evidence.reads.length,actualGeometry:geometry,signedZero:Object.is(geometry.start.x,-0),seal:executable.seal}))
+  }
+  for(const mode of ['stale','abort']){
+   const h=host(fixture(false),named),prepared=await prepareSavedLayerResearch(declaration,h.state,sdk),executable=await prepareSavedLayerExecutable(prepared,wasm)
+   const lease=beginSavedLayerExecutable(executable);assert(lease)
+   const actual=await run(executable,lease.current(),mode)
+   assert.equal(actual.result.status,'cancelled',JSON.stringify(actual));assert.equal(actual.appended,1);assert.equal(actual.remaining,0);assert.equal(actual.repeated.status,'cancelled');assert.equal(actual.newSession.status,'cancelled')
+   h.source(fixture(false)+'\n');assert(!lease.current());assert(!beginSavedLayerExecutable(executable))
+  }
+ })
 })
