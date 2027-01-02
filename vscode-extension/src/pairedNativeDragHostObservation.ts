@@ -1,7 +1,11 @@
+import * as vscode from 'vscode';
 import type { NumericCanvasScope } from '../../src/vscode/typeScriptCanvasActivation';
 /** Passive capture in an explicitly isolated ExtensionMode.Test Host only.
  * Timestamps are in the Extension Host clock, never compared to Webview time.
  */
+export function pairedNativeDragCaptureEnabled(context:Pick<vscode.ExtensionContext,"extensionMode">):boolean{
+  return context.extensionMode!==undefined&&process.env.NUINUICAD_VSCODE_PAIRED_DRAG_CAPTURE==="1"&&context.extensionMode===vscode.ExtensionMode.Test;
+}
 export type PairedNativeDragHostRequest = Readonly<{
   side:"legacy"|"typescript";documentUri:string;version:number;operationId:number;requestReceivedAt:number;
 }>;

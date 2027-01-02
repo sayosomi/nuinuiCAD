@@ -1,4 +1,4 @@
-import { createPairedNativeDragHostObservation } from "./pairedNativeDragHostObservation";
+import { createPairedNativeDragHostObservation,pairedNativeDragCaptureEnabled } from "./pairedNativeDragHostObservation";
 import { readPairedSourceOracle, verifyImportedPairGeometry } from "../../src/performance/pairedNamedGeometryOracle.cjs";
 import { isPairedNativeSourceCycleConfig, pairedNativeSourceCycleSlots } from "../../src/performance/pairedNativeSourceCycles";
 import { registerTypeScriptPointConversionRefactor } from "./typeScriptPointConversionRefactor";
@@ -569,8 +569,9 @@ const webviewHtml = (
   const displayBootstrap = surfaceKind === "canvas" && initialCanvasDisplay
     ? ` ${canvasDisplayDefaultsDataAttribute}="${encodeCanvasDisplayDefaults(initialCanvasDisplay)}"`
     : "";
+  const pairedDragAttribute=surfaceKind==="canvas"&&pairedNativeDragCaptureEnabled(context)?' data-paired-native-drag-capture="true"':"";
   return `<!doctype html>
-<html lang="${presentation.locale}" ${vscodeWebviewSurfaceDataAttribute}="${surfaceKind}" data-paired-native-drag-capture="${surfaceKind==='canvas'&&context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_DRAG_CAPTURE==='1'}">
+<html lang="${presentation.locale}" ${vscodeWebviewSurfaceDataAttribute}="${surfaceKind}"${pairedDragAttribute}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -832,7 +833,7 @@ export const activate = (
 ): void => {
   activeCanvasThemeGeneration = 0;
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
-  const pairedDragHost=context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_DRAG_CAPTURE==='1'
+  const pairedDragHost=pairedNativeDragCaptureEnabled(context)
     ?createPairedNativeDragHostObservation(()=>performance.now()):undefined;
   const typeScriptCanvas = createTypeScriptCanvasFeature(context, normalizedCanvasGridConfiguration, {
     get:()=>({positions:canvasRibbonPositions(),presentation:webviewPresentationFor(extensionDisplayLanguage()),display:resolveCanvasDisplayDefaults(setting=>canvasConfiguration()?.get<unknown>(setting))}),
