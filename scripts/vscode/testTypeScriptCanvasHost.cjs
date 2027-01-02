@@ -4223,6 +4223,71 @@ const testExtractedCurveSide=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 
+// #3853 uses the existing endpoint fixture verbatim. No test-only
+// confirmation decision: the runner operates the real VS Code dialog.
+const testPolarZeroCancellation=async()=>{
+  const doc=await open('endpoint-convert.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0)
+  assert.ok(!view.diagnostic);await until(canvasActive,'positive-zero endpoint Canvas active')
+  const geometry=view.geometry,history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  const verify=(frame,x,y)=>{
+    assert.ok(!frame.diagnostic)
+    const point=frame.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='p')
+    assert.ok(point);assert.deepEqual(point.point,{x,y})
+    assert.ok(Math.abs(point.point.x)<=1e-9&&Math.abs(point.point.y+10)<=1e-9)
+    assert.deepEqual(frame.geometry.filter(g=>g!==point),geometry.filter(g=>g.path.join('.')!=='p'))
+  }
+  verify(view,0,-10)
+  const select=async()=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await cmd('workbench.action.focusActiveEditorGroup')
+    const at=doc.getText().indexOf('const p=')+6
+    editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+1))
+    await until(async()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)==='p'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal,'current positive-zero p Source selection')
+  }
+  const waitState=async(prior,state)=>until(async()=>{
+    const rows=(await history()).slice(prior).filter(o=>o.type==='pointConversionStatus')
+    const failure=rows.find(o=>o.state==='finished'&&o.diagnostic);if(failure)throw Error(failure.diagnostic)
+    return rows.some(o=>o.state===state)
+  },'positive-zero conversion '+state)
+  await select();let prior=(await history()).length,version=doc.version
+  write({step:'TS polar zero XY roster'});await cmd('nuinuiCAD.convertPointToXYOffset');await waitState(prior,'finished')
+  assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+  await select();prior=(await history()).length;version=doc.version
+  write({step:'TS polar zero Source decline'});await cmd('nuinuiCAD.convertPointToAngleDistanceOffset')
+  await waitState(prior,'confirming');assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+  write({step:'TS polar zero modal decline'});await waitState(prior,'cancelled');await waitState(prior,'finished')
+  assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+  await select();prior=(await history()).length;version=doc.version
+  write({step:'TS polar zero Source accept'});await cmd('nuinuiCAD.convertPointToAngleDistanceOffset')
+  await waitState(prior,'confirming');assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+  write({step:'TS polar zero modal Source accept'})
+  const first=initial.replace('point(0,-10)','polar(edge.start, 303.69006752597977,36.05551275463989)')
+  await until(()=>doc.getText()===first,'confirmed native Source edge.start')
+  assert.equal(doc.version,version+1);view=await renderedAfter(view.generation);verify(view,-2.4868995751603507e-14,-10.000000000000018)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===first)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'restored zero Canvas active');verify(view,0,-10)
+  const p=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')==='p');assert.ok(p)
+  fs.writeFileSync(path.join(root,'ts-polar-zero-target.json'),JSON.stringify({x:view.size.width/2+view.viewport.panX+p.point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-p.point.y*view.viewport.zoom}))
+  write({step:'TS polar zero Canvas target'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='p'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'actual Canvas p target')
+  prior=(await history()).length;version=doc.version
+  write({step:'TS polar zero Canvas base'});await cmd('nuinuiCAD.convertPointToAngleDistanceOffset')
+  await waitState(prior,'confirming');assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+  write({step:'TS polar zero modal Canvas accept'})
+  const second=initial.replace('point(0,-10)','polar(edge.end, 251.56505117707798,31.622776601683796)')
+  await until(()=>doc.getText()===second,'confirmed native Canvas edge.end')
+  assert.equal(doc.version,version+1);view=await renderedAfter(view.generation);verify(view,-5.329070518200751e-15,-10)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);verify(view,0,-10)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===second)
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);verify(view,-5.329070518200751e-15,-10)
+  write({step:'TS positive-zero conversion XY/polar same four Source candidates, exact two visible Canvas markers, real modal Cancel/accept, exact native points and independent geometry, native Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testEndpointConvert=async()=>{
   const doc=await open('endpoint-convert.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -7156,7 +7221,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointOverlap'){await testEndpointOverlap();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideExtracted'){await testExtractedCurveSide();write({pass:true});return}
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){if(process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1')await testPolarZeroCancellation();else await testEndpointConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='indexedRelative'){await testIndexedRelative();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='projectionNames'){await testProjectionNames();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='qualifiedMulti'){await testQualifiedMulti();write({pass:true});return}

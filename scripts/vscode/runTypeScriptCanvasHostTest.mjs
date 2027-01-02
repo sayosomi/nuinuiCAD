@@ -158,7 +158,7 @@ if(testScenario==='projectionNames'||testScenario==='geometryAnnotations'||testS
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...(testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1'?{'window.dialogStyle':'custom'}:{}),...((testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     ...(testScenario==='projectionNames'?{'nuinuiCAD.canvas.display.showPointNames':true,'nuinuiCAD.canvas.display.showGeometryNames':true}:{}),
@@ -1349,7 +1349,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `)
 }
 const fenceDiagnostic=testScenario==='numericDrag'&&process.env.NUI_TS_FENCE_DIAGNOSTIC==='1'
-const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1'?['--locale=en']:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
 // Use the actual Electron test window's focus emulation instead of
@@ -2668,7 +2668,38 @@ try{
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
     await confirmConversionBase(frame,canvas,['independent','start'],'independent.start')
   }
-  if(testScenario==='endpointConvert'){
+  if(testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1'){
+    const palette=window.locator('.quick-input-widget:visible'),input=palette.locator('.quick-input-box input').first()
+    const roster=async()=>{
+      await input.waitFor({state:'visible',timeout:5000})
+      for(const label of ['Select base point in Canvas','hidden.start','hidden.end','edge.start','edge.end'])await palette.getByText(label,{exact:true}).first().waitFor({state:'visible',timeout:5000})
+      assert.equal(await palette.locator('.quick-input-list .monaco-list-row').count(),5,'exact four base choices plus visual action')
+      await palette.getByText('Hidden',{exact:true}).first().waitFor({state:'visible',timeout:5000})
+    }
+    const dialog=async(label)=>{
+      const panel=window.locator('.monaco-dialog-box:visible')
+      await panel.getByText('The displacements are not identical. Convert approximately?',{exact:true}).waitFor({state:'visible',timeout:10000})
+      await panel.getByText(label,{exact:true}).last().click()
+      await panel.waitFor({state:'hidden',timeout:5000})
+    }
+    await waitCommandStep('TS polar zero XY roster');await roster();await input.press('Escape');await palette.waitFor({state:'hidden'})
+    for(const [action,label] of [['decline','Cancel'],['accept','Convert Approximately']]){
+      await waitCommandStep('TS polar zero Source '+action);await roster();await input.fill('edge.start')
+      await palette.getByText('edge.start',{exact:true}).first().waitFor({state:'visible'});await input.press('Enter')
+      await waitCommandStep('TS polar zero modal '+(action==='accept'?'Source accept':'decline'));await dialog(label)
+    }
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
+    await waitCommandStep('TS polar zero Canvas target')
+    const pos=JSON.parse(readFileSync(join(workspace,'ts-polar-zero-target.json'),'utf8'));await canvas.click({position:pos})
+    await waitCommandStep('TS polar zero Canvas base');await roster()
+    await palette.getByText('Select base point in Canvas',{exact:true}).first().click()
+    const markers=frame.locator('circle[data-pick-id]')
+    await markers.first().waitFor({state:'attached',timeout:5000})
+    assert.deepEqual(await markers.evaluateAll(els=>[...new Set(els.map(el=>el.getAttribute('data-pick-id')))].sort()),[JSON.stringify(['edge','end']),JSON.stringify(['edge','start'])])
+    await confirmConversionBase(frame,canvas,['edge','end'],'edge.end')
+    await waitCommandStep('TS polar zero modal Canvas accept');await dialog('Convert Approximately')
+  }
+  if(testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION!=='1'){
     const palette=window.locator('.quick-input-widget:visible')
     const input=palette.locator('.quick-input-box input').first()
     await waitCommandStep('TS endpoint hidden search')
