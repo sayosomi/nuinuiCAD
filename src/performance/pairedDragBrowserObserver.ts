@@ -100,4 +100,4 @@ export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:(
   };
 }
 export type PairedDragBrowserObserver=ReturnType<typeof createPairedDragBrowserObserver>;
-export type PairedDragBrowserCaptureReader=Pick<PairedDragBrowserObserver,"arm"|"snapshot"|"settled"|"disarm"|"diagnostics">;
+export type PairedDragBrowserCaptureReader=Pick<PairedDragBrowserObserver,"arm"|"snapshot"|"settled"|"disarm"|"diagnostics">&Readonly<{documentId:string}>;

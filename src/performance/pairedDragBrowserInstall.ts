@@ -27,6 +27,6 @@ export function installPairedDragBrowserObserver(root:HTMLElement):PairedDragBro
     for(const node of record.removedNodes)if(node instanceof HTMLIFrameElement&&node.hidden)observeFrame("isolation-frame-removed",node);
   }});
   mutations.observe(document.body,{childList:true});
-  (window as Window&{__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag={arm:observer.arm,snapshot:observer.snapshot,settled:observer.settled,disarm:observer.disarm,diagnostics:observer.diagnostics};
+  (window as Window&{__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag={documentId:crypto.randomUUID(),arm:observer.arm,snapshot:observer.snapshot,settled:observer.settled,disarm:observer.disarm,diagnostics:observer.diagnostics};
   return observer;
 }
