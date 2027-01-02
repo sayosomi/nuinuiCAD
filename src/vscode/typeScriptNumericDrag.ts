@@ -100,7 +100,7 @@ export class TypeScriptNumericDrag extends DragController<NumericDragValues>{
 export class TypeScriptSelectiveCartesianDrag extends DragController<NumericDragValues>{
   constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],original:NumericDragValues,callbacks:Callbacks<NumericDragValues>){
     const motion=pattern.selective?.motion
-    if(!motion||pattern.dragTarget||pattern.polarDragTarget||pattern.bezierDragTarget||pattern.stationDragTarget||pattern.tangentDragTarget||pattern.curveSideStepTarget)
+    if(!motion||motion.polar||motion.operands.some(o=>o.role==='angle'||o.role==='distance')||pattern.dragTarget||pattern.polarDragTarget||pattern.bezierDragTarget||pattern.stationDragTarget||pattern.tangentDragTarget||pattern.curveSideStepTarget)
       throw Error('Selective Cartesian motion requires a private motion artifact')
     const roles=motion.operands.map(o=>cartesianRole(o.role))
     if(motion.operands.some(o=>!Object.is(original[cartesianRole(o.role)],observedMotionNumber(o.original)))||!Number.isFinite(original.dx)||!Number.isFinite(original.dy))throw Error('Selective motion baseline mismatch')

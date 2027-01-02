@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, selectiveCartesianRoster, selectiveCartesianTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, consumePrivatePolarFinalPreparation, selectiveCartesianRoster, selectiveCartesianTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -7897,4 +7897,47 @@ export const view=canvas({draw:()=>Draw({})})`
   assert.equal(privatePolarEvidence(plan.selective!,missing,witness.actual.canvasGeometry!,['tip']),undefined)
   const ambiguous={...plan.selective!,sourceUniquePaths:plan.selective!.sourceUniquePaths!.filter(row=>row.site!==e.selected.site)}
   assert.equal(privatePolarEvidence(ambiguous,receipt,witness.actual.canvasGeometry!,['tip']),undefined)
+}))
+
+
+test('private polar transient frames and final proposal require exact live fixed-origin predecessor and independent fresh geometry',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polar,segment} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const origin=point(3,4),cold=point(1/0,0)
+  const tip=polar({from:origin,distance:-8,angle:-0})
+  return {drawing:{tip,edge:segment(origin,tip)}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'private-polar-motion',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const options={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  const before=await preparePattern(snapshot,entry,auth(snapshot),options)
+  const call=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='polar')!
+  const request={site:call.id,path:['tip'],roles:['angle','distance'] as const}
+  const motion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),request)
+  assert.equal(motion.selective?.motion?.polar,true);assert.equal(motion.sourceSites,undefined)
+  await assert.rejects(prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),{...request,roles:['distance','angle']}),/Unproven selective numeric motion literal/)
+  const vectors=[['-0',-8],[45,9],[90,-3]] as const
+  const edits=request.roles.map((role,i)=>{const arg=call.arguments.find(a=>a.role===role)!;return {file:call.file,range:arg.value,oldText:text.slice(arg.value.start,arg.value.end),newText:String(vectors.at(-1)![i])}})
+  const revise=(source:string,revision:string):PatternSnapshot=>({...snapshot,revision,files:[{path:'entry.ts',text:source}]})
+  const replace=(v:readonly (number|'-0')[],cold=true)=>{const out=text.replace('distance:-8','distance:'+v[1]).replace('angle:-0','angle:'+v[0]);return cold?out:out.replace('point(1/0,0)','point(91,99)')}
+  const final=revise(replace(vectors.at(-1)!), '2')
+  const wrongFinal=revise(replace(vectors.at(-1)!,false),'3')
+  // Use a separate compiler motion owner for the rejected extra-source edit.
+  const wrongMotion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),request)
+  await assert.rejects(prepareSelectiveMotionFinal(wrongMotion,wrongFinal,entry,auth(wrongFinal),edits),/Unproven private polar final source edit/)
+  const after=await prepareSelectiveMotionFinal(motion,final,entry,auth(final),edits)
+  await assert.rejects(prepareSelectiveMotionFinal(motion,final,entry,auth(final),edits),/Unproven private polar final source edit/)
+  // Ordinary eager oracle cannot retain the intentionally invalid cold point;
+  // use a distinct valid cold fixture, never a second required computation in the private lane.
+  const ordinary=await Promise.all(vectors.map(async (v,i)=>{const own=revise(replace(v,false),'oracle'+i);return preparePattern(own,entry,auth(own),{canvasPreview:true,forceFresh:true})}))
+  const witness=await page.evaluate(({before,motion,after,ordinary,wasm,edits,vectors})=>window.patternTest.selectivePolarFrames(before,motion,after,ordinary,wasm,edits,vectors),{before,motion,after,ordinary,wasm:wasmBase64,edits,vectors})
+  assert.equal(witness.initial.status,'success');assert.equal(witness.absent.status,'error');assert.equal(witness.stale.status,'error')
+  assert.equal(witness.final.status,'success')
+  for(const frame of witness.frames){assert.equal(frame.result.status,'success');assert.equal(frame.independent.status,'success');if(frame.result.status!=='success'||frame.independent.status!=='success')continue;assert.deepEqual(frame.result.canvasGeometry,frame.independent.canvasGeometry);assert.equal(frame.result.demand?.counts.constructions,3);assert.equal(frame.read,undefined);assert.equal(frame.target,undefined)}
+  assert.equal(witness.verified,true);assert.equal(witness.wrongValue,false);assert.equal(witness.missing,false);assert.equal(witness.earlier,false);assert.equal(witness.retired,false)
+  assert.equal(consumePrivatePolarFinalPreparation(motion,structuredClone(after),edits),false)
+  assert.equal(consumePrivatePolarFinalPreparation(structuredClone(motion),after,edits),false)
+  assert.equal(consumePrivatePolarFinalPreparation(motion,after,edits.slice(1)),false)
+  assert.equal(consumePrivatePolarFinalPreparation(motion,after,edits),true)
+  assert.equal(consumePrivatePolarFinalPreparation(motion,after,edits),false)
 }))

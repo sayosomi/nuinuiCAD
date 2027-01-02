@@ -313,6 +313,16 @@ type PrepareOptions = Readonly<{ onCanvasDiscovery?:(data:CanvasSourceDiscovery)
 // final proposal. It never becomes a serialized pattern or source authority.
 type DemandProgramReceipt={program:ts.Program;identity:ExecutionIdentity;sources:ReadonlyMap<string,string>}
 const motionPrograms=new WeakMap<PreparedPattern,DemandProgramReceipt&{motion:SelectiveMotionPlan}>()
+// Keep the exact compiler-owned polar final preparation separate from the
+// browser's three-live-receipt comparison. A caller-owned structural copy
+// cannot establish the compiler half of a future native write transaction.
+const polarFinalPreparations=new WeakMap<PreparedPattern,{motion:PreparedPattern;edits:readonly ArgumentEdit[]}>()
+export function consumePrivatePolarFinalPreparation(motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){
+  const proof=polarFinalPreparations.get(candidate)
+  if(!proof||proof.motion!==motion||!isDeepStrictEqual(proof.edits,edits))return false
+  polarFinalPreparations.delete(candidate)
+  return true
+}
 // One current normal compiler-owned plan can seed successive gestures if
 // every input remains identical. Weak keys do not retain historical plans.
 const readPrograms=new WeakMap<SelectivePlan,DemandProgramReceipt>()
@@ -341,8 +351,13 @@ export async function prepareSelectiveMotionFinal(prepared:PreparedPattern,snaps
       sources.size===receipt.sources.size&&[...receipt.sources].every(([file,text])=>sources.get(file)===(file===receipt.motion.file?[...sorted].reverse().reduce((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text):text))
     // Changed author bytes are always re-parsed and checked. Reuse only
     // exact unmodified compiler inputs, never the old plan or source proof.
-    if(exact&&programInputsCurrent(receipt.program,receipt.sources,readSdk()))return preparePatternOwned(snapshot,entry,authority,options,undefined,receipt.program)
+    if(exact&&programInputsCurrent(receipt.program,receipt.sources,readSdk())){
+      const candidate=await preparePatternOwned(snapshot,entry,authority,options,undefined,receipt.program)
+      if(receipt.motion.polar)polarFinalPreparations.set(candidate,{motion:prepared,edits:structuredClone(edits)})
+      return candidate
+    }
   }
+  if(prepared.selective?.motion?.polar)throw Error('Unproven private polar final source edit')
   return preparePatternOwned(snapshot,entry,authority,options)
 }
 

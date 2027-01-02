@@ -1,10 +1,12 @@
 import type {CanvasGeometry,DemandReceipt,SourceInspection,SourceOutput,SourceOccurrence} from '@nuinuicad/sdk/development'
-import type {SelectivePlan} from './contracts.ts'
+import {canonicalMotionRoles,observedMotionNumber,type SelectivePlan} from './contracts.ts'
 import {sameReferenceOccurrence} from './source-occurrence.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 import {privateDemandCartesianMotionGraph} from './source-operation.ts'
 import {fixedOperand} from './station-drag.ts'
-import type {Span} from './source-sites.ts'
+import {correspondsEdits,indexCallsAfterEdits} from './reference-pick.ts'
+import {sameSummary} from './scalar-invocation.ts'
+import type {Span,ArgumentEdit} from './source-sites.ts'
 
 // The ordinary drag target and private demanded read use the same consumed
 // polar role census. No geometry arithmetic or source text is inferred here.
@@ -31,9 +33,9 @@ export type PrivatePolarOperand=Readonly<{role:'angle'|'distance';range:Span;val
 // Internal read-only target evidence. The owning PatternSession must first
 // admit the actual normal demand receipt. This does not mint a drag target,
 // compiler motion plan, source edit, or transferable navigation authority.
-export function privatePolarEvidence(plan:SelectivePlan,receipt:DemandReceipt,geometry:readonly CanvasGeometry[],path:readonly string[]){
+function readPolarEvidence(plan:SelectivePlan,receipt:DemandReceipt,geometry:readonly CanvasGeometry[],path:readonly string[]){
   const sites=plan.sourceObservationSites,packet=receipt.sourceObservation
-  if(!sites||!packet||plan.motion||plan.presentationSites||plan.sourceGroups?.length||plan.styleRevision||
+  if(!sites||!packet||plan.presentationSites||plan.sourceGroups?.length||plan.styleRevision||
     !privateDemandCartesianMotionGraph(sites,false)||receipt.identity!==JSON.stringify(plan.identity)||!path.length||path.length>128||path.some(key=>typeof key!=='string'||key.length>1024))return
   const outputs=observedSourceOutputs(receipt)
   const selectedRows=outputs?.filter(row=>samePath(row.path,path))
@@ -61,4 +63,68 @@ export function privatePolarEvidence(plan:SelectivePlan,receipt:DemandReceipt,ge
   }
   if(!operands.length||operands.length===2&&operands[0]!.range.start<operands[1]!.range.end&&operands[1]!.range.start<operands[0]!.range.end)return
   return {selected,origin,from:actual.from,result:actual.result,original:{angle:actual.angle,distance:actual.distance},operands}
+}
+
+export function privatePolarEvidence(plan:SelectivePlan,receipt:DemandReceipt,geometry:readonly CanvasGeometry[],path:readonly string[]){
+  return plan.motion?undefined:readPolarEvidence(plan,receipt,geometry,path)
+}
+export type PrivatePolarEvidence=NonNullable<ReturnType<typeof privatePolarEvidence>>
+
+// Exact current predecessor and actual frame evidence. A fixed expression
+// remains fixed (including its consumed value), independent of writable roles.
+export function validPrivatePolarPlan(plan:SelectivePlan,prior:PrivatePolarEvidence){
+  const motion=plan.motion,call=plan.sourceObservationSites?.calls.find(c=>c.id===motion?.site)
+  if(!motion?.polar||call?.operation!=='polar'||motion.file!==call.file||motion.presentation||!canonicalMotionRoles(motion.operands.map(o=>o.role),'polar')||motion.site!==prior.selected.site||
+    !samePath(motion.path,prior.selected.path)||!samePath(motion.frames,prior.selected.frames.map(f=>f.site))||
+    motion.operands.length===1&&motion.operands[0]!.role==='angle'&&prior.original.distance===0)return false
+  return motion.operands.every(operand=>{
+    const available=prior.operands.find(o=>o.role===operand.role)
+    return !!available&&operand.range.start===available.range.start&&operand.range.end===available.range.end&&Object.is(observedMotionNumber(operand.original),available.value)
+  })
+}
+export function validPrivatePolarFrame(plan:SelectivePlan,receipt:DemandReceipt,geometry:readonly CanvasGeometry[],values:readonly number[],prior:PrivatePolarEvidence){
+  const motion=plan.motion
+  if(!motion||!validPrivatePolarPlan(plan,prior)||motion.operands.length!==values.length||!values.every(Number.isFinite))return
+  const current=readPolarEvidence(plan,receipt,geometry,motion.path)
+  if(!current||!sameReferenceOccurrence(current.selected,prior.selected)||!sameReferenceOccurrence(current.origin,prior.origin)||!samePoint(current.from,prior.from))return
+  for(const role of ['angle','distance'] as const){
+    const index=motion.operands.findIndex(o=>o.role===role)
+    if(!Object.is(current.original[role],index===-1?prior.original[role]:values[index]))return
+  }
+  return current
+}
+
+// Check exact changed source ranges, unchanged slots and producer/call-site
+// correspondence across the independent fresh candidate. The compiler also
+// checks the original complete saved file graph and exact literal edit bytes.
+export function verifyPrivatePolarProposal(before:SelectivePlan,motion:SelectivePlan,after:SelectivePlan,oldReceipt:DemandReceipt,liveReceipt:DemandReceipt,newReceipt:DemandReceipt,
+  oldGeometry:readonly CanvasGeometry[],liveGeometry:readonly CanvasGeometry[],newGeometry:readonly CanvasGeometry[],values:readonly number[],edits:readonly ArgumentEdit[]){
+  const b=before.sourceObservationSites,a=after.sourceObservationSites,m=motion.motion
+  if(!b||!a||!m?.polar||before.identity.projectId!==after.identity.projectId||before.identity.revision===after.identity.revision||before.identity.entry.file!==after.identity.entry.file||before.identity.entry.exportName!==after.identity.entry.exportName||
+    before.identity.dependencies.length||after.identity.dependencies.length||!sameSummary(before.identity,motion.identity))return false
+  const prior=privatePolarEvidence(before,oldReceipt,oldGeometry,m.path),current=privatePolarEvidence(after,newReceipt,newGeometry,m.path)
+  const live=prior&&validPrivatePolarFrame(motion,liveReceipt,liveGeometry,values,prior)
+  if(!prior||!current||!live||!sameSummary(liveGeometry,newGeometry)||!samePoint(prior.from,current.from)||!samePoint(live.result,current.result)||
+    !correspondsEdits(b,a,edits,prior.selected,current.selected)||!correspondsEdits(b,a,edits,prior.origin,current.origin)||
+    !Object.is(live.original.angle,current.original.angle)||!Object.is(live.original.distance,current.original.distance))return false
+  const oldCall=b.calls.find(c=>c.id===prior.selected.site),newCall=a.calls.find(c=>c.id===current.selected.site)
+  if(!oldCall||!newCall||oldCall.file!==m.file||newCall.file!==m.file)return false
+  const sorted=[...edits].sort((x,y)=>x.range.start-y.range.start)
+  if(!sorted.length||sorted.some((edit,i)=>edit.file!==m.file||i>0&&sorted[i-1]!.range.end>edit.range.start)||
+    sorted.length!==m.operands.filter((o,i)=>!Object.is(observedMotionNumber(o.original),values[i])).length)return false
+  for(const role of ['angle','distance'] as const){
+    const oldArg=oldCall.arguments.find(arg=>arg.role===role),newArg=newCall.arguments.find(arg=>arg.role===role)
+    if(!oldArg||!newArg||oldArg.kind!==newArg.kind)return false
+    const changed=!Object.is(prior.original[role],current.original[role]),matches=sorted.filter(edit=>edit.range.start===oldArg.value.start&&edit.range.end===oldArg.value.end)
+    if(matches.length!==(changed?1:0)||changed&&oldArg.kind!=='literal'||sorted.some(edit=>edit.range.start<oldArg.value.end&&edit.range.end>oldArg.value.start&&!matches.includes(edit)))return false
+    if(changed){const edit=matches[0]!;if(!/^[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u.test(edit.newText)||!Object.is(Number(edit.newText.replace(/\s/gu,'')),current.original[role]))return false}
+    const shift=sorted.filter(edit=>edit.range.end<=oldArg.value.start).reduce((delta,edit)=>delta+edit.newText.length-edit.oldText.length,0)
+    if(newArg.value.start!==oldArg.value.start+shift||newArg.value.end!==newArg.value.start+(matches[0]?.newText.length??oldArg.value.end-oldArg.value.start))return false
+  }
+  // All source call shapes still correspond, including unread potential
+  // instances. Unrelated source-file hashes must not change.
+  if(b.calls.length!==a.calls.length)return false
+  const index=indexCallsAfterEdits(a,sorted),mapped=new Set<string>(),calls=new Map(a.calls.map(call=>[call.id,call]))
+  for(const call of b.calls){const id=index(call),next=id&&calls.get(id);if(!id||!next||mapped.has(id)||call.file!==m.file&&call.fileHash!==next.fileHash)return false;mapped.add(id)}
+  return true
 }

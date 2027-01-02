@@ -23,12 +23,15 @@ export type SelectiveSourceRecordPath=Readonly<{binding:string;members:readonly 
 export type SelectiveSourceAlias=Readonly<{binding:string;site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[];fieldSlots?:readonly string[]}>
 // A separate private transient lane: 1–2 canonical numeric literals in
 // one demanded Cartesian construction. It is never an author edit permit.
-export type SelectiveMotionRole='x'|'y'|'dx'|'dy'
+export type SelectiveMotionRole='x'|'y'|'dx'|'dy'|'angle'|'distance'
 export type SelectiveMotionRequest=Readonly<{site:string;roles:readonly SelectiveMotionRole[];path:readonly string[]}>
 export type SelectiveMotionOperand=Readonly<{role:SelectiveMotionRole;range:import('./source-sites.ts').Span;original:number|'-0'}>
-export type SelectiveMotionPlan=Omit<SelectiveMotionRequest,'roles'>&Readonly<{file:string;operands:readonly SelectiveMotionOperand[];frames:readonly string[];presentation?:true}>
+export type SelectiveMotionPlan=Omit<SelectiveMotionRequest,'roles'>&Readonly<{file:string;operands:readonly SelectiveMotionOperand[];frames:readonly string[];presentation?:true;polar?:true}>
 export type MotionNumber=number|'-0'
-export const cartesianRole=(role:SelectiveMotionRole):'dx'|'dy'=>role==='x'||role==='dx'?'dx':'dy'
+export const cartesianRole=(role:SelectiveMotionRole):'dx'|'dy'=>{
+  if(role==='angle'||role==='distance')throw Error('Non-Cartesian motion role')
+  return role==='x'||role==='dx'?'dx':'dy'
+}
 export const motionNumber=(value:number):MotionNumber=>Object.is(value,-0)?'-0':value
 export const observedMotionNumber=(value:MotionNumber)=>value==='-0'?-0:value
 // Snapshot an exact own-data vector. No getters, hidden slots, custom
@@ -51,7 +54,7 @@ export function selectiveMotionRoles(input:unknown,operation?:string):SelectiveM
   let items:unknown[]|undefined
   try{if(!Array.isArray(input))return;items=ownMotionVector(input,input.length)}catch{return}
   if(!items)return
-  const roster=operation==='point'?['x','y']:operation==='offset'?['dx','dy']:items[0]==='x'||items[0]==='y'?['x','y']:['dx','dy']
+  const roster=operation==='polar'?['angle','distance']:operation==='point'?['x','y']:operation==='offset'?['dx','dy']:items[0]==='x'||items[0]==='y'?['x','y']:['dx','dy']
   if(!items.every((role,i)=>typeof role==='string'&&roster.includes(role)&&(i===0||roster.indexOf(items[i-1] as string)<roster.indexOf(role))))return
   return items as SelectiveMotionRole[]
 }

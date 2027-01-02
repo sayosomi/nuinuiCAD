@@ -1270,7 +1270,7 @@ window.addEventListener('message',async event=>{
     // isolated proof Workers, without an ambient copy or a host retransmit.
     const artifact=drag.artifact
     if(motion){
-      if(!drag.privateResult||drag.step&&(motion.operands.length!==1||cartesianRole(motion.operands[0]!.role)!==drag.step.role)||!privateTarget||privateTarget.site!==drag.selected.site||privateTarget.site!==motion.site||privateTarget.writable.length!==motion.operands.length||JSON.stringify(privateTarget.outputPath)!==JSON.stringify(drag.selected.path)){resetNumericDrag(true,true,'Invalid selective Cartesian target');return}
+      if(motion.polar||motion.operands.some(o=>o.role==='angle'||o.role==='distance')||!drag.privateResult||drag.step&&(motion.operands.length!==1||cartesianRole(motion.operands[0]!.role)!==drag.step.role)||!privateTarget||privateTarget.site!==drag.selected.site||privateTarget.site!==motion.site||privateTarget.writable.length!==motion.operands.length||JSON.stringify(privateTarget.outputPath)!==JSON.stringify(drag.selected.path)){resetNumericDrag(true,true,'Invalid selective Cartesian target');return}
       const roles=motion.operands.map(o=>o.role)
       if(roles.some((role,i)=>privateTarget.writable[i]!==cartesianRole(role))){resetNumericDrag(true,true,'Invalid selective Cartesian roles');return}
       drag.selectiveRoles=roles
