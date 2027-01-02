@@ -1545,6 +1545,8 @@ try{
     const waitPaint=()=>canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
     if(styled){
       await waitCommandStep('styled motion hide point layer')
+      await rings.first().waitFor({state:'visible',timeout:7000})
+      assert.deepEqual((await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')))).sort(),[JSON.stringify(['base']),JSON.stringify(['tip'])],'authored hidden point has no draggable ring')
       const points=frame.locator('.canvas-layer-panel').getByRole('checkbox',{name:'Show all layers named points'})
       await points.waitFor();await points.click();await waitPaint();assert.equal(await points.isChecked(),false)
       assert.equal(await rings.count(),0)
@@ -1585,6 +1587,7 @@ try{
         await window.mouse.move(box.x+row.x+dx,box.y+row.y-20,{steps:8})
         await waitCommandStep(name+' live')
         if(styled){
+          assert.equal(await frame.locator('.canvas-layer-panel').getByRole('checkbox',{name:'Show all layers named points'}).isEnabled(),false,'current numeric pointer owns Layer controls')
           const row=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step===name+' live')
           const red=await canvas.evaluate((el,at)=>{
             const rect=el.getBoundingClientRect(),x=Math.round(at.x*el.width/rect.width),y=Math.round(at.y*el.height/rect.height)

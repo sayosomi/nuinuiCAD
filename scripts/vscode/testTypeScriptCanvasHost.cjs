@@ -803,10 +803,11 @@ const testSelectiveMotion=async()=>{
   await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0)
   if(grid)assert.ok(view.grid.snapEnabled&&view.grid.spacingMm===.125)
-  assert.equal(view.selectiveNativeCalls,expectedCalls);checkMixed(view.geometry)
+  assert.equal(view.selectiveNativeCalls,expectedCalls);assert.equal(view.selectiveParts,1);checkMixed(view.geometry)
   assert.ok(!view.diagnostic)
   await until(canvasActive,'selective motion actual Canvas active')
   if(styled){
+    await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
     const traffic=async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return {renders:h.filter(o=>o.type==='rendered').length,workers:h.filter(o=>o.type==='previewArtifactObserved'&&o.phase==='workerStart').length,drags:h.filter(o=>o.type==='numericDragPrepared').length}}
     const before=await traffic(),base=view.geometry.find(g=>g.path.join('.')==='base').point
     write({step:'styled motion hide point layer',x:view.size.width/2+view.viewport.panX+base.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-base.y*view.viewport.zoom})
@@ -817,7 +818,7 @@ const testSelectiveMotion=async()=>{
     assert.deepEqual(await traffic(),before)
     write({step:'styled motion view-only zero Worker/native and hidden pointer refused PASS',traffic:before})
   }
-  await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
+  if(!styled)await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
   write({step:'selective motion rings'})
   await until(()=>fs.existsSync(path.join(root,'selective-motion-rings')),'actual ring reflects only single literal targets')
   await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
