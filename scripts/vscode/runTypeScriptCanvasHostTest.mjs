@@ -80,7 +80,7 @@ const Drawing=definePart({draw:()=>{
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
-if(process.env.NUI_TS_SELECTIVE_COPY==='1'){
+if(process.env.NUI_TS_SELECTIVE_COPY==='1'||process.env.NUI_TS_SELECTIVE_DRAFT==='1'){
   writeFileSync(join(workspace,'private-copy-base.ts'),"import {point} from '@nuinuicad/sdk'\nexport const origin=point(3,4)\n")
   writeFileSync(join(workspace,'private-copy.ts'),`import {canvas,definePart,offset,segment,point} from '@nuinuicad/sdk'
 import {origin} from './private-copy-base.ts'
@@ -1605,7 +1605,26 @@ try{
       await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
       await window.keyboard.press(key)
     }
-    if(process.env.NUI_TS_SELECTIVE_COPY==='1'){
+    if(process.env.NUI_TS_SELECTIVE_DRAFT==='1'){
+      const pick=async(prefix)=>{
+        await sourceKey(prefix+' pick','Alt+Enter')
+        await mouse(prefix+' target')
+        const menu=frame.locator('.reference-pick-candidate-menu')
+        if(await menu.waitFor({state:'visible',timeout:1500}).then(()=>true,()=>false))await menu.getByText('origin',{exact:true}).first().click()
+        await waitCommandStep(prefix+' confirm')
+        await waitForCanvasInput(canvas)
+        await window.keyboard.press('Enter')
+      }
+      await sourceKey('private draft delete','Backspace')
+      await pick('private draft')
+      await sourceKey('private draft cancel delete','Backspace')
+      await sourceKey('private draft cancel pick','Alt+Enter')
+      await waitCommandStep('private draft cancel escape')
+      await waitForCanvasInput(canvas)
+      await window.keyboard.press('Escape')
+      await sourceKey('private draft stale delete','Backspace')
+      await pick('private draft stale')
+    }else if(process.env.NUI_TS_SELECTIVE_COPY==='1'){
       const select=async(step,name)=>{
         await mouse(step)
         const overlap=frame.locator('.canvas-overlap-candidate-menu--ordinary')

@@ -13,6 +13,9 @@ export type ExecutionIdentity = Readonly<{
   dependencies: readonly DependencyIdentity[]
 }>
 export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean }>
+// Exact existing-argument deletion, never a current execution authority.
+export type PrivateDraftScope=Readonly<{prior:ExecutionIdentity;draft:ExecutionIdentity;predecessor:number;generation:number;version:number;
+  file:string;site:string;role:string;hole:import('./source-sites.ts').Span;holeText:string;removed:string}>
 // Polar uses the same transient evaluation but requires explicit ordinary
 // inspection evidence. Legacy Cartesian consumers only see dragTarget.
 export type SelectiveSourcePublicPath=Readonly<{definition:import('./source-sites.ts').Definition;members:readonly string[];fieldSlots:readonly string[];site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[]}>
