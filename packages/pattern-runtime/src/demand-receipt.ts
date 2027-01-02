@@ -1,7 +1,7 @@
 import {acceptComputedReveals} from './computed-reveal.ts'
 import type {ColdComputedTopology} from './cold-computed-topology.ts'
 import {canvasValueAtPath,polylineClosureLower,polylineClosureUpper} from './canvas-geometry.ts'
-import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence,PolylineContourWitness,PolylineContourTransform } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import { arrayLimit, demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
@@ -373,7 +373,7 @@ function strictNamedDrawingValue(value:unknown,geometry:readonly CanvasGeometry[
 
 // This proves work in one admitted generation only. It grants neither
 // ordinary source authority nor permission to retain a deferred result.
-export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection,owners:DrawingLayerOwners)=>void,onRanges?:(projection:CanvasRangeMembership)=>void){
+export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection,owners:DrawingLayerOwners)=>void,onRanges?:(projection:CanvasRangeMembership)=>void,contourWitness?:PolylineContourWitness){
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
@@ -791,27 +791,72 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     }
     const transformedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>>()
     const reversedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['reversePolylineSeam']>>()
+    const transformLineage=new Map<string,{source:SourceOccurrence;spec:PolylineContourTransform}>()
+    const transformMemo=new Map<string,readonly {x:number;y:number}[]>()
+    function contourSpec(operation:string,roles:ReadonlyMap<string,InspectionValue>):PolylineContourTransform|undefined{
+      const point=(key:string)=>{const value=roles.get(key);return value?.kind==='point'?[value.point.x,value.point.y] as const:undefined}
+      if(operation==='mirrorMove'){
+        const axisPoint1=point('axisPoint1'),axisPoint2=point('axisPoint2')
+        return axisPoint1&&axisPoint2?{kind:'reflect',axisPoint1,axisPoint2}:undefined
+      }
+      if(operation!=='transform')return
+      const from=point('from'),to=roles.has('to')?point('to'):from
+      const number=(key:string,fallback:number)=>{const value=roles.get(key);return !value?fallback:value.kind==='number'?value.value:undefined}
+      const angle=number('angle',0),scale=number('scale',1),choice=roles.get('mirrorX')
+      if(!from||!to||angle===undefined||scale===undefined||scale<=0||choice&&choice.kind!=='boolean')return
+      return {kind:'move',from,to,angle,scale,mirrorX:choice?.value??false}
+    }
+    // Full contour evidence is demanded only by a consuming endpoint.
+    // Follow the already-validated producer occurrences, memoize within
+    // this publication, and never trust a Worker-supplied transformed tail.
+    function resolveOpenContour(origin:SourceOccurrence,depth=0):readonly {x:number;y:number}[]|undefined{
+      if(depth>128)return
+      const id=originKey(origin),known=polylines.get(id)
+      if(known)return known.closed?undefined:known.points
+      const transformed=transformLineage.get(id),reverse=reversedPolylines.get(id)
+      let result:readonly {x:number;y:number}[]|undefined
+      if(transformed&&contourWitness){
+        const source=resolveOpenContour(transformed.source,depth+1)
+        if(!source)return
+        // Identical operation inputs at the same proven source occurrence
+        // may share one numeric witness. Never merge equal coordinates from
+        // independent instances, and preserve the sign of zero in options.
+        const key=JSON.stringify([originKey(transformed.source),transformed.spec],(_key,value:unknown)=>Object.is(value,-0)?'-0':value)
+        result=transformMemo.get(key)
+        if(!result){
+          try{result=contourWitness(source,transformed.spec)}catch{return}
+          if(result.length!==source.length)return
+          transformMemo.set(key,result)
+        }
+      }else if(reverse&&!reverse.closed){
+        const sourceOrigin=reverseSources.get(id),source=sourceOrigin&&resolveOpenContour(sourceOrigin,depth+1)
+        if(source)result=[...source].reverse()
+      }
+      const summary=resultFor(origin)
+      if(!result?.length||summary?.kind!=='path'||summary.pathKind!=='polyline'||!samePoint(summary.start,result[0]!)||!samePoint(summary.end,result.at(-1)!))return
+      polylines.set(id,{points:result,closed:false})
+      return result
+    }
     function checkEndpointPolyline(row:DemandReceipt['work'][number],origin:SourceOccurrence,source:InspectionValue|undefined,result:InspectionValue|undefined,endpoint:InspectionValue|undefined,target:InspectionValue|undefined){
       const witness=row.endpointPolylineContours?.find(w=>w.projection===origin.projection)
       const sourceOrigin=endpointSources.get(originKey(origin))
       if(!witness||!sourceOrigin||!endpointPolylineMatches(witness,source,result,endpoint,target))return false
       // The operand contour must already be proved independently from the
       // actual source occurrence, not inferred from this operation's own
-      // witness or summary. Transform/split only carry terminal evidence today; even a
-      // displayed contour and its worker digest are not independently
-      // derived from the consumed operand. Their admission fails closed.
-      const known=polylines.get(originKey(sourceOrigin))
-      if(!known||known.closed||!samePolylineVertices(witness.source,known.points))return false
+      // witness or summary. Split and unknown derived inputs fail closed.
+      const known=resolveOpenContour(sourceOrigin)
+      if(!known||!samePolylineVertices(witness.source,known))return false
       polylines.set(originKey(origin),{points:witness.result,closed:false})
       return true
     }
-    function checkTransformedTerminal(origin:SourceOccurrence,terminal:NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>|undefined,result:import('@nuinuicad/sdk/development').InspectionValue){
+    function checkTransformedTerminal(origin:SourceOccurrence,terminal:NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>|undefined,result:InspectionValue,spec:PolylineContourTransform|undefined){
       if(result.kind!=='path'||result.pathKind!=='polyline')return false
       const sourceOrigin=transformSources.get(originKey(origin))
       if(!terminal||!sourceOrigin)return false
       const id=originKey(sourceOrigin),closed=polylines.get(id)?.closed??reversedPolylines.get(id)?.closed??transformedPolylines.get(id)?.closed??(calls.get(sourceOrigin.site)?.operation==='split'?false:undefined)
       if(closed===undefined||terminal.closed!==closed||!samePoint(result.end,terminal.closed?result.start:terminal.end))return false
       transformedPolylines.set(originKey(origin),terminal)
+      if(!terminal.closed&&spec)transformLineage.set(originKey(origin),{source:sourceOrigin,spec})
       return true
     }
     for(const row of receipt.work){
@@ -843,7 +888,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
             source.kind==='path'&&(result.kind!=='path'||source.pathKind!==result.pathKind))return false
           if(i===0&&(row.constructionNumbers?.some(number=>{const actual=map.get(number.role);return actual?.kind!=='number'||!Object.is(actual.value,number.value)})||
             row.constructionChoices?.some(choice=>{const actual=map.get(choice.role);return actual?.kind!=='boolean'||actual.value!==choice.value})))return false
-          if(result.kind==='path'&&result.pathKind==='polyline'&&!checkTransformedTerminal(member.output,row.aggregatePolylineTerminals?.find(row=>row.member===i)?.terminal,result))return false
+          if(result.kind==='path'&&result.pathKind==='polyline'&&!checkTransformedTerminal(member.output,row.aggregatePolylineTerminals?.find(row=>row.member===i)?.terminal,result,undefined))return false
         }
         continue
       }
@@ -913,7 +958,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           source.kind==='path'&&(result.kind!=='path'||source.pathKind!==result.pathKind))return false
         if(result.kind==='path'&&result.pathKind==='polyline'){
           const terminal=row.transformPolylineTerminal
-          if(!checkTransformedTerminal(row.origin,terminal,result))return false
+          if(!checkTransformedTerminal(row.origin,terminal,result,contourSpec(operation,roles)))return false
         }
         // Shared transform ledger verifies the consumed actual producer and
         // result. The existing path digest covers native interior data;
@@ -1064,6 +1109,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         if(transformed){
           const terminal=transformedPolylines.get(id)
           if(!terminal||item.closed!==terminal.closed||!item.segments.length||!samePoint(item.segments.at(-1)!.end,terminal.end))return false
+          if(witness&&(witness.closed||!samePolylineVertices(witness.points,[item.start,...item.segments.map(edge=>edge.end)])))return false
           continue
         }
         if(!witness)return false

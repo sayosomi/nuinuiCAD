@@ -1765,6 +1765,7 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
 function applyTransform(source:unknown,transform:object,inputs:ConsumedInput[]|undefined):TransformTarget{
   if(source&&typeof source==='object'&&!points.has(source)&&!paths.has(source))return transformCollection(source,transform,inputs)
   const result=withTransformCustody(transform,prepare=>prepare(source))
+  if(paths.has(result)&&(result as Path).kind==='polyline'&&!(result as Polyline).closed&&source&&typeof source==='object'&&demand.hasOpenPolylineContour(source))demand.rememberOpenPolylineContour(result)
   // Successful native construction has checked the exact branded source.
   inputs?.unshift({role:'source',value:source as TransformSource})
   return retainInputs(result,inputs)

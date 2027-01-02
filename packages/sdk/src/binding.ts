@@ -68,6 +68,26 @@ export function polarConversionWitness(module:WebAssembly.Module,angle:number,di
   return pointResultForWitness(constructWith(wasm,'polar',{from:origin,angle,distance}))
 }
 
+type ContourPoint=Readonly<{x:number;y:number}>
+type ContourTuple=readonly [number,number]
+export type PolylineContourTransform=Readonly<
+  {kind:'move';from:ContourTuple;to:ContourTuple;angle:number;scale:number;mirrorX:boolean}|
+  {kind:'reflect';axisPoint1:ContourTuple;axisPoint2:ContourTuple}>
+// Host-only stateless witness. No global drawing binding, authored code or
+// live path store. Lazily instantiate once for this publication validation.
+export function createPolylineContourWitness(module:()=>WebAssembly.Module){
+  let wasm:GeometryExports|undefined,vertices=0
+  return (source:readonly ContourPoint[],transform:PolylineContourTransform):readonly ContourPoint[]=>{
+    vertices+=source.length
+    if(source.length<2||vertices>32768)throw Error('Polyline contour verification exceeds its bound')
+    wasm??=instantiateGeometry(module())
+    const raw=objectRecord(constructWith(wasm,'transformPolylineContour',{points:source.map(p=>[p.x,p.y]),transform}),['points'])
+    if(!Array.isArray(raw.points)||raw.points.length!==source.length)throw Error('Invalid native contour witness')
+    return raw.points.map(value=>{const [x,y]=pointResultForWitness({point:value});return {x,y}})
+  }
+}
+export type PolylineContourWitness=ReturnType<typeof createPolylineContourWitness>
+
 function pointResultForWitness(value:unknown):readonly [number,number]{
   if(!value||typeof value!=='object'||!('point' in value)||!Array.isArray(value.point)
     ||value.point.length!==2||!value.point.every(Number.isFinite))throw Error('Invalid witness point')

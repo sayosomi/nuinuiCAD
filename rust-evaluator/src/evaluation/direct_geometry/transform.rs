@@ -144,6 +144,27 @@ impl Spec {
         Ok(json!({"point":[result.x,result.y]}))
     }
 
+    // Use the exact same LineTransform point primitive as the actual
+    // polyline result. This witness allocates no native path/certificate,
+    // computes no tangents/lengths, and expands no unrelated geometry.
+    pub(super) fn polyline_contour(self, points: &[[WireNumber; 2]]) -> Result<Value, String> {
+        if !(2..=32768).contains(&points.len()) {
+            return Err("Invalid polyline contour witness size".into());
+        }
+        let transform = self.native()?;
+        let mut result = Vec::with_capacity(points.len());
+        for &input in points {
+            let input = position(input);
+            let output = transform
+                .apply(input)
+                .ok_or("Cannot transform contour point")?;
+            finite(&[output.x, output.y])?;
+            self.validate_result(input, output)?;
+            result.push([output.x, output.y]);
+        }
+        Ok(json!({"points":result}))
+    }
+
     fn validate_length(self, source: &Value, result: &Value) -> Result<f64, String> {
         let scale = match self {
             Self::Move { scale, .. } => scale.0,

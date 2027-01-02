@@ -7,7 +7,7 @@ import {observedSourceOutputs,observedCenterPaths} from '../src/demand-source-ob
 import { checkReturnedParts } from './returned-parts.ts'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {demandPathDataDigest,type SourceOutput, type DemandReceipt } from '@nuinuicad/sdk/development'
+import {demandPathDataDigest,createPolylineContourWitness,type SourceOutput, type DemandReceipt } from '@nuinuicad/sdk/development'
 import { createServer } from 'node:http'
 import { Worker } from 'node:worker_threads'
 import { existsSync, readFileSync } from 'node:fs'
@@ -8791,8 +8791,145 @@ export const view=canvas({draw:()=>Drawing({})})`
   for(const kind of ['transform','split'] as const)for(const visible of [false,true]){
     const text=make(kind,visible),eager=(await run(text,false)).result
     assert.equal(eager.status,'success',kind)
-    const rejected=(await run(text,true)).result
-    assert.equal(rejected.status,'error',kind)
-    if(rejected.status==='error')assert.match(rejected.diagnostic,/Unsupported private polyline endpoint: complete input contour proof unavailable/,kind)
+    const selected=(await run(text,true)).result
+    if(kind==='transform'){
+      if(eager.status!=='success'||selected.status!=='success')assert.fail(JSON.stringify(selected))
+      assert.deepEqual(selected.canvasGeometry,eager.canvasGeometry)
+    }else{
+      assert.equal(selected.status,'error',kind)
+      if(selected.status==='error')assert.match(selected.diagnostic,/Unsupported private polyline endpoint: complete input contour proof unavailable/,kind)
+    }
   }
+}))
+
+test('private polyline transform endpoint custody uses one independent native contour witness per actual producer',()=>withSourceWorker(async page=>{
+  const fixtures=[
+    {name:'move',call:(subject:string)=>`transform(${subject},{from:a,to:point(3,-4),angle:37,scale:1.25,mirrorX:true})`},
+    {name:'axis',call:(subject:string)=>`mirrorMove(${subject},point(2,3),point(7,11))`},
+    {name:'zero',call:(subject:string)=>`transform(${subject},{from:a,angle:-0})`},
+  ]
+  const module=new WebAssembly.Module(Uint8Array.from(wasm))
+  for(const fixture of fixtures)for(const visible of [false,true]){
+    const source=(other:boolean)=>`import {canvas,definePart,point,polyline,extendTrim,transform,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const a=point(-0,-0),original=polyline([a,a,point(10,0),point(15,${other?-5:5}),point(20,0),point(30,0),point(30,0)])
+ const moved=${fixture.call('original')}
+ const first=extendTrim(moved,'end',${fixture.call('point(5,0)')})
+ const second=extendTrim(moved,'end',${fixture.call('point(6,0)')})
+ // eslint-disable-next-line @typescript-eslint/no-unused-vars
+ const cold=polyline([point(100,100),point(101,101)])
+ return {drawing:{${visible||other?'moved,':''}first,alias:first,second}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+    const run=async(text:string,selective:boolean)=>{
+      const snapshot:PatternSnapshot={projectId:'transform-contour-'+fixture.name+'-'+visible,revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+      const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,...(selective?{selective:true,selectiveObserveSource:true}:{})})
+      await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+      return {pattern,result:await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+    }
+    const text=source(false),{pattern,result}=await run(text,true),ordinary=(await run(text,false)).result
+    if(result.status!=='success')assert.fail(fixture.name+' '+JSON.stringify(result))
+    if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+    assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+    const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!
+    const cold=sites.calls.filter(call=>['polyline([point(100','point(100,100)','point(101,101)'].some(prefix=>text.slice(call.call.start,call.call.end).startsWith(prefix)))
+    assert.equal(cold.length,3)
+    assert.ok(cold.every(call=>!receipt.work.some(row=>row.site===call.id)))
+    const actualRows=receipt.work.filter(row=>row.endpointPolylineContours?.length)
+    assert.equal(actualRows.length,2)
+    const witness=createPolylineContourWitness(()=>module)
+    let calls=0
+    const verify=(r:DemandReceipt,id=r.id)=>validDemand(pattern.selective!,r,id,result.canvasGeometry!,result.value,undefined,undefined,undefined,(points,spec)=>{calls++;return witness(points,spec)})
+    assert.equal(verify(receipt),true,fixture.name)
+    assert.equal(calls,1,'two consumers and an output alias must share one verified transformed contour')
+    assert.equal(validDemand(pattern.selective!,receipt,receipt.id,result.canvasGeometry!,result.value),false,'missing independent native witness')
+    calls=0
+    assert.equal(verify(receipt,'retired'),false)
+    assert.equal(calls,0,'retired publication cannot invoke the trusted verifier')
+    const alternate=(await run(source(true),false)).result
+    if(alternate.status!=='success')assert.fail(JSON.stringify(alternate))
+    const body=alternate.canvasGeometry!.find(item=>item.path.join('.')==='moved')
+    assert.ok(body?.kind==='polyline')
+    const counterfeitSource=[body.start,...body.segments.map(edge=>edge.end)]
+    const row=actualRows[1]!,contour=row.endpointPolylineContours![0]!
+    const roles=new Map(receipt.sourceObservation!.inspections.filter(i=>i.target.site===row.site&&i.target.instance===row.instance).map(i=>[i.role,i.value]))
+    const counterfeit={...contour,source:counterfeitSource}
+    assert.equal(endpointPolylineMatches(counterfeit,roles.get('source'),roles.get('result'),roles.get('endpoint'),roles.get('target')),true,'the removed tail alone does not disprove the endpoint summary')
+    const forged=structuredClone(receipt)
+    forged.work.find(work=>work.site===row.site&&work.instance===row.instance)!.endpointPolylineContours=[counterfeit]
+    forged.sourceObservation={...forged.sourceObservation!,pathDataDigest:demandPathDataDigest(forged,result.canvasGeometry!)}
+    // The first genuine consumer has already verified the source; the second
+    // still has to compare its own submitted complete contour after a hit.
+    calls=0
+    assert.equal(verify(forged),false)
+    assert.equal(calls,1)
+  }
+}))
+
+test('private contour verifier does not grant endpoint authority to unresolved aggregate member lineage',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polyline,transform,reverse,extendTrim} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const a=point(0,0),b=point(10,0),c=point(10,10)
+ const line=polyline([a,b,c]),twin=polyline([a,b,c])
+ const copied=transform({line,alias:line,twin},{from:a,to:point(4,3)})
+ const backwards=reverse(copied.alias)
+ const cut=extendTrim(backwards,'end',point(14,7))
+ return {drawing:{cut,copy:copied.line,other:copied.twin}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const run=async(text:string,selective:boolean)=>{
+    const snapshot:PatternSnapshot={projectId:'contour-aggregate',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,...(selective?{selective:true,selectiveObserveSource:true}:{})})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    return {pattern,result:await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  }
+  const module=new WebAssembly.Module(Uint8Array.from(wasm))
+  for(const demanded of [true,false]){
+    const selected=demanded?text:text.replace('cut,copy:','copy:').replace(" const cut=extendTrim(backwards,'end',point(14,7))\n",'')
+      .replace(" const backwards=reverse(copied.alias)\n",'').replace(',reverse,extendTrim','')
+    const {pattern,result}=await run(selected,true),ordinary=(await run(selected,false)).result
+    if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+    if(demanded){
+      assert.equal(result.status,'error')
+      if(result.status==='error')assert.match(result.diagnostic,/Unsupported private polyline endpoint: complete input contour proof unavailable/)
+      continue
+    }
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+    const receipt=result.demand!,aggregate=receipt.work.find(row=>row.aggregate)!
+    assert.equal(aggregate.aggregate?.members.length,2)
+    const witness=createPolylineContourWitness(()=>module)
+    let count=0
+    assert.ok(validDemand(pattern.selective!,receipt,receipt.id,result.canvasGeometry!,result.value,undefined,undefined,undefined,(points,spec)=>{
+      count++;return witness(points,spec)
+    }))
+    assert.equal(count,0,'no endpoint demand means no contour witness')
+  }
+}))
+
+test('private contour witness memo shares exact inputs but not equal-coordinate independent sources',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polyline,transform,extendTrim} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const a=point(0,0),b=point(10,0),c=point(10,10)
+ const line=polyline([a,b,c]),twin=polyline([a,b,c])
+ const first=transform(line,{from:a,to:point(4,3)})
+ const second=transform(line,{from:a,to:point(4,3)})
+ const other=transform(twin,{from:a,to:point(4,3)})
+ const cut1=extendTrim(first,'end',point(14,7))
+ const cut2=extendTrim(second,'end',point(14,7))
+ const cut3=extendTrim(other,'end',point(14,7))
+ return {drawing:{cut1,cut2,cut3}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'contour-memo',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,witness=createPolylineContourWitness(()=>new WebAssembly.Module(Uint8Array.from(wasm)))
+  let calls=0
+  assert.ok(validDemand(pattern.selective!,receipt,receipt.id,result.canvasGeometry!,result.value,undefined,undefined,undefined,(points,spec)=>{
+    calls++;return witness(points,spec)
+  }))
+  assert.equal(calls,2)
 }))

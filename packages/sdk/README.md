@@ -316,8 +316,8 @@ station; distinct repeated stations, overlapping intersections, closed paths,
 zero-length results and targets off the path or outward tangent are errors.
 The private selected-computation experiment additionally requires independent
 ordered input-vertex proof. Direct polyline constructions, previously proved
-endpoint results and their open reversals have that proof; transformed or
-split polylines without it are not admitted for private endpoint processing,
+endpoint results, their open reversals, and independently verified single-path
+open transforms have that proof. Split or aggregate-transformed polylines without it are not admitted for private endpoint processing,
 even if displayed. Ordinary SDK/native endpoint processing is unaffected.
 
 ### Single-target transformations

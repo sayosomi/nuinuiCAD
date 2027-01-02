@@ -1,5 +1,5 @@
 // Explicit test/host initialization; never imported by authored drafting modules.
-export { polarConversionWitness, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, nativePathReferenceStats, ordinaryPathCertificateStats } from './binding.ts'
+export { createPolylineContourWitness,type PolylineContourWitness,type PolylineContourTransform,polarConversionWitness, initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, nativePathReferenceStats, ordinaryPathCertificateStats } from './binding.ts'
 export { ensureOrdinaryPathCertificate, inspectBezierEvidence, inspectArcEvidence, traceSourceCall, tracePresentationCall, traceSourceBinding, traceSourceArrayMap, captureNumericDragPoint, sourceBindingLeaves, runCanvas, canvasGeometry, canvasBodyKeys, compactGroupIndex, canvasGroupCapture } from './geometry.ts'
 
 import { finite } from './binding.ts'
