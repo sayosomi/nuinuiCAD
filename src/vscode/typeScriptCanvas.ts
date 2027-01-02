@@ -7,7 +7,7 @@ import type {CoordinateCreationScope} from '../../packages/pattern-runtime/src/c
 import {acceptedPointCreationArtifact} from './typeScriptPointCreationProof'
 import {PreviewArtifactReceiver,type PreviewArtifactKey,type PreviewArtifactPayload,type ResolvedPreviewArtifact} from './typeScriptPreviewArtifact'
 import {nativeDragShortcut} from './typeScriptCanvasNativeShortcut'
-import {NumericActivationLane,matchesNumericOwnerReply,canSynchronizeNumericEpoch,type NumericCanvasState,type NumericCanvasScope} from './typeScriptCanvasActivation'
+import {NumericActivationLane,matchesNumericOwnerReply,canSynchronizeNumericEpoch,isCurrentNumericScope,type NumericCanvasState,type NumericCanvasScope} from './typeScriptCanvasActivation'
 import {bindVscodeWebviewEditableFocus} from './webviewEditableFocus'
 import { TypeScriptReferencePick } from './typeScriptReferencePick'
 import { acceptedPickCandidates, choicesByElement, fitPickViewport, pickPointLabels, referencePickOutputs, type PickCandidate, type PickChoice, type PickMenu, type PickShape } from './typeScriptPickCandidates'
@@ -992,6 +992,10 @@ chromeObserver.observe(modeChrome)
 const themeObserver=new MutationObserver(()=>{paint();refreshActiveDragFeedback()});themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
 function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number,preservePaint=false,keepPaintMotion=false){acceptedPaintOnly=undefined;temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;if(!keepPaintMotion)clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);if(preservePaint){if(authority)session.retireForPresentationRevision()}else session.stop();authority=undefined;pending=undefined;stagedPreviewArtifact=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined;layerFrame=undefined}if(!keepPaintMotion)selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){retirePaintLayer();if(drag?.paintMotion)clearPendingPointer();send({type:'previewTerminalFailure',generation});if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
+function actualAcceptedNumericScope(scope:NumericCanvasScope|undefined){
+  return isCurrentNumericScope(scope,{session:previewArtifacts.documentId,generation,fingerprint:lastDisplay?.data.sites.identity.sourceFingerprint??'',
+    ordinaryCurrent:lastDisplay?.generation===generation&&!lastDisplay.privateResult})
+}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
   if(!message||!Number.isSafeInteger(message.generation))return
@@ -1027,7 +1031,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='numericCanvasState'){
     const state=message.state
-    if(message.generation!==generation||!state||!Number.isSafeInteger(state.epoch)||state.epoch<numericEpoch||state.epoch<(numericCanvasState?.epoch??numericEpoch)||typeof state.active!=='boolean'||typeof state.enabled!=='boolean')return
+    if(message.generation!==generation||!state||!Number.isSafeInteger(state.epoch)||state.epoch<numericEpoch||state.epoch<(numericCanvasState?.epoch??numericEpoch)||typeof state.active!=='boolean'||typeof state.enabled!=='boolean'||state.scope&&!actualAcceptedNumericScope(state.scope))return
     numericCanvasState=state
     if(state.active)awaitingCanvasOwner=false
     // A newly accepted current ordinary state may overtake an older
@@ -1063,6 +1067,8 @@ window.addEventListener('message',async event=>{
   if(message.type==='numericInteraction'){
     const nextEpoch=message.epoch
     if(typeof nextEpoch!=='number'||!Number.isSafeInteger(nextEpoch)||nextEpoch<=numericEpoch||typeof message.enabled!=='boolean')return
+    if(message.canvasState&&(message.canvasState.epoch!==nextEpoch||message.canvasState.enabled!==message.enabled||message.canvasState.scope&&!actualAcceptedNumericScope(message.canvasState.scope)))return
+    if(message.activationFrom?.scope&&!actualAcceptedNumericScope(message.activationFrom.scope))return
     const pointer=drag,intent=pointer?.activationIntent
     // A later authoritative state may overtake a held receipt (e.g. a
     // second deactivation or new accepted Source). Never overwrite it with

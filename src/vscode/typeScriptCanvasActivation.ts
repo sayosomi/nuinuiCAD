@@ -10,10 +10,12 @@ export function matchesNumericOwnerReply(intent:number,currentIntent:number|unde
 export function sameNumericCanvasScope(a:NumericCanvasScope|undefined,b:NumericCanvasScope|undefined){
   return !!a&&!!b&&a.session===b.session&&a.generation===b.generation&&a.revision===b.revision&&a.fingerprint===b.fingerprint
 }
-export function canSynchronizeNumericEpoch(state:NumericCanvasState,epoch:number,context:{session:string;generation:number;fingerprint:string;ordinaryCurrent:boolean;visible:boolean;activeDrag:boolean}){
-  const scope=state.scope
-  return Number.isSafeInteger(state.epoch)&&state.epoch>epoch&&state.enabled===true&&context.ordinaryCurrent&&context.visible&&!context.activeDrag&&!!scope&&
-    Number.isSafeInteger(scope.revision)&&scope.revision>0&&scope.session===context.session&&scope.generation===context.generation&&scope.fingerprint===context.fingerprint
+type NumericScopeContext=Readonly<{session:string;generation:number;fingerprint:string;ordinaryCurrent:boolean}>
+export function isCurrentNumericScope(scope:NumericCanvasScope|undefined,context:NumericScopeContext){
+  return context.ordinaryCurrent&&!!scope&&Number.isSafeInteger(scope.revision)&&scope.revision>0&&scope.session===context.session&&scope.generation===context.generation&&scope.fingerprint===context.fingerprint
+}
+export function canSynchronizeNumericEpoch(state:NumericCanvasState,epoch:number,context:NumericScopeContext&{visible:boolean;activeDrag:boolean}){
+  return Number.isSafeInteger(state.epoch)&&state.epoch>epoch&&state.enabled===true&&context.visible&&!context.activeDrag&&isCurrentNumericScope(state.scope,context)
 }
 export function numericActivationMatches(intent:NumericActivationIntent,state:NumericCanvasState|undefined,predecessor:NumericCanvasState|undefined){
   return intent.inactiveObserved&&state?.active===true&&state.enabled&&predecessor?.active===false&&predecessor.enabled&&predecessor.epoch===intent.epoch&&state.epoch===intent.epoch+1&&

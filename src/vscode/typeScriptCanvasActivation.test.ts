@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest'
-import {NumericActivationLane,matchesNumericOwnerReply,canSynchronizeNumericEpoch,type NumericCanvasScope,type NumericCanvasState} from './typeScriptCanvasActivation'
+import {NumericActivationLane,matchesNumericOwnerReply,canSynchronizeNumericEpoch,isCurrentNumericScope,type NumericCanvasScope,type NumericCanvasState} from './typeScriptCanvasActivation'
 const scope:NumericCanvasScope={session:'panel-a',generation:5,revision:3,fingerprint:'source-A'}
 const before:NumericCanvasState&{scope:NumericCanvasScope}={epoch:1,active:false,enabled:true,scope}
 const after:NumericCanvasState={epoch:2,active:true,enabled:true,scope}
@@ -112,4 +112,18 @@ it('synchronizes only newer current ordinary observed epoch, never grants or rev
   }
   expect(canSynchronizeNumericEpoch(current,1,{...context,activeDrag:true})).toBe(false)
   expect(canSynchronizeNumericEpoch(current,1,{...context,visible:false})).toBe(false)
+})
+
+it('validates scoped state before disturbing any current intent',()=>{
+  const context={session:scope.session,generation:scope.generation,fingerprint:scope.fingerprint,ordinaryCurrent:true}
+  expect(isCurrentNumericScope(scope,context)).toBe(true)
+  for(const bad of [{...scope,revision:0},{...scope,session:'another'},{...scope,generation:scope.generation-1},{...scope,fingerprint:'other'}]){
+    expect(isCurrentNumericScope(bad,context)).toBe(false)
+  }
+  expect(isCurrentNumericScope(scope,{...context,ordinaryCurrent:false})).toBe(false)
+  const lane=new NumericActivationLane(before)
+  // Ignoring the wrong-session state before observe preserves the fresh intent.
+  if(isCurrentNumericScope({...scope,session:'another'},context))lane.observe({...before,scope:{...scope,session:'another'}})
+  expect(lane.grant(after,before)).toBe(true)
+  expect(lane.consume(after,facts)).toBe('consume')
 })
