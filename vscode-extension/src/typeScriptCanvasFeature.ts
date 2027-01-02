@@ -899,9 +899,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       let cachedDraft:{generation:number;fingerprint:string;document:vscode.TextDocument;version:number;file:string;start:number;end:number;predecessor:number;proof:DraftProof}|undefined
       let pendingPick:PickRequest|undefined
       let sourceEditor:vscode.TextEditor|undefined=initiatingEditor
-      type CopyRequest={id:number;editor:vscode.TextEditor;version:number;offset:number;selectionStart:number;selectionEnd:number;
+      type CopyRequest={id:number;editor:vscode.TextEditor;version:number;offset:number;selectionStart:number;selectionEnd:number;readPlan?:SelectivePlan;
         state:'choosing'|'planning'|'verifying'|'claimed';
-        proposal?:{before:SourceSites;after:SourceSites;fingerprint:string;target:CallSite;role:string;edit:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];expression:string}}
+        proposal?:{before:SourceSites;after:SourceSites;readPlan?:SelectivePlan;fingerprint:string;target:CallSite;role:string;edit:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];centerPaths?:NonNullable<Extract<PreviewViewMessage,{type:'referenceCopyChoice'}>['centerPaths']>;expression:string}}
       let pendingCopy:CopyRequest|undefined
       type StepRequest={epoch:number;id:number;generation:number;editor:vscode.TextEditor;version:number;anchor:number;active:number;site:string;file:string;role:DragRole;handle?:BezierHandle;expressionStep?:import('../../packages/pattern-runtime/src/expression-step').ExpressionStep;curveSideStep?:true;delta:number;tail:number;lastInput:number;released:boolean;timer?:ReturnType<typeof setTimeout>;watchdog?:ReturnType<typeof setTimeout>}
       let pendingStep:StepRequest|undefined
@@ -1528,6 +1528,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
       }
       const copyCurrent=(request:CopyRequest)=>pendingCopy===request&&!pendingPick&&panel.active&&current(true,true)
+        &&(!request.readPlan||published===lastAccepted&&published?.readPlan===request.readPlan)
         &&sourceEditor===request.editor&&!request.editor.document.isClosed&&request.editor.document.version===request.version
         &&request.editor.document.offsetAt(request.editor.selection.active)===request.offset
         &&request.editor.document.offsetAt(request.editor.selection.start)===request.selectionStart
@@ -1552,8 +1553,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(pointCreation||expectedDragCommit||pendingDrag||pendingPick||!panel.active||!current(true,true)||!sourceEditor){void vscode.window.showInformationMessage('Select geometry in a current Canvas and source context.');return}
         if(pendingCopy)finishCopy(pendingCopy)
         const editor=sourceEditor,doc=editor.document
+        const readPlan=published?.readPlan
+        if(readPlan&&published!==lastAccepted)return
         const request:CopyRequest={id:++sequence,editor,version:doc.version,offset:doc.offsetAt(editor.selection.active),
-          selectionStart:doc.offsetAt(editor.selection.start),selectionEnd:doc.offsetAt(editor.selection.end),state:'choosing'}
+          selectionStart:doc.offsetAt(editor.selection.start),selectionEnd:doc.offsetAt(editor.selection.end),state:'choosing',...(readPlan?{readPlan}:{})}
         pendingNavigation=undefined;pendingCopy=request
         post({type:'requestReferenceCopy',generation,request:request.id})
       }
@@ -1568,13 +1571,28 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
           const before=(published!.sites??published!.readSites)!,authority={...identity,trusted:true}
           const {target,choices}=compiler.referenceCopyCandidates(before,original,entry,authority,file,
-            {start:request.selectionStart,end:request.selectionEnd},raw.selected,raw.uses,published!.readPlan)
+            {start:request.selectionStart,end:request.selectionEnd},raw.selected,raw.uses,request.readPlan)
           const labels=[...new Set(choices.map(choice=>choice.expression))]
           if(!labels.length){finishCopy(request,'No accessible reference matches the selected geometry.');return}
           const expression=labels.length===1?labels[0]:await nativeShowQuickPick(labels,{placeHolder:'Copy reference'})
           if(!expression||!copyCurrent(request)){finishCopy(request);return}
           if(choices.some(choice=>choice.expression===expression&&!choice.requiresProposal)){await completeCopy(request,expression);return}
-          if(!published?.sites||!target||!choices.some(choice=>choice.expression===expression&&choice.requiresProposal)){finishCopy(request);return}
+          if(!target||!choices.some(choice=>choice.expression===expression&&choice.requiresProposal)){finishCopy(request);return}
+          if(request.readPlan){
+            // A Copy proposal is hypothetical. Use the same exact private
+            // compiler proof as complete Pick, but never write or publish it.
+            const prepared=await compiler.prepareReferencePick(before,original,entry,authority,target.call.id,target.argument.role,expression,
+              identity.revision+'-copy-'+request.id,request.readPlan)
+            const readPlan=prepared?.pattern.selective,after=readPlan?.sourceObservationSites
+            if(!prepared||!readPlan||!after||!copyCurrent(request)){finishCopy(request,'The selected reference does not fit this argument.');return}
+            const {pattern,edit,authority:proposalAuthority}=prepared
+            request.proposal={before,after,readPlan,fingerprint:pattern.sourceFingerprint,target:target.call,role:target.argument.role,edit,
+              selected:raw.selected,uses:raw.uses,...(raw.centerPaths?{centerPaths:raw.centerPaths}:{}),expression}
+            request.state='verifying'
+            post({type:'verifyReferenceCopy',generation,request:request.id,pattern,authority:proposalAuthority,selective:{edit,site:target.call.id,role:target.argument.role}})
+            return
+          }
+          if(!published?.sites){finishCopy(request);return}
           const edit=compiler.planSourceEdit(before,original,entry,authority,target.call.id,target.argument.role,expression)
           if(!edit){finishCopy(request,'The selected reference does not fit this argument.');return}
           const proposed:PatternSnapshot={...original,revision:identity.revision+'-copy-'+request.id,files:original.files.map(source=>source.path===edit.file
@@ -1591,8 +1609,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const request=pendingCopy,proposal=request?.proposal
         if(!request||request.state!=='verifying'||!proposal||request.id!==raw.request||raw.generation!==generation)return
         if(!copyCurrent(request)){finishCopy(request);return}
-        const verified=raw.sourceFingerprint===proposal.fingerprint&&raw.outputs&&raw.uses&&compiler.verifyReferenceProposal(
-          proposal.before,proposal.after,proposal.edit,proposal.target,proposal.role,proposal.selected,proposal.uses,raw.outputs,raw.uses)
+        const verified=raw.sourceFingerprint===proposal.fingerprint&&raw.outputs&&raw.uses&&(request.readPlan
+          ?!!proposal.readPlan&&raw.selectiveVerified===true&&compiler.verifyPrivateReferenceTransportProposal(request.readPlan,proposal.readPlan,
+            proposal.edit,proposal.target,proposal.role,proposal.selected,proposal.uses,raw.outputs,raw.uses,proposal.centerPaths,raw.centerPaths)
+          :!proposal.readPlan&&compiler.verifyReferenceProposal(proposal.before,proposal.after,proposal.edit,proposal.target,proposal.role,
+            proposal.selected,proposal.uses,raw.outputs,raw.uses))
         if(!verified){finishCopy(request,'The proposed reference could not be verified against the selected geometry.');return}
         await completeCopy(request,proposal.expression)
       }

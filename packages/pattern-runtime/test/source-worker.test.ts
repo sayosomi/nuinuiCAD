@@ -3819,6 +3819,52 @@ test('selective complete Pick proposal uses actual demanded geometry and require
   assert.equal(verifySelectiveReferenceProposal(pattern.selective,{...proposal.pattern.selective,sourceUniquePaths:[]},old,candidate.demand,proposal.edit,site,'end',selected),false)
 }))
 
+test('private proposal-backed Copy has an actual current imported origin and only demanded construction work',()=>withSourceWorker(async page=>{
+  const baseText="import {point} from '@nuinuicad/sdk'\nexport const origin=point(3,4)"
+  const text=`import {canvas,definePart,offset,segment,point} from '@nuinuicad/sdk'
+import {origin} from './base.ts'
+const Draw=definePart({draw:()=>{
+  const tip=offset(origin,12,0)
+  const edge=segment(origin,tip)
+  const anchor=point(20,10)
+  const tail=segment(tip,anchor)
+  const cold=point(99,99)
+  return {drawing:{origin,tip,edge,tail}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'private-copy-origin',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'base.ts',text:baseText}]}
+  const authority=auth(snapshot),opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const before=await preparePattern(snapshot,entry,authority,opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  const original=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:before,wasm:wasmBase64})
+  if(original.status!=='success')assert.fail(JSON.stringify(original))
+  const old=original.demand!,sites=before.selective!.sourceObservationSites!,selected=observedSourceOutputs(old)!.find(output=>output.path.join('.')==='origin')!
+  const target=sites.calls.find(call=>call.operation==='segment'&&call.call.start===text.indexOf('segment(tip,anchor)'))!,arg=target.arguments.find(a=>a.role==='end')!
+  assert.ok(selected)
+  const choices=referenceCopyCandidates(sites,snapshot,entry,authority,'entry.ts',arg.value,selected,old.inputs,before.selective)
+  assert.equal(choices.target?.call.id,target.id)
+  assert.equal(choices.choices.find(c=>c.expression==='origin')?.requiresProposal,true,JSON.stringify(choices))
+  assert.ok(!choices.choices.some(c=>c.expression.includes('cold')))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,authority,target.id,'end','origin','hypothetical-copy',before.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const candidate=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(candidate.status!=='success')assert.fail(JSON.stringify(candidate))
+  assert.ok(verifySelectiveReferenceProposal(before.selective!,proposal.pattern.selective!,old,candidate.demand!,proposal.edit,target,'end',selected))
+  assert.equal(old.counts.constructions,5)
+  assert.equal(candidate.demand!.counts.constructions,4)
+  assert.equal(original.sourceOutputs,undefined);assert.equal(candidate.sourceOutputs,undefined)
+  const wrong=observedSourceOutputs(old)!.find(output=>output.path.join('.')==='tip')!
+  assert.equal(verifySelectiveReferenceProposal(before.selective!,proposal.pattern.selective!,old,candidate.demand!,proposal.edit,target,'end',wrong),false)
+  const proposed={...snapshot,revision:'fresh-copy-oracle',files:snapshot.files.map(file=>file.path===proposal.edit.file?{...file,
+    text:file.text.slice(0,proposal.edit.range.start)+proposal.edit.newText+file.text.slice(proposal.edit.range.end)}:file)}
+  const ordinary=await preparePattern(proposed,entry,auth(proposed),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(proposed))
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:ordinary,wasm:wasmBase64})
+  if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
+  assert.deepEqual(candidate.canvasGeometry,fresh.canvasGeometry,'hypothetical selected scene matches independent fresh ordinary geometry')
+}))
+
 test('ordinary nested literal can copy exact source reference without listing the geometry twice',()=>withSourceWorker(async page=>{
  const text=`import {canvas,definePart,point,segment,group} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{

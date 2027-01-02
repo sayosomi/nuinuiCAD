@@ -175,7 +175,70 @@ const testSelectiveAggregateMember=async()=>{
   await cmd('workbench.action.closeAllEditors')
   await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
+const testSelectiveProposalCopy=async()=>{
+  await cmd('nuinuiCAD.testTsSelectiveRead',true)
+  const doc=await open('private-copy.ts'),original=doc.getText(),version=doc.version
+  const dep=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'private-copy-base.ts')))
+  const depText=dep.getText(),depVersion=dep.version
+  const editor=vscode.window.activeTextEditor,at=original.indexOf('anchor)',original.indexOf('segment(tip,anchor)'))
+  assert.ok(at>=0)
+  editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+6))
+  await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0)
+  assert.ok(!view.diagnostic);assert.equal(view.selectiveNativeCalls,5)
+  await until(canvasActive,'private proposal Copy current Canvas')
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  const select=async(step,name)=>{
+    const p=view.geometry.find(g=>g.path.join('.')===name).point
+    write({step,x:view.size.width/2+view.viewport.panX+p.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-p.y*view.viewport.zoom})
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name},'actual private Copy selected '+name)
+  }
+  const verified=async(after,step)=>{
+    write({step})
+    const proof=await until(async()=>(await history()).find(o=>(o.type==='referenceCopyVerified'||o.type==='referenceCopyStatus')&&o.request>after),'actual private Copy proof or refusal')
+    assert.equal(proof.type,'referenceCopyVerified','current private Copy must reach complete proposal verification: '+JSON.stringify(proof))
+    return proof
+  }
+  const result=async(request)=>until(async()=>(await history()).find(o=>o.type==='referenceCopyResult'&&o.request===request),'private Copy result')
+  const noWrite=()=>{assert.equal(doc.getText(),original);assert.equal(doc.version,version);assert.equal(dep.getText(),depText);assert.equal(dep.version,depVersion)}
+  await select('private copy initial origin','origin')
+  const first=await verified(0,'private copy initial keyboard')
+  assert.equal(first.selectiveVerified,true);assert.equal(first.selectiveNativeCalls,4)
+  assert.equal((await result(first.request)).expression,'origin')
+  noWrite()
+  assert.ok(!(await history()).some(o=>o.type==='rendered'&&o.generation>view.generation),'hypothetical Copy never publishes candidate geometry')
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+  try{
+    const held=await verified(first.request,'private copy held keyboard')
+    assert.equal(held.selectiveVerified,true);assert.equal(held.selectiveNativeCalls,4)
+    await select('private copy cancel selection','tip')
+    await until(async()=>(await history()).some(o=>o.type==='referenceCopyStatus'&&o.request===held.request),'actual changed selection cancelled Copy')
+    await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+    assert.ok(!(await history()).some(o=>o.type==='referenceCopyResult'&&o.request===held.request))
+    noWrite()
+    await select('private copy reselected origin','origin')
+    await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+    const stale=await verified(held.request,'private copy stale keyboard')
+    assert.equal(stale.selectiveVerified,true);assert.equal(stale.selectiveNativeCalls,4)
+    const change=new vscode.WorkspaceEdit();change.insert(dep.uri,dep.positionAt(depText.length),'// independent author revision\n')
+    assert.equal(await vscode.workspace.applyEdit(change),true)
+    // Source invalidation retires the request with the entire old
+    // generation instead of a finish-copy status. Observe the newly
+    // accepted real render before releasing the obsolete proof.
+    const next=await renderedAfter(view.generation)
+    assert.ok(next.generation>view.generation);assert.equal(next.selectiveNativeCalls,5)
+    await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+    view=next
+    assert.ok(!(await history()).some(o=>o.type==='referenceCopyResult'&&o.request===stale.request))
+    assert.equal(doc.getText(),original);assert.equal(doc.version,version);assert.equal(dep.version,depVersion+1)
+    assert.equal(dep.getText(),depText+'// independent author revision\n')
+  }finally{await cmd('nuinuiCAD.testTsCanvasHoldPick',false)}
+  write({step:'private proposal Copy exact geometry/current authority, no Source write, changed selection/dependency refusal PASS'})
+  await cmd('workbench.action.closeAllEditors')
+  await cmd('nuinuiCAD.testTsSelectiveRead',false)
+}
 const testSelectiveRead=async()=>{
+  if(process.env.NUI_TS_SELECTIVE_COPY==='1')return testSelectiveProposalCopy()
   if(['aggregateTransform','aggregateMirror'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX))return testSelectiveAggregateMember()
   if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter')return testSelectivePairCenter()
   const complex=process.env.NUI_TS_SELECTIVE_COMPLEX,joining=complex==='join',reversing=complex==='reverse',offsetting=complex==='offset',extracting=complex==='extract',trimming=complex==='extend',centering=complex==='center',splitting=complex==='split',edging=complex==='edge',cornering=complex==='corner',feature=process.env.NUI_TS_SELECTIVE_FEATURE==='1',station=process.env.NUI_TS_SELECTIVE_STATION,tangent=station==='tangent',derived=process.env.NUI_TS_SELECTIVE_DERIVED==='1',scalar=process.env.NUI_TS_SELECTIVE_SCALAR==='1',polyline=process.env.NUI_TS_SELECTIVE_POLYLINE==='1',bezier=process.env.NUI_TS_SELECTIVE_BEZIER==='1',arc=process.env.NUI_TS_SELECTIVE_ARC==='1',through=process.env.NUI_TS_SELECTIVE_THROUGH==='1'

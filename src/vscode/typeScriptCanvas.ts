@@ -103,7 +103,7 @@ export type PreviewHostMessage =
   | {type:'finishPointCreation';generation:number;run:number;diagnostic?:string}
   | {type:'finishNumericDrag';generation:number;epoch:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;operation:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;selectiveEdit?:ArgumentEdit}
-  | {type:'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
+  | ({type:'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority}&({wasm:number[];selective?:never}|{wasm?:never;selective:{edit:ArgumentEdit;site:string;role:string}}))
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retireArtifact?:true;retainNumericDrag?:number;reuseSelectiveDrag?:{request:number;sourceFingerprint:string};retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;artifact:PreviewArtifactPayload}
 export type PreviewViewMessage =
@@ -131,8 +131,8 @@ export type PreviewViewMessage =
   | {type:'numericDragVerified';selectiveVerified?:true;uses?:readonly SourceUse[];generation:number;epoch:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];polarInspections?:PolarInspectionReceipt;geometry?:readonly CanvasGeometry[]}
   | {type:'numericDragBusy';generation:number;epoch:number;request:number}
   | {type:'numericDragCancelled';generation:number;epoch:number;request:number;diagnostic?:string}
-  | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[];selectiveNativeCalls?:number;selectiveTiming?:Readonly<{inputAt:number;startedAt:number;completedAt:number;worker?:SelectiveMotionTiming}>;canvasPaintedAt?:number;paintPhases?:Readonly<Record<string,number>>;visibility?:DocumentVisibilityState;focused?:boolean;observedAt?:number} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string;artifactReceipt?:PreviewArtifactKey} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
-  | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
+  | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[];selectiveNativeCalls?:number;selectiveTiming?:Readonly<{inputAt:number;startedAt:number;completedAt:number;worker?:SelectiveMotionTiming}>;canvasPaintedAt?:number;paintPhases?:Readonly<Record<string,number>>;visibility?:DocumentVisibilityState;focused?:boolean;observedAt?:number} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string;artifactReceipt?:PreviewArtifactKey} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
+  | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[];selectiveNativeCalls?:number;diagnostic?:string}
   | {type:'layerNavigation';generation:number;sourceFingerprint:string;kind:'definition'|'assignment';targets:readonly CanvasSourceTarget[]}
   | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[];temporaryPaths?:readonly (readonly string[])[];computedName?:string;selectedPaths?:readonly (readonly string[])[]} | {type:'ready';documentId:string} | {type:'previewArtifactObserved';generation:number;phase:'seed'|'reference'|'workerStart'|'worker'|'confirmed'|'lost';bytes?:number;requests?:number;responses?:number} | {type:'previewArtifactMissing'|'previewArtifactRejected';generation:number;sourceFingerprint:string;key:PreviewArtifactKey} | {type:'candidate';generation:number;sourceFingerprint:string;privateDrag?:number;pick?:number;creation?:number;artifactKey?:PreviewArtifactKey} | {type:'rendered';generation:number;selectiveNativeCalls?:number;selectedPaths?:readonly (readonly string[])[];grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
   {type:'ribbonGridCommand';generation:number;commandId:PreviewGridCommand} |
@@ -327,7 +327,7 @@ type ActivePick={request:number;artifact?:Uint8Array;privateResult?:ExecutionRes
 let activePick:ActivePick|undefined
 let keyboardRosterSequence=0
 let proofSession:PatternSession|undefined
-let activeCopy:{request:number;selection:string;claimed:boolean}|undefined
+let activeCopy:{request:number;selection:string;claimed:boolean;privateRead?:{result:ExecutionResult;artifact:Uint8Array;data:NonNullable<typeof navigationData>;selected:SourceOutput}}|undefined
 let numericEpoch=0,numericEnabled=false
 type ActiveDrag={epoch:number;request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
   selected:SourceOutput;privateResult?:ExecutionResult;artifact:Uint8Array;selectiveRoles?:readonly SelectiveMotionRole[];start?:CanvasPosition;polarOperation:boolean;tangentOperation:boolean;tangent?:CertifiedTangentDragTarget;curveSide?:CertifiedCurveSideStepTarget;stationGesture?:RelativePathStationGesture;station?:CertifiedStationDragTarget;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptSelectiveCartesianDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag|TypeScriptTangentDrag|TypeScriptCurveSideStep;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
@@ -1276,10 +1276,22 @@ window.addEventListener('message',async event=>{
       return
     }
     hover.clear();clearPendingPointer();resetCopy(true)
-    const selectedOutput=selection.single&&navigationData?.outputs.find(o=>JSON.stringify(o.path)===selection.single)
-    if(selectedOutput&&selection.single){retireTemporaryReveal();activeCopy={request:message.request!,selection:selection.single,claimed:false}}
+    const data=navigationData,accepted=lastDisplay?.generation===generation&&lastDisplay.data===data?lastDisplay:undefined
+    const privateResult=accepted?.privateResult
+    // A private Copy may only refer to the current real admitted display,
+    // never a provisional/draft or a detached generic source table.
+    const privateData=data?.admittedKind!==undefined
+    if(privateData&&(!privateResult||!data||!session.selectiveReadContext(privateResult)||provisionalDisplay||commitDisplay)){
+      send({type:'referenceCopyChoice',generation,request:message.request!,uses:[]});return
+    }
+    const selectedOutput=selection.single&&data?.outputs.find(o=>JSON.stringify(o.path)===selection.single)
+    if(selectedOutput&&selection.single){
+      retireTemporaryReveal()
+      activeCopy={request:message.request!,selection:selection.single,claimed:false,
+        ...(privateResult&&accepted&&data?{privateRead:{result:privateResult,artifact:accepted.artifact,data,selected:selectedOutput}}:{})}
+    }
     publishCurrentContext()
-    send({type:'referenceCopyChoice',generation,request:message.request!,selected:selectedOutput||undefined,uses:navigationData?.uses??[]})
+    send({type:'referenceCopyChoice',generation,request:message.request!,selected:selectedOutput||undefined,uses:data?.uses??[],...(privateData&&data?.centerPaths?.length?{centerPaths:data.centerPaths}:{})})
     return
   }
   if(message.type==='startReferencePick'){
@@ -1303,12 +1315,14 @@ window.addEventListener('message',async event=>{
     if(message.generation!==generation||proofSession||!message.pattern||!message.authority)return
     if(isCopy){
       if(!copy||copy.claimed||copy.request!==message.request||copy.selection!==selection.single||pick)return
+      if(!!copy.privateRead!==!!message.selective||copy.privateRead&&(copy.privateRead.data!==navigationData||
+        lastDisplay?.generation!==generation||lastDisplay.privateResult!==copy.privateRead.result||!session.selectiveReadContext(copy.privateRead.result)))return
       copy.claimed=true
     }else if(!pick?.claimed||pick.request!==message.request)return
     // Provisional Pick has independent custody of the previous accepted
     // frame's exact artifact. An ordinary diagnostic retires preview
     // transfer bytes, not that independently certified predecessor.
-    const artifact=message.type==='verifyReferencePick'?pick?.artifact:
+    const artifact=message.type==='verifyReferencePick'?pick?.artifact:'selective' in message&&message.selective?copy?.privateRead?.artifact:
       'wasm' in message&&Array.isArray(message.wasm)?Uint8Array.from(message.wasm):undefined
     if(!artifact){
       send({type:isCopy?'referenceCopyVerified':'referencePickVerified',generation,request:message.request,sourceFingerprint:message.pattern.sourceFingerprint})
@@ -1324,12 +1338,16 @@ window.addEventListener('message',async event=>{
     }
     const selectiveEdit=message.type==='verifyReferencePick'?message.selectiveEdit:undefined
     const target=pick?.data.sites.calls.find(call=>call.id===pick.site)
-    const selectiveVerified=!!(!isCopy&&pick?.privateResult&&pick.chosen&&target&&selectiveEdit&&!pick.provisional&&
-      session.verifySelectivePick(pick.privateResult,proof,result,selectiveEdit,target,pick.role,pick.chosen))
+    const selectiveCopy=message.type==='verifyReferenceCopy'?message.selective:undefined
+    const copyTarget=selectiveCopy&&copy?.privateRead?.data.sites.calls.find(call=>call.id===selectiveCopy.site)
+    const selectiveVerified=!!(isCopy
+      ?copy?.privateRead&&selectiveCopy&&copyTarget&&session.verifySelectivePick(copy.privateRead.result,proof,result,selectiveCopy.edit,copyTarget,selectiveCopy.role,copy.privateRead.selected)
+      :pick?.privateResult&&pick.chosen&&target&&selectiveEdit&&!pick.provisional&&session.verifySelectivePick(pick.privateResult,proof,result,selectiveEdit,target,pick.role,pick.chosen))
     const selectiveData=selectiveVerified?proof.selectiveReadContext(result):undefined
     proofSession=undefined;proof.stop()
     send({type:isCopy?'referenceCopyVerified':'referencePickVerified',generation,request:message.request!,sourceFingerprint:message.pattern.sourceFingerprint,
-      ...(selectiveData?{selectiveVerified:true as const,outputs:selectiveData.outputs,uses:selectiveData.uses,centerPaths:selectiveData.centerPaths}:result.status==='success'&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses}:{}),
+      ...(selectiveData?{selectiveVerified:true as const,outputs:selectiveData.outputs,uses:selectiveData.uses,centerPaths:selectiveData.centerPaths,
+        ...(observe&&isCopy&&result.status==='success'&&result.demand?{selectiveNativeCalls:result.demand.counts.constructions}:{})}:result.status==='success'&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses}:{}),
       ...(observe&&result.status==='error'?{diagnostic:result.diagnostic}:{})})
     return
   }

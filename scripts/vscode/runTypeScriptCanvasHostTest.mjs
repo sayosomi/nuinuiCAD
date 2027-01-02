@@ -80,6 +80,21 @@ const Drawing=definePart({draw:()=>{
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+if(process.env.NUI_TS_SELECTIVE_COPY==='1'){
+  writeFileSync(join(workspace,'private-copy-base.ts'),"import {point} from '@nuinuicad/sdk'\nexport const origin=point(3,4)\n")
+  writeFileSync(join(workspace,'private-copy.ts'),`import {canvas,definePart,offset,segment,point} from '@nuinuicad/sdk'
+import {origin} from './private-copy-base.ts'
+const Draw=definePart({draw:()=>{
+  const tip=offset(origin,12,0)
+  const edge=segment(origin,tip)
+  const anchor=point(20,10)
+  const tail=segment(tip,anchor)
+  const cold=point(99,99)
+  return {drawing:{origin,tip,edge,tail}}
+}})
+export const view=canvas({draw:()=>Draw({})})
+`)
+}
 if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter')writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,arc,extendTrim,split,between} from '@nuinuicad/sdk'
 const Drawing=definePart({draw:()=>{
   const a=point(0,0),b=point(40,0),other=point(100,0),end=point(0,5),cut=point(3,4)
@@ -1590,7 +1605,25 @@ try{
       await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
       await window.keyboard.press(key)
     }
-    if(['aggregateTransform','aggregateMirror'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX)){
+    if(process.env.NUI_TS_SELECTIVE_COPY==='1'){
+      const select=async(step,name)=>{
+        await mouse(step)
+        const overlap=frame.locator('.canvas-overlap-candidate-menu--ordinary')
+        if(await overlap.waitFor({state:'visible',timeout:1500}).then(()=>true,()=>false))
+          await overlap.getByText(name,{exact:true}).first().click()
+      }
+      const copy=async step=>{
+        await waitCommandStep(step)
+        await waitForCanvasInput(canvas)
+        await window.keyboard.press(process.platform==='darwin'?'Meta+c':'Control+c')
+      }
+      await select('private copy initial origin','origin')
+      await copy('private copy initial keyboard')
+      await copy('private copy held keyboard')
+      await select('private copy cancel selection','tip')
+      await select('private copy reselected origin','origin')
+      await copy('private copy stale keyboard')
+    }else if(['aggregateTransform','aggregateMirror'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX)){
       await mouse('selective aggregate member')
       await waitCommandStep('selective aggregate copy')
       await waitForCanvasInput(canvas)
