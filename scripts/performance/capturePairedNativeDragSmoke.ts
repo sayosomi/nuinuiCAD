@@ -100,10 +100,14 @@ async function main(){
       const before=await command("snapshot");partial.before=before;assert.equal(before.version,opened.version);assert.equal(before.text,opened.text);assert.equal(before.changes.length,0);
       const canvasBox=await canvas.boundingBox();const localBox=await canvas.evaluate(el=>{const b=el.getBoundingClientRect(),bitmap=el as unknown as {width:number;height:number};return {x:b.x,y:b.y,width:b.width,height:b.height,clientWidth:el.clientWidth,clientHeight:el.clientHeight,backingWidth:bitmap.width,backingHeight:bitmap.height}});partial.pointerCalibration={canvasBox,localBox};assert(canvasBox);
       const {driverPageOrigin,start,end}=calibrateNativeDragPointer(canvasBox,localBox,initial.surface,{zoom:initial.zoom,...initial.viewport},PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA);partial.pointerCalibration={canvasBox,localBox,start,end,driverPageOrigin};
-      await window.bringToFront();await canvas.focus();
+      // Legacy's real focus owner is the keyboard/pointer viewport div;
+      // TS owns focus on its tab-indexed bitmap. Do not focus an inert child.
+      const focusSurface=side==="legacy"?window.frameLocator("iframe.webview").frameLocator("iframe#active-frame").locator('[data-canvas-viewport="true"]'):canvas;
+      assert.equal(await focusSurface.count(),1);await window.bringToFront();await focusSurface.focus();
+      partial.focusOwner=side==="legacy"?"legacy-viewport":"typescript-canvas";
       const workbenchFrame=window.locator("iframe.webview"),wrapperFrame=window.frameLocator("iframe.webview").locator("iframe#active-frame");
       const focusOwner=(locator:Locator)=>locator.evaluate(el=>({active:el.ownerDocument.activeElement===el,focused:el.ownerDocument.hasFocus()}));
-      const focusChain=await wait(async()=>{const outer=await focusOwner(workbenchFrame),wrapper=await focusOwner(wrapperFrame),inner=await focusOwner(canvas);partial.lastFocusChain={outer,wrapper,inner};return outer.active&&outer.focused&&wrapper.active&&inner.active&&inner.focused?{outer,wrapper,inner}:undefined},"actual workbench and Webview focus ownership",5000);
+      const focusChain=await wait(async()=>{const outer=await focusOwner(workbenchFrame),wrapper=await focusOwner(wrapperFrame),inner=await focusOwner(focusSurface);partial.lastFocusChain={outer,wrapper,inner};return outer.active&&outer.focused&&wrapper.active&&inner.active&&inner.focused?{outer,wrapper,inner}:undefined},"actual workbench and Webview focus ownership",5000);
       partial.focusChain=focusChain;const outerTrace=await installOuterFocusTrace(workbenchFrame),wrapperTrace=await installOuterFocusTrace(wrapperFrame);readOuterFocus=async()=>({workbench:await outerTrace(),wrapper:await wrapperTrace()});
       const gesture=randomUUID();const armed=await canvas.evaluate((el,arm)=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.arm(arm),{gesture,targetPath:"Motion.A",sourceVersion:before.version});assert(armed);
       const driver=await streamNativeDragPointer(window.mouse,start,end,{cancelBeforeRelease:()=>window.keyboard.press("Escape"),onDispatch:d=>dispatches.push(d),onAbort:a=>{abort=a}});partial.driver=driver;
@@ -130,7 +134,7 @@ async function main(){
       // destroy its Webview immediately), irrespective of later admission.
       save(join(evidence,"browser-raw.json"),browser);
       save(join(evidence,"host-receipts.json"),{before,after,resetSnapshot});
-      save(join(evidence,"setup.json"),{initialBeforeCalibration,initial,pointerCalibration:partial.pointerCalibration,focusChain:partial.focusChain});
+      save(join(evidence,"setup.json"),{initialBeforeCalibration,initial,pointerCalibration:partial.pointerCalibration,focusChain:partial.focusChain,focusOwner:partial.focusOwner});
       if(readOuterFocus)save(join(evidence,"outer-focus.json"),await readOuterFocus());
       save(join(evidence,"raw-analysis.json"),analysis);assert(analysis.valid,analysis.problems.join(", "));
       assert(!resetSnapshot.dirty);for(const [name,text] of files)assert.equal(readFileSync(join(workspace,name),"utf8"),text,"no disk mutation");
