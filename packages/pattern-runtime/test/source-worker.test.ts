@@ -6843,3 +6843,240 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(verifyPrivateReferenceTransportProposal(pattern.selective!,proposal.pattern.selective!,proposal.edit,target,'start',selected,receipt.inputs,actual,next.demand!.inputs),false)
   assert.equal(verifyPrivateReferenceTransportProposal(pattern.selective!,proposal.pattern.selective!,proposal.edit,target,'start',wrong,receipt.inputs,actual,next.demand!.inputs,observedCenterPaths(receipt),observedCenterPaths(next.demand!)),false)
 }))
+
+test('private single transform public aliases retain exact same-coordinate Part identity, Copy, navigation and complete Pick',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,offset,segment,arc,transform,mirrorMove,type Point} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:({base}:{base:Point})=>{
+  const tip=offset(base,3,4)
+  const source=segment(base,tip)
+  const moved=transform(source,{from:base,to:base,angle:0})
+  const alias=moved
+  const ring=mirrorMove(arc(base,5,{startAngle:0,endAngle:180}),base,point(10,0))
+  const center=ring.center
+  const cold=point(99,99)
+  return {drawing:{moved,alias,ring},refs:{moved,alias,center,cold}}
+}})`
+  const text=`import {canvas,definePart,point,segment,transform,mirrorMove} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart({draw:()=>{
+ const a=point(0,0),b=point(0,0)
+ const first=Piece({base:a}),second=Piece({base:b})
+ const consumer=segment(a,first.moved.end)
+ const other=segment(b,second.alias.end)
+ const axes=segment(first.center,second.center)
+ const shifted=transform(first.moved,{from:a})
+ const reflected=mirrorMove({source:first.moved,axisPoint1:a,axisPoint2:point(10,0)})
+ return {drawing:{first,second,consumer,other,axes,shifted,reflected}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-transform-public',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const plan=pattern.selective!,receipt=result.demand!,sites=plan.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  assert.ok(receipt.sourceObservation)
+  const at=(name:string)=>outputs.find(row=>row.path.join('.')===name)!
+  const first=at('first.moved'),second=at('second.moved'),firstEnd=at('first.moved.end'),secondEnd=at('second.moved.end')
+  const firstCenter=at('first.ring.center'),secondCenter=at('second.ring.center')
+  assert.ok(first&&second&&firstEnd&&secondEnd&&firstCenter&&secondCenter)
+  assert.equal(first.site,second.site);assert.notEqual(first.instance,second.instance)
+  assert.equal(firstCenter.site,secondCenter.site);assert.notEqual(firstCenter.instance,secondCenter.instance)
+  assert.equal(firstCenter.projection,'center');assert.equal(firstCenter.pathKind,'arc')
+  assert.ok(secondEnd.bindings?.some(binding=>binding.members.join('.')==='alias.end'))
+  assert.ok(!secondEnd.bindings?.some(binding=>binding.members.includes('cold')))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['first','source']})),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['second','moved'])),undefined)
+  const location={file:'piece.ts',range:sites.calls.find(call=>call.id===second.site)!.call}
+  const nav=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','moved','end']}))
+  assert.deepEqual(nav?.location,location)
+  assert.ok(nav)
+  const inverse=await page.evaluate(({file,offset,previous})=>window.patternTest.selectiveNavigation({file,offset,previous}),
+    {file:location.file,offset:location.range.start+1,previous:{evaluation:nav.evaluation,selection:nav.selection}})
+  assert.ok(inverse?.selection.paths.some(path=>path[0]==='second'))
+  assert.ok(!inverse?.selection.paths.some(path=>path[0]==='first'))
+  const target=sites.calls.find(call=>call.id===at('consumer').site)!
+  const copy=referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',target.call.start,secondEnd,receipt.inputs)
+  assert.ok(copy.some(choice=>choice.expression==='second.alias.end'))
+  assert.ok(!copy.some(choice=>choice.expression.startsWith('first.')))
+  const selection=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),target.id,'end',plan)
+  assert.ok(selection?.([secondEnd],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='second.alias.end'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'end','second.alias.end','2',plan)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(plan,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'end',secondEnd))
+  assert.equal(verifySelectiveReferenceProposal(plan,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'end',firstEnd),false)
+  assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
+  // The transformed Path's own source role requires complete actual source
+  // and anchor roster, rather than merely the coincident selected Path.
+  const shifted=sites.calls.find(call=>call.id===at('shifted').site)!
+  const resolver=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),shifted.id,'source',plan)
+  assert.ok(resolver?.([second],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='second.alias'))
+  const changed=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),shifted.id,'source','second.alias','3',plan)
+  assert.ok(changed?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),changed.authority)
+  const nextTransform=await run(changed.pattern)
+  if(nextTransform.status!=='success')assert.fail(JSON.stringify(nextTransform))
+  assert.ok(verifySelectiveReferenceProposal(plan,changed.pattern.selective!,receipt,nextTransform.demand!,changed.edit,shifted,'source',second))
+  assert.equal(verifySelectiveReferenceProposal(plan,changed.pattern.selective!,receipt,nextTransform.demand!,changed.edit,shifted,'source',first),false)
+  assert.deepEqual(nextTransform.canvasGeometry,result.canvasGeometry)
+  const reflected=sites.calls.find(call=>call.id===at('reflected').site)!
+  const mirrorResolver=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),reflected.id,'axisPoint1',plan)
+  assert.ok(mirrorResolver?.([secondCenter],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='second.center'))
+  const mirrorProposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),reflected.id,'axisPoint1','second.center','5',plan)
+  assert.ok(mirrorProposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),mirrorProposal.authority)
+  const mirrorNext=await run(mirrorProposal.pattern)
+  if(mirrorNext.status!=='success')assert.fail(JSON.stringify(mirrorNext))
+  assert.ok(verifySelectiveReferenceProposal(plan,mirrorProposal.pattern.selective!,receipt,mirrorNext.demand!,mirrorProposal.edit,reflected,'axisPoint1',secondCenter))
+  assert.equal(verifySelectiveReferenceProposal(plan,mirrorProposal.pattern.selective!,receipt,mirrorNext.demand!,mirrorProposal.edit,reflected,'axisPoint1',firstCenter),false)
+  assert.deepEqual(mirrorNext.canvasGeometry,result.canvasGeometry)
+  const shared=sites.calls.find(call=>call.id===first.site)!
+  assert.equal(await prepareReferencePick(sites,snapshot,entry,auth(snapshot),shared.id,'source','source','4',plan),undefined,'shared authored transform is not a unique writable invocation')
+  const observation=receipt.sourceObservation!,binding=observation.bindings.find(row=>row.binding.members.join('.')==='alias.end'&&row.origin.instance===second.instance)!
+  assert.ok(binding)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...observation,bindings:observation.bindings.map(row=>row===binding?{...row,origin:firstEnd}:row)}},receipt.id,result.canvasGeometry!,result.value),false)
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),mirrorProposal.authority)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','moved']})),undefined)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const hidden={...snapshot,revision:'hidden',files:[{path:'entry.ts',text},{path:'piece.ts',text:piece.replace('point(99,99)','point(0/0,0)')}]}
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(hidden))
+  const hiddenResult=await run(await preparePattern(hidden,entry,auth(hidden),opts))
+  if(hiddenResult.status!=='success')assert.fail(JSON.stringify(hiddenResult))
+  assert.deepEqual(hiddenResult.canvasGeometry,result.canvasGeometry)
+  assert.equal(hiddenResult.demand?.counts.constructions,receipt.counts.constructions)
+}))
+
+test('private transformed polyline physical terminal survives hidden reverse and rejects altered custody',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polyline,transform,mirrorMove,reverse} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(-0,0),b=point(5,0),c=point(0,5),near=point(5e-10,0),signed=point(0,0)
+  const open=polyline([a,b,c]),closed=polyline([a,b,c,near],true),signedClosed=polyline([a,b,c,signed],true)
+  const moved=transform(open,{from:a,to:b}),reflected=mirrorMove(closed,a,b),signedMoved=transform(signedClosed,{from:a})
+  const r=reverse(moved),s=reverse(reflected),t=reverse(signedMoved),ss=reverse(s)
+  return {drawing:{r,ss,t}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-transform-polyline-terminal',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,terminals=receipt.work.filter(w=>w.transformPolylineTerminal)
+  assert.equal(terminals.length,3)
+  assert.equal(terminals.filter(w=>w.transformPolylineTerminal!.closed).length,2)
+  for(const row of terminals){
+    const rejected=(mutate:(workRow:typeof row)=>void)=>{const altered=structuredClone(receipt),selected=altered.work.find(w=>w.site===row.site&&w.instance===row.instance)!;mutate(selected);assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)}
+    rejected(w=>{delete w.transformPolylineTerminal})
+    rejected(w=>{w.transformPolylineTerminal={...w.transformPolylineTerminal!,end:{x:12345,y:0}}})
+    rejected(w=>{w.transformPolylineTerminal={...w.transformPolylineTerminal!,closed:!w.transformPolylineTerminal!.closed}})
+    rejected(w=>{Object.defineProperty(w,'transformPolylineTerminal',{enumerable:true,get(){assert.fail('Do not invoke untrusted terminal accessor')}})})
+  }
+}))
+
+test('private aggregate transform retains actual named and array members, public aliases and complete downstream Pick',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,offset,segment,arc,polyline,transform,mirrorMove,reverse,type Point} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:({base}:{base:Point})=>{
+  const a=offset(base,3,4),b=offset(base,3,4),dest=offset(base,10,0)
+  const edge=segment(base,a),ring=arc(base,5),poly=polyline([base,a,dest],{closed:true})
+  const moved=transform({edge,alias:edge,end:edge.end,points:[a,a,b],ring,center:ring.center,poly},{from:base,to:dest,angle:0,mirrorX:false})
+  const reflected=mirrorMove({edge,ring,center:ring.center},base,dest)
+  const seam=reverse(moved.poly),alias=moved,chosen=alias.points[2],center=reflected.center
+  const cold=transform([point(99,0),point(99,1)],{from:base,to:dest})
+  return {drawing:{moved:{edge:moved.edge,alias:moved.alias,end:moved.end,points:moved.points,ring:moved.ring,center:moved.center},reflected,seam,chosen},refs:{moved:{edge:moved.edge},alias:{edge:alias.edge},reflected,center}}
+}})`
+  const text=`import {canvas,definePart,point,segment,transform} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart({draw:()=>{
+ const a=point(0,0),b=point(0,0),first=Piece({base:a}),second=Piece({base:b})
+ const consumer=segment(a,first.moved.edge.end),other=segment(b,second.alias.edge.end)
+ const axes=segment(first.center,second.center)
+ const row=transform([a,b,a],{from:a})
+ return {drawing:{first,second,consumer,other,axes,row}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-aggregate-public',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const plan=pattern.selective!,receipt=result.demand!,sites=plan.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  const at=(name:string)=>outputs.find(row=>row.path.join('.')===name)!
+  const first=at('first.moved.edge.end'),second=at('second.moved.edge.end')
+  const firstCenter=at('first.reflected.center'),secondCenter=at('second.reflected.center')
+  assert.ok(first&&second&&firstCenter&&secondCenter)
+  assert.equal(first.site,second.site);assert.notEqual(first.instance,second.instance)
+  assert.equal(second.member,at('second.moved.alias.end').member)
+  assert.equal(at('second.moved.points.0').member,at('second.moved.points.1').member)
+  assert.notEqual(at('second.moved.points.0').member,at('second.moved.points.2').member)
+  assert.equal(secondCenter.member,at('second.reflected.ring.center').member)
+  assert.ok(second.bindings?.some(binding=>binding.members.join('.')==='alias.edge.end'))
+  const coldSite=sites.calls.find(call=>call.file==='piece.ts'&&piece.slice(call.call.start,call.call.end).startsWith('transform([point(99'))!
+  assert.ok(coldSite);assert.ok(!receipt.work.some(row=>row.site===coldSite.id))
+  assert.ok(!at('second.moved.poly'));assert.ok(at('second.seam'))
+  const location={file:'piece.ts',range:sites.calls.find(call=>call.id===second.site)!.call}
+  const nav=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','moved','edge','end']}))
+  assert.deepEqual(nav?.location,location);assert.ok(nav)
+  const inverse=await page.evaluate(({file,offset,previous})=>window.patternTest.selectiveNavigation({file,offset,previous}),
+    {file:location.file,offset:location.range.start+1,previous:{evaluation:nav.evaluation,selection:nav.selection}})
+  assert.ok(inverse?.selection.paths.some(path=>path[0]==='second'));assert.ok(!inverse?.selection.paths.some(path=>path[0]==='first'))
+  const target=sites.calls.find(call=>call.id===at('consumer').site)!
+  const copy=referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',target.call.start,second,receipt.inputs)
+  assert.ok(copy.some(choice=>choice.expression==='second.alias.edge.end'),JSON.stringify(copy))
+  assert.ok(!copy.some(choice=>choice.expression.startsWith('first.')))
+  const array=referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.indexOf('return {drawing'),at('row.1'),receipt.inputs)
+  assert.ok(array.some(choice=>choice.expression==='row[1]!'),JSON.stringify(array))
+  assert.ok(!array.some(choice=>choice.expression==='row[0]!'))
+  const selection=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),target.id,'end',plan)
+  assert.ok(selection?.([second],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='second.alias.edge.end'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'end','second.alias.edge.end','2',plan)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(plan,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'end',second))
+  assert.equal(verifySelectiveReferenceProposal(plan,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'end',first),false)
+  assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
+  const aggregate=sites.calls.find(call=>call.id===at('row.1').site)!
+  assert.ok(plan.sourceUniquePaths?.some(row=>row.site===aggregate.id))
+  assert.equal(prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),aggregate.id,'from',plan)?.([secondCenter],receipt.inputs)[0]?.choices.length??0,0)
+  // Even a direct request to prepare the complete candidate cannot grant
+  // whole-aggregate write authority: the ordinary transform roster gate
+  // requires a single typed source, not member zero plus aliases.
+  const aggregateProposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),aggregate.id,'from','second.center','3',plan)
+  if(aggregateProposal?.pattern.selective){
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),aggregateProposal.authority)
+    const evaluated=await run(aggregateProposal.pattern)
+    if(evaluated.status!=='success')assert.fail(JSON.stringify(evaluated))
+    assert.equal(verifySelectiveReferenceProposal(plan,aggregateProposal.pattern.selective,receipt,evaluated.demand!,aggregateProposal.edit,aggregate,'from',secondCenter),false)
+  }
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const current=await run(pattern)
+  if(current.status!=='success')assert.fail(JSON.stringify(current))
+  assert.ok(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','moved','edge','end']})))
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,revision:'stale'}),auth(snapshot))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','moved','edge','end']})),undefined)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  assert.equal(receipt.work.filter(row=>row.aggregate).length,5)
+  const mutate=(change:(altered:typeof receipt)=>void)=>{const altered=structuredClone(receipt);change(altered);assert.equal(validDemand(plan,altered,altered.id,result.canvasGeometry!,result.value),false)}
+  mutate(r=>{const row=r.work.find(w=>w.aggregate)!;row.aggregate={...row.aggregate!,leaves:row.aggregate!.leaves.slice(1)}})
+  mutate(r=>{const row=r.work.find(w=>w.aggregatePolylineTerminals?.length)!;delete row.aggregatePolylineTerminals})
+  mutate(r=>{const row=r.work.find(w=>w.aggregatePolylineTerminals?.length)!;row.aggregatePolylineTerminals=row.aggregatePolylineTerminals!.map(entry=>({...entry,terminal:{...entry.terminal,end:{x:999,y:999}}}))})
+  mutate(r=>{const packet=r.sourceObservation!;const row=packet.inspections.find(i=>i.target.member===second.member&&i.target.instance===second.instance&&i.target.site===second.site&&i.role==='result')!;assert.ok(row);r.sourceObservation={...packet,inspections:packet.inspections.filter(i=>i!==row)}})
+  mutate(r=>{const row=r.work.find(w=>w.aggregate)!;row.constructionNumbers=[{role:'angle',value:99}]})
+  mutate(r=>{const packet=r.sourceObservation!;const binding=packet.bindings.find(b=>b.origin.instance===second.instance&&b.origin.member===second.member)!;r.sourceObservation={...packet,bindings:packet.bindings.map(b=>b===binding?{...b,origin:{...b.origin,member:123}}:b)}})
+}))

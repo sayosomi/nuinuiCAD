@@ -2271,6 +2271,11 @@ export const demand=createDemand({
   layer:value=>layerHandles.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
+  transformPolylineTerminal(fn,value){
+    if((fn!==transform&&fn!==mirrorMove)||!value||typeof value!=='object'||!paths.has(value)||(value as Path).kind!=='polyline')return
+    const path=value as Polyline
+    return {closed:path.closed,end:inspectionPoint(polylineEvidence.get(path)!.at(-1)!.end)}
+  },
   reversePolylineSeam(fn,values,value){
     if(fn!==reverse||!value||typeof value!=='object'||!paths.has(value)||(value as Path).kind!=='polyline')return
     const supplied=values[0]
@@ -2284,6 +2289,15 @@ export const demand=createDemand({
     if(fn===extract&&value&&typeof value==='object'&&paths.has(value))return (value as ExtractedPath).extractionStations
   },
   constructionInputs(fn,values){
+    if(fn===transform){
+      // Same actual materialized option record as the native constructor.
+      // Only supplied roles appear in the ordinary inspection ledger.
+      const options=objectRecord(values.length===1?values[0]:values[1],values.length===1?['source','from']:['from'],['to','angle','scale','mirrorX'])
+      const numbers=(['angle','scale'] as const).flatMap(role=>Object.hasOwn(options,role)?[{role,value:finite(options[role],role)}]:[])
+      const suppliedMirror=Object.hasOwn(options,'mirrorX')
+      if(suppliedMirror&&typeof options.mirrorX!=='boolean')throw Error('Invalid selective mirror choice')
+      return {numbers,...(suppliedMirror?{choices:[{role:'mirrorX',value:options.mirrorX as boolean}]}:{})}
+    }
     if(fn===extract){
       const args=namedOrPositional(values[0],values.slice(1),['source','left','right'])
       const choices=(['left','right'] as const).flatMap(role=>args[role]==='start'||args[role]==='end'?[{role,value:args[role]}]:[])

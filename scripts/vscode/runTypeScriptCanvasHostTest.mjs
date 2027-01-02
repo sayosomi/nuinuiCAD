@@ -60,6 +60,26 @@ const Drawing=definePart({draw:()=>{
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+if(['aggregateTransform','aggregateMirror'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX))writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,segment,transform,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const base=point(0,0),a=point(40,0),b=point(20,20),unused=point(70,80)
+  ${process.env.NUI_TS_SELECTIVE_COMPLEX==='aggregateMirror'?'const axis=point(10,0)':''}
+  const moved=${process.env.NUI_TS_SELECTIVE_COMPLEX==='aggregateMirror'?'mirrorMove({first:a,alias:b,also:b},base,axis)':'transform({first:a,alias:b,also:b},{from:base})'}
+  const line=segment(base,moved.first)
+  return {drawing:{first:moved.first,chosen:moved.alias,line}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+if(['transform','mirrorMove'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX))writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,offset,segment,transform,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const base=point(0,0),tip=offset(base,40,0),alt=point(20,20),unused=point(70,80)
+  const initial=segment(base,tip),alternative=segment(tip,alt)
+  ${process.env.NUI_TS_SELECTIVE_COMPLEX==='transform'?'const dest=point(0,-20)':'const axis1=point(0,-10),axis2=point(40,-10)'}
+  const line=${process.env.NUI_TS_SELECTIVE_COMPLEX==='transform'?'transform(initial,{from:base,to:dest})':'mirrorMove(initial,axis1,axis2)'}
+  return {drawing:{base,tip,alt,initial,alternative,line}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter')writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,arc,extendTrim,split,between} from '@nuinuicad/sdk'
 const Drawing=definePart({draw:()=>{
   const a=point(0,0),b=point(40,0),other=point(100,0),end=point(0,5),cut=point(3,4)
@@ -1570,7 +1590,30 @@ try{
       await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
       await window.keyboard.press(key)
     }
-    if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter'){
+    if(['aggregateTransform','aggregateMirror'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX)){
+      await mouse('selective aggregate member')
+      await waitCommandStep('selective aggregate copy')
+      await waitForCanvasInput(canvas)
+      await window.keyboard.press(process.platform==='darwin'?'Meta+c':'Control+c')
+      const input=window.locator('.quick-input-widget:visible').getByText('moved.alias',{exact:true})
+      if(await input.waitFor({state:'visible',timeout:1500}).then(()=>true,()=>false))await input.first().click()
+      await waitCommandStep('selective aggregate definition')
+      await window.keyboard.press('F12')
+      await sourceKey('selective aggregate reveal',process.platform==='darwin'?'Control+Shift+c':'Control+Shift+Alt+c')
+      await sourceKey('selective aggregate pick','Alt+Enter')
+      await mouse('selective aggregate target')
+      const menu=frame.locator('.reference-pick-candidate-menu')
+      if(await menu.waitFor({state:'visible',timeout:1000}).then(()=>true,()=>false))await menu.getByText('chosen',{exact:true}).first().click()
+      await waitCommandStep('selective aggregate confirm')
+      await waitForCanvasInput(canvas)
+      await window.keyboard.press('Enter')
+      await sourceKey('selective aggregate stale pick','Alt+Enter')
+      await mouse('selective aggregate stale target')
+      if(await menu.waitFor({state:'visible',timeout:1000}).then(()=>true,()=>false))await menu.getByText('first',{exact:true}).first().click()
+      await waitCommandStep('selective aggregate stale confirm')
+      await waitForCanvasInput(canvas)
+      await window.keyboard.press('Enter')
+    }else if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter'){
       await sourceKey('selective pair center pick','Alt+Enter')
       await mouse('selective pair center target')
       const menu=frame.locator('.reference-pick-candidate-menu')
