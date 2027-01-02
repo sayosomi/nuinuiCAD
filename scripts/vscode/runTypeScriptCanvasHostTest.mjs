@@ -1681,7 +1681,8 @@ try{
     if(process.env.NUI_TS_ENTRY_MOVE==='1'){
       for(const operation of ['undo','redo']){
         await waitCommandStep('entry moved '+operation)
-        await waitForCanvasInput(canvas)
+        const movedBox=await canvas.boundingBox();assert.ok(movedBox&&movedBox.width>40&&movedBox.height>60)
+        await window.mouse.click(movedBox.x+20,movedBox.y+movedBox.height-20)
         const movedOuter=window.locator('iframe.webview:visible'),movedInner=movedOuter.contentFrame().locator('iframe#active-frame')
         const owner=el=>el.ownerDocument.activeElement===el&&el.ownerDocument.hasFocus()
         assert.ok((await Promise.all([movedOuter.evaluate(owner),movedInner.evaluate(owner),canvas.evaluate(owner)])).every(Boolean),'moved actual Canvas owns keyboard focus')
