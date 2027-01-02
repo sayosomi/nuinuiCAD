@@ -5,9 +5,9 @@ import type {BrowserPairedDragSnapshot} from "../../src/performance/pairedDragBr
 
 const documentUri="file:///synthetic/root.ts";
 function fixture(){
-  const before:DragHostSnapshot={hostPid:4,documentUri,version:1,text:"A",dirty:false,changes:[],requests:[],undos:[]};
-  const after:DragHostSnapshot={...before,version:2,text:"B",dirty:true,changes:[{version:2,text:"B",sourceWrittenAt:102,changes:[{rangeOffset:0,rangeLength:1,text:"B"}]}],requests:[{side:"typescript",documentUri,version:1,operationId:7,requestReceivedAt:100}]};
-  const reset:DragHostSnapshot={...after,version:3,text:"A",dirty:false,changes:[...after.changes,{version:3,text:"A",reason:1,sourceWrittenAt:201,changes:[{rangeOffset:0,rangeLength:1,text:"A"}]}],undos:[{beforeVersion:2,requestReceivedAt:200,commandReturnedAt:202}]};
+  const before:DragHostSnapshot={hostPid:4,documentUri,version:1,text:"A",dirty:false,physicalRootDocuments:[{documentUri,version:1,text:"A",dirty:false}],aliasChanges:[],changes:[],requests:[],undos:[]};
+  const after:DragHostSnapshot={...before,version:2,text:"B",dirty:true,physicalRootDocuments:[{documentUri,version:2,text:"B",dirty:true}],changes:[{version:2,text:"B",sourceWrittenAt:102,changes:[{rangeOffset:0,rangeLength:1,text:"B"}]}],requests:[{side:"typescript",documentUri,version:1,operationId:7,requestReceivedAt:100}]};
+  const reset:DragHostSnapshot={...after,version:3,text:"A",dirty:false,physicalRootDocuments:[{documentUri,version:3,text:"A",dirty:false}],changes:[...after.changes,{version:3,text:"A",reason:1,sourceWrittenAt:201,changes:[{rangeOffset:0,rangeLength:1,text:"A"}]}],undos:[{beforeVersion:2,requestReceivedAt:200,commandReturnedAt:202}]};
   const browser:BrowserPairedDragSnapshot={gesture:"g",admission:{ordinary:true,pointerId:1,producer:"7",targetPath:"Motion.A"},pointers:[{sequence:0,at:500,gesture:"g",pointerId:1,type:"pointerdown",buttons:1,client:{x:0,y:0},trusted:true,sourceVersion:1},{sequence:1,at:510,gesture:"g",pointerId:1,type:"pointerup",buttons:0,client:{x:1,y:1},trusted:true,sourceVersion:1}],releases:[{producer:"7",operationId:7,sourceVersion:1,at:511}],lifecycle:[],cancellations:[],source:[{version:2,text:"B",receivedAt:520},{version:2,text:"B",receivedAt:525},{version:3,text:"A",receivedAt:650}],inputs:[],paints:[],unboundFormalPaints:[],discardedPaints:0,unmatchedPaints:0};
   return {before,after,reset,browser};
 }
@@ -23,6 +23,8 @@ test("refuses a foreign operation, extra write, non-native reset or contradictor
   for(const [a,r,b] of [
     [{...after,requests:[{...after.requests[0]!,operationId:8}]},reset,browser],
     [after,{...reset,changes:[...reset.changes,{...reset.changes[1]!}]},browser],
+    [after,{...reset,physicalRootDocuments:[...reset.physicalRootDocuments,{...reset.physicalRootDocuments[0]!,documentUri:"file:///alias/root.ts"}]},browser],
+    [after,{...reset,aliasChanges:[{documentUri:"file:///alias/root.ts",version:3,text:"A",sourceWrittenAt:201}]},browser],
     [after,{...reset,changes:[reset.changes[0]!,{...reset.changes[1]!,reason:undefined}]},browser],
     [after,reset,{...browser,source:[...browser.source,{version:2,text:"wrong",receivedAt:550}]}],
     [after,reset,{...browser,releases:[{...browser.releases[0]!,at:509}]}]

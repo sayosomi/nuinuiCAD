@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import {createHash,randomUUID} from "node:crypto";
 import {execFileSync} from "node:child_process";
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,renameSync,rmSync,copyFileSync} from "node:fs";
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,renameSync,rmSync,copyFileSync,realpathSync} from "node:fs";
 import {dirname,join,resolve,basename} from "node:path";
 import {fileURLToPath} from "node:url";
 import {_electron,type Locator} from "playwright";
@@ -53,7 +53,7 @@ async function main(){
   for(const entry of journal){
     const side=entry.side;entry.status="running";save(journalPath,journal);
     const evidence=join(output,side);mkdirSync(evidence);
-    const scratch=mkdtempSync("/tmp/nui-paired-drag-"),workspace=join(scratch,"workspace"),profile=join(scratch,"profile"),extensions=join(scratch,"extensions");
+    const scratch=realpathSync(mkdtempSync("/tmp/nui-paired-drag-")),workspace=join(scratch,"workspace"),profile=join(scratch,"profile"),extensions=join(scratch,"extensions");
     mkdirSync(workspace);mkdirSync(join(profile,"User"),{recursive:true});mkdirSync(extensions);
     writeFileSync(join(profile,"User/settings.json"),settings,{flag:"wx"});
     const files=side==="legacy"?fixture.legacyFiles:fixture.typescriptFiles;for(const [name,text] of files)writeFileSync(join(workspace,name),text,{flag:"wx"});
@@ -72,7 +72,7 @@ async function main(){
       const window=await app.firstWindow({timeout:30000});const cdp=await window.context().newCDPSession(window);await cdp.send("Emulation.setFocusEmulationEnabled",{enabled:true});
       const requested=windowSizes[side];const contentSize=await app.evaluate(({BrowserWindow},size)=>{const w=BrowserWindow.getAllWindows().find((w:{isVisible:()=>boolean})=>w.isVisible())??BrowserWindow.getAllWindows()[0]!;w.setContentSize(size[0],size[1]);return w.getContentSize()},requested);
       partial.contentSize=contentSize;assert.deepEqual(contentSize,requested);writeFileSync(config.viewportReady,"ready",{flag:"wx"});
-      const opened=await wait(async()=>existsSync(config.openedPath)?json<DragHostSnapshot>(config.openedPath):undefined,"ordinary Open command");partial.opened=opened;assert.equal(opened.text,files[0][1]);
+      const opened=await wait(async()=>existsSync(config.openedPath)?json<DragHostSnapshot>(config.openedPath):undefined,"ordinary Open command");partial.opened=opened;assert.equal(opened.text,files[0][1]);assert.deepEqual(opened.physicalRootDocuments.map(d=>d.documentUri),[opened.documentUri]);assert.equal(opened.aliasChanges.length,0);
       const canvas=window.frameLocator("iframe.webview").frameLocator("iframe#active-frame").locator("canvas");await canvas.waitFor({state:"visible",timeout:60000});
       readBrowser=()=>canvas.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.snapshot());
       const settled=()=>canvas.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.settled());

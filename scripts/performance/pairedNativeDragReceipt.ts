@@ -7,12 +7,15 @@ import type {BenchmarkRenderSurface} from "../../src/performance/benchmarkResult
 
 export type DragHostChange={version:number;text:string;sourceWrittenAt:number;reason?:number;changes:readonly {rangeOffset:number;rangeLength:number;text:string}[]};
 export type DragHostUndo={requestReceivedAt:number;beforeVersion:number;commandReturnedAt:number};
-export type DragHostSnapshot={hostPid:number;documentUri:string;version:number;text:string;dirty:boolean;changes:readonly DragHostChange[];undos:readonly DragHostUndo[];requests:readonly PairedNativeDragHostRequest[]};
+export type DragHostAliasChange={documentUri:string;version:number;text:string;sourceWrittenAt:number};
+export type DragHostPhysicalDocument={documentUri:string;version:number;text:string;dirty:boolean};
+export type DragHostSnapshot={hostPid:number;documentUri:string;version:number;text:string;dirty:boolean;physicalRootDocuments:readonly DragHostPhysicalDocument[];aliasChanges:readonly DragHostAliasChange[];changes:readonly DragHostChange[];undos:readonly DragHostUndo[];requests:readonly PairedNativeDragHostRequest[]};
 export const browserPaintFrame=(paint:BrowserPairedDragPaint):DragFrame=>({...paint,geometry:paint.geometry.rows});
 
 /** Join by exact real operation id + document version. Each clock stays in
  * its own process; the Webview notification must be independently retained. */
 export function pairedDragSourceReceipts(side:"legacy"|"typescript",before:DragHostSnapshot,after:DragHostSnapshot,reset:DragHostSnapshot,browser:BrowserPairedDragSnapshot,hash:(root:string)=>string):{source:DragSourceReceipt;reset:DragSourceReceipt;writesBeforeRelease:number}{
+  for(const snapshot of [before,after,reset]){assert.equal(snapshot.aliasChanges.length,0,"same physical Source alias changed");assert.deepEqual(snapshot.physicalRootDocuments,[{documentUri:snapshot.documentUri,version:snapshot.version,text:snapshot.text,dirty:snapshot.dirty}],"one exact native root buffer required");}
   assert.equal(before.hostPid,after.hostPid);assert.equal(before.hostPid,reset.hostPid);assert.equal(before.documentUri,after.documentUri);assert.equal(before.documentUri,reset.documentUri);
   assert.equal(after.version,before.version+1);assert.equal(reset.version,after.version+1);assert.equal(reset.text,before.text);
   assert.equal(after.changes.length,before.changes.length+1);assert.equal(reset.changes.length,after.changes.length+1);

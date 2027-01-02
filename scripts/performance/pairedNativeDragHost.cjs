@@ -8,17 +8,23 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const write=(file,value)=>{const tmp=file+'.tmp';fs.writeFileSync(tmp,JSON.stringify(value));fs.renameSync(tmp,file)};
 async function wait(check,timeout,label){const deadline=now()+timeout;while(now()<deadline){const value=check();if(value)return value;await pause(25)}throw Error(label)}
 exports.run=async()=>{
-  let listener,document;const changes=[],undos=[];
-  const snapshot=async()=>({hostPid:process.pid,documentUri:document.uri.toString(),version:document.version,text:document.getText(),dirty:document.isDirty,changes:[...changes],undos:[...undos],requests:await cmd('nuinuiCAD.testPairedNativeDragHostRequests')});
+  let listener,document,canonicalRoot;const changes=[],undos=[],aliasChanges=[];
+  const samePhysicalRoot=doc=>{if(doc.uri.scheme!=='file'||!canonicalRoot)return false;try{return fs.realpathSync(doc.uri.fsPath)===canonicalRoot}catch{return false}};
+  const physicalRootDocuments=()=>vscode.workspace.textDocuments.filter(samePhysicalRoot).map(doc=>({documentUri:doc.uri.toString(),version:doc.version,text:doc.getText(),dirty:doc.isDirty}));
+  const snapshot=async()=>({hostPid:process.pid,documentUri:document.uri.toString(),version:document.version,text:document.getText(),dirty:document.isDirty,changes:[...changes],undos:[...undos],aliasChanges:[...aliasChanges],physicalRootDocuments:physicalRootDocuments(),requests:await cmd('nuinuiCAD.testPairedNativeDragHostRequests')});
   try{
     assert(['legacy','typescript'].includes(config.side));assert(process.env.NUINUICAD_VSCODE_PAIRED_DRAG_CAPTURE==='1');
     await wait(()=>fs.existsSync(config.viewportReady),30000,'viewport setup');
     const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert(extension);await extension.activate();
     assert(await cmd('nuinuiCAD.testPairedNativeDragHostRequests'));
-    document=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(config.workspace,config.rootFile)));
+    assert.equal(fs.realpathSync(config.workspace),config.workspace,'canonical scratch workspace required');
+    canonicalRoot=fs.realpathSync(path.join(config.workspace,config.rootFile));
+    document=await vscode.workspace.openTextDocument(vscode.Uri.file(canonicalRoot));
+    assert.equal(document.uri.fsPath,canonicalRoot);assert.deepEqual(physicalRootDocuments().map(d=>d.documentUri),[document.uri.toString()]);
     const initial=document.getText();
     listener=vscode.workspace.onDidChangeTextDocument(event=>{
-      if(event.document!==document||!event.contentChanges.length)return;
+      if(!event.contentChanges.length)return;
+      if(event.document!==document){if(samePhysicalRoot(event.document))aliasChanges.push({documentUri:event.document.uri.toString(),version:event.document.version,text:event.document.getText(),sourceWrittenAt:now()});return;}
       // Capture only in memory at the actual native document event. No disk
       // I/O or browser request between input and current frame acceptance.
       const sourceWrittenAt=now();changes.push({version:document.version,text:document.getText(),sourceWrittenAt,reason:event.reason,changes:event.contentChanges.map(c=>({rangeOffset:c.rangeOffset,rangeLength:c.rangeLength,text:c.text}))});
