@@ -37,7 +37,7 @@ async function installOuterFocusTrace(locator:Locator){
     const doc=el.ownerDocument,win=doc.defaultView!;
     const trace:unknown[]=[];const label=(target:unknown)=>{const t=target as {tagName?:string;id?:string}|null;return t?.tagName?`${t.tagName.toLowerCase()}${t.id?`#${t.id}`:""}`:target===win?"window":target===doc?"document":"none"};
     const record=(type:string,target:unknown,related:unknown)=>trace.push({type,at:performance.now(),timeOrigin:performance.timeOrigin,activeElement:label(doc.activeElement),expectedActive:doc.activeElement===el,documentFocused:doc.hasFocus(),visibility:doc.visibilityState,target:label(target),related:label(related)});
-    for(const type of ["focus","blur","focusin","focusout","visibilitychange"])win.addEventListener(type,event=>{record(type,event.target,(event as unknown as {relatedTarget?:unknown}).relatedTarget);queueMicrotask(()=>record(type+":settled",event.target,(event as unknown as {relatedTarget?:unknown}).relatedTarget))},{capture:true});
+    for(const type of ["focus","blur","focusin","focusout","visibilitychange"])win.addEventListener(type,(event:{target:unknown;relatedTarget?:unknown})=>{record(type,event.target,event.relatedTarget);queueMicrotask(()=>record(type+":settled",event.target,event.relatedTarget))},{capture:true});
     (win as unknown as {__nuiPairedDragOuterFocus:unknown[]}).__nuiPairedDragOuterFocus=trace;record("initial",el,undefined);
   });
   return ()=>locator.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedDragOuterFocus?:unknown[]}).__nuiPairedDragOuterFocus);
