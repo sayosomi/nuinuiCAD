@@ -99,6 +99,7 @@ import {
 } from "../commands/sourceCreationInsertion";
 import type { SelectionSnapshot } from "../state/cadDocumentStore";
 import type { ElementId } from "../types/geometry";
+import { legacyPairedCanvasGeometry } from "../performance/pairedCanvasGeometry";
 import {
   createCanvasOpenFrameObserver,
   type CanvasOpenFrameObserver
@@ -1204,8 +1205,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       });
     }
   });
+  const pairedCanvasOpenGeometryRef=useRef<(() => ReturnType<typeof legacyPairedCanvasGeometry>)|undefined>(undefined);
   useLayoutEffect(() => {
     if (canvasOpenFrameEvidence) canvasOpenFrameEvidenceRef.current = canvasOpenFrameEvidence;
+    pairedCanvasOpenGeometryRef.current=canvasOpenCaptureConfig?.capturePairedGeometry&&multiDocumentRuntimePresentation
+      ?()=>legacyPairedCanvasGeometry(multiDocumentRuntimePresentation.elements,evaluationState.evaluation.computedGeometry,multiDocumentRuntimePresentation.moduleMaterialization)
+      :undefined;
   });
   useLayoutEffect(() => {
     if (!canvasOpenCaptureConfig) return;
@@ -1213,6 +1218,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       getCurrentEvidence: () => canvasOpenFrameEvidenceRef.current,
       requestAnimationFrame: (callback) => window.requestAnimationFrame(callback),
       now: () => performance.now(),
+      pairedGeometryAtAcknowledgement:()=>pairedCanvasOpenGeometryRef.current?.(),
+      postPairedSourceReaction:reaction=>{if(document.visibilityState==="visible")api.postMessage({type:"canvasOpenPairedSourceReaction",...reaction})},
       postAcknowledgement: (acknowledgement) => api.postMessage({
         type: "canvasOpenFrameAcknowledgement",
         acknowledgement
@@ -1233,6 +1240,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     });
     canvasOpenFrameObserverRef.current = observer;
     observer.configure(canvasOpenCaptureConfig);
+    if(canvasOpenCaptureConfig.pairedSourceEdit)api.postMessage({type:"canvasOpenPairedSourceArmed",runId:canvasOpenCaptureConfig.runId,
+      openId:canvasOpenCaptureConfig.openId,documentToken:canvasOpenCaptureConfig.documentToken});
     return () => {
       observer.dispose();
       if (canvasOpenFrameObserverRef.current === observer) canvasOpenFrameObserverRef.current = null;

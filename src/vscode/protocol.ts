@@ -557,6 +557,9 @@ export type VscodeToExtensionMessage =
   | { type: "benchmarkResult"; result: unknown }
   | { type: "nativeReleaseBenchmarkResult"; runId: string; result: unknown }
   | { type: "benchmarkError"; error: string }
+  | { type:"canvasOpenPairedSourceArmed";runId:string;openId:string;documentToken:string }
+  | { type:"canvasOpenPairedSourceReaction";runId:string;openId:string;documentToken:string;documentVersion:number|null;
+      isCurrentDraw:boolean;isProjectedDraw:boolean }
   | {
       type: "canvasOpenFrameAcknowledgement";
       acknowledgement: CanvasOpenFrameAcknowledgement;

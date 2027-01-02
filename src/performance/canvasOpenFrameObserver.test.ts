@@ -56,7 +56,7 @@ const current = (): Omit<CanvasOpenFrameEvidence, "drawablePrimitiveCount"> => (
   webviewUserAgent: "test"
 });
 
-const setup = () => {
+const setup = (pairedGeometryAtAcknowledgement?: Parameters<typeof createCanvasOpenFrameObserver>[0]["pairedGeometryAtAcknowledgement"],postPairedSourceReaction?:Parameters<typeof createCanvasOpenFrameObserver>[0]["postPairedSourceReaction"]) => {
   let now = 100;
   let evidence = current();
   const frames: Array<(timestamp: number) => void> = [];
@@ -69,6 +69,8 @@ const setup = () => {
       return frames.length;
     },
     now: () => now,
+    pairedGeometryAtAcknowledgement,
+    postPairedSourceReaction,
     postAcknowledgement: (message) => acknowledgements.push(message),
     phaseEvidenceAtAcknowledgement: (identity, atMs) => ({
       clockOrigin: "webview",
@@ -136,6 +138,52 @@ describe("Canvas-open frame observer", () => {
       reason: "stale-after-animation-frame",
       graphRevision: 9
     }));
+    harness.observer.dispose();
+  });
+
+  it("paired evidence is observed only after an exact current draw survives rAF",()=>{
+    let reads=0;
+    const geometry={rows:[],transportRows:0,derivedRows:0};
+    const harness=setup(()=>{reads++;return geometry});
+    harness.observer.configure({...config,capturePairedGeometry:true});
+    harness.observer.notifyProductionDrawCompleted(80,true,false);
+    expect(reads).toBe(0);
+    harness.setEvidence({...current(),graphRevision:9});
+    harness.frames.shift()!(110);
+    expect(reads).toBe(0);
+    expect(harness.acknowledgements).toEqual([]);
+    harness.observer.notifyProductionDrawCompleted(80,true,false);
+    harness.frames.shift()!(120);
+    expect(reads).toBe(1);
+    expect(harness.acknowledgements[0]).toMatchObject({graphRevision:9,pairedGeometry:geometry});
+    harness.observer.dispose();
+  });
+  it("paired capture cannot acknowledge a frame with unavailable normalized geometry",()=>{
+    const harness=setup(()=>undefined);
+    harness.observer.configure({...config,capturePairedGeometry:true});
+    harness.observer.notifyProductionDrawCompleted(80,true,false);
+    harness.frames.shift()!(110);
+    expect(harness.acknowledgements).toEqual([]);
+    expect(harness.statuses).toContainEqual(expect.objectContaining({reason:"paired-geometry-unavailable"}));
+    harness.observer.dispose();
+  });
+
+  it("same-panel native Source observer reports first actual edit-version draw separately from current rAF",()=>{
+    const reactions:unknown[]=[];
+    const harness=setup(()=>({rows:[],transportRows:0,derivedRows:0}),reaction=>reactions.push(reaction));
+    harness.observer.configure({...config,capturePairedGeometry:true,pairedSourceEdit:true,expectedDocumentVersion:6});
+    harness.observer.notifyProductionDrawCompleted(80,true,false); // previous native document
+    expect(reactions).toEqual([]);
+    harness.setEvidence({...current(),documentVersion:6,graphCurrent:false});
+    harness.observer.notifyProductionDrawCompleted(80,false,true);
+    expect(reactions).toEqual([expect.objectContaining({documentVersion:6,isCurrentDraw:false,isProjectedDraw:true})]);
+    expect(harness.acknowledgements).toEqual([]);
+    harness.setEvidence({...current(),documentVersion:6,sourceRevision:4,graphRevision:9});
+    harness.observer.notifyProductionDrawCompleted(80,true,false);
+    expect(reactions).toHaveLength(1);
+    expect(harness.acknowledgements).toEqual([]);
+    harness.frames.shift()!(125);
+    expect(harness.acknowledgements[0]).toMatchObject({documentVersion:6,graphRevision:9});
     harness.observer.dispose();
   });
 

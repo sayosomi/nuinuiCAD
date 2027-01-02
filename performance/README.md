@@ -229,3 +229,82 @@ a persistent Rust process, with exact independent geometry assertions. The
 graph/compile, Rust preparation and stdio segments are component measurements
 only: no native editor, pointer event, formal draw, or display is timed by
 this matrix. The normal suite does not run these optional repetitions.
+
+## Paired legacy / TypeScript synthetic opening smoke
+
+The S1 comparison tooling uses the existing imported Canvas-open fixture
+(256 Panel instances, 1024 authored geometries) and a separately generated
+TypeScript equivalent. Both sources have independent exact graph hashes and a
+fixed independent oracle for every named point, segment and cubic control
+point. The legacy current-frame tracker optionally keeps all prime/warmup
+witnesses. The TypeScript capture-only observer confirms the actual ordinary
+accepted draw survives the next animation frame and the Host still owns the
+current document/version/graph. Neither changes normal execution or admits
+geometry to the application.
+
+On the calibrated Mac, build the exact same clean extension revision for both
+routes and use verified release native/WASM artifacts. Then run an **isolated
+correctness smoke only**:
+
+```text
+./node_modules/.bin/tsx scripts/performance/capturePairedVscodeOpenSmoke.ts \
+  <new-result-directory> <VS-Code-app-executable> <verified-release-evaluation_stdio>
+```
+
+The launcher records the exact installed app identity without launching the
+normal profile, writes the fixed fixture/operation/environment manifest and
+uses separate owned profiles. It captures one cold first panel, one warm
+first panel, one warm-up and one warm reopen on each route. The predeclared
+Mac viewport is 423×677 CSS/backing pixels at DPR1 (distinct fixed outer
+content sizes for different shell chrome); actual surface mismatch fails.
+All raw paired evidence and failures remain in the new result directory.
+The smoke never reports representative percentiles or physical scanout.
+
+The paired smoke also exercises the same actual native unsaved Source edit
+in both engines: the currently open panel is retained, the Source editor
+replaces only the fixed Panel000 x value, and the exact document change
+and native success are verified. The legacy capture re-arms its existing
+current-frame observer in that panel, waits for the installed observer
+before input, and records first production draw for the exact new document
+version (which may not yet be current), Source commit, native result and
+the independent oracle-checked current next-rAF. TypeScript observes the
+actual ordinary invalidation paint and current accepted frame for the same
+edit version. On both sides precisely four named geometries change, and the
+unsaved buffer hash changes while disk bytes remain unchanged. These are
+correctness/protocol witnesses, not representative latency distributions.
+The existing legacy store-only benchmark is not used as a native Source
+substitute. The full paired sample cohort and further #3674 scenarios
+remain separate.
+
+A correctness smoke may use an explicitly pinned same-candidate build on a
+recorded protected base. A representative same-protected cohort must pin both
+routes to the same actual protected source SHA and extension artifact; an
+intentional historical-release comparison is a distinct pinned cohort and
+cannot be silently mixed with it.
+
+The comparison CLI accepts normalized capture evidence only with the same
+predeclared same-protected/same-candidate-smoke/historical cohort, exact
+per-side source/extension/Webview/runtime artifact pin, source/geometry/frame/version/operation and
+environment identity, complete matching sample cohorts, and explicit
+observed/unavailable metric counts:
+
+```text
+./node_modules/.bin/tsx scripts/performance/compareVscodeOperations.ts \
+  <manifest.json> <legacy.json> <typescript.json> <new-report.json>
+```
+
+No threshold or retry-based exclusion is introduced. Backend-specific
+counters and missing phases are not interpreted as zero. Raw captures must
+come from the actual certified Host adapters; the comparison layer is not
+itself an execution or frame authority.
+
+The legacy opening capture's existing configuration excludes the
+reference-Pick graph-reuse lane. The paired same-panel native Source re-arm
+preserves the existing ordinary graph delivery/evaluation reuse path rather
+than carrying the opening-only exclusion into the edit. Do not extend the
+opening tracker to Pick measurements by silently disabling normal Pick
+reuse. Native live Source and Pick adapters must preserve their normal
+authorization/evaluation paths. For opening, the extra artifact counters
+count logical transmitted WASM payload bytes/reference events or actual
+Worker request/response events, not estimated serialized IPC wire bytes or
+geometry row counts.
