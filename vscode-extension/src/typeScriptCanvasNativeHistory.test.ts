@@ -1,6 +1,6 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import type * as vscode from 'vscode'
-import {createTypeScriptCanvasNativeHistoryPrototype} from './typeScriptCanvasNativeHistoryPrototype'
+import {createTypeScriptCanvasNativeHistory} from './typeScriptCanvasNativeHistory'
 const fake=vi.hoisted(()=>{
   class TabInputCustom {constructor(readonly uri:{toString:()=>string},readonly viewType:string){}}
   return {TabInputCustom,window:{state:{focused:true},registerCustomEditorProvider:vi.fn()},workspace:{isTrusted:true,textDocuments:[] as unknown[],onDidCloseTextDocument:vi.fn()},commands:{executeCommand:vi.fn()}}
@@ -16,7 +16,7 @@ const fixture=()=>{
   fake.workspace.textDocuments=[doc]
   let complete!:()=>void
   fake.commands.executeCommand.mockImplementation(()=>new Promise<void>(resolve=>{complete=resolve}))
-  const prototype=createTypeScriptCanvasNativeHistoryPrototype(context as unknown as vscode.ExtensionContext,'nuinuiCAD.tsCanvas')!
+  const prototype=createTypeScriptCanvasNativeHistory(context as unknown as vscode.ExtensionContext,'nuinuiCAD.tsCanvas')!
   const provider=fake.window.registerCustomEditorProvider.mock.calls[0]![1] as {resolveCustomTextEditor:(doc:unknown,panel:unknown,token:unknown)=>Promise<void>|void}
   const config={title:'Canvas: view',resources:[],current:()=>doc.version===1&&fake.window.state.focused&&fake.workspace.isTrusted}
   const open=(holdForeignResolve?:()=>Promise<void>)=>prototype.open(doc as unknown as vscode.TextDocument,{...config,...(holdForeignResolve?{holdForeignResolve}:{})})
@@ -32,12 +32,14 @@ beforeEach(()=>{
 })
 afterEach(()=>vi.unstubAllEnvs())
 describe('#3852 optional isolated native history owner',()=>{
-  it('does not register when disabled or in a normal extension host',()=>{
+  it('keeps unit hosts explicit and registers the native owner by default in a normal extension host',()=>{
     vi.stubEnv('NUI_TS_CUSTOM_HISTORY_PROTOTYPE','0')
-    expect(createTypeScriptCanvasNativeHistoryPrototype({extensionMode:3} as vscode.ExtensionContext,'test')).toBeUndefined()
-    vi.stubEnv('NUI_TS_CUSTOM_HISTORY_PROTOTYPE','1')
-    expect(createTypeScriptCanvasNativeHistoryPrototype({extensionMode:1} as vscode.ExtensionContext,'test')).toBeUndefined()
+    vi.stubEnv('NUI_TS_NATIVE_CANVAS_HOST_TEST','0')
+    expect(createTypeScriptCanvasNativeHistory({extensionMode:3} as vscode.ExtensionContext,'test')).toBeUndefined()
     expect(fake.window.registerCustomEditorProvider).not.toHaveBeenCalled()
+    const actual={extensionMode:1,subscriptions:[]}
+    expect(createTypeScriptCanvasNativeHistory(actual as unknown as vscode.ExtensionContext,'test')).toBeDefined()
+    expect(fake.window.registerCustomEditorProvider).toHaveBeenCalledOnce()
   })
   it('accepts only a current pending exact document and opens beside without foregrounding Source',async()=>{
     const f=fixture(),pending=f.open()

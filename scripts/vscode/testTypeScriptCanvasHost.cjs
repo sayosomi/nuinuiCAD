@@ -26,10 +26,11 @@ const confirmPick=async ready=>{
 // with Select All (a selection-only action; not a simulated source edit).
 const sourceUndoOrRedo=async(doc,operation,expected)=>{
   // Extension test Host deliberately discards on a dirty close (no Save
-  // dialog). Keep the actual Custom tab in the prototype's Source control;
-  // the nonprototype test retains its original Source-only route.
-  const retained=customHistoryPrototype?panels('nuinuiCAD.tsCanvas'):0
-  if(!customHistoryPrototype)for(const group of vscode.window.tabGroups.all){
+  // dialog). Keep the actual native Custom tab while Source owns the
+  // standard editor history; legacy WebviewPanel controls remain separate.
+  const nativeDocument=vscode.window.tabGroups.all.flatMap(group=>group.tabs).some(tab=>tab.input instanceof vscode.TabInputCustom&&tab.input.viewType==='nuinuiCAD.tsCanvas'&&tab.input.uri.toString()===doc.uri.toString())
+  const retained=nativeDocument?panels('nuinuiCAD.tsCanvas'):0
+  if(!nativeDocument)for(const group of vscode.window.tabGroups.all){
     for(const tab of [...group.tabs]){
       if(tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))assert.ok(await vscode.window.tabGroups.close(tab));
     }

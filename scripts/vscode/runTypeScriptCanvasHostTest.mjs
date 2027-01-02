@@ -30,7 +30,7 @@ if(customHistoryPrototype){
     else adapt(member)
   }};
   adapt(manifest.contributes);
-  manifest.contributes.customEditors.push({viewType:'nuinuiCAD.tsCanvas',displayName:'TS Canvas native history prototype',selector:[{filenamePattern:'*.ts'},{filenamePattern:'*.mts'}],priority:'option'});
+  assert.ok(manifest.contributes.customEditors.some(editor=>editor.viewType==='nuinuiCAD.tsCanvas'),'native TypeScript Canvas is registered in the product manifest');
   const expectedManifest=JSON.stringify(manifest);
   if(existingStage){
     assert.equal(readFileSync(join(stage,'package.json'),'utf8'),expectedManifest,'exact isolated prototype manifest');
@@ -1558,7 +1558,7 @@ const stopOwnHost=async(proc)=>{
   if(!await waitExit(proc,1500)&&live(proc)){proc.kill('SIGKILL');await waitExit(proc,1500)}
 }
 try{
-  app=await _electron.launch({executablePath:executable,args,env:{...process.env,NUI_TS_CANVAS_TEST_ROOT:workspace,NUI_TS_CANVAS_TEST_LOG:log,NUI_TS_CANVAS_TEST_SCENARIO:testScenario},timeout:30000});
+  app=await _electron.launch({executablePath:executable,args,env:{...process.env,NUI_TS_NATIVE_CANVAS_HOST_TEST:'1',NUI_TS_CANVAS_TEST_ROOT:workspace,NUI_TS_CANVAS_TEST_LOG:log,NUI_TS_CANVAS_TEST_SCENARIO:testScenario},timeout:30000});
   const proc=launchedProc=app.process();
   const done=new Promise((resolvePromise,reject)=>{
     if(proc.exitCode!==null){resolvePromise(proc.exitCode);return}

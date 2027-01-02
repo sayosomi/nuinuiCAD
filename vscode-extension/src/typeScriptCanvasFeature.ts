@@ -1,5 +1,5 @@
 import {navigateForeignCanvas,createForeignNavigationLease,type NavigationOwner} from './typeScriptForeignCanvasNavigation'
-import {createTypeScriptCanvasNativeHistoryPrototype} from './typeScriptCanvasNativeHistoryPrototype'
+import {createTypeScriptCanvasNativeHistory} from './typeScriptCanvasNativeHistory'
 import {revealExistingCanvas} from './canvasCustomEditorLifecycle'
 import {continuesNativeSourceDisplay,matchesObservedNumericEdit,sameNativeSourceDisplayGraph,matchesNativeHistoryEdit,type NativeSourceDisplayScope,type ObservedNumericEditKey,type NativeHistoryChange} from '../../src/vscode/typeScriptNativeSourceDisplay'
 import type {ColdProbeIntent,ColdProbePreparation} from '../../packages/pattern-runtime/src/cold-probe-contract'
@@ -410,8 +410,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     }
   }
   const viewType='nuinuiCAD.tsCanvas'
-  const nativeHistoryPrototype=createTypeScriptCanvasNativeHistoryPrototype(context,viewType)
-  const foreignHistoryPrototype=!!nativeHistoryPrototype&&process.env.NUI_TS_FOREIGN_HISTORY_PROTOTYPE==='1'
+  const nativeHistory=createTypeScriptCanvasNativeHistory(context,viewType)
+  const foreignHistory=!!nativeHistory
   type RootDiscoveryReceipt=Readonly<{generation:number;version:number;data:CanvasSourceDiscovery}>
   type VisualIntent={kind:'pick'|'reveal';editor:vscode.TextEditor;current:()=>boolean;retire:()=>void;track:(reader:ReturnType<typeof canvasSourceReader>)=>void}
   type PreviewSession={
@@ -442,7 +442,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     const current=[...sessions.values()].filter(session=>session.active())
     if(current.length!==1||!current[0]!.live())return undefined
     const tab=vscode.window.tabGroups.activeTabGroup.activeTab?.input
-    return (nativeHistoryPrototype?.owns(tab,current[0]!.rootDocument)||tab instanceof vscode.TabInputWebview&&(tab.viewType===viewType||tab.viewType==='mainThreadWebview-'+viewType))
+    return (nativeHistory?.owns(tab,current[0]!.rootDocument)||tab instanceof vscode.TabInputWebview&&(tab.viewType===viewType||tab.viewType==='mainThreadWebview-'+viewType))
       ?current[0]:undefined
   }
   const broadcastGrid=(settings:CanvasGridSettings)=>{
@@ -1196,8 +1196,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         compiler.inspectPatternIdentity(initial,{file:entryFile,exportName:selected}).sourceFingerprint!==
           compiler.inspectPatternIdentity(confirmationSnapshot,{file:entryFile,exportName:selected}).sourceFingerprint)return
       noteCommand('open:creating-panel')
-      if(nativeHistoryPrototype&&existing&&(sessions.get(key)!==existing||existing.rootDocument!==document||existing.nativeEditPending()||!existing.retireForReplacement))return
-      if(!nativeHistoryPrototype)existing?.dispose()
+      if(nativeHistory&&existing&&(sessions.get(key)!==existing||existing.rootDocument!==document||existing.nativeEditPending()||!existing.retireForReplacement))return
+      if(!nativeHistory)existing?.dispose()
       latestObservation=undefined
       const sourcePositions=sourceAuthoringPositions??=registerVscodeSourceAuthoringPositionFeature({supportsDocument:isTypeScriptCanvasSource})
       const creationAnchorSession={}
@@ -1211,19 +1211,19 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const nativeOpenCurrent=()=>{try{return currentTarget()&&vscode.workspace.isTrusted&&vscode.window.state.focused&&document.version===initialVersion&&
         compiler.inspectPatternIdentity(reader.snapshot('native-history-confirmation'),entry).sourceFingerprint===compiler.inspectPatternIdentity(confirmationSnapshot,entry).sourceFingerprint}catch{return false}}
       const nativeConfig={current:nativeOpenCurrent,resources,title:`Canvas: ${selected}`,...(foreign?.holdForeignResolve?{holdForeignResolve:foreign.holdForeignResolve}:{})}
-      const previewInstance=nativeHistoryPrototype?randomBytes(16).toString('hex'):undefined
-      const reused=nativeHistoryPrototype?.reconfigure(document,nativeConfig)
-      if(nativeHistoryPrototype&&existing&&!reused)return
+      const previewInstance=nativeHistory?randomBytes(16).toString('hex'):undefined
+      const reused=nativeHistory?.reconfigure(document,nativeConfig)
+      if(nativeHistory&&existing&&!reused)return
       if(reused){
         reusingNative=true
-        cleanupReusedNative=()=>{nativeHistoryPrototype!.inert(document,reused);reused.webview.html='<!doctype html><html><body>Canvas unavailable. Open Canvas from Source again.</body></html>'}
+        cleanupReusedNative=()=>{nativeHistory!.inert(document,reused);reused.webview.html='<!doctype html><html><body>Canvas unavailable. Open Canvas from Source again.</body></html>'}
         existing?.retireForReplacement?.()
         reused.webview.html='<!doctype html><html><body>Updating Canvas…</body></html>'
       }
-      const panel=reused??(nativeHistoryPrototype?await nativeHistoryPrototype.open(document,nativeConfig):
+      const panel=reused??(nativeHistory?await nativeHistory.open(document,nativeConfig):
         vscode.window.createWebviewPanel(viewType,`Canvas: ${selected}`,visual?{viewColumn:vscode.ViewColumn.Beside,preserveFocus:true}:vscode.ViewColumn.Beside,{enableScripts:true,retainContextWhenHidden:true,localResourceRoots:resources}))
       if(!panel)return
-      if(nativeHistoryPrototype)nativePanel=panel
+      if(nativeHistory)nativePanel=panel
       const subscriptions:vscode.Disposable[]=[]
       let disposed=false,ready=false,retired=false,timer:ReturnType<typeof setTimeout>|undefined
       // One small derived roster from the current ordinary generation. The
@@ -1328,7 +1328,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const submit=(operation:string,doc:vscode.TextDocument,write:()=>Thenable<boolean>)=>{
         // This isolated experiment refuses foreign edits; it does not change
         // the existing WebviewPanel route or retarget multi-file history.
-        if(nativeHistoryPrototype&&(!nativeHistoryPrototype.allowsEdit(document,doc)||!nativeCanvasWritePermissionIsCurrent(doc))){noteCommand('native-history:foreign-or-retired-write-refused');return Promise.resolve(false)}
+        if(nativeHistory&&(!nativeHistory.allowsEdit(document,doc)||!nativeCanvasWritePermissionIsCurrent(doc))){noteCommand('native-history:foreign-or-retired-write-refused');return Promise.resolve(false)}
         const gate=barrier
         if(!gate||gate.claimed||gate.owner!==sessions.get(key)||disposed)return writes.submit(write)
         gate.claimed=true
@@ -1632,7 +1632,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         rememberBuffers()
         const activeOwner=():NavigationOwner=>{
           const tab=vscode.window.tabGroups.activeTabGroup.activeTab
-          if(targetDoc&&tab?.input instanceof vscode.TabInputCustom&&nativeHistoryPrototype?.owns(tab.input,targetDoc))return 'targetCanvas'
+          if(targetDoc&&tab?.input instanceof vscode.TabInputCustom&&nativeHistory?.owns(tab.input,targetDoc))return 'targetCanvas'
           if(targetDoc&&tab?.input instanceof vscode.TabInputText&&tab.input.uri.toString()===targetDoc.uri.toString()&&lease.phase()!=='origin')return 'targetSource'
           return tab===originTab?'origin':'other'
         }
@@ -1743,7 +1743,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
                 const finish=(success:boolean)=>{if(done)return;done=true;clearTimeout(timer);for(const item of listeners.splice(0))item.dispose();resolve(success)}
                 const check=()=>{
                   if(!destinationCurrent(doc,target)){cancel();finish(false);return}
-                  if(panel.active&&nativeHistoryPrototype?.owns(vscode.window.tabGroups.activeTabGroup.activeTab?.input,doc)&&lease.observe('targetCanvas'))finish(lease.complete())
+                  if(panel.active&&nativeHistory?.owns(vscode.window.tabGroups.activeTabGroup.activeTab?.input,doc)&&lease.observe('targetCanvas'))finish(lease.complete())
                 }
                 listeners.push(panel.onDidChangeViewState(check),panel.onDidDispose(()=>{cancel();finish(false)}),
                   vscode.window.tabGroups.onDidChangeTabs(check),vscode.window.tabGroups.onDidChangeTabGroups(check),lease.onRetired(()=>finish(false)))
@@ -1865,7 +1865,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(!edits.length||edits.some((edit,index)=>edit.range.start<0||edit.range.end>old.text.length||edit.range.start>edit.range.end||
             old.text.slice(edit.range.start,edit.range.end)!==edit.oldText||index>0&&(edits[index-1]!.range.end>edit.range.start||edits[index-1]!.range.start===edit.range.start))||
             [...edits].reverse().reduce((text,edit)=>text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end),old.text)!==file.text){if(pointCreation===mode)finishPointCreation();return}
-          const document=nativeHistoryPrototype?await reader.openDocument(file.path):await vscode.workspace.openTextDocument(vscode.Uri.file(regular(resolve(root,...file.path.split('/')),root)))
+          const document=nativeHistory?await reader.openDocument(file.path):await vscode.workspace.openTextDocument(vscode.Uri.file(regular(resolve(root,...file.path.split('/')),root)))
           if(!creationRequestCurrent(mode,request)||document.getText()!==old.text||vscode.workspace.fs.isWritableFileSystem(document.uri.scheme)===false){if(pointCreation===mode)finishPointCreation();return}
           const nextAuthority={...compiler.inspectPatternIdentity(plan.snapshot,entry),trusted:true}
           const privateCandidate=privateRead?await compiler.prepareSelectiveCoordinatePointCreation(plan,entry,nextAuthority):undefined
@@ -1946,7 +1946,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         finishPointConversion()
         const targets=origin?undefined:selectedTargets
         const targetFile=targets&&published?.sites?.calls.find(c=>c.id===targets[0]?.site)?.file
-        if(foreignHistoryPrototype&&published?.sites&&lastAccepted===published&&!pointCreation&&!pendingPick&&!pendingCopy&&!pendingDrag&&!pendingStep&&!expectedDragCommit){
+        if(foreignHistory&&published?.sites&&lastAccepted===published&&!pointCreation&&!pendingPick&&!pendingCopy&&!pendingDrag&&!pendingStep&&!expectedDragCommit){
           const file=origin?relative(root,canonicalPath(origin.document.uri)).split(sep).join('/'):targetFile
           const exact=origin?!!pointConversionOffer(origin)&&origin.selections.length===1&&vscode.window.activeTextEditor===origin:targets?.length===1&&canConvertPoints()&&activeCanvas()===sessions.get(key)
           if(file&&file!==entry.file&&exact){
@@ -1972,7 +1972,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const observe=()=>{
           const group=tabs.activeTabGroup,tab=group.activeTab
           if(request.state==='claimed'||tab===request.tab)return
-          if(request.transition&&group.viewColumn===panel.viewColumn&&(nativeHistoryPrototype?.owns(tab?.input,document)||tab?.input instanceof vscode.TabInputWebview&&
+          if(request.transition&&group.viewColumn===panel.viewColumn&&(nativeHistory?.owns(tab?.input,document)||tab?.input instanceof vscode.TabInputWebview&&
             (tab.input.viewType===viewType||tab.input.viewType==='mainThreadWebview-'+viewType))){
             request.tab=tab;request.transition=false;return
           }
@@ -2502,7 +2502,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             void (async()=>{
               try{
                 const path=regular(resolve(root,...definition.file.split('/')),root)
-                const doc=nativeHistoryPrototype?await reader.openDocument(definition.file):await vscode.workspace.openTextDocument(vscode.Uri.file(path))
+                const doc=nativeHistory?await reader.openDocument(definition.file):await vscode.workspace.openTextDocument(vscode.Uri.file(path))
                 if(!stillCurrent()||doc.getText()!==prior.snapshot.files.find(source=>source.path===definition.file)?.text
                   ||definition.range.start<0||definition.range.end>doc.getText().length)return
                 await vscode.window.showTextDocument(doc,{selection:new vscode.Range(doc.positionAt(definition.range.start),doc.positionAt(definition.range.end))})
@@ -2576,9 +2576,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if('curveSide' in target&&!request.step?.curveSideStep||request.step?.curveSideStep&&!('curveSide' in target)){finishDrag(request);return}
           if(request.step&&(target.file!==request.step.file||target.site!==request.step.site||!target.writable.some(role=>role===request.step!.role)||(target.operation==='bezier'?request.step.handle!==target.handle:request.step.handle!==undefined))){stepObservation(request.step.id,'target mismatch');finishDrag(request);return}
           const filename=regular(resolve(root,...target.file.split('/')),root)
-          const document=nativeHistoryPrototype?await reader.openDocument(target.file):await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
+          const document=nativeHistory?await reader.openDocument(target.file):await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
           if(!dragCurrent(request)||(step&&step.editor.document!==document)||document.getText()!==request.snapshot.files.find(file=>file.path===target.file)?.text){if(step)stepObservation(step.id,'stale after document');finishDrag(request);return}
-          if(foreignHistoryPrototype&&target.file!==entry.file){
+          if(foreignHistory&&target.file!==entry.file){
             await switchForeignCanvas(target.file,prior,()=>dragCurrent(request),()=>finishDrag(request),document)
             return
           }
@@ -2597,7 +2597,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           finishDrag(request,'This point cannot be directly dragged: '+message(error))
           if(definition&&vscode.workspace.isTrusted){
             const path=regular(resolve(root,...definition.file.split('/')),root)
-            const doc=nativeHistoryPrototype?await reader.openDocument(definition.file):await vscode.workspace.openTextDocument(vscode.Uri.file(path))
+            const doc=nativeHistory?await reader.openDocument(definition.file):await vscode.workspace.openTextDocument(vscode.Uri.file(path))
             if(generation===request.generation&&panel.active&&!pendingDrag&&doc.getText()===request.snapshot.files.find(file=>file.path===definition.file)?.text){
               // Reuse the source editor lane, as ordinary Canvas navigation
               // does. Opening a formula in the active Canvas group covers
@@ -2803,7 +2803,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           }
           const target=accepted
             ?compiler.inspectReferencePick((published!.sites??published!.readSites)!,fresh,entry,{...identity,trusted:true},file,{start:selectionStart,end:selectionEnd}):undefined
-          if(foreignHistoryPrototype&&file!==entry.file&&accepted&&target?.argument.referenceKind&&published&&
+          if(foreignHistory&&file!==entry.file&&accepted&&target?.argument.referenceKind&&published&&
             (!selectiveRead||published.readPlan?.sourceUniquePaths?.some(row=>row.site===target.call.id))){
             const prior=published,version=editor.document.version,selection=editor.selection
             void switchForeignCanvas(file,prior,()=>vscode.window.activeTextEditor===editor&&editor.document.version===version&&editor.selections.length===1&&editor.selection.isEqual(selection),()=>{},editor.document)
@@ -3074,7 +3074,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           })
           if(!chosen||!options.includes(chosen)||!isCurrent())return
           const location=chosen.location,file=regular(resolve(root,...location.file.split('/')),root)
-          const targetDocument=nativeHistoryPrototype?await reader.openDocument(location.file):await vscode.workspace.openTextDocument(vscode.Uri.file(file))
+          const targetDocument=nativeHistory?await reader.openDocument(location.file):await vscode.workspace.openTextDocument(vscode.Uri.file(file))
           if(!isCurrent()||location.range.start<0||location.range.end<=location.range.start||location.range.end>targetDocument.getText().length)return
           const range=new vscode.Range(targetDocument.positionAt(location.range.start),targetDocument.positionAt(location.range.end))
           const column=vscode.window.visibleTextEditors.find(editor=>editor.document===targetDocument)?.viewColumn??sourceColumn
@@ -3132,7 +3132,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(request.kind==='reveal'){post({type:'applyReveal',generation,request:request.id});return}
         try{
           const file=regular(resolve(root,...location.file.split('/')),root)
-          const document=nativeHistoryPrototype?await reader.openDocument(location.file):await vscode.workspace.openTextDocument(vscode.Uri.file(file))
+          const document=nativeHistory?await reader.openDocument(location.file):await vscode.workspace.openTextDocument(vscode.Uri.file(file))
           if(!requestCurrent(request)||location.range.start<0||location.range.end<=location.range.start||location.range.end>document.getText().length)return
           const range=new vscode.Range(document.positionAt(location.range.start),document.positionAt(location.range.end))
           pendingNavigation=undefined
@@ -3191,8 +3191,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       sessions.set(key,{rootDocument:document,containsDocument:doc=>!disposed&&!retired&&!document.isClosed&&!doc.isClosed&&doc.uri.scheme==='file'&&reader.tracked.has(canonicalPath(doc.uri)),
         resumeVisual:armVisual,nativeEditPending,discoveryFor,
-        ...(nativeHistoryPrototype?{retireForReplacement:()=>sessionDispose(true)}:{}),
-        ...(context.extensionMode===vscode.ExtensionMode.Test&&nativeHistoryPrototype?{testNativeHistoryFrame:()=>{
+        ...(nativeHistory?{retireForReplacement:()=>sessionDispose(true)}:{}),
+        ...(context.extensionMode===vscode.ExtensionMode.Test&&nativeHistory?{testNativeHistoryFrame:()=>{
           const current=numericCanvasScope(),frame=testNativeHistoryFrame
           return frame&&current&&sameNumericCanvasScope(frame.scope,current)&&panel.active&&numericCanvasState?.active&&numericCanvasState.enabled?frame:undefined
         }}:{}),
@@ -3567,7 +3567,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }else if(!disposed&&raw?.type==='selectionAvailability'){
           if(raw.generation!==generation||!Array.isArray(raw.targets))return
           if(raw.selectionChanged||JSON.stringify(selectedTargets)!==JSON.stringify(raw.targets)){
-            if(foreignHistoryPrototype&&JSON.stringify(selectedTargets)!==JSON.stringify(raw.targets)){foreignSelectionFence?.();foreignSelectionRevision++}
+            if(foreignHistory&&JSON.stringify(selectedTargets)!==JSON.stringify(raw.targets)){foreignSelectionFence?.();foreignSelectionRevision++}
             const intent=paintSourceIntent
             if(intent?.kind==='motion'&&JSON.stringify(raw.targets.map(row=>row.path))!==JSON.stringify(intent.paths))retirePaintSourceIntent()
             selectedTargets=raw.targets
@@ -3697,7 +3697,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
         }else if(!disposed&&context.extensionMode===vscode.ExtensionMode.Test&&(raw?.type==='rendered'||raw?.type==='referenceDraftDisplay'||raw?.type==='selection'||raw?.type==='interaction'||raw?.type==='rangeSelection'||raw?.type==='instanceSelection')&&raw.generation===generation){
           latestObservation=raw
-          if(nativeHistoryPrototype&&raw.type==='rendered'){
+          if(nativeHistory&&raw.type==='rendered'){
             const scope=numericCanvasScope()
             testNativeHistoryFrame=scope&&!raw.diagnostic&&!raw.paintOnly&&raw.geometry?{render:raw,scope}:undefined
           }
@@ -3885,9 +3885,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         armVisual(visual,compiler.inspectPatternIdentity(confirmationSnapshot,entry).sourceFingerprint)
         visualAttached=awaitingVisual?.intent===visual
       }
-      if(nativeHistoryPrototype&&!nativeHistoryPrototype.attached(document,panel)){if(reusingNative)cleanupReusedNative?.();else panel.dispose();return}
+      if(nativeHistory&&!nativeHistory.attached(document,panel)){if(reusingNative)cleanupReusedNative?.();else panel.dispose();return}
       panel.webview.html=previewHtml(context,panel,ribbonHost?.get().display,previewInstance)
-      if(nativeHistoryPrototype&&!visual){
+      if(nativeHistory&&!visual){
         if(foreign&&(!nativeOpenCurrent()||!foreign.beforeReveal())){if(reusingNative)cleanupReusedNative?.();else panel.dispose();return}
         if(nativeOpenCurrent())revealExistingCanvas(panel,false)
       }

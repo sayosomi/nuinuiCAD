@@ -1,12 +1,15 @@
-// Test-only #3852 prototype: VS Code owns the history of one exact TextDocument.
+// Native TypeScript Canvas document owner: VS Code owns the history of one exact TextDocument.
 // This module does not register commands, dispatch Undo, or persist an entry.
 import * as vscode from 'vscode'
 import {createCanvasCustomEditorLifecycle,revealExistingCanvas} from './canvasCustomEditorLifecycle'
 
 type Lease={readonly document:vscode.TextDocument;readonly panel:vscode.WebviewPanel;current:()=>boolean;phase:'opening'|'attached'|'inert'}
 type OpenConfig=Readonly<{current:()=>boolean;resources:readonly vscode.Uri[];title:string;holdForeignResolve?:()=>Promise<void>}>
-export function createTypeScriptCanvasNativeHistoryPrototype(context:vscode.ExtensionContext,viewType:string){
-  if(process.env.NUI_TS_CUSTOM_HISTORY_PROTOTYPE!=='1'||context.extensionMode===undefined||context.extensionMode!==vscode.ExtensionMode.Test)return
+export function createTypeScriptCanvasNativeHistory(context:vscode.ExtensionContext,viewType:string){
+  // Unit hosts opt in explicitly; real extension development and production
+  // always use the native document owner. The actual Host suite opts in
+  // with its own isolated flag, not a configurable product fallback.
+  if(context.extensionMode===undefined||context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUI_TS_CUSTOM_HISTORY_PROTOTYPE!=='1'&&process.env.NUI_TS_NATIVE_CANVAS_HOST_TEST!=='1')return
   const leases=new Map<string,Lease>()
   const heldForeign=new Map<vscode.TextDocument,()=>Promise<void>>()
   const key=(doc:vscode.TextDocument)=>doc.uri.toString()
@@ -22,7 +25,7 @@ export function createTypeScriptCanvasNativeHistoryPrototype(context:vscode.Exte
       if(config&&(!live(document)||!config.current()))return
       panel.title=config?.title??'Canvas'
       panel.webview.options=config?{enableScripts:true,localResourceRoots:[...config.resources]}:{enableScripts:false,localResourceRoots:[]}
-      if(!config)panel.webview.html='<!doctype html><html><body>Open Canvas from Source to select a preview.</body></html>'
+      if(!config)panel.webview.html='<!doctype html><html><body>'+(vscode.env?.language.startsWith('ja')?'SourceからCanvasを開き、プレビューを選択してください。':'Open Canvas from Source to select a preview.')+'</body></html>'
       const lease:Lease={document,panel,current:config?.current??(()=>false),phase:config?'opening':'inert'}
       leases.set(key(document),lease)
       panel.onDidDispose(()=>{if(leases.get(key(document))===lease)leases.delete(key(document))})
