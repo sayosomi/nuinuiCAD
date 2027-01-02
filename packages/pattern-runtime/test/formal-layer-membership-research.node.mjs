@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import {readFileSync,readdirSync} from 'node:fs'
 import {preparePattern,inspectPatternIdentity,inspectFormalLayoutRoot} from '../src/compiler.ts'
 import {inspectFormalLayerMembership} from '../src/formal-source.ts'
-import {resolveOccurrenceLayers,selectOccurrenceLayerBodies} from '@nuinuicad/nui-language'
+import {resolveOccurrenceLayers,selectOccurrenceLayerBodies} from '@nuinuicad/nui-language/occurrence-layer'
 
 const sdkRoot=new URL('../../sdk/src/',import.meta.url)
 const sdk=new Map(readdirSync(sdkRoot).filter(name=>name.endsWith('.ts')).map(name=>[name,readFileSync(new URL(name,sdkRoot),'utf8')]))

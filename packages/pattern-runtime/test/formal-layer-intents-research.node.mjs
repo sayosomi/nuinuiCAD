@@ -9,7 +9,8 @@ import {createHash,randomUUID} from 'node:crypto'
 import {createServer} from 'node:http'
 import {build} from 'esbuild'
 import {chromium} from 'playwright'
-import {inspectPatternIdentity} from '../src/compiler.ts'
+import {inspectPatternIdentity,preparePattern} from '../src/compiler.ts'
+import {validResearchSelectedLayerWork} from '../src/demand-receipt.ts'
 import {proveDemand} from '../src/demand-proof.ts'
 import {inspectFormalLayerMembership} from '../src/formal-source.ts'
 const root=fileURLToPath(new URL('../../../',import.meta.url))
@@ -28,23 +29,34 @@ export const Selected=definePart({draw:()=>{
 }})
 export const view=canvas({draw:()=>Selected({})})`
 const snapshot=text=>({projectId:'research-layer-intents',revision:'1',files:[{path:'entry.ts',text}],dependencies:[]})
-function prepare(text,research){
+function prepare(text,research,selector={kind:'refs',path:['layers','cut']}){
  const input=snapshot(text),sources=new Map(input.files.map(row=>[row.path,row.text]))
- const witness=inspectFormalLayerMembership(sources,sdk,partEntry,descriptor,inspectPatternIdentity(input,partEntry),{kind:'refs',path:['layers','cut']})
+ const witness=inspectFormalLayerMembership(sources,sdk,partEntry,descriptor,inspectPatternIdentity(input,partEntry),selector)
  const identity=inspectPatternIdentity(input,entry),plan=proveDemand(identity,sources,sdk,true,undefined,undefined,research?witness.definition:undefined)
- return {witness,identity,plan}
+ return {witness,identity,plan,selector,input}
 }
-async function bundle(prepared,research,metadata){
+async function bundle(prepared,research,metadata,selection=false){
  const js=(await build({stdin:{contents:`
   import {demand,initializeGeometryWasm,beginSourceEvaluation,endSourceEvaluation,disposeNativePathReferences,runCanvas,serializeSourceResult,canvasGeometry,captureLayerPublication} from '@nuinuicad/sdk/development'
+  ${selection?"import {reconcileSelectedLayer} from './packages/pattern-runtime/test/formal-layer-selected-research.ts'":''}
   self.addEventListener('message',async event=>{
    const port=event.ports[0],id=event.data.id,identity=${JSON.stringify(JSON.stringify(prepared.identity))}
    try{
     if(self.origin!=='null')throw Error('Expected opaque isolated Worker')
     initializeGeometryWasm(await WebAssembly.compile(event.data.wasm))
-    beginSourceEvaluation(true);demand.begin(true,undefined,undefined,${research?JSON.stringify(metadata?'metadata':'ordinary'):'undefined'})
+    beginSourceEvaluation(true);demand.begin(true,undefined,undefined,${research?JSON.stringify(selection?'selection':metadata?'metadata':'ordinary'):'undefined'})
     const module=await import('nui:entry'),root=runCanvas(module.view)
-    if(${metadata})port.postMessage({status:'metadata',receipt:demand.researchLayerIntents(root,id,identity)})
+    if(${selection}){
+     const metadata=demand.researchLayerIntents(root,id,identity)
+     const witness=${JSON.stringify(selection?prepared.witness:null)},selector=${JSON.stringify(selection?prepared.selector:null)},rootSite=${JSON.stringify(selection?prepared.rootSite:null)}
+     let decision
+     try{decision=reconcileSelectedLayer(witness,metadata,selector,rootSite,id,identity)}
+     catch(error){port.postMessage({status:'selection-refused',metadata,diagnostic:String(error instanceof Error?error.message:error)});return}
+     const result=demand.researchSelectedLayerProjection(root,metadata,decision,id,identity)
+     const geometry=canvasGeometry(result.value,decision.path)
+     disposeNativePathReferences()
+     port.postMessage({status:'selected',metadata,decision,evidence:result.evidence,geometry})
+    }else if(${metadata})port.postMessage({status:'metadata',receipt:demand.researchLayerIntents(root,id,identity)})
     else{
      const value=demand.project(root),geometry=[]
      const serialized=serializeSourceResult(value,JSON.stringify,(object,path)=>{
@@ -133,4 +145,74 @@ test('ordinary structural scope holds local record aliases and nested presentati
  assert.throws(()=>prepare(aliased,true),/Unsupported selective Canvas/)
  const nested=fixture(false).replace('inLayer({edge:selected},cut)','inLayer({edge:inLayer(selected,defaultLayer)},cut)')
  assert.throws(()=>prepare(nested,true),/Unproven formal public drawing selection|Unsupported selective Canvas/)
+})
+
+const selectedFixture=(defaults=false,poison=false)=>`import {canvas,definePart,point,segment,layer,inLayer,defaultLayer} from '@nuinuicad/sdk'
+export const Selected=definePart({draw:()=>{
+ const cut=layer('cut'),unused=layer('unused')
+ const a=point(0,0),b=point(12,0)
+ const selected=segment(a,b)
+ const g0=point(0,2),g1=point(10,2)
+ const guide=segment(g0,g1)
+ const bad=point(${poison?'1/0':'100'},4),other=point(8,4)
+ const excluded=segment(bad,other)
+ return {drawing:{cutting:inLayer({edge:selected},cut),guide:inLayer(guide,defaultLayer),excluded:inLayer(excluded,${defaults?'cut':'defaultLayer'})},refs:{box:{cutting:{edge:selected},guide,excluded},layers:{cut}}}
+}})
+export const view=canvas({draw:()=>Selected({})})`
+function selectedPrepare(text,selector){
+ const prepared=prepare(text,true,selector)
+ const rootCall=prepared.plan.sites.calls.filter(call=>call.operation==='part'&&call.definition?.file===prepared.witness.definition.file&&
+   call.definition.range.start===prepared.witness.definition.range.start&&call.definition.range.end===prepared.witness.definition.range.end)
+ assert.equal(rootCall.length,1);return {...prepared,rootSite:rootCall[0].id}
+}
+test('same-generation named and default Layer projection reads only exact selected Points and segment',async()=>{
+ await withBrowser(async run=>{
+  for(const defaults of [false,true]){
+   const selector=defaults?{kind:'default'}:{kind:'refs',path:['layers','cut']},text=selectedFixture(defaults,true),prepared=selectedPrepare(text,selector)
+   const canonical=await preparePattern(prepared.input,entry,{...prepared.identity,trusted:true},{canvasPreview:true,selective:true,selectiveObserveSource:true})
+   assert(canonical.selective);assert.deepEqual([...canonical.selective.slots].sort(),[...prepared.plan.slots].sort())
+   const id=randomUUID(),result=await run(await bundle(prepared,true,false,true),id)
+   assert.equal(result.status,'selected',JSON.stringify(result))
+   const {metadata,decision,evidence,geometry}=result
+   assert.equal(metadata.id,id);assert.equal(evidence.id,id);assert.equal(metadata.identity,evidence.identity)
+   assert.deepEqual(metadata.counts,{parts:1,constructions:0,attempts:0,dispatches:0,disposals:0,layerDeclarations:2})
+   assert.equal(metadata.targetExecutions,0);assert.equal(metadata.concreteApplications,0);assert.equal(metadata.concreteOperands.length,0)
+   const path=defaults?['guide']:['cutting','edge']
+   assert.deepEqual(decision.path,path);assert.deepEqual(evidence.path,path)
+   const expectedSites=(defaults?['point(0,2)','point(10,2)','segment(g0,g1)']:['point(0,0)','point(12,0)','segment(a,b)']).map(token=>'entry.ts:'+text.indexOf(token))
+   assert.deepEqual(evidence.work.map(row=>row.site),expectedSites)
+   assert(validResearchSelectedLayerWork(canonical.selective,evidence,id,expectedSites))
+   assert.deepEqual(evidence.counts,{parts:1,constructions:3,attempts:3,dispatches:3,disposals:0,layerDeclarations:2})
+   assert.equal(evidence.excludedExecutions,0);assert(!('outputs' in evidence)&&!('presentation' in evidence))
+   assert.deepEqual(evidence.origin.frames,[metadata.owner]);assert.equal(evidence.origin.site,expectedSites[2])
+   assert.equal(evidence.operand.id,defaults?'source-layer:builtin:default':metadata.referenceHandles[0].id)
+   assert.equal(evidence.application.properties.layer,evidence.operand.id);assert.deepEqual(evidence.application.owner,metadata.owner)
+   const authored=metadata.descriptors.find(row=>row.site===evidence.application.site)
+   assert(authored);assert.equal(evidence.authoredOrder,authored.order);assert.equal(evidence.application.order,0)
+   assert.deepEqual(geometry,{kind:'segment',path,start:{x:0,y:defaults?2:0},end:{x:defaults?10:12,y:defaults?2:0}})
+   const oracle=prepare(selectedFixture(defaults,false),false,selector),normal=await run(await bundle(oracle,false,false),id)
+   assert.equal(normal.status,'ordinary',JSON.stringify(normal))
+   assert.deepEqual(normal.geometry.find(row=>JSON.stringify(row.path)===JSON.stringify(path)),geometry)
+   const actual=normal.returned.layer.applications.rows.find(row=>row.site===evidence.application.site)
+   assert(actual);assert.equal(actual.order,defaults?1:0)
+   const {ownerPath:_ownerPath,order:_order,...ordinaryApplication}=actual
+   const {order:_selectedOrder,...selectedApplication}=evidence.application
+   assert.deepEqual(selectedApplication,ordinaryApplication)
+   assert.deepEqual(normal.counts,{parts:1,constructions:9,attempts:9,dispatches:9,disposals:0,layerDeclarations:2})
+   console.log(JSON.stringify({selector:selector.kind,id,selected:evidence.counts,excluded:evidence.excludedExecutions,concrete:evidence.application.site,authoredOrder:evidence.authoredOrder,geometry,metadataReads:metadata.reads.length}))
+  }
+  // Ordinary unsupported shapes: the selected public subset does not own
+  // the entire wrapped record, or a Point is not a direct literal.
+  const partial=selectedFixture(false,true)
+    .replace('cutting:inLayer({edge:selected},cut),guide:inLayer(guide,defaultLayer),','cutting:inLayer({edge:selected,other:guide},cut),')
+    .replace('box:{cutting:{edge:selected},guide,excluded}','box:{cutting:{edge:selected}}')
+  const computedPoint=selectedFixture(false,true).replace('const a=point(0,0)','const a=point(1+1,0)')
+  for(const [source,expected] of [[partial,/single selected geometry/],[computedPoint,/checked Point dependency/]]){
+   const refused=await run(await bundle(selectedPrepare(source,{kind:'refs',path:['layers','cut']}),true,false,true),randomUUID())
+   assert.equal(refused.status,'selection-refused',JSON.stringify(refused));assert.match(refused.diagnostic,expected)
+   assert.equal(refused.metadata.counts.constructions,0);assert.equal(refused.metadata.counts.dispatches,0)
+   assert.equal(refused.metadata.targetExecutions,0);assert.equal(refused.metadata.concreteApplications,0)
+   console.log(JSON.stringify({ordinaryScopeRefusal:refused.diagnostic,metadataCounts:refused.metadata.counts}))
+  }
+ })
 })

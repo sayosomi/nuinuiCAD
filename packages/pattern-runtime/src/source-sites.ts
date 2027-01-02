@@ -27,7 +27,7 @@ export type ArgumentSite = Readonly<{
 }>
 export type LayerHandleProof=Readonly<{site:string;scope:"root"|"local"}|{builtin:true}>
 export type LayerPublicationProof=Readonly<{file:string;part:Span;path:readonly string[];handle:LayerHandleProof}>
-export type LayerReferencePublicationProof=LayerPublicationProof&Readonly<{kind:"refs"}>
+export type LayerReferencePublicationProof=LayerPublicationProof&Readonly<{kind:"refs";fieldSlots:readonly string[]}>
 export type CallSite = Readonly<{
   id: string; file: string; fileHash: string; call: Span; operation: string
   calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null;layerOperand?:LayerHandleProof
@@ -620,7 +620,10 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         }else if(formalLayerReferences){
           const reference=layerReferencePublicationPath(node,isPart,isHandle)
           const handle=reference&&layerHandleProof(checker,node,reference.part,path)
-          if(reference&&handle)layerReferencePublications.push({file:path,...reference,handle})
+          if(reference&&handle){
+            const {fieldSpans,...owned}=reference
+            layerReferencePublications.push({file:path,...owned,fieldSlots:fieldSpans.map(span=>path+':'+span.start+'-'+span.end),handle})
+          }
         }
       }
       if(bindingsEnabled&&ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer

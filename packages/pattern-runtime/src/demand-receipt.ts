@@ -302,6 +302,19 @@ function validateDemandWork(plan:SelectivePlan,receipt:import('@nuinuicad/sdk/de
   return {slots,cells,work,centers,pathKey,generated,kind}
 }
 
+// Research-only separate selected Layer work terminal; no ordinary
+// result admission. The canonical work/slot/native/operand verifier is
+// shared unchanged, and the caller still proves exact selected membership.
+export function validResearchSelectedLayerWork(plan:SelectivePlan,receipt:import('@nuinuicad/sdk/development').DemandWorkEvidence&{terminal:'research-selected-layer'},id:string,sites:readonly string[]){
+  try{
+    if(receipt.terminal!=='research-selected-layer'||receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)||
+      sites.length!==3||new Set(sites).size!==3||receipt.frames.length!==1||receipt.work.length!==sites.length||
+      receipt.branches.length||receipt.work.some(row=>!sites.includes(row.site)||row.instance!==receipt.root)||new Set(receipt.work.map(row=>row.site)).size!==sites.length)return false
+    const frames=validateDemandFrames(plan,receipt)
+    return !!frames&&!!validateDemandWork(plan,receipt,frames.calls,frames.frames,frames.parents,frames.counts)
+  }catch{return false}
+}
+
 // Caller selects the distinct terminal and the exact compiler topology.
 // No drawing evidence or SourceOutput is fabricated by this validator.
 export function validColdProbe(plan:SelectivePlan,target:ColdComputedTopology,receipt:import('@nuinuicad/sdk/development').ColdProbeReceipt,id:string){

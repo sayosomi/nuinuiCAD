@@ -25,7 +25,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   if(researchLayerRoot&&(!observeSource||motionRequest))throw Error('Invalid private Layer-intent research mode')
   const program=createProgram(sources,sdk,identity.entry.file,previousProgram)
   const checker=program.getTypeChecker()
-  const sites=analyzeProgramSites(identity,program,true)
+  const sites=analyzeProgramSites(identity,program,true,false,!!researchLayerRoot)
   if(sites.hasAuthorDiagnostics||!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName))
     throw Error('Unsupported selective Canvas: expected a type-checked local preview')
   const motionSite=motionRequest&&sites.calls.find(call=>call.id===motionRequest.site&&(call.operation==='point'||call.operation==='offset'||call.operation==='polar'||call.operation==='between'))
@@ -156,6 +156,15 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         const targetCell=ts.isObjectLiteralExpression(target!)?helper+'.researchRecordCell('+slotOf(target!)+',()=>('+expression(target!,owner)+'))':researchGeometryCell(target!,target!,owner)
         return helper+'.researchLayerField('+slotOf(property)+','+JSON.stringify(site.id)+','+value.expression.getText(file)+','+targetCell+','+memo(operand!,expression(operand!,owner))+','+
           JSON.stringify({path:proof.path,kind:proof.kind,order:site.call.end,standalone:false})+')'
+      }
+      if(ts.isIdentifier(value)){
+        const target=declaration(value)
+        // Only direct authentic local named/default Layer handle cells.
+        // This tags a field at actual registration, not a published handle.
+        const call=target&&ts.isVariableDeclaration(target)&&target.initializer&&ts.isCallExpression(target.initializer)?calls.get(target.initializer.getStart(file)):undefined
+        if(target&&(isSdkDefaultLayer(checker,value)||call?.operation==='layer'&&call.layerDeclaration?.part?.start===researchLayerRoot!.range.start&&
+          call.layerDeclaration.part.end===researchLayerRoot!.range.end))
+          return helper+'.researchHandleCell('+slotOf(property)+',()=>('+expression(value,owner)+'))'
       }
       return researchGeometryCell(property,value,owner)
     }
