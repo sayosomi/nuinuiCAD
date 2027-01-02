@@ -59,11 +59,12 @@ const sourceVisibleUndoOrRedo=async(doc,operation,expected,tag,prior,shapePath)=
   try{
     fs.writeFileSync(path.join(root,'history-visual-'+id+'.json'),JSON.stringify({operation,prior,shapePath,version:before}))
     write({step:'TS visible native history '+id})
-    await until(()=>fs.existsSync(path.join(root,'history-visual-'+id+'.done')),'physical Source history and actual pending visual')
+    await until(()=>fs.existsSync(path.join(root,'history-visual-'+id+'.keys')),'physical Source history')
     await until(expected,'actual native Source history content')
     assert.ok(changes.length&&changes.every((change,index)=>change.version===before+index+1&&change.reason===(operation==='undo'?vscode.TextDocumentChangeReason.Undo:vscode.TextDocumentChangeReason.Redo)))
     const current=await renderedAfter(prior.generation);assert.deepEqual(current.geometry.find(g=>g.path.join('.')===shapePath),original)
-    write({step:'TS visible native history verified',id,changes,prior,rendered:current})
+    write({step:'TS visible native history verified '+id,id,changes,prior,rendered:current})
+    await until(()=>fs.existsSync(path.join(root,'history-visual-'+id+'.done')),'visual through actual current accepted Canvas')
     return current
   }finally{listener.dispose()}
 };

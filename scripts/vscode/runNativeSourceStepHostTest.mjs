@@ -139,8 +139,16 @@ try{
    const receipt={start,end:Date.now(),count:historyPhases.includes(phase)?1:expressionPhases.includes(phase)?4:phase==='retain-more'?8:12}
    console.log('issued native keys',phase,JSON.stringify(receipt))
    if(retain&&phase==='retain-more')writeFileSync(join(workspace,'held-native-keys.json'),JSON.stringify(await window.evaluate(()=>window.__nuiFinishHeldKeyWitness()),null,2))
-   if(retain&&(phase==='with-canvas'||phase==='retain-more'||historyPhases.includes(phase)||expressionPhases.includes(phase)))await stopVisual(phase)
    writeFileSync(join(workspace,'keys-'+phase+'.done'),JSON.stringify(receipt))
+   if(retain&&(phase==='with-canvas'||phase==='retain-more'||historyPhases.includes(phase)||expressionPhases.includes(phase))){
+     const event=phase==='with-canvas'?'phase-result':phase==='retain-more'?'retain-more-result':historyPhases.includes(phase)?'history-result':'retain-expression-result'
+     const deadline=Date.now()+20000
+     const current=()=>readFileSync(log,'utf8').trim().split('\n').some(row=>{try{const value=JSON.parse(row);return value.event===event&&value.phase===phase&&value.render?.type==='rendered'}catch{return false}})
+     while(!current()&&Date.now()<deadline)await new Promise(r=>setTimeout(r,30))
+     assert(current(),'actual current accepted Canvas '+phase)
+     await stopVisual(phase)
+     writeFileSync(join(workspace,'visual-'+phase+'.done'),'ok')
+   }
  }
  const until=Date.now()+25000
  while(Date.now()<until){

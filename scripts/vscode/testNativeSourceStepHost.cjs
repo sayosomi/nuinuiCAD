@@ -26,6 +26,7 @@ exports.run=async()=>{
  }
  const fixed={kind:'segment',path:['fixed','line'],start:{x:80,y:40},end:{x:140,y:40}}
  const verifyFixed=render=>{if(retain)assert.deepEqual(render.geometry.find(g=>g.path.join('.')==='fixed.line'),fixed)}
+ const visualComplete=async phase=>{if(retain)await wait(()=>fs.existsSync(path.join(root,'visual-'+phase+'.done')),'actual visual through current accepted Canvas '+phase)}
  const phase=async(name,withCanvas)=>{
   const ed=await focus()
   await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.step&&c.nativeStep&&(!withCanvas||c.reveal)},'actual native numeric Source context')
@@ -53,6 +54,7 @@ exports.run=async()=>{
    if(render)verifyFixed(render)
    const result={event:'phase-result',phase:name,initial:0,final:value(),changes,input,render,finished:Date.now()}
    write(result)
+   if(withCanvas)await visualComplete(name)
    await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.settled&&c.entrySources.includes(doc.uri.toString())},'current resource entry receipt after native edits')
    return result
   }finally{d.dispose()}
@@ -96,7 +98,8 @@ exports.run=async()=>{
      assert(changes.length<=8&&changes.every(c=>Math.abs(c.after-c.before)===1),'no replay or non-native step')
      const rendered=async(x,dx=18)=>wait(async()=>{const o=await cmd('nuinuiCAD.testTsCanvasObservation');return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='hand.tip'&&g.point.x===dx+x)?o:false},'actual current ordinary Canvas after Step',12000)
      let current=await rendered(expected);verifyFixed(current)
-     write({event:'retain-more-result',initial,expected,changes,offered:8,beforeCounts,afterCounts:(await cmd('nuinuiCAD.testTsCanvasCommandContext')).numericStepCounts})
+     write({event:'retain-more-result',phase:'retain-more',initial,expected,changes,offered:8,beforeCounts,afterCounts:(await cmd('nuinuiCAD.testTsCanvasCommandContext')).numericStepCounts})
+     await visualComplete('retain-more')
      listener.dispose()
      const history=async(name,prior,expectedText,dx)=>{
        const focused=await focus(),before=doc.getText(),version=doc.version,changes=[]
@@ -110,6 +113,7 @@ exports.run=async()=>{
          if(expectedText!==undefined)assert.equal(doc.getText(),expectedText,'exact native history restored text')
          const latest=await rendered(Number(value()),dx);verifyFixed(latest)
          write({event:'history-result',phase:name,version:doc.version,changes,render:latest})
+         await visualComplete(name)
          return latest
        }finally{observer.dispose()}
      }
@@ -147,7 +151,7 @@ exports.run=async()=>{
        await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.nativeStep&&c.step&&c.reveal},'actual ordinary expression numeric context')
        verifyFixed(exprRender);write({event:'retained-base',render:exprRender})
        const phase='retain-expression-'+name,changes=[]
-       const changed=vscode.workspace.onDidChangeTextDocument(e=>{if(e.document===expr&&e.contentChanges.length)changes.push({version:expr.version,text:expr.getText()})})
+       const changed=vscode.workspace.onDidChangeTextDocument(e=>{if(e.document===expr&&e.contentChanges.length){const change={version:expr.version,text:expr.getText(),changes:e.contentChanges.map(c=>({start:c.rangeOffset,length:c.rangeLength,text:c.text}))};changes.push(change);write({event:'retain-expression-source',phase,...change})}})
        write({event:'ready',phase,version:expr.version})
        try{
          await wait(()=>fs.existsSync(path.join(root,'keys-'+phase+'.done')),'physical expression key burst')
@@ -155,7 +159,7 @@ exports.run=async()=>{
          const n=Number(expr.getText().slice(at,at+1));assert.equal(n,1+changes.length)
          const target=expectedPoint(n)
          exprRender=await wait(async()=>{const o=await cmd('nuinuiCAD.testTsCanvasObservation');const g=o?.geometry?.find(g=>g.path.join('.')===shape);return o?.type==='rendered'&&g?.kind==='point'&&Math.hypot(g.point.x-target.x,g.point.y-target.y)<1e-8?o:false},'actual expression geometry')
-         verifyFixed(exprRender);write({event:'retain-expression-result',phase,offered:4,changes,render:exprRender})
+         verifyFixed(exprRender);write({event:'retain-expression-result',phase,offered:4,changes,render:exprRender});await visualComplete(phase)
        }finally{changed.dispose()}
      }
    }finally{listener.dispose()}

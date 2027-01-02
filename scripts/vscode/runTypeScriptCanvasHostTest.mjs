@@ -1427,6 +1427,8 @@ try{
       const focused=await window.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))
       assert(focused,'actual Source editor focus for native history with Canvas visible')
       await window.keyboard.press(process.platform==='darwin'?(operation==='undo'?'Meta+z':'Meta+Shift+z'):(operation==='undo'?'Control+z':'Control+y'))
+      writeFileSync(join(workspace,'history-visual-'+id+'.keys'),'ok')
+      await waitCommandStep('TS visible native history verified '+id,30000)
       const evidence=await finishNativeSourceVisual(canvas)
       writeFileSync(join(workspace,'history-visual-'+id+'-evidence.json'),JSON.stringify(evidence,null,2))
       assertNativeSourceVisual(evidence)

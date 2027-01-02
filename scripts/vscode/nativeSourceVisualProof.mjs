@@ -40,5 +40,7 @@ export function assertNativeSourceVisual(evidence){
   // The grid/antialias pixels can remain brighter than background even
   // when the independent geometry is absent. Match the actual accepted
   // probe intensity in this fixed viewport (the unchanged shape's center).
-  assert(evidence.rows.every(row=>row.line===evidence.baseline.line&&row.line>row.background),'independent shape vanished or changed during native Source update')
+  // Permit only an intensity delta explained by the independently sampled
+  // background delta, e.g. one quantization unit on native focus change.
+  assert(evidence.rows.every(row=>row.line>row.background&&Math.abs(row.line-evidence.baseline.line)<=Math.abs(row.background-evidence.baseline.background)),'independent shape vanished or changed during native Source update')
 }
