@@ -22,6 +22,7 @@ import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } fr
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import { createCanvasNavigation } from '../src/canvas-navigation.ts'
+import {matchesReturnedFiniteNamed} from '../src/returned-parts.ts'
 import { PatternSession } from '../src/session.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern, PrivateDraftScope } from '../src/contracts.ts'
 
@@ -9278,6 +9279,15 @@ export const view=canvas({draw:()=>Draw({})})`
   assert.equal(first.site,second.site);assert.notEqual(first.instance,second.instance)
   assert.equal(firstReceipt.frames.length+1,first.frames.length)
   assert.equal(second.bindings!.find(b=>b.binding===child.id)?.totalCount,3)
+  // Exercise the returned-body contract on actual independently accepted
+  // membership, not a replay lacking its publication. Both legitimate
+  // coincident children pass; the other caller/other local body path does not.
+  const membership=await page.evaluate(()=>window.patternTest.membership())
+  assert.ok(membership)
+  assert.equal(matchesReturnedFiniteNamed(sites,[first,second,output('second.cutting.side.end')],membership),true)
+  assert.equal(matchesReturnedFiniteNamed(sites,[{...second,path:first.path}],membership),false)
+  assert.equal(matchesReturnedFiniteNamed(sites,[{...second,path:output('second.privateMark').path}],membership),false)
+
   const copyAt=text.indexOf('return {drawing:{first')
   const copy=(row:SourceOutput)=>referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',copyAt,row,uses).map(c=>c.expression)
   assert.deepEqual(copy(first),['first.cutting.side'])
