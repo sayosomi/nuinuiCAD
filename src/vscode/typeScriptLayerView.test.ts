@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest'
-import type {ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
-import {acceptTypeScriptLayerView,changeTypeScriptLayerView} from './typeScriptLayerView'
+import {drawingLayerProjection,drawingLayerOwners,type ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
+import {acceptTypeScriptLayerView,acceptTypeScriptLayerProjectionView,changeTypeScriptLayerView} from './typeScriptLayerView'
 
 const frames=(id:string)=>[{site:id,instance:id,definition:1,ordinal:0}]
 const tree:ReturnedParts={
@@ -30,6 +30,17 @@ describe('TypeScript Layer view frame',()=>{
   change('row','one','reset');expect(frame.presentation.hiddenLayerIds).toEqual(new Set(['two']))
   change('name','cut','reset');expect(frame.presentation.hiddenLayerIds.size).toBe(0)
   expect(frame.tree).toBe(tree)
+ })
+ it('private admitted projection keeps the same labels, groups and overrides without a range/Part tree',()=>{
+  const ordinary=acceptTypeScriptLayerView(undefined,'entry',1,tree)
+  const privateFrame=acceptTypeScriptLayerProjectionView(undefined,'entry',1,drawingLayerProjection(tree),drawingLayerOwners(tree))
+  expect(privateFrame.tree).toBeUndefined()
+  expect(privateFrame.presentation).toEqual(ordinary.presentation)
+  const changed=changeTypeScriptLayerView(privateFrame,privateFrame.presentation,{target:'name',key:'cut',action:'toggle'})
+  expect(changed.presentation.hiddenLayerIds).toEqual(new Set(['one','two']))
+  expect(changed.tree).toBeUndefined()
+  expect(changed.projection).toBe(privateFrame.projection)
+  expect(changed.owners).toBe(privateFrame.owners)
  })
  it('retains exact row overrides only through the same entry and declines obsolete publications',()=>{
   const first=acceptTypeScriptLayerView(undefined,'entry',1,tree)

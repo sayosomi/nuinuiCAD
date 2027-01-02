@@ -1,6 +1,6 @@
 import type {ExecutionAuthority,ExecutionIdentity} from './contracts.ts'
 import {authorized} from './contracts.ts'
-import type {DrawingStyleProjection,DrawingLayerProjection,ReturnedPartSites,ReturnedLayerDefinition} from './returned-parts.ts'
+import type {DrawingStyleProjection,DrawingLayerProjection,DrawingLayerOwners,ReturnedPartSites,ReturnedLayerDefinition} from './returned-parts.ts'
 import {sameSourceFrame} from './source-occurrence.ts'
 import type {CanvasGeometry,SourceOutput} from '@nuinuicad/sdk/development'
 import type {StyleRevisionCertificate} from './style-revision.ts'
@@ -137,4 +137,16 @@ export function reviseStyleLayerProjection(previous:DrawingLayerProjection,oldFr
     published.push(Object.freeze({...row,id,path:Object.freeze([...row.path])}))
   }
   return Object.freeze({bodies,layers:Object.freeze({definitions:Object.freeze(definitions),applications:Object.freeze(applications),published:Object.freeze(published)})})
+}
+
+// Requalify concrete emitted Part labels using the same already verified
+// frame correspondence as native pair carriers and Layer identities.
+export function reviseStyleLayerOwners(previous:DrawingLayerOwners,revised:NonNullable<ReturnType<typeof reviseStyleGeometry>>):DrawingLayerOwners|undefined{
+  const seen=new Set<string>(),owners:DrawingLayerOwners[number][]=[]
+  for(const row of previous){
+    const instance=revised.instances.get(row.instance)
+    if(!instance||instance==='entry'||seen.has(instance))return
+    seen.add(instance);owners.push(Object.freeze({instance,path:Object.freeze([...row.path])}))
+  }
+  return Object.freeze(owners)
 }

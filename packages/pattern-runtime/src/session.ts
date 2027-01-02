@@ -2,7 +2,7 @@ import {acceptComputedReveals,type ComputedReveal} from './computed-reveal.ts'
 import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence, invocationOccurrenceKey as occurrenceKey } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
-import { acceptReturnedParts, type ReturnedParts, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
+import { acceptReturnedParts, type ReturnedParts, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
 import { validDemand } from './demand-receipt.ts'
 import {validSelectiveMotionFrame,verifySelectiveCartesianProposal,type SelectiveCartesianValue} from './selective-motion.ts'
 import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt, readComputedBindingReceipt } from './browser.ts'
@@ -25,7 +25,7 @@ import {observedSourceOutputs,observedCenterPaths,type PrivateCenterPath} from '
 import type { CanvasNavigationSelection } from './canvas-navigation.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
-import {compatibleStyleProjection,reviseStyleGeometry,reviseStyleProjection,reviseStyleLayerProjection,sameStyleScope,verifyStyleRevision} from './style-revision-cache.ts'
+import {compatibleStyleProjection,reviseStyleGeometry,reviseStyleProjection,reviseStyleLayerProjection,reviseStyleLayerOwners,sameStyleScope,verifyStyleRevision} from './style-revision-cache.ts'
 import type {StyleRevisionCertificate} from './style-revision.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
@@ -55,6 +55,11 @@ function sameDraftScope(a:PrivateDraftScope,b:PrivateDraftScope){
     &&a.role===b.role&&a.hole.start===b.hole.start&&a.hole.end===b.hole.end&&a.holeText===b.holeText&&a.removed===b.removed
 }
 
+type PaintSnapshot={identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection;layerPlan:boolean;privateSource:boolean;layers?:DrawingLayerProjection;layerOwners?:DrawingLayerOwners}|undefined
+// Opaque native geometry custody, independent of the disposable publication/
+// transport. Only the session module can store verified snapshots here.
+export class StylePaintCustody {}
+const paintSnapshots=new WeakMap<StylePaintCustody,NonNullable<PaintSnapshot>>()
 // Host-owned lifecycle. The transport is replaceable; this development
 // browser adapter starts a fresh isolation session for each requested run.
 // Future caching can preserve a session without changing revision authority.
@@ -63,11 +68,12 @@ export class PatternSession {
   private active: ExecutionTransport | undefined
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean;freshSelectiveMotion?:true}|undefined
   private runningIdentity: ExecutionIdentity | undefined
-  private paintCache:{identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection;layerPlan:boolean;layers?:DrawingLayerProjection}|undefined
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; computed?:readonly ComputedReveal[] } | undefined
+  private get paintCache(){return paintSnapshots.get(this.paintCustody)}
+  private set paintCache(value:PaintSnapshot){if(value)paintSnapshots.set(this.paintCustody,value);else paintSnapshots.delete(this.paintCustody)}
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; computed?:readonly ComputedReveal[] } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
-    private readonly timeoutMs: number) {
+    private readonly timeoutMs: number,private readonly paintCustody=new StylePaintCustody()) {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid execution deadline')
   }
 
@@ -99,6 +105,11 @@ export class PatternSession {
   selectiveLayerPresentation(expected:ExecutionResult){
     this.authorityChanged()
     return this.latest?.result===expected?this.latest.selectiveLayers:undefined
+  }
+
+  selectiveLayerOwners(expected:ExecutionResult){
+    this.authorityChanged()
+    return this.latest?.result===expected?this.latest.selectiveLayerOwners:undefined
   }
 
   // Read-only projection for the normal Canvas read/selection adapters.
@@ -241,6 +252,13 @@ export class PatternSession {
     }else if(!preserve)this.paintCache=undefined
   }
 
+  retireForPresentationRevision():void{
+    let cache=!this.active&&!this.runningIdentity&&!this.retained?this.paintCache:undefined
+    try{if(cache&&!sameStyleScope(this.authority(),cache.identity))cache=undefined}catch{cache=undefined}
+    this.stop()
+    if(cache)this.paintCache=cache
+  }
+
   stop(): void {
     this.sequence++
     this.latest = undefined
@@ -254,7 +272,7 @@ export class PatternSession {
     if(retained&&retained.transport!==previous)retained.transport.dispose()
   }
 
-  async run(pattern: PreparedPattern, wasm: Uint8Array, input: unknown): Promise<ExecutionResult> {
+  async run(pattern: PreparedPattern, wasm: Uint8Array, input: unknown,options?:Readonly<{freshSource?:boolean}>): Promise<ExecutionResult> {
     // Capture the exact admitted request synchronously. A caller can mutate
     // the buffer while the iframe is loading; none of that changes this run.
     let artifact:Uint8Array
@@ -281,9 +299,9 @@ export class PatternSession {
       dependencies: Object.freeze(pattern.dependencies.map(d => Object.freeze({ ...d }))),
     })
     const retained=this.retained
-    const cachedPaint=selective?.styleRevision?this.paintCache:undefined
+    const cachedPaint=selective?.styleRevision&&!options?.freshSource?this.paintCache:undefined
     const layerPlan=selective?.layerPresentation===true
-    const layerSites=layerPlan?selective?.presentationSites:undefined
+    const layerSites=layerPlan||selective?.sourceObservationSites?selective?.presentationSites:undefined
     const certifiedLayers=!!selective?.presentationSites?.layerPublications?.length||selective?.presentationSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
     if(selective&&(!preview||sites||pattern.reusable||transientCanvas||certifiedLayers&&!layerPlan||layerPlan&&!layerSites||freshSelectiveMotion&&(!selective.sourceObservationSites||!selective.sourceUniquePaths||!!selective.styleRevision||layerPlan||!!selective.presentationSites)||!authorized({...identity,trusted:true},selective.identity))){
       this.stop();return {status:'error',diagnostic:'Invalid selective Canvas authority'}
@@ -304,18 +322,19 @@ export class PatternSession {
       const stylePlan=selective?.styleRevision
       const inputJson=stylePlan?JSON.stringify(input):undefined
       const styleInput=freshSelectiveMotion?{values:motionValues!.map(motionNumber)}:typeof inputJson==='string'?JSON.parse(inputJson) as unknown:input
-      if(stylePlan&&cachedPaint&&cachedPaint.layerPlan===layerPlan&&typeof inputJson==='string'&&cachedPaint.inputJson===inputJson
+      if(stylePlan&&cachedPaint&&cachedPaint.layerPlan===layerPlan&&cachedPaint.privateSource===!!selective?.sourceObservationSites&&typeof inputJson==='string'&&cachedPaint.inputJson===inputJson
         &&sameStyleScope(this.authority(),cachedPaint.identity)&&sameWasm(cachedPaint.wasm,artifact)
         &&cachedPaint.plan.geometryKey===stylePlan.geometryKey&&await verifyStyleRevision(stylePlan,identity,bundle,layerSites)){
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
         const presentation=reviseStyleProjection(cachedPaint.presentation,cachedPaint.plan,stylePlan)
         const revised=reviseStyleGeometry(cachedPaint.geometry,cachedPaint.frames,cachedPaint.plan,stylePlan)
         const layers=revised&&cachedPaint.layers?reviseStyleLayerProjection(cachedPaint.layers,cachedPaint.frames,revised):undefined
-        if(presentation&&revised&&(!cachedPaint.layers||layers)){
+        const owners=revised&&cachedPaint.layerOwners?reviseStyleLayerOwners(cachedPaint.layerOwners,revised):undefined
+        if(presentation&&revised&&(!cachedPaint.layers||layers)&&(!cachedPaint.layerOwners||owners)){
           const result={status:'success' as const,value:structuredClone(cachedPaint.value),canvasGeometry:structuredClone(revised.geometry),
             presentationReuse:Object.freeze({geometrySource:cachedPaint.geometrySource,identity,nativeDispatches:0 as const}),...(cachedPaint.warnings?{offsetWarnings:[...cachedPaint.warnings]}:{})}
-          this.paintCache={...cachedPaint,identity,plan:stylePlan,geometry:revised.geometry,frames:revised.frames,presentation:structuredClone(presentation),...(layers?{layers:structuredClone(layers)}:{})}
-          this.latest={identity,result,selectivePresentation:presentation,...(layers?{selectiveLayers:layers}:{})}
+          this.paintCache={...cachedPaint,identity,plan:stylePlan,geometry:revised.geometry,frames:revised.frames,presentation:structuredClone(presentation),...(layers?{layers:structuredClone(layers)}:{}),...(owners?{layerOwners:structuredClone(owners)}:{})}
+          this.latest={identity,result,selectivePresentation:presentation,...(layers?{selectiveLayers:layers}:{}),...(owners?{selectiveLayerOwners:owners}:{})}
           return result
         }
       }
@@ -372,9 +391,9 @@ export class PatternSession {
         this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'&&(selective||result.demand)){
-        let presentation:DrawingStyleProjection|undefined,layers:DrawingLayerProjection|undefined
+        let presentation:DrawingStyleProjection|undefined,layers:DrawingLayerProjection|undefined,layerOwners:DrawingLayerOwners|undefined
         if(!selective||!publication||!result.demand||!result.canvasGeometry||!consumeDemandReceipt(result,publication)
-          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p},p=>{layers=p}))
+          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p},(p,owners)=>{layers=p;layerOwners=owners}))
           return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
         if(freshSelectiveMotion){
           if(motionValues===undefined||!validSelectiveMotionFrame(selective,result.demand,motionValues,result.canvasGeometry))return {status:'error',diagnostic:'Invalid selective motion consumption'}
@@ -387,14 +406,14 @@ export class PatternSession {
         }
         if(presentation&&stylePlan&&typeof inputJson==='string'&&compatibleStyleProjection(presentation,stylePlan)&&await verifyStyleRevision(stylePlan,identity,bundle,layerSites)){
           if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
-          this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),frames:structuredClone(result.demand.frames),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation),layerPlan,...(layers?{layers:structuredClone(layers)}:{})}
+          this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),frames:structuredClone(result.demand.frames),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation),layerPlan,privateSource:!!selective?.sourceObservationSites,...(layers?{layers:structuredClone(layers)}:{}),...(layerOwners?{layerOwners:structuredClone(layerOwners)}:{})}
         }
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
         // The authenticated private receipt has already been deeply frozen.
         // Keep shared rows; make a single detached projection at the read boundary.
         const observation=result.demand.sourceObservation
         const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:observedSourceOutputs(result.demand)!,uses:result.demand.inputs,inspections:observation.bindingInspections,sourceInspections:observation.inspections,centerPaths:observedCenterPaths(result.demand)}:undefined
-        this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{}),...(layers?{selectiveLayers:layers}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective}:{})}
+        this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective}:{})}
         return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){

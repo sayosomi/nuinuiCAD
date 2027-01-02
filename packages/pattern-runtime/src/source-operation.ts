@@ -108,8 +108,9 @@ export function scalarOperandAcceptsProducer(operation:string,role:string,produc
 // and receipt from drifting apart; members refer to the same
 // path construction except a direct arc center, whose consumed Point origin
 // requires its own precise witness.
+export function privateDemandPresentationOperation(operation:string):boolean{return ['style','inLayer','layer'].includes(operation)}
 export function privateDemandSourceOperation(operation:string):boolean{
-  return sourceProducesScalar(operation)||isTransform(operation)||['part','point','offset','polar','between','segment','polarLine','onLine','tangentOffset','intersection','commonTangent','bezierExtremePoint','bezierBulgePoint','offsetLine','join','extract','reverse','extendTrim','split','edge','corner','polyline','bezier','arc','through'].includes(operation)
+  return privateDemandPresentationOperation(operation)||sourceProducesScalar(operation)||isTransform(operation)||['part','point','offset','polar','between','segment','polarLine','onLine','tangentOffset','intersection','commonTangent','bezierExtremePoint','bezierBulgePoint','offsetLine','join','extract','reverse','extendTrim','split','edge','corner','polyline','bezier','arc','through'].includes(operation)
 }
 export function privateDemandPathMembers(operation:string,actualKind?:string):readonly ('start'|'end'|'center')[]{
   // The private single-transform proof knows the authored category and,

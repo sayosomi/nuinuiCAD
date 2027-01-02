@@ -824,7 +824,8 @@ export const activate = (
     commit:(ribbonId,x,y)=>commitCanvasRibbonPosition(ribbonId,x,y)
   },webviewEditableFocusContext,()=>reportNativeEditBusy());
   context.subscriptions.push(typeScriptCanvas);
-  context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.addReturnGeometry",typeScriptCanvas.addReturnGeometry));
+  context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.addReturnGeometry",typeScriptCanvas.addReturnGeometry),
+    vscode.commands.registerCommand("nuinuiCAD.cancelTypeScriptPaintSourceIntent",typeScriptCanvas.cancelPaintSourceIntent));
   if (context.extensionMode !== undefined && context.extensionMode === vscode.ExtensionMode.Test) {
     context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testTsCanvasObservation", typeScriptCanvas.observation),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasInput", typeScriptCanvas.testInput),
@@ -838,6 +839,7 @@ export const activate = (
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldNativeResult", typeScriptCanvas.setHoldNativeResult),
       vscode.commands.registerCommand("nuinuiCAD.testTsSourceStepHold", typeScriptCanvas.setHoldNativeSourceStep),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldPick", typeScriptCanvas.setHoldPickVerification),
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasPaintRefreshFailure",typeScriptCanvas.testPaintRefreshFailure),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasNumericStart", typeScriptCanvas.testNumericStart),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasCertifiedStep", typeScriptCanvas.testCertifiedStep),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasKeyboardRoster", typeScriptCanvas.testKeyboardRoster),

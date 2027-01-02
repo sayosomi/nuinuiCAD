@@ -6934,7 +6934,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Aliases": "webview.showCanvasPointNames webview.hideCanvasPointNames webview.showCanvasGeometryNames webview.hideCanvasGeometryNames webview.showCanvasDirectionArrows webview.hideCanvasDirectionArrows webview.showCanvasFills webview.hideCanvasFills webview.showCanvasDraggableTargets webview.hideCanvasDraggableTargets webview.showCanvasPoints webview.hideCanvasPoints webview.showCanvasGrid webview.hideCanvasGrid webview.canvasGridSettings webview.enableCanvasGridSnap webview.disableCanvasGridSnap",
   };
   const manifestIds = Object.values(inventory).flatMap(ids => ids.split(" ").map(id => "nuinuiCAD." + id));
-  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "goToSourceDefinitionFromCanvasShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix", "canvasNativeEditBusy", "tsConvertPointRefactor"]
+  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "goToSourceDefinitionFromCanvasShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix", "canvasNativeEditBusy", "tsConvertPointRefactor", "cancelTypeScriptPaintSourceIntent"]
     .map(id => "nuinuiCAD." + id);
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
@@ -6947,6 +6947,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
   expect(registered.filter(id=>id==='nuinuiCAD.canvasNativeEditBusy')).toHaveLength(1);
   expect(registered).not.toContain('nuinuiCAD.testTsCanvasHoldNativeResult');
   expect(registered).not.toContain('nuinuiCAD.testTsCanvasNumericStart');
+  expect(registered).not.toContain('nuinuiCAD.testTsCanvasPaintRefreshFailure');
   expect(registered.sort()).toEqual([...manifestIds, ...hiddenIds].sort());
 });
 

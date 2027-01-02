@@ -1163,7 +1163,11 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(36);
+    expect(keybindings.filter(({command})=>command!=='nuinuiCAD.cancelTypeScriptPaintSourceIntent')).toHaveLength(36);
+    expect(keybindings.filter(({command})=>command==='nuinuiCAD.cancelTypeScriptPaintSourceIntent')).toEqual([{
+      command:'nuinuiCAD.cancelTypeScriptPaintSourceIntent',key:'escape',
+      when:'editorTextFocus && editorLangId == typescript && nuinuiCAD.tsCanvasPaintSourceIntentPending'
+    }]);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1386,11 +1390,11 @@ describe("VS Code extension manifest keybindings", () => {
       "nuinuiCAD.outputPreviewRedo"
     ];
 
-    expect(keybindings).toHaveLength(existingBindingCommands.length + expectedNewBindings.length + 5);
+    expect(keybindings.filter(({command})=>command!=='nuinuiCAD.cancelTypeScriptPaintSourceIntent')).toHaveLength(existingBindingCommands.length + expectedNewBindings.length + 5);
     expect(keybindings.filter(({ command }) => newBindingCommands.includes(command))).toEqual(expectedNewBindings);
     expect(keybindings.every(({ command }) =>
       existingBindingCommands.includes(command) || newBindingCommands.includes(command) ||
-      command === "nuinuiCAD.showEvaluationResult" || command === "nuinuiCAD.canvasNativeEditBusy")).toBe(true);
+      command === "nuinuiCAD.showEvaluationResult" || command === "nuinuiCAD.canvasNativeEditBusy" || command === 'nuinuiCAD.cancelTypeScriptPaintSourceIntent')).toBe(true);
     expect(expectedNewBindings.flatMap(({ key, mac }) => [key, mac].filter((shortcut): shortcut is string => typeof shortcut === "string"))
       .every((shortcut) => !shortcut.includes(" "))).toBe(true);
     expect(new Set(expectedNewBindings.map(({ command, key, when }) => `${command}::${key}::${when}`)).size)

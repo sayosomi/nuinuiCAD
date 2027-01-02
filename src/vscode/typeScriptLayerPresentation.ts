@@ -1,7 +1,7 @@
 import {resolveCanvasLayerRows,type CanvasLayerPresentation,type CanvasLayerRow,type CanvasNamedLayerGroup,type CanvasLayerViewOverride} from '../model/canvasLayerPresentation'
-import {projectTypeScriptLayers} from '../geometry/typeScriptLayer'
+import {projectTypeScriptLayerProjection} from '../geometry/typeScriptLayer'
 import {defaultEffectiveDrawableLayer} from '@nuinuicad/nui-language'
-import type {ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
+import {drawingLayerProjection,drawingLayerOwners,type ReturnedParts,type DrawingLayerProjection,type DrawingLayerOwners} from '../../packages/pattern-runtime/src/returned-parts'
 import type {SourceSites} from '../../packages/pattern-runtime/src/source-sites'
 import type {CanvasSourceTarget} from '../../packages/pattern-runtime/src/canvas-navigation'
 
@@ -9,14 +9,13 @@ import type {CanvasSourceTarget} from '../../packages/pattern-runtime/src/canvas
 // This view-only adapter reuses the existing row/group/reset projection;
 // no author setting or geometry computation is stored here.
 export function typeScriptLayerPresentation(tree:ReturnedParts,viewOverrides?:ReadonlyMap<string,CanvasLayerViewOverride>,entryFile?:string,sites?:Pick<SourceSites,"calls">):CanvasLayerPresentation{
-  const projection=projectTypeScriptLayers(tree),defaultLayer=defaultEffectiveDrawableLayer()
+  return typeScriptLayerProjectionPresentation(drawingLayerProjection(tree),drawingLayerOwners(tree),viewOverrides,entryFile,sites)
+}
+export function typeScriptLayerProjectionPresentation(tree:DrawingLayerProjection,owners:DrawingLayerOwners,viewOverrides?:ReadonlyMap<string,CanvasLayerViewOverride>,entryFile?:string,sites?:Pick<SourceSites,"calls">):CanvasLayerPresentation{
+  const projection=projectTypeScriptLayerProjection(tree),defaultLayer=defaultEffectiveDrawableLayer()
   const used=new Set([...projection.membership.values()].map(m=>m.layerIdentity))
   const published=new Set(tree.layers?.published.map(p=>p.id)??[])
-  const ownerPaths=new Map<string,readonly string[]>()
-  for(const part of tree.parts){
-    const frame=part.frames.at(-1)
-    if(frame&&!ownerPaths.has(frame.instance))ownerPaths.set(frame.instance,part.path)
-  }
+  const ownerPaths=new Map(owners.map(owner=>[owner.instance,owner.path]))
   const calls=new Map(sites?.calls.map(call=>[call.id,call]))
   const assignmentSites=new Map<string,Set<string>>()
   for(const application of tree.layers?.applications??[]){
