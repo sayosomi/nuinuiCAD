@@ -16,4 +16,3 @@ test("committed 256 Part fixture pairs exact source hashes and independently com
   assert.throws(()=>verifyImportedPairGeometry(wrong,p.geometry),/Wrong geometry Panel000.Dart/);
   assert.throws(()=>verifyImportedPairGeometry(p.geometry.slice(1),p.geometry),/Wrong named geometry count/);
 });
-

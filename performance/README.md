@@ -260,16 +260,31 @@ content sizes for different shell chrome); actual surface mismatch fails.
 All raw paired evidence and failures remain in the new result directory.
 The smoke never reports representative percentiles or physical scanout.
 
-The smoke also exercises a **TypeScript-only** actual native unsaved Source
-edit and exact current-frame response: one changed Source value/version and
-the exact four changed named geometries, with disk bytes unchanged. This is
-not a paired native Source latency comparison. The existing legacy
-store-only benchmark is not a substitute. A legacy live native Source
-adapter, the full paired sample cohort, and other #3674 operation scenarios
-require further implementation and validation.
+The paired smoke also exercises the same actual native unsaved Source edit
+in both engines: the currently open panel is retained, the Source editor
+replaces only the fixed Panel000 x value, and the exact document change
+and native success are verified. The legacy capture re-arms its existing
+current-frame observer in that panel, waits for the installed observer
+before input, and records first production draw for the exact new document
+version (which may not yet be current), Source commit, native result and
+the independent oracle-checked current next-rAF. TypeScript observes the
+actual ordinary invalidation paint and current accepted frame for the same
+edit version. On both sides precisely four named geometries change, and the
+unsaved buffer hash changes while disk bytes remain unchanged. These are
+correctness/protocol witnesses, not representative latency distributions.
+The existing legacy store-only benchmark is not used as a native Source
+substitute. The full paired sample cohort and further #3674 scenarios
+remain separate.
+
+A correctness smoke may use an explicitly pinned same-candidate build on a
+recorded protected base. A representative same-protected cohort must pin both
+routes to the same actual protected source SHA and extension artifact; an
+intentional historical-release comparison is a distinct pinned cohort and
+cannot be silently mixed with it.
 
 The comparison CLI accepts normalized capture evidence only with the same
-predeclared manifest, exact source/geometry/frame/version/operation and
+predeclared same-protected/same-candidate-smoke/historical cohort, exact
+per-side source/extension/Webview/runtime artifact pin, source/geometry/frame/version/operation and
 environment identity, complete matching sample cohorts, and explicit
 observed/unavailable metric counts:
 
@@ -283,9 +298,11 @@ counters and missing phases are not interpreted as zero. Raw captures must
 come from the actual certified Host adapters; the comparison layer is not
 itself an execution or frame authority.
 
-The legacy open protocol's existing capture mode excludes the
-reference-Pick graph-reuse lane. It is an opening-only observation and must
-not be extended to Pick measurements by silently disabling normal Pick
+The legacy opening capture's existing configuration excludes the
+reference-Pick graph-reuse lane. The paired same-panel native Source re-arm
+preserves the existing ordinary graph delivery/evaluation reuse path rather
+than carrying the opening-only exclusion into the edit. Do not extend the
+opening tracker to Pick measurements by silently disabling normal Pick
 reuse. Native live Source and Pick adapters must preserve their normal
 authorization/evaluation paths. For opening, the extra artifact counters
 count logical transmitted WASM payload bytes/reference events or actual

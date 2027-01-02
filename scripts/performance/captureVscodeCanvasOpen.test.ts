@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import {
   parseCaptureVscodeCanvasOpenArgs,
   runCanvasOpenHost,
@@ -163,6 +164,36 @@ describe("Canvas-open VS Code capture CLI", () => {
     expect(await run(complete)).toEqual(complete);
     await expect(run({...complete,pairedSamples:pairedSamples.slice(1)})).rejects.toThrow("invalid result identity or sample count");
     await expect(run({...complete,pairedSamples:[pairedSamples[0],{...pairedSamples[1],openId:"prime"},pairedSamples[2]]})).rejects.toThrow("invalid result identity or sample count");
+  });
+
+  it("paired live Source capture requires exactly one same-panel native edit and exact unsaved buffer",async()=>{
+    const bufferSourceText="synthetic after edit";
+    const pairedNativeSourceEdit={start:0,oldText:"-180",newText:"-179",afterRootSha256:createHash("sha256").update(bufferSourceText).digest("hex")};
+    const pairedConfig:CanvasOpenHostConfig={...config,capturePairedGeometry:true,pairedNativeSourceEdit,warmupCount:1,measuredSampleCount:1};
+    const base=validResult.samples[0]!;
+    const geometry={rows:Array.from({length:1024},(_,i)=>({path:String(i),kind:"point" as const,coordinates:[0,0]})),transportRows:1024,derivedRows:0};
+    const pairedSamples=[
+      {...base,phase:"prime" as const,sampleIndex:-1,openId:"prime",pairedGeometry:geometry},
+      {...base,phase:"warmup" as const,sampleIndex:0,openId:"warmup",pairedGeometry:geometry},
+      {...base,phase:"measured" as const,sampleIndex:0,openId:"prior-panel",pairedGeometry:geometry}
+    ];
+    const pairedSourceEdit={panelOpenId:"prior-panel",operationId:"source",beforeVersion:1,afterVersion:2,sourceWrites:1 as const,
+      inputAt:100,sourceCommitAt:101,firstResponseAt:103,firstResponseCurrent:false,firstResponseProjected:false,frameAcceptedAt:105,editorResultAt:102,
+      bufferSourceText,frame:{...base,phase:"measured" as const,sampleIndex:0,openId:"source",pairedGeometry:geometry,identity:{...base.identity,documentVersion:2}}};
+    const complete={...validResult,warmupCount:1,measuredSampleCount:1,samples:[base],pairedSamples,pairedSourceEdit};
+    const run=(raw:unknown)=>runCanvasOpenHost({...hostInput,config:pairedConfig},{
+      launchHost:()=>({exit:Promise.resolve(0),terminate:vi.fn()}),fileExists:p=>p===config.resultPath,
+      readFile:()=>JSON.stringify(raw),now:()=>0,delay:async()=>{},removeTempDirectory:vi.fn(),cleanupPath:"/tmp/owned"
+    });
+    expect(await run(complete)).toEqual(complete);
+    await expect(run({...complete,pairedSourceEdit:undefined})).rejects.toThrow("invalid result");
+    for(const edit of [
+      {...pairedSourceEdit,panelOpenId:"reopened"},
+      {...pairedSourceEdit,bufferSourceText:"different"},
+      {...pairedSourceEdit,sourceWrites:2},
+      {...pairedSourceEdit,firstResponseAt:99},
+      {...pairedSourceEdit,frame:{...pairedSourceEdit.frame,identity:{...base.identity,documentVersion:1}}}
+    ])await expect(run({...complete,pairedSourceEdit:edit})).rejects.toThrow("invalid result");
   });
 
   it("bounds host readiness and includes the latest Webview status in timeout diagnostics", async () => {
