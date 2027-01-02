@@ -7455,6 +7455,67 @@ const testOnLine=async()=>{
   write({step:'real native station point and extension, hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testNamedReference=async()=>{
+  const doc=await open('named-reference.ts'),original=doc.getText(),version=doc.version
+  const source=()=>vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+  const select=async(start,length=0)=>{
+    const editor=await source();editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+length))
+    await cmd('workbench.action.focusActiveEditorGroup')
+  }
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  const shape=(view,name)=>view.geometry.find(row=>row.path.join('.')===name)
+  const screen=(v,x,y)=>({x:v.size.width/2+v.viewport.panX+x*v.viewport.zoom,y:v.size.height/2+v.viewport.panY-y*v.viewport.zoom})
+  await select(original.indexOf('const picked'))
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0)
+  assert.ok(!first.diagnostic,first.diagnostic)
+  assert.equal(first.selectiveNativeCalls,undefined)
+  assert.deepEqual(shape(first,'cutting.side').start,{x:0,y:0})
+  assert.deepEqual(shape(first,'cutting.side').end,{x:40,y:0})
+  assert.deepEqual(shape(first,'other.side').end,{x:40,y:0})
+  assert.deepEqual(shape(first,'picked').point,{x:11,y:32})
+  assert.ok(first.geometry.every(row=>!row.path.includes('data')))
+  await until(canvasActive,'ordinary Named Canvas active')
+  write({step:'Named reference body overlap',...screen(first,20,0)})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='cutting.side'},'actual selected Named body, not twin')
+  const prior=(await history()).length
+  write({step:'Named reference Copy'})
+  const copy=await until(async()=>(await history()).slice(prior).find(row=>row.type==='referenceCopyResult'),'actual ordinary Named Copy')
+  assert.equal(copy.expression,'cutting.lines.side')
+  await until(async()=> (await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection===true,'Copy selection remains')
+  write({step:'Named reference Canvas F12'})
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='segment(point(0,0),point(cutting.data.width,0))','Canvas F12 exact original producer rather than twin')
+  const key=original.indexOf('cutting.lines.side=')+'cutting.lines.'.length
+  await select(key+1)
+  write({step:'Named reference exact key Reveal'})
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='cutting.side')?o:undefined},'actual Reveal original Named assignment')
+  assert.deepEqual(revealed.paths,[['cutting','side']])
+  const at=original.indexOf('offset(seed,1,2)')+'offset('.length
+  await select(at,'seed'.length)
+  write({step:'Named reference Pick'})
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'ordinary local Named Pick ready')
+  await until(canvasActive,'ordinary Named Pick Canvas active')
+  write({step:'Named reference endpoint overlap',...screen(ready,40,0)})
+  const staged=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='staged'?o:undefined},'actual selected Named endpoint')
+  assert.equal(staged.diagnostic,'cutting.lines.side.end')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  write({step:'Named reference confirm'})
+  const picked=original.replace('offset(seed,1,2)','offset(cutting.lines.side.end,1,2)')
+  await until(()=>doc.getText()===picked,'one exact native Named Pick edit')
+  assert.equal(doc.version,version+1)
+  const chosen=await renderedAfter(first.generation)
+  assert.ok(!chosen.diagnostic);assert.deepEqual(shape(chosen,'picked').point,{x:41,y:2})
+  assert.deepEqual(chosen.geometry.filter(row=>row.path.join('.')!=='picked'),first.geometry.filter(row=>row.path.join('.')!=='picked'))
+  const reopen=async()=>{await cmd('nuinuiCAD.openCanvas');return renderedAfter(0)}
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  const undone=await reopen();assert.deepEqual(undone.geometry,first.geometry)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===picked)
+  const redone=await reopen();assert.deepEqual(redone.geometry,chosen.geometry)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  const restored=await reopen();assert.deepEqual(restored.geometry,first.geometry)
+  write({step:'actual ordinary Named body Copy/F12/assignment Reveal/endpoint Pick edit and Undo/Redo PASS',before:first.geometry,after:chosen.geometry,source:doc.uri.fsPath})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testNamedSource=async()=>{
   const doc=await open('named-source.ts'),original=doc.getText()
   const selected='const selected=(box.',selectedAt=()=>doc.getText().indexOf(selected)+selected.length
@@ -7528,6 +7589,7 @@ exports.run=async()=>{try{
     assert.equal(configured.replace(/^Default /,''),canonical)
     write({step:'actual requested VS Code theme',theme:configured,kind:vscode.window.activeColorTheme.kind})
   }
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='namedReference'){await testNamedReference();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='namedSource'){await testNamedSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='belongingRange'){await testBelongingRange();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectInstance'){await testSelectInstance();write({pass:true});return}
