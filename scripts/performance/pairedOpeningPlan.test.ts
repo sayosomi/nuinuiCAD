@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { assertOpeningRows, assertProtectedMeasurementHead, executeOpeningPlan, type OpeningHostJournal, openingHostSlots, openingPanelSlot, openingRunPlan } from "./pairedOpeningPlan";
+import { assertOpeningRows, assertProtectedMeasurementHead, executeOpeningPlan, type OpeningHostJournal, openingHostSlots, openingPanelSlot, openingRunPlan, pairedOpeningHostTimeoutMs } from "./pairedOpeningPlan";
 
 test("predeclares five independent cold AB/BA pairs, then two persistent opposite-order warm cohorts",()=>{
   const runs=openingRunPlan("measurement"),cold=runs.slice(0,10),warm=runs.slice(10);
@@ -76,4 +76,15 @@ test("native Source cohorts predeclare forward/reset pairs after two setup opens
       assertOpeningRows(run,rows,2*(warmups+measured));assert.throws(()=>assertOpeningRows(run,rows,2*(warmups+measured)-1));
     }
   }
+});
+
+
+test("paired Source full plan uses the same whole-Host deadline as the driver; per-frame budget stays fixed",()=>{
+  for(const host of openingRunPlan("measurement","source")){
+    assert.equal(pairedOpeningHostTimeoutMs(host),120_000+48*60_000);
+  }
+  for(const host of openingRunPlan("smoke","source")){
+    assert.equal(pairedOpeningHostTimeoutMs(host),120_000+6*60_000);
+  }
+  assert(openingRunPlan("smoke").every(host=>pairedOpeningHostTimeoutMs(host)===120_000));
 });

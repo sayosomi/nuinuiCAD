@@ -367,7 +367,7 @@ operations and are retained as setup-only observations (n=1, no distributions).
 There are 3 warm-up and 21 measured forward edits per side; every forward
 edit has its own explicit reset immediately after it. `--smoke-source-cycles`
 uses 1 warm-up and 2 repeated forward/reset cycles, permits a pinned candidate,
-and emits only correctness evidence. The original no-flag one-edit smoke
+and emits only correctness evidence. `--verify-source-plan` uses all 48 forward/reset operations per side on a pinned candidate, still correctness-only, to validate the bounded whole-Host lifecycle beyond one frame deadline. The driver and legacy result observer share the plan-derived Host budget; each current-frame timeout remains unchanged. The original no-flag one-edit smoke
 continues unchanged.
 
 Each cycle uses the actual VS Code native editor edit route in the same
