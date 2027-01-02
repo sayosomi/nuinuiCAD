@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
 
 export const fixtureHeader = "import {canvas,definePart,point,offset,segment,type Point,type Path} from '@nuinuicad/sdk'\n"
@@ -110,3 +111,12 @@ export const view=canvas({draw:()=>{
 export const scaleDemandModules=(count:number)=>({'Hand.ts':`const Unit=definePart({draw:({x}:{x:number})=>{const a=point(x,0);const b=offset(a,1,2);const c=offset(a,2,3);const line=segment(b,c);return {drawing:{a,b,c,line}}}})\nconst Drawing=definePart({draw:()=>({drawing:{${Array.from({length:count},(_,i)=>`u${i}:Unit({x:${i*4}})`).join(',')}}})})\nexport const view=canvas({draw:()=>Drawing({})})`})
 
 export const scaleIndependentDemandModules=(count:number)=>({'Hand.ts':`const Unit=definePart({draw:({x}:{x:number})=>{const a=point(x,0);const b=offset(a,1,2);const c=offset(a,2,3);const line=segment(b,c);return {drawing:{a,b,c,line}}}})\nconst Body=definePart({draw:()=>{const joint=point(0,0);const unused={${Array.from({length:count},(_,i)=>`u${i}:Unit({x:${i*4}})`).join(',')}};return {drawing:{joint,unused},refs:{joint}}}})\nconst Hand=definePart({draw:({start}:{start:Point})=>{const end=offset(start,4,0);return {drawing:{line:segment(start,end)}}}})\nexport const view=canvas({draw:()=>{const body=Body({});return Hand({start:body.joint})}})`})
+
+
+// Shared with the synthetic native Host scenario; source stays split and
+// each file owns its own canvas export. Do not prefix or rewrite these files.
+export const multifileNames=['Face.ts','BodyFront.ts','Hand.ts','Assembly.ts'] as const
+export const multifileSnapshot=(revision='1')=>({
+  projectId:'selective-multifile',revision,dependencies:[],
+  files:multifileNames.map(path=>({path,text:readFileSync(new URL('../../../test/fixtures/selective-multifile/'+path,import.meta.url),'utf8')}))
+})

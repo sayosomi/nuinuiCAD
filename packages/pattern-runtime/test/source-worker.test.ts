@@ -7991,3 +7991,102 @@ export const view=canvas({draw:()=>Outer({})})`),'repeated')
   const repeatedWitness=await page.evaluate(({repeatedPlan,wasm})=>window.patternTest.selectivePolarTarget(repeatedPlan,wasm,['live','tip']),{repeatedPlan,wasm:wasmBase64})
   assert.equal(repeatedWitness.actual.status,'success');assert.equal(repeatedWitness.evidence,undefined)
 }))
+
+test('actual isolated multifile previews retire partial authority and distinguish coincident Parts across whole and partial entries',()=>withSourceWorker(async page=>{
+  const {multifileSnapshot}=await import('./demand-fixture.ts')
+  const initial=multifileSnapshot()
+  type MultiFile='Face.ts'|'BodyFront.ts'|'Hand.ts'|'Assembly.ts'
+  const authFor=(snapshot:PatternSnapshot,file:MultiFile)=>({...inspectPatternIdentity(snapshot,{file,exportName:'view'}),trusted:true})
+  const run=async(snapshot:PatternSnapshot,file:MultiFile,previous?:readonly string[])=>{
+    const selectedEntry={file,exportName:'view'},authority=authFor(snapshot,file)
+    if(previous){
+      await page.evaluate(authority=>window.patternTest.notifyAuthority(authority),authority)
+      assert.equal(await page.evaluate(path=>window.patternTest.selectiveNavigation({path}),[...previous]),undefined,'old publication retired before next entry')
+    }else await page.evaluate(authority=>window.patternTest.reset(authority,5000),authority)
+    const privatePattern=await preparePattern(snapshot,selectedEntry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
+    const ordinaryPattern=await preparePattern(snapshot,selectedEntry,authority,{canvasPreview:true})
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:privatePattern,wasm:wasmBase64})
+    const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinaryPattern,wasm:wasmBase64})
+    if(result.status!=='success'||eager.status!=='success')assert.fail(JSON.stringify({result,eager}))
+    assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
+    assert.deepEqual(result.value,eager.value)
+    assert.equal(result.sourceOutputs,undefined)
+    const receipt=result.demand,plan=privatePattern.selective
+    assert.ok(receipt?.sourceObservation&&plan?.sourceObservationSites)
+    return {result,receipt,plan,sites:plan.sourceObservationSites,authority,entry:selectedEntry,outputs:observedSourceOutputs(receipt)!}
+  }
+  const face=await run(initial,'Face.ts')
+  assert.equal(face.receipt.counts.constructions,3)
+  assert.deepEqual(face.outputs.map(o=>o.path.join('.')).sort(),['eye','neck'])
+  const body=await run(initial,'BodyFront.ts',['eye'])
+  assert.equal(body.receipt.counts.constructions,5)
+  assert.ok(body.outputs.every(o=>!o.path.includes('eye')))
+  const first=await run(initial,'Hand.ts',['outline'])
+  assert.equal(first.receipt.counts.constructions,5)
+  assert.deepEqual(first.outputs.map(o=>o.path.join('.')).sort(),['line','line.end','line.start','tip'])
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['seam','joint']})),undefined)
+  const whole=await run(initial,'Assembly.ts',['tip'])
+  assert.equal(whole.receipt.counts.constructions,16)
+  const left=whole.outputs.find(o=>o.path.join('.')==='left.joint')!,right=whole.outputs.find(o=>o.path.join('.')==='right.joint')!
+  assert.ok(left&&right)
+  assert.equal(left.site,right.site)
+  assert.notEqual(left.instance,right.instance)
+  const geometry=(path:string)=>whole.result.canvasGeometry!.find(row=>row.path.join('.')===path)!
+  const lg=geometry('left.joint'),rg=geometry('right.joint')
+  assert.equal(lg.kind,'point');assert.equal(rg.kind,'point')
+  if(lg.kind==='point'&&rg.kind==='point')assert.deepEqual(lg.point,rg.point)
+  for(const side of ['left','right']){
+    const nav=await page.evaluate(path=>window.patternTest.selectiveNavigation({path}),[side,'joint'])
+    assert.equal(nav?.location?.file,'BodyFront.ts')
+    assert.deepEqual(nav?.selection.paths,[[side,'joint']])
+    assert.ok(nav?.location)
+    const inverse=await page.evaluate(({file,offset,previous})=>window.patternTest.selectiveNavigation({file,offset,previous}),
+      {file:nav.location.file,offset:nav.location.range.start+1,previous:{evaluation:nav.evaluation,selection:nav.selection}})
+    assert.deepEqual(inverse?.selection.paths,[[side,'joint']],'Reveal must return exact prior coincident instance')
+  }
+  const consumer=whole.sites.calls.find(c=>c.file==='Assembly.ts'&&c.operation==='segment')!
+  const reference=(selected:SourceOutput)=>referenceCopyExpressions(whole.sites,initial,whole.entry,whole.authority,'Assembly.ts',consumer.call.start,selected,whole.receipt.inputs).map(choice=>choice.expression)
+  assert.deepEqual(reference(left),['left.seam.joint'])
+  assert.deepEqual(reference(right),['right.seam.joint'])
+  for(const path of ['left.allowance','right.outline','face.eye']){
+    const hidden=whole.outputs.find(o=>o.path.join('.')===path)!
+    assert.ok(hidden)
+    assert.deepEqual(reference(hidden),[],path+' is private')
+  }
+  const proposal=await prepareReferencePick(whole.sites,initial,whole.entry,whole.authority,consumer.id,'start','left.seam.joint','pick',whole.plan)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(authority=>window.patternTest.notifyAuthority(authority),proposal.authority)
+  const candidate=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(candidate.status!=='success')assert.fail(JSON.stringify(candidate))
+  assert.ok(candidate.demand)
+  assert.deepEqual(candidate.canvasGeometry,whole.result.canvasGeometry,'coincident candidate has exactly same geometry')
+  assert.equal(verifySelectiveReferenceProposal(whole.plan,proposal.pattern.selective,whole.receipt,candidate.demand,proposal.edit,consumer,'start',left),true)
+  assert.equal(verifySelectiveReferenceProposal(whole.plan,proposal.pattern.selective,whole.receipt,candidate.demand,proposal.edit,consumer,'start',right),false,'same-coordinate wrong instance must not certify')
+  const again=await run(initial,'Hand.ts',['left','joint'])
+  assert.equal(again.receipt.counts.constructions,5)
+  assert.deepEqual(again.result.canvasGeometry,first.result.canvasGeometry)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['left','joint']})),undefined)
+  const changed={...initial,revision:'2',files:initial.files.map(file=>file.path==='BodyFront.ts'?{...file,text:file.text.replace('offset(face.neck,3,0)','offset(face.neck,5,0)')}:file)}
+  const updated=await run(changed,'Hand.ts',['tip'])
+  assert.equal(updated.receipt.counts.constructions,5)
+  const tip=updated.result.canvasGeometry!.find(row=>row.path.join('.')==='tip')!
+  assert.equal(tip.kind,'point')
+  if(tip.kind==='point')assert.deepEqual(tip.point,{x:12,y:0})
+  const updatedWhole=await run(changed,'Assembly.ts',['tip'])
+  assert.equal(updatedWhole.receipt.counts.constructions,16)
+  const updatedRight=updatedWhole.result.canvasGeometry!.find(row=>row.path.join('.')==='right.joint')!
+  assert.equal(updatedRight.kind,'point')
+  if(updatedRight.kind==='point')assert.deepEqual(updatedRight.point,{x:8,y:0})
+  const final=await run(changed,'Hand.ts',['right','joint'])
+  assert.equal(final.receipt.counts.constructions,5)
+  assert.deepEqual(final.result.canvasGeometry,updated.result.canvasGeometry)
+  // This valid dynamic export is in an unrelated file, not Hand's reachable
+  // import closure. It must not force ordinary execution or poison Hand.
+  const unrelated={...changed,revision:'3',files:changed.files.map(file=>file.path==='Assembly.ts'?{...file,text:file.text+`
+const Dynamic=definePart({draw:()=>{const marks=[];for(let i=0;i<2;i++)marks.push(point(i,9));return {drawing:{marks}}}})
+export const unsupported=canvas({draw:()=>Dynamic({})})
+`}:file)}
+  const isolated=await run(unrelated,'Hand.ts',['tip'])
+  assert.equal(isolated.receipt.counts.constructions,5)
+  assert.deepEqual(isolated.result.canvasGeometry,final.result.canvasGeometry)
+}))

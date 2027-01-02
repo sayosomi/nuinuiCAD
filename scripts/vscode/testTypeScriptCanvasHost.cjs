@@ -57,6 +57,115 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 // forced focus in place of the command's own navigation.
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
+const testSelectiveMultifile=async()=>{
+  const names=['Face.ts','BodyFront.ts','Hand.ts','Assembly.ts']
+  const counts=[3,5,5,16],ordinary=new Map()
+  const point=(view,name)=>view.geometry.find(row=>row.path.join('.')===name).point
+  const openView=async(name,selective,select)=>{
+    await cmd('workbench.action.closeAllEditors')
+    await until(()=>panels('nuinuiCAD.tsCanvas')===0,'previous preview disposed')
+    await cmd('nuinuiCAD.testTsSelectiveRead',selective)
+    const doc=await open('multifile/'+name)
+    if(select){
+      const start=doc.getText().indexOf(select)
+      assert.ok(start>=0)
+      vscode.window.activeTextEditor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+select.length))
+    }
+    await cmd('nuinuiCAD.openCanvas')
+    const view=await renderedAfter(0)
+    assert.ok(!view.diagnostic,view.diagnostic)
+    await until(canvasActive,'actual named file Canvas active')
+    assert.equal(panels('nuinuiCAD.tsCanvas'),1,'only explicitly opened Canvas exists')
+    if(selective)assert.equal(view.selectiveNativeCalls,counts[names.indexOf(name)])
+    else assert.equal(view.selectiveNativeCalls,undefined)
+    return {doc,view}
+  }
+  for(const name of names){
+    const {view}=await openView(name,false)
+    ordinary.set(name,view.geometry)
+    write({step:'multifile ordinary '+name})
+  }
+  write({step:'actual ordinary independent multi-file previews PASS'})
+  for(const name of names.slice(0,3)){
+    const {view}=await openView(name,true)
+    assert.deepEqual(view.geometry,ordinary.get(name))
+    write({step:'multifile private '+name,calls:view.selectiveNativeCalls})
+  }
+  const whole=await openView('Assembly.ts',true,'right.seam.joint')
+  const assembly=whole.doc,original=assembly.getText(),version=assembly.version
+  assert.deepEqual(whole.view.geometry,ordinary.get('Assembly.ts'))
+  write({step:'multifile private Assembly.ts',calls:whole.view.selectiveNativeCalls})
+  assert.deepEqual(point(whole.view,'left.joint'),point(whole.view,'right.joint'))
+  const at=(view,name)=>{const p=point(view,name);return {x:view.size.width/2+view.viewport.panX+p.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-p.y*view.viewport.zoom}}
+  const selection=(name)=>until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name},'exact coincident '+name)
+  const chooseCopy=async(side)=>{
+    const before=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    write({step:'multifile select '+side,...at(whole.view,side+'.joint')})
+    await selection(side+'.joint')
+    write({step:'multifile copy '+side})
+    const copied=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(before).find(o=>o.type==='referenceCopyResult'),'actual reference Copy '+side)
+    assert.equal(copied.expression,side+'.seam.joint')
+  }
+  await chooseCopy('left')
+  await chooseCopy('right')
+  write({step:'multifile definition right'})
+  const body=await until(()=>{
+    const e=vscode.window.activeTextEditor
+    return e?.document.uri.fsPath===path.join(root,'multifile','BodyFront.ts')&&e.document.getText(e.selection)==='offset(face.neck,3,0)'?e.document:undefined
+  },'F12 exact imported producer source')
+  write({step:'multifile reveal right'})
+  const right=await until(async()=>{
+    const o=await observation()
+    return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='right.joint')?o:undefined
+  },'Reveal returns selected actual instance')
+  assert.equal(right.generation,whole.view.generation)
+  assert.deepEqual(right.paths,[['right','joint']],'Reveal returns exact prior coincident instance')
+  write({step:'multifile reveal right exact',paths:right.paths})
+  const source=await vscode.window.showTextDocument(assembly,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
+  const start=original.indexOf('right.seam.joint')
+  source.selection=new vscode.Selection(assembly.positionAt(start),assembly.positionAt(start+'right.seam.joint'.length))
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pickSources.includes(assembly.uri.toString()),'actual native Pick source context')
+  const before=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  write({step:'multifile pick'})
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'actual complete Pick ready')
+  await until(canvasActive,'actual Pick Canvas active')
+  const joint=point(whole.view,'left.joint')
+  write({step:'multifile pick left',x:ready.size.width/2+ready.viewport.panX+joint.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-joint.y*ready.viewport.zoom})
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='staged'},'coincident other instance staged')
+  assert.equal(assembly.getText(),original);assert.equal(assembly.version,version)
+  write({step:'multifile pick confirm'})
+  const changed=original.replace('segment(right.seam.joint,hand.tip)','segment(left.seam.joint,hand.tip)')
+  await until(()=>assembly.getText()===changed,'exact native cross-instance reference write')
+  assert.equal(assembly.version,version+1)
+  const verified=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(before).find(o=>o.type==='referencePickVerified')
+  assert.equal(verified?.selectiveVerified,true)
+  const accepted=await renderedAfter(whole.view.generation)
+  assert.equal(accepted.selectiveNativeCalls,16)
+  assert.deepEqual(accepted.geometry,whole.view.geometry)
+  assert.equal(await assembly.save(),true)
+  await sourceUndoOrRedo(assembly,'undo',()=>assembly.getText()===original)
+  assert.equal(await assembly.save(),true)
+  const back=await openView('Hand.ts',true)
+  assert.deepEqual(back.view.geometry,ordinary.get('Hand.ts'))
+  const imported=await vscode.workspace.openTextDocument(body.uri)
+  const bodyOriginal=imported.getText()
+  const bodyChanged=bodyOriginal.replace('offset(face.neck,3,0)','offset(face.neck,5,0)')
+  await replace(imported,bodyChanged);assert.equal(await imported.save(),true)
+  const changedHand=await renderedAfter(back.view.generation)
+  assert.equal(changedHand.selectiveNativeCalls,5);assert.deepEqual(point(changedHand,'tip'),{x:12,y:0})
+  const changedWhole=await openView('Assembly.ts',true)
+  assert.deepEqual(point(changedWhole.view,'left.joint'),{x:8,y:0})
+  assert.deepEqual(point(changedWhole.view,'right.joint'),{x:8,y:0})
+  const changedPartial=await openView('Hand.ts',true)
+  assert.deepEqual(changedPartial.view.geometry,changedHand.geometry)
+  const importedAgain=await vscode.workspace.openTextDocument(body.uri)
+  await replace(importedAgain,bodyOriginal);assert.equal(await importedAgain.save(),true)
+  const restored=await renderedAfter(changedPartial.view.generation)
+  assert.equal(restored.selectiveNativeCalls,5);assert.deepEqual(restored.geometry,ordinary.get('Hand.ts'))
+  write({step:'actual multi-file ordinary/private previews, exact coincident instance Copy/Pick/F12/Reveal, saved imported edit and partial-whole-partial PASS'})
+  await cmd('workbench.action.closeAllEditors');await cmd('nuinuiCAD.testTsSelectiveRead',false)
+}
+
 const testSelectivePairCenter=async()=>{
   await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('selective-read.ts'),original=doc.getText(),version=doc.version
@@ -6425,6 +6534,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointProcessing'){await testEndpointProcessing();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSource'){await testOffsetSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetLine'){await testOffsetLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectiveMultifile'){await testSelectiveMultifile();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectiveMotion'){await testSelectiveMotion();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectiveRead'){await testSelectiveRead();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='splitGeometry'){await testSplitGeometry();write({pass:true});return}
