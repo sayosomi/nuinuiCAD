@@ -80,6 +80,8 @@ test('actual final CI aggregate refuses missing, failed or skipped required dedi
   const env = {...process.env};
   for (const name of ['NODE', 'FULL_NODE', 'VSCODE', 'RUST', 'PARITY', 'WORKFLOW', 'UNKNOWN']) env['CLASSIFICATION_' + name] = 'true';
   for (const name of ['NODE', 'RUST', 'FULL_ONE', 'FULL_TWO', 'FULL_THREE', 'FULL_FOUR', 'FULL_FIVE', 'FULL_SIX', 'LIFECYCLE', 'PARITY']) env[name + '_RESULT'] = 'success';
+  // This existing full-Node scenario does not select the changed-only route.
+  env.CHANGED_NODE_RESULT = 'skipped';
   env.CLASSIFICATION_RESULT = 'success';
   env.CLASSIFICATION_TS_RUNTIME = 'true';
   env.TS_RUNTIME_BUILD_RESULT = 'success';
@@ -96,4 +98,11 @@ test('actual final CI aggregate refuses missing, failed or skipped required dedi
   check({TS_RUNTIME_RESULT:''}, false);
   check({CLASSIFICATION_TS_RUNTIME:''}, false);
   check({CLASSIFICATION_TS_RUNTIME:'false', TS_RUNTIME_BUILD_RESULT:'skipped', TS_RUNTIME_RESULT:'skipped'}, true);
+  // The two independently required routes must both succeed when a changed-only
+  // Node selection also selects the dedicated TypeScript runtime.
+  const changed = {CLASSIFICATION_FULL_NODE:'false', CHANGED_NODE_RESULT:'success'};
+  check(changed, true);
+  check({...changed, CHANGED_NODE_RESULT:'skipped'}, false);
+  check({...changed, CHANGED_NODE_RESULT:''}, false);
+  check({...changed, TS_RUNTIME_RESULT:'skipped'}, false);
 });
