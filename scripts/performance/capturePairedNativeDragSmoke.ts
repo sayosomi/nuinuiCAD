@@ -23,6 +23,7 @@ const save=(path:string,value:unknown)=>writeFileSync(path,JSON.stringify(value,
 const atomic=(path:string,value:unknown)=>{save(path+".tmp",value);renameSync(path+".tmp",path)};
 const git=(...args:string[])=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
 const settings=JSON.stringify({"workbench.startupEditor":"none","workbench.colorTheme":"Dark Modern","window.menuStyle":"custom","security.workspace.trust.enabled":false,"nuinuiCAD.canvas.grid.snapEnabled":false});
+const prescribedViewport={zoom:1,panX:0,panY:0};
 const prescribedSurface={cssWidthPx:423,cssHeightPx:677,backingWidthPx:423,backingHeightPx:677,devicePixelRatio:1};
 const windowSizes={legacy:[1500,800],typescript:[1500,804]} as const;
 type Side=keyof typeof windowSizes;
@@ -36,8 +37,7 @@ async function main(){
   const pinned=build(),fixture=preparePairedDragFixture();
   const product=json<{version:string;commit:string}>(resolve(dirname(executable),"../Resources/app/product.json"));
   assert(product.version&&/^[a-f0-9]{40}$/.test(product.commit));
-  mkdirSync(output);save(join(output,"manifest.json"),{purpose:"one-trial-per-side correctness/calibration smoke only",scenario:"cartesian",build:pinned,code:product.version,codeCommit:product.commit,settingsSha256:sha(settings),fixtureSourceSha256:fixture.sourceSha256,equivalenceSha256:fixture.equivalenceSha256,surface:prescribedSurface,windowSizes,schedule:["legacy","typescript"]});
-  let previousZoom:number|undefined;
+  mkdirSync(output);save(join(output,"manifest.json"),{purpose:"one-trial-per-side correctness/calibration smoke only",scenario:"cartesian",build:pinned,code:product.version,codeCommit:product.commit,settingsSha256:sha(settings),fixtureSourceSha256:fixture.sourceSha256,equivalenceSha256:fixture.equivalenceSha256,surface:prescribedSurface,viewport:prescribedViewport,viewportRecipe:"native Reset View if initial transform differs",windowSizes,schedule:["legacy","typescript"]});
   const journal:{side:Side;status:"unattempted"|"running"|"failed"|"complete"}[]=[{side:"legacy",status:"unattempted"},{side:"typescript",status:"unattempted"}];
   const journalPath=join(output,"journal.json");save(journalPath,journal);
   for(const entry of journal){
@@ -66,9 +66,15 @@ async function main(){
       readBrowser=()=>canvas.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.snapshot());
       const settled=()=>canvas.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.settled());
       const current=async(version:number)=>wait(async()=>{const accepted=await settled();return accepted?.sourceVersion===version?accepted:undefined},"exact current formal next-rAF");
-      const initial:Settled=await current(opened.version);partial.initial=initial;
-      assert.deepEqual(initial.surface,prescribedSurface);assert(verifyPairedDragRows(initial.geometry.rows,fixture.initial),"initial complete geometry oracle");assert(Number.isFinite(initial.zoom)&&initial.zoom>0);
-      if(previousZoom!==undefined)assert.equal(initial.zoom,previousZoom,"paired viewport zoom must match");else previousZoom=initial.zoom;
+      const initialBeforeCalibration:Settled=await current(opened.version);partial.initialBeforeCalibration=initialBeforeCalibration;
+      assert.deepEqual(initialBeforeCalibration.surface,prescribedSurface);assert(verifyPairedDragRows(initialBeforeCalibration.geometry.rows,fixture.initial),"initial complete geometry oracle");
+      const calibrated=(frame:Settled)=>frame.zoom===prescribedViewport.zoom&&frame.viewport.panX===prescribedViewport.panX&&frame.viewport.panY===prescribedViewport.panY;
+      if(!calibrated(initialBeforeCalibration)){
+        const frame=window.frameLocator("iframe.webview").frameLocator("iframe#active-frame");
+        await frame.locator('[data-command-id="resetCanvasView"]').click();
+      }
+      const initial=calibrated(initialBeforeCalibration)?initialBeforeCalibration:await wait(async()=>{const frame=await settled();return frame?.sourceVersion===opened.version&&frame.at>initialBeforeCalibration.at&&calibrated(frame)?frame:undefined},"actual native Reset View formal repaint");
+      partial.initial=initial;assert.deepEqual(initial.surface,prescribedSurface);assert(verifyPairedDragRows(initial.geometry.rows,fixture.initial));assert(calibrated(initial));
       let sequence=0;
       const command=async(action:"snapshot"|"undo"|"finish",payload:Record<string,unknown>={})=>{
         const id=++sequence;atomic(config.requestPath,{sequence:id,action,...payload});return wait(async()=>{if(!existsSync(config.responsePath))return;const result=json<DragHostSnapshot&{sequence:number}>(config.responsePath);return result.sequence===id?result:undefined},`native Host ${action}`);

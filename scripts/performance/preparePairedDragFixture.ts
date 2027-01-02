@@ -6,7 +6,7 @@ import { preparePair } from "./prepareImportedPair";
 
 export type DragPoint=Readonly<{x:number;y:number}>;
 export type PairedDragScenario="cartesian"|"locked-start-bezier";
-export const PAIRED_DRAG_TARGET={x:-260,y:70} as const;
+export const PAIRED_DRAG_TARGET={x:-90,y:-240} as const;
 export const PAIRED_DRAG_DELTA={x:32,y:-24} as const;
 export const PAIRED_DRAG_GEOMETRY_TOLERANCE_MM=0.02; // existing native release geometry oracle tolerance, not a latency threshold
 export const PAIRED_DRAG_BACKGROUND_TOLERANCE_MM=1e-7;
@@ -56,7 +56,7 @@ export function pairedDragMotionOracle(scenario:PairedDragScenario,delta:DragPoi
 
 export function preparePairedDragFixture(){
   const pair=preparePair(),oldBody=`module MotionBody() {
-  point A = coordinate(x: -260, y: 70)
+  point A = coordinate(x: ${PAIRED_DRAG_TARGET.x}, y: ${PAIRED_DRAG_TARGET.y})
   point B = offset(from: A, dx: 45, dy: -20)
   line Rail = segment(start: A, end: B)
   curve Curve = bezier(start: A, end: B, startAngle: 25+0, startLength: 24, endAngle: 200, endLength: 20)
@@ -67,7 +67,7 @@ export function preparePairedDragFixture(){
 instance Motion = MotionBody()
 `;
   const tsBody=`const MotionBody = definePart(() => {
-  const A = point(-260, 70)
+  const A = point(${PAIRED_DRAG_TARGET.x}, ${PAIRED_DRAG_TARGET.y})
   const B = offset(A, 45, -20)
   const Rail = segment(A, B)
   const Curve = bezier(A, B, { startAngle: 25+0, startLength: 24, endAngle: 200, endLength: 20 })
@@ -97,7 +97,7 @@ instance Motion = MotionBody()
 // point or fixed-angle handle call. No formatter normalization or unrelated
 // source change is accepted. The native renderer supplies actual edited values.
 export function expectedPairedDragSource(side:"legacy"|"typescript",before:string,scenario:PairedDragScenario,values:DragPoint|number):string{
-  const label=scenario==="cartesian"?(side==="legacy"?"point A = coordinate(x: -260, y: 70)":"const A = point(-260, 70)"):
+  const label=scenario==="cartesian"?(side==="legacy"?`point A = coordinate(x: ${PAIRED_DRAG_TARGET.x}, y: ${PAIRED_DRAG_TARGET.y})`:`const A = point(${PAIRED_DRAG_TARGET.x}, ${PAIRED_DRAG_TARGET.y})`):
     "startAngle: 25+0, startLength: 24";
   assert.equal(before.split(label).length,2,"unique authored drag source site");
   const replacement=scenario==="cartesian"?(()=>{assert(typeof values!=="number"&&Number.isFinite(values.x)&&Number.isFinite(values.y));return side==="legacy"?`point A = coordinate(x: ${values.x}, y: ${values.y})`:`const A = point(${values.x}, ${values.y})`;})():
@@ -108,7 +108,7 @@ export function expectedPairedDragSource(side:"legacy"|"typescript",before:strin
 export function verifyPairedDragReleaseSource(side:"legacy"|"typescript",scenario:PairedDragScenario,delta:DragPoint,before:string,after:string):string|undefined{
   const fixture=preparePairedDragFixture(),files=side==="legacy"?fixture.legacyFiles:fixture.typescriptFiles;
   if(before!==files[0][1])return;
-  const token=scenario==="cartesian"?(side==="legacy"?"point A = coordinate(x: -260, y: 70)":"const A = point(-260, 70)"):"startAngle: 25+0, startLength: 24";
+  const token=scenario==="cartesian"?(side==="legacy"?`point A = coordinate(x: ${PAIRED_DRAG_TARGET.x}, y: ${PAIRED_DRAG_TARGET.y})`:`const A = point(${PAIRED_DRAG_TARGET.x}, ${PAIRED_DRAG_TARGET.y})`):"startAngle: 25+0, startLength: 24";
   const offset=before.indexOf(token);if(offset<0||offset!==before.lastIndexOf(token))return;
   const prefix=before.slice(0,offset),suffix=before.slice(offset+token.length);
   if(!after.startsWith(prefix)||!after.endsWith(suffix)||after.length<prefix.length+suffix.length)return;

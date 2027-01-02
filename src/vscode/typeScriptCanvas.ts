@@ -190,6 +190,7 @@ let pairedPaintSequence=0
 const send=(m:PreviewViewMessage)=>{if(m.type==='coldProbeRequest'||m.type==='coldProbeResult'||m.type==='coldProbeRetired'||m.type==='paintLayerNavigationRetired'||m.type==='paintLayerNavigationRequest'||m.type==='paintLayerNavigationResolved'||m.type==='paintMotionRequest'||m.type==='paintMotionCandidate'||m.type==='paintMotionRetired'||m.type==='numericDragBusy'||m.type==='numericActivationOwnerProbe'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const pairedDragObserver=installPairedDragBrowserObserver(canvas)
+let pairedDragAcceptedVersion:{generation:number;version:number}|undefined
 const pairedDragSurface=()=>({cssWidthPx:size().width,cssHeightPx:size().height,backingWidthPx:canvas.width,backingHeightPx:canvas.height,devicePixelRatio:window.devicePixelRatio||1})
 const pairedDragKey=(values:NumericDragValues)=>JSON.stringify([values.dx,values.dy])
 const status=document.querySelector<HTMLElement>('[role=status]')!
@@ -997,6 +998,14 @@ function paint(){
   if(observePaired)pairedPaintSequence++
   pairedDragObserver?.paintOccurred()
   return phases
+}
+// Capture-only current ordinary repaint, including the real Reset View
+// command used to calibrate pointer input. No publication or Source authority.
+function observePairedOrdinaryFormalPaint(){
+  const accepted=pairedDragAcceptedVersion;
+  if(!pairedDragObserver||accepted?.generation!==generation||lastDisplay?.generation!==generation||!navigationData||lastDisplay.privateResult||provisionalDisplay||commitDisplay||activeDrag||activePick)return;
+  const captured=lastDisplay,capturedGeometry=geometry,capturedViewport=viewport,capturedGeneration=generation,capturedSurface=pairedDragSurface(),normalized=typescriptPairedDragPaintGeometry(visibleGeometry());
+  if(normalized)pairedDragObserver.formalPaint({sourceVersion:accepted.version,geometry:normalized,surface:capturedSurface,zoom:viewport.zoom,viewport:{panX:viewport.panX,panY:viewport.panY},stillCurrent:()=>pairedDragAcceptedVersion===accepted&&lastDisplay===captured&&geometry===capturedGeometry&&viewport===capturedViewport&&generation===capturedGeneration&&JSON.stringify(pairedDragSurface())===JSON.stringify(capturedSurface)&&!provisionalDisplay&&!commitDisplay&&!activeDrag&&!activePick&&document.visibilityState==='visible'})
 }
 const refreshActiveDragFeedback=()=>{
   if(activeDrag?.mixedGuideShown&&!activeDrag.released){
@@ -1853,7 +1862,7 @@ window.addEventListener('message',async event=>{
         if(showDraggableTargets)requestDraggableRoster()}
     }
     send({type:'rendered',generation,...(current.paintOnly?{paintOnly:true as const}:{}),...(observe&&current.result.demand?{selectiveNativeCalls:current.result.demand.counts.constructions,selectiveNativeDispatches:current.result.demand.counts.dispatches,selectiveParts:current.result.demand.counts.parts}:observe&&current.paintOnly?{selectiveNativeCalls:0,selectiveNativeDispatches:0,selectiveParts:0}:{}),selectedPaths:selection.paths,grid,viewName:current.name,paths:geometry.map(item=>[...item.path]),geometry,viewport,size:size(),...(current.result.offsetWarnings?{warnings:current.result.offsetWarnings}:{})})
-    if(pairedDragObserver&&lastDisplay?.generation===generation&&navigationData&&current.sites&&!current.readOnly&&!current.paintOnly){const captured=lastDisplay,capturedGeometry=geometry,capturedViewport=viewport,capturedGeneration=generation,capturedSurface=pairedDragSurface(),normalized=typescriptPairedDragPaintGeometry(visibleGeometry());if(normalized)pairedDragObserver.formalPaint({sourceVersion:message.pairedDragSourceVersion??-1,geometry:normalized,surface:capturedSurface,zoom:viewport.zoom,viewport:{panX:viewport.panX,panY:viewport.panY},stillCurrent:()=>lastDisplay===captured&&geometry===capturedGeometry&&viewport===capturedViewport&&generation===capturedGeneration&&JSON.stringify(pairedDragSurface())===JSON.stringify(capturedSurface)&&!provisionalDisplay&&!commitDisplay&&!activeDrag&&!activePick&&document.visibilityState==='visible'})}
+    if(pairedDragObserver&&lastDisplay?.generation===generation&&navigationData&&current.sites&&!current.readOnly&&!current.paintOnly&&message.pairedDragSourceVersion!==undefined){pairedDragAcceptedVersion={generation,version:message.pairedDragSourceVersion};observePairedOrdinaryFormalPaint()}
     if(pairedDrawnAt!==undefined&&pairedPaintSequence>pairedPaintBefore&&lastDisplay?.generation===generation&&navigationData&&current.sites&&!current.readOnly){
       const displayed=lastDisplay,drawnAt=pairedDrawnAt,capturedGeneration=generation,capturedGeometry=geometry;
       const capturedSize=size(),capturedViewport=viewport,sourceFingerprint=navigationData.sites.identity.sourceFingerprint;
@@ -1923,6 +1932,7 @@ function runViewportCommand(command:PreviewViewportCommand,anchor?:CanvasPositio
       {width,height,...(anchor??{x:width/2,y:height/2})},normalizeCanvasZoom)
   }else return
   paintViewport()
+  if(command==='resetCanvasView')observePairedOrdinaryFormalPaint()
   if(!anchor)reportInteraction()
 }
 viewportElement.addEventListener('wheel',event=>{

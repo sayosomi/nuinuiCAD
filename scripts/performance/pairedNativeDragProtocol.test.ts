@@ -63,7 +63,7 @@ test("paired drag plan and fixture preserve imported Panels and independent curv
   assert.deepEqual(get(locked,"Motion.A"),get(zero,"Motion.A"));assert.deepEqual(get(locked,"Motion.B"),get(zero,"Motion.B"));
   assert.deepEqual(get(locked,"Motion.Curve").slice(4),get(zero,"Motion.Curve").slice(4));assert.notDeepEqual(get(locked,"Motion.Follower"),get(zero,"Motion.Follower"));
   for(const engine of ["legacy","typescript"] as const){const text=engine==="legacy"?fixture.legacyFiles[0][1]:fixture.typescriptFiles[0][1];
-    const next=expectedPairedDragSource(engine,text,"cartesian",{x:-228,y:46});assert(verifyPairedDragReleaseSource(engine,"cartesian",PAIRED_DRAG_DELTA,text,next));
+    const next=expectedPairedDragSource(engine,text,"cartesian",{x:PAIRED_DRAG_TARGET.x+PAIRED_DRAG_DELTA.x,y:PAIRED_DRAG_TARGET.y+PAIRED_DRAG_DELTA.y});assert(verifyPairedDragReleaseSource(engine,"cartesian",PAIRED_DRAG_DELTA,text,next));
     assert(!verifyPairedDragReleaseSource(engine,"cartesian",PAIRED_DRAG_DELTA,text,next.replace("Panel000","Other")));
     assert(!verifyPairedDragReleaseSource(engine,"cartesian",PAIRED_DRAG_DELTA,text,text));
     const len=24+PAIRED_DRAG_DELTA.x*Math.cos(25*Math.PI/180)+PAIRED_DRAG_DELTA.y*Math.sin(25*Math.PI/180),lockedSource=expectedPairedDragSource(engine,text,"locked-start-bezier",len);
@@ -85,4 +85,16 @@ test("cancel and delayed-response negative require zero native writes and origin
   assert(verifyCancelledNativeDrag(good,oracle));assert(!verifyCancelledNativeDrag({...good,sourceWrites:1},oracle));assert(!verifyCancelledNativeDrag({...good,afterVersion:11},oracle));
   assert(!verifyCancelledNativeDrag({...good,laterFrames:[frame(20,350,"preview",10)]},oracle));
   assert(!verifyCancelledNativeDrag({...good,restoredFrame:frame(20,250,"formal",10)},oracle));
+});
+
+// At the predeclared native Reset View transform, both sides must see the
+// entire pointer path, with no imported background element near the target.
+test("gesture start and endpoint lie inside the fixed actual viewport outside the imported background",()=>{
+  const ys=fixture.background.flatMap(row=>row.coordinates.filter((_,index)=>index%2===1));
+  const backgroundBottom=Math.min(...ys);
+  for(const p of [PAIRED_DRAG_TARGET,{x:PAIRED_DRAG_TARGET.x+PAIRED_DRAG_DELTA.x,y:PAIRED_DRAG_TARGET.y+PAIRED_DRAG_DELTA.y}]){
+    assert(p.y<backgroundBottom-24);
+    const pixel={x:surface.cssWidthPx/2+p.x,y:surface.cssHeightPx/2-p.y};
+    assert(pixel.x>24&&pixel.x<surface.cssWidthPx-24&&pixel.y>24&&pixel.y<surface.cssHeightPx-24);
+  }
 });
