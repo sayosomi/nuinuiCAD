@@ -813,6 +813,19 @@ const testSelectiveMotion=async()=>{
     write({step:'styled motion hide point layer',x:view.size.width/2+view.viewport.panX+base.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-base.y*view.viewport.zoom})
     await until(()=>fs.existsSync(path.join(root,'styled-motion-hidden')),'actual hidden point layer pointer attempt')
     assert.deepEqual(await traffic(),before);assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+    if(vector){
+      const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+      const at=doc.getText().indexOf('x:10}')+2;assert.ok(at>1)
+      editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+2))
+      await until(async()=>vscode.window.activeTextEditor===editor&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step,'actual hidden Layer direct literal Source Step ready')
+      const start=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+      await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(start).some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'actual hidden Layer Step retires without writing')
+      assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(start).some(o=>o.type==='numericDragPrepared'))
+      assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+      assert.deepEqual(await traffic(),before)
+      write({step:'styled motion hidden Layer Source Step refused PASS'})
+    }
     write({step:'styled motion hidden refused'})
     const witness=await until(()=>{const file=path.join(root,'styled-motion-shown');if(fs.existsSync(file))return JSON.parse(fs.readFileSync(file,'utf8'))},'actual point Layer restored')
     // Layer restore publishes the current interaction viewport. A hidden
