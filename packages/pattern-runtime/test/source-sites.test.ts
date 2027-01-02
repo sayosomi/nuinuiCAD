@@ -1631,3 +1631,14 @@ test('Named public membership may remove an unused key only from a nonexported C
     assert.equal(unsafe.propose(['upper']),undefined,variant)
   }
 })
+
+test('Named membership must not remove through unproven identity-returning presentation aliases',()=>{
+  const base=membershipFixture('side, upper','const styled=style(cutting,{color:"accent"});return {drawing:{styled},refs:{styled}}')
+    .replace('canvas,definePart,point,segment,','canvas,definePart,point,segment,style,').replace('const Draw=','export const Draw=')
+  const edit=membership(base)
+  assert.equal(edit.inspection,undefined,'an exported presentation alias can publish the same record')
+  assert.equal(edit.propose(['upper']),undefined)
+  const local=base.replace('export const Draw=','const Draw=').replace('return {drawing:{styled},refs:{styled}}','const count=Object.keys(styled).length;return {drawing:{styled},refs:{count}}')
+  assert.equal(membership(local).inspection,undefined,'dynamic reads through the returned identity cannot be proved')
+  assert.equal(membership(local).propose(['upper']),undefined)
+})
