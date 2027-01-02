@@ -98,7 +98,7 @@ exports.run=async()=>{
      assert(changes.length<=8&&changes.every(c=>Math.abs(c.after-c.before)===1),'no replay or non-native step')
      const rendered=async(x,dx=18)=>wait(async()=>{const o=await cmd('nuinuiCAD.testTsCanvasObservation');return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='hand.tip'&&g.point.x===dx+x)?o:false},'actual current ordinary Canvas after Step',12000)
      let current=await rendered(expected);verifyFixed(current)
-     write({event:'retain-more-result',phase:'retain-more',initial,expected,changes,offered:8,beforeCounts,afterCounts:(await cmd('nuinuiCAD.testTsCanvasCommandContext')).numericStepCounts})
+     write({event:'retain-more-result',phase:'retain-more',initial,expected,changes,offered:8,beforeCounts,afterCounts:(await cmd('nuinuiCAD.testTsCanvasCommandContext')).numericStepCounts,render:current})
      await visualComplete('retain-more')
      listener.dispose()
      const history=async(name,prior,expectedText,dx)=>{
