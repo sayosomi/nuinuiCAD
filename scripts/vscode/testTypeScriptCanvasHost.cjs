@@ -501,6 +501,167 @@ const testJointPresentation=async()=>{
   assert.equal(afterSourceTraffic.workers,afterPaintTraffic.workers+1)
   assert.equal(doc.getText(),external);assert.equal(doc.version,changedVersion)
   write({step:'joint first Source interaction fresh proof PASS',ms:Date.now()-firstSourceStart,afterPaintTraffic,afterSourceTraffic,nativeDispatches:refreshed.selectiveNativeDispatches,parts:refreshed.selectiveParts})
+  let current=refreshed,sourceText=external,width=25
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  const paintChange=async(nextWidth)=>{
+    const before=await traffic(),start=Date.now()
+    sourceText=sourceText.replace('widthPx:'+width,'widthPx:'+nextWidth);width=nextWidth
+    await replace(doc,sourceText)
+    const view=await renderedAfter(current.generation)
+    assert.ok(!view.diagnostic,view.diagnostic)
+    assert.equal(view.paintOnly,true);assert.equal(view.selectiveNativeDispatches,0);assert.equal(view.selectiveParts,0)
+    assert.equal((await traffic()).workers,before.workers)
+    current=view
+    return {before,ms:Date.now()-start}
+  }
+  const markSource=async(expression,offset=0,length=expression.length)=>{
+    const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=sourceText.indexOf(expression);assert.ok(at>=0)
+    source.selection=new vscode.Selection(doc.positionAt(at+offset),doc.positionAt(at+offset+length))
+    return source
+  }
+  const freshMarker=async()=>{
+    const h=await history()
+    return {renders:h.filter(o=>o.type==='rendered').length,workers:(await traffic()).workers,ms:Date.now(),generation:current.generation}
+  }
+  const finishFresh=async(marker,step)=>{
+    const frame=await until(async()=>{const h=await history();return h.filter(o=>o.type==='rendered').slice(marker.renders).find(o=>o.generation>marker.generation)},'fresh actual Source frame '+step)
+    assert.ok(!frame.diagnostic,frame.diagnostic);assert.equal(frame.paintOnly,undefined)
+    assert.equal(frame.selectiveNativeDispatches,initial.selectiveNativeDispatches);assert.equal(frame.selectiveParts,initial.selectiveParts)
+    assert.equal((await traffic()).workers,marker.workers+1);current=frame
+    write({step:'joint first '+step+' fresh PASS',ms:Date.now()-marker.ms,workers:marker.workers+1,dispatches:frame.selectiveNativeDispatches,parts:frame.selectiveParts})
+  }
+  await paintChange(26)
+  await markSource('return {drawing:{left',0,0)
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'paint-only F12 Canvas active')
+  click('joint paint first definition line',current,10,20)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='right.outline.top'},'paint-only F12 current path')
+  let firstMarker=await freshMarker()
+  write({step:'joint paint first definition'})
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='segment(base,offset(base,20,0))','fresh actual first F12')
+  await finishFresh(firstMarker,'F12')
+  await paintChange(7)
+  await markSource('point(5,5)')
+  firstMarker=await freshMarker()
+  write({step:'joint paint first reveal'})
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.temporaryPaths?.some(p=>p.join('.')==='hidden')&&!o.selectedPaths?.some(p=>p.join('.')==='hidden')},'fresh actual hidden first Reveal nonhit')
+  await finishFresh(firstMarker,'Reveal')
+  await paintChange(8)
+  await markSource('point(0,40)','point(0,'.length,2)
+  firstMarker=await freshMarker()
+  write({step:'joint paint first inspection'})
+  await until(async()=>(await history()).some(o=>o.type==='inspectionCopied'&&o.copy==='40'&&o.generation>firstMarker.generation),'fresh actual first inspection Copy')
+  await finishFresh(firstMarker,'inspection')
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'fit current Canvas before first Pick')
+  await cmd('nuinuiCAD.fitDrawing')
+  await paintChange(9)
+  const pickSource='segment(base,right.edge.end)'
+  await markSource(pickSource,'segment(base,'.length,'right.edge.end'.length)
+  firstMarker=await freshMarker()
+  write({step:'joint paint first Pick'})
+  const pickedReady=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'&&o.generation>firstMarker.generation?o:undefined},'fresh actual first Pick ready')
+  await finishFresh(firstMarker,'Pick')
+  await until(canvasActive,'fresh first Pick Canvas active')
+  click('joint paint first Pick target',pickedReady,20,40)
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===pickedReady.request&&o.status==='staged'},'fresh first Pick actual target')
+  write({step:'joint paint first Pick confirm'})
+  const expected=sourceText.replace(pickSource,'segment(base,target)')
+  await until(()=>doc.getText()===expected,'fresh first Pick actual source commit')
+  current=await renderedAfter(current.generation);sourceText=expected
+  assert.deepEqual(current.geometry.find(g=>g.path.join('.')==='consumer').end,{x:20,y:40})
+  assert.equal((await history()).find(o=>o.type==='referencePickVerified'&&o.generation===pickedReady.generation&&o.request===pickedReady.request)?.selectiveVerified,true)
+  write({step:'joint paint first Pick complete PASS'})
+  // Actual held fresh candidate: away->back selection under the same source
+  // revision must retire invocation, even though final selection is equal.
+  await paintChange(10)
+  const away=await markSource('point(5,5)'),saved=away.selection
+  const revealCount=(await history()).filter(o=>o.type==='revealApplied').length
+  firstMarker=await freshMarker()
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  write({step:'joint paint cancel away start'})
+  await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.generation>firstMarker.generation},'held fresh Source candidate before away')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,true)
+  const awayChanged=new Promise(resolve=>{const sub=vscode.window.onDidChangeTextEditorSelection(e=>{if(e.textEditor===away&&!e.selections[0]?.isEqual(saved)){sub.dispose();resolve()}})})
+  away.selection=new vscode.Selection(doc.positionAt(0),doc.positionAt(0));await awayChanged
+  await until(async()=>!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,'away event permanently retires intent')
+  const backChanged=new Promise(resolve=>{const sub=vscode.window.onDidChangeTextEditorSelection(e=>{if(e.textEditor===away&&e.selections[0]?.isEqual(saved)){sub.dispose();resolve()}})})
+  away.selection=saved;await backChanged
+  await cmd('nuinuiCAD.testTsCanvasHold',false)
+  await finishFresh(firstMarker,'away-back cancellation')
+  assert.equal((await history()).filter(o=>o.type==='revealApplied').length,revealCount)
+  assert.equal(doc.getText(),sourceText)
+  // Actual Source Escape key while fresh candidate is held, not a stale
+  // final equality check. Fresh preview can finish but must not enter Pick.
+  await paintChange(11)
+  await markSource('segment(base,target)','segment(base,'.length,'target'.length)
+  const pickCountBefore=(await history()).filter(o=>o.type==='referencePickStatus'&&o.status==='ready').length
+  firstMarker=await freshMarker()
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  write({step:'joint paint cancel Escape start'})
+  await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.generation>firstMarker.generation},'held fresh Source candidate before Escape')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,true)
+  write({step:'joint paint cancel Escape key'})
+  await until(async()=>!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,'actual Source Escape retires intent')
+  await cmd('nuinuiCAD.testTsCanvasHold',false)
+  await finishFresh(firstMarker,'Escape cancellation')
+  assert.equal((await history()).filter(o=>o.type==='referencePickStatus'&&o.status==='ready').length,pickCountBefore)
+  assert.equal(doc.getText(),sourceText)
+  write({step:'joint paint queued away/back and Escape cannot replay PASS'})
+  await paintChange(12)
+  await markSource('segment(base,target)','segment(base,'.length,'target'.length)
+  const staleReadyCount=(await history()).filter(o=>o.type==='referencePickStatus'&&o.status==='ready').length
+  const queuedGeneration=current.generation
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  write({step:'joint paint cancel changed doc start'})
+  await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.generation>queuedGeneration},'held fresh Source candidate before actual editor change')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,true)
+  sourceText=sourceText.replace('widthPx:12','widthPx:13');width=13
+  await replace(doc,sourceText)
+  await until(async()=>!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,'external editor revision retires queued Source')
+  await cmd('nuinuiCAD.testTsCanvasHold',false)
+  current=await until(async()=>{const h=await history();return h.filter(o=>o.type==='rendered'&&o.generation>queuedGeneration+1).at(-1)},'new author revision accepted instead of retired fresh candidate')
+  assert.ok(!current.diagnostic,current.diagnostic)
+  assert.equal((await history()).filter(o=>o.type==='referencePickStatus'&&o.status==='ready').length,staleReadyCount)
+  assert.equal(doc.getText(),sourceText)
+  write({step:'joint paint queued changed doc cannot replay PASS'})
+  // Actual failed Worker transport (invalid Test-only script) at the exact
+  // held fresh revision. Terminal failure must retire context even without
+  // acceptedDisplay; the queued author action must never replay.
+  if(!current.paintOnly)await paintChange(14)
+  const failedGeneration=current.generation
+  const failureReadyCount=(await history()).filter(o=>o.type==='referencePickStatus'&&o.status==='ready').length
+  await markSource('segment(base,target)','segment(base,'.length,'target'.length)
+  await cmd('nuinuiCAD.testTsCanvasPaintRefreshFailure','worker')
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  write({step:'joint paint terminal Worker start'})
+  await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.generation>failedGeneration},'held actual failed refresh candidate')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,true)
+  await cmd('nuinuiCAD.testTsCanvasHold',false)
+  current=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.generation>failedGeneration&&o.diagnostic?o:undefined},'actual failed Worker terminal report')
+  await until(async()=>!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,'failed Worker retires pending context')
+  assert.equal((await history()).filter(o=>o.type==='referencePickStatus'&&o.status==='ready').length,failureReadyCount)
+  assert.equal(doc.getText(),sourceText)
+  write({step:'joint paint failed Worker cannot replay PASS',diagnostic:current.diagnostic})
+  const recoveryGeneration=current.generation
+  sourceText=sourceText.replace('widthPx:'+width,'widthPx:15');width=15
+  await replace(doc,sourceText)
+  current=await renderedAfter(recoveryGeneration)
+  assert.ok(!current.diagnostic,current.diagnostic);assert.equal(current.paintOnly,undefined)
+  await paintChange(16)
+  const compilerFailedGeneration=current.generation
+  await markSource('segment(base,target)','segment(base,'.length,'target'.length)
+  await cmd('nuinuiCAD.testTsCanvasPaintRefreshFailure','compiler')
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  write({step:'joint paint terminal compiler start'})
+  await until(async()=>{const o=await observation();return o?.type==='referenceDraftFailurePending'&&o.generation>compilerFailedGeneration},'held exact terminal compiler failure')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,true)
+  await cmd('nuinuiCAD.testTsCanvasHold',false)
+  current=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.generation>compilerFailedGeneration&&o.diagnostic?o:undefined},'terminal compiler diagnostic report')
+  assert.match(current.diagnostic,/Test-only paint Source compiler failure/)
+  await until(async()=>!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,'failed compiler retires pending context')
+  assert.equal((await history()).filter(o=>o.type==='referencePickStatus'&&o.status==='ready').length,failureReadyCount)
+  assert.equal(doc.getText(),sourceText)
+  write({step:'joint paint failed compiler cannot replay PASS'})
   await cmd('workbench.action.closeAllEditors');await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
 const testSelectiveRead=async()=>{
