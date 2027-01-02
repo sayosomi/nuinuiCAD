@@ -1582,39 +1582,6 @@ try{
     await palette.getByText('second',{exact:true}).waitFor({state:'visible',timeout:5000})
     await palette.getByText('second',{exact:true}).click()
   }
-  if(testScenario==='namedReference'){
-    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
-    const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])')
-    const canvasKey=async(step,key)=>{
-      await waitCommandStep(step);await waitForCanvasInput(canvas);await window.keyboard.press(key)
-    }
-    const sourceKey=async(step,key)=>{
-      await waitCommandStep(step)
-      await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
-      await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
-      await window.keyboard.press(key)
-    }
-    const click=async(step)=>{
-      await waitCommandStep(step)
-      const row=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).find(row=>row.step===step)
-      await canvas.click({position:{x:row.x,y:row.y}})
-    }
-    await click('Named reference body overlap')
-    const overlap=frame.locator('.canvas-overlap-candidate-menu--ordinary')
-    await overlap.getByText('cutting.side',{exact:true}).waitFor({state:'visible'})
-    await overlap.getByText('other.side',{exact:true}).waitFor({state:'visible'})
-    await overlap.getByText('cutting.side',{exact:true}).click()
-    await canvasKey('Named reference Copy',process.platform==='darwin'?'Meta+c':'Control+c')
-    await canvasKey('Named reference Canvas F12','F12')
-    await sourceKey('Named reference exact key Reveal',process.platform==='darwin'?'Control+Shift+c':'Control+Shift+Alt+c')
-    await sourceKey('Named reference Pick','Alt+Enter')
-    await click('Named reference endpoint overlap')
-    const picker=frame.locator('.reference-pick-candidate-menu')
-    await picker.getByText('cutting.side.end',{exact:true}).waitFor({state:'visible'})
-    await picker.getByText('other.side.end',{exact:true}).waitFor({state:'visible'})
-    await picker.getByText('cutting.side.end',{exact:true}).click()
-    await canvasKey('Named reference confirm','Enter')
-  }
   if(testScenario==='namedSource'){
     const sourceFocus=async()=>{
       await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
@@ -1908,6 +1875,39 @@ try{
     await sourceKey('multifile pick','Alt+Enter')
     await click('multifile pick left','left.joint',true)
     await canvasKey('multifile pick confirm','Enter')
+  }
+  if(testScenario==='namedReference'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])')
+    const canvasKey=async(step,key)=>{
+      await waitCommandStep(step);await waitForCanvasInput(canvas);await window.keyboard.press(key)
+    }
+    const sourceKey=async(step,key)=>{
+      await waitCommandStep(step)
+      await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
+      await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
+      await window.keyboard.press(key)
+    }
+    const click=async(step)=>{
+      await waitCommandStep(step)
+      const row=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).find(row=>row.step===step)
+      await canvas.click({position:{x:row.x,y:row.y}})
+    }
+    await click('Named reference body overlap')
+    const overlap=frame.locator('.canvas-overlap-candidate-menu--ordinary')
+    await overlap.getByText('cutting.side',{exact:true}).waitFor({state:'visible'})
+    await overlap.getByText('other.side',{exact:true}).waitFor({state:'visible'})
+    await overlap.getByText('cutting.side',{exact:true}).click()
+    await canvasKey('Named reference Copy',process.platform==='darwin'?'Meta+c':'Control+c')
+    await canvasKey('Named reference Canvas F12','F12')
+    await sourceKey('Named reference exact key Reveal',process.platform==='darwin'?'Control+Shift+c':'Control+Shift+Alt+c')
+    await sourceKey('Named reference Pick','Alt+Enter')
+    await click('Named reference endpoint overlap')
+    const picker=frame.locator('.reference-pick-candidate-menu')
+    await picker.getByText('cutting.side.end',{exact:true}).waitFor({state:'visible'})
+    await picker.getByText('other.side.end',{exact:true}).waitFor({state:'visible'})
+    await picker.getByText('cutting.side.end',{exact:true}).click()
+    await canvasKey('Named reference confirm','Enter')
   }
   if(testScenario==='geometryAnnotations'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
