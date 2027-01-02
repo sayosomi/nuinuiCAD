@@ -994,7 +994,14 @@ function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],
 function report(error:string){retirePaintLayer();if(drag?.paintMotion)clearPendingPointer();send({type:'previewTerminalFailure',generation});if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
-  if(!message||!Number.isSafeInteger(message.generation)||message.generation!<generation)return
+  if(!message||!Number.isSafeInteger(message.generation))return
+  if(message.generation!<generation){
+    // Test-only readback of the existing global generation refusal; old
+    // owner replies never reach an operation handler or mutate live state.
+    if(observe&&message.type==='numericActivationOwnerReceipt'&&typeof message.intent==='number'&&typeof message.epoch==='number')
+      send({type:'numericActivationOwnerIgnored',generation,epoch:message.epoch,intent:message.intent})
+    return
+  }
   if(message.type==='resolvePaintLayerNavigation'){
     if(message.generation!==generation||!message.intent||!message.sourceFingerprint)return
     const prior=pendingPaintLayer;pendingPaintLayer=undefined

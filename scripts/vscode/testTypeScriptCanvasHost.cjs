@@ -2318,9 +2318,12 @@ const testActiveLocalBlur=async(mode)=>{
         // Actual native Source revision without moving focus or authorizing
         // a numeric edit; the preserved old receipt must become inert.
         await replace(doc,initial+'// changed active owner source\n')
-        await renderedAfter(view.generation)
+        const revised=await renderedAfter(view.generation)
         assert.equal(doc.version,version+1)
+        assert.equal(doc.getText(),initial+'// changed active owner source\n')
+        write({step:'actual active owner source revision accepted',generation:revised.generation,version:doc.version})
         assert.equal(await gate('release-owner-receipt'),1)
+        write({step:'actual old owner receipt released after revision'})
         await until(async()=>(await history()).some(o=>o.type==='numericActivationOwnerIgnored'&&o.epoch===before.epoch),'actual stale owner receipt ignored by renderer')
         write({step:'local blur owner retired'})
         await until(()=>fs.existsSync(path.join(root,'local-blur-released')),'actual native pointer release after revision')
