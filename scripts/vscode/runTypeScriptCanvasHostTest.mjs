@@ -2252,6 +2252,11 @@ try{
     const readStep=name=>readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step===name)
     const assertSource=()=>window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor'),{},{timeout:5000})
     const focusChain=async()=>{assert.ok(await frame.locator('canvas').evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el))}
+    const passiveFocus=async(label,phase)=>{
+      const observe=locator=>locator.evaluate(el=>({focused:el.ownerDocument.hasFocus(),active:el.ownerDocument.activeElement===el,activeTag:el.ownerDocument.activeElement?.tagName,visibility:el.ownerDocument.visibilityState,captured:typeof el.hasPointerCapture==='function'?el.hasPointerCapture(1):undefined,at:performance.timeOrigin+performance.now()}))
+      const outer=await observe(window.locator('iframe.webview')),wrapper=await observe(window.frameLocator('iframe.webview').locator('iframe#active-frame')),inner=await observe(canvas)
+      writeFileSync(join(scratch,'activation-focus.ndjson'),JSON.stringify({label,phase,outer,wrapper,inner})+'\n',{flag:'a'})
+    }
     for(const kind of ['seed','direct','blank-control','held-positive','held-early-up','held-blur','held-revision']){
       const label='TS activation '+kind
       await waitCommandStep(label+' ready')
@@ -2269,12 +2274,14 @@ try{
       const x=box.x+stage.origin.x,y=box.y+stage.origin.y
       assert.ok(await canvas.evaluate((el,p)=>{const r=el.getBoundingClientRect();return el.ownerDocument.elementFromPoint(r.left+p.x,r.top+p.y)===el},stage.origin),'native target uncovered')
       if(kind==='direct'||kind.startsWith('held-'))await assertSource()
+      await passiveFocus(label,'before-down')
       // Direct path: no reveal/focus/caret operation between native down and
       // its immediate first threshold-crossing motion. Wait only after move
       // for actual product frame to verify functional release.
       await window.mouse.move(x,y)
       await window.mouse.down({button:'left'})
       await window.mouse.move(x+stage.delta.x,y+stage.delta.y)
+      await passiveFocus(label,'after-first-move')
       if(kind.startsWith('held-')){
         await waitCommandStep(label+' held')
         if(kind!=='held-positive'){

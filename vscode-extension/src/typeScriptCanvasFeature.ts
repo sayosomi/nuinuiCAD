@@ -2586,7 +2586,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericActivationHostState',generation,state:numericCanvasState})
         post({type:'numericCanvasState',generation,state:numericCanvasState})
       }
-      const syncNumericInteraction=(focused:boolean,retireUnclaimed=false,activationOnly=false)=>{
+      const syncNumericInteraction=(focused:boolean,retireUnclaimed=false,activationOnly=false,viewStateAt?:number)=>{
         const previous=numericCanvasState,scope=numericCanvasScope()
         const eligible=activationOnly&&!!scope&&!pendingDrag&&!pendingStep&&!pendingPick&&!pendingCopy&&!pointCreation&&!pendingPointConversion&&!paintSourceIntent&&!expectedDragCommit&&!nativeEditPending()&&
           previous?.active===false&&previous.epoch===numericEpoch&&sameNumericCanvasScope(previous.scope,scope)
@@ -2602,11 +2602,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(actions.retireContinuation)retireStepContinuation()
         if(actions.finishPointer&&pointer)finishDrag(pointer)
         const activationFrom=eligible&&interaction.enabled&&numericCanvasState.active?previous:undefined
-        if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericActivationHostState',generation,state:numericCanvasState,...(activationFrom?{activationFrom}:{})})
         const message:PreviewHostMessage={type:'numericInteraction',generation,...interaction,canvasState:numericCanvasState,...(activationFrom?{activationFrom}:{}),
           claimed:pendingDrag?.state==='claimed'?pendingDrag.id:expectedDragCommit?.request}
         const hold=testActivationHold
-        if(context.extensionMode===vscode.ExtensionMode.Test&&hold&&!hold.deliver&&activationFrom&&hold.predecessor.epoch===activationFrom.epoch&&sameNumericCanvasScope(hold.predecessor.scope,activationFrom.scope)){
+        const testHeld=context.extensionMode===vscode.ExtensionMode.Test&&!!hold&&!hold.deliver&&!!activationFrom&&hold.predecessor.epoch===activationFrom.epoch&&sameNumericCanvasScope(hold.predecessor.scope,activationFrom.scope)
+        if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericActivationHostState',generation,state:numericCanvasState,...(activationFrom?{activationFrom}:{}),viewStateAt,computedAt:performance.timeOrigin+performance.now(),testHeld})
+        if(testHeld&&hold){
           // Preserve the exact outgoing activation receipt, never mint or
           // replay an artificial epoch. Single-use diagnostic only.
           hold.deliver=()=>post(message)
@@ -2614,15 +2615,16 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc=>{refreshPickSources();if(privateDraft&&relevant(doc.uri)&&!privateDraftBuffersCurrent(privateDraft)){privateDraft=undefined;schedule()}}),
         panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{
+        const viewStateAt=context.extensionMode===vscode.ExtensionMode.Test?performance.timeOrigin+performance.now():undefined
         if(paintSourceIntent&&(!panel.visible||!paintSourceIntent.editor&&!panel.active))retirePaintSourceIntent()
         refreshPickSources()
         if(pendingPointConversion&&(!panel.visible||pendingPointConversion.canvasFocus&&!panel.active&&!pendingPointConversion.transition))finishPointConversion()
         if(pointCreation&&(!panel.visible||!panel.active&&(pointCreation.privateRead||pointCreation.inFlight||pointCreation.waiting)))finishPointCreation()
-        if(numericVisible!==panel.visible)syncNumericInteraction(vscode.window.state.focused)
+        if(numericVisible!==panel.visible)syncNumericInteraction(vscode.window.state.focused,false,false,viewStateAt)
         // A visible Canvas can lose activation to the Source editor and
         // regain it before an old pointer start is delivered. Synchronize on
         // reactivation; no geometry evaluation is required for that gesture.
-        else if(!numericActive&&panel.active)syncNumericInteraction(vscode.window.state.focused,true,numericFocused&&vscode.window.state.focused)
+        else if(!numericActive&&panel.active)syncNumericInteraction(vscode.window.state.focused,true,numericFocused&&vscode.window.state.focused,viewStateAt)
         else if(numericActive!==panel.active){numericActive=panel.active;publishNumericCanvasState()}
         refreshContext()
         if(panel.visible&&stepResyncOnShow){stepResyncOnShow=false;schedule()}
