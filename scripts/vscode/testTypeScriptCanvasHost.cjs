@@ -4808,6 +4808,27 @@ const testNativeEntryHistory=async()=>{
     view=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===changed,'entry-switch',view,'guide',{beforeText:initial,afterText:changed,beforeGeometry:geom(12,10,true),afterGeometry:geom(...xy,true)},true)
     assert.equal((await sameDocumentNativeFrame(doc)).scope.session,betaScope.session);assert.equal(nativeTab(),native);assert.deepEqual(nativeEvents,['opened']);assert.deepEqual(changes.map(x=>x.uri),[doc.uri.toString(),doc.uri.toString(),doc.uri.toString()])
     write({step:'native entry replacement kept exact dirty document and native history',nativeEvents,changes})
+    if(process.env.NUI_TS_ENTRY_MOVE==='1'){
+      assert.notEqual(process.env.NUI_TS_ENTRY_HOLD_WRITE,'1','move is a separate native lifecycle control')
+      const beforeColumn=vscode.window.tabGroups.activeTabGroup.viewColumn,beforeVersion=doc.version
+      assert.ok((await vscode.commands.getCommands(true)).includes('workbench.action.moveEditorToPreviousGroup'))
+      await cmd('workbench.action.moveEditorToPreviousGroup')
+      await until(()=>own()&&vscode.window.tabGroups.activeTabGroup.viewColumn!==beforeColumn,'actual native Canvas moved to previous editor group')
+      const current=await until(()=>sameDocumentNativeFrame(doc),'current native frame after editor group move')
+      assert.equal(current.scope.session,betaScope.session)
+      assert.equal(current.scope.revision,beforeVersion);assert.deepEqual(current.render.geometry,geom(...xy,true))
+      assert.equal(doc.getText(),changed);assert.equal(doc.version,beforeVersion);assert.ok(doc.isDirty)
+      assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+      assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+      view=current.render
+      write({step:'entry moved ready',beforeColumn,afterColumn:vscode.window.tabGroups.activeTabGroup.viewColumn})
+      view=await sourceVisibleUndoOrRedo(doc,'undo',()=>doc.getText()===initial,'entry-move',view,'guide',{beforeText:changed,afterText:initial,beforeGeometry:geom(...xy,true),afterGeometry:geom(12,10,true)},true)
+      view=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===changed,'entry-move',view,'guide',{beforeText:initial,afterText:changed,beforeGeometry:geom(12,10,true),afterGeometry:geom(...xy,true)},true)
+      assert.equal((await sameDocumentNativeFrame(doc)).scope.session,betaScope.session)
+      assert.equal(panels('nuinuiCAD.tsCanvas'),1);assert.equal(doc.version,beforeVersion+2);assert.ok(doc.isDirty)
+      assert.deepEqual(changes.map(event=>event.reason),[undefined,vscode.TextDocumentChangeReason.Undo,vscode.TextDocumentChangeReason.Redo,vscode.TextDocumentChangeReason.Undo,vscode.TextDocumentChangeReason.Redo])
+      write({step:'native editor group move preserved exact history and renderer',changes})
+    }
     if(process.env.NUI_TS_ENTRY_HOLD_WRITE==='1'){
       const heldBeforeVersion=doc.version,heldBeforeText=doc.getText(),beforeGeneration=view.generation
       const point=view.geometry.find(g=>g.path.join('.')==='tip').point

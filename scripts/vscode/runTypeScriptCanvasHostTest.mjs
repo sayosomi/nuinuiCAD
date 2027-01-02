@@ -1678,6 +1678,7 @@ try{
     await waitCommandStep('entry choose beta');await choose('beta')
     await waitCommandStep('entry beta ready')
     await visibleHistoryPair('entry-switch')
+    if(process.env.NUI_TS_ENTRY_MOVE==='1'){await waitCommandStep('entry moved ready');await visibleHistoryPair('entry-move');await waitCommandStep('native editor group move preserved exact history and renderer')}
     if(process.env.NUI_TS_ENTRY_HOLD_WRITE==='1'){
       await waitCommandStep('entry held write ready')
       const held=JSON.parse(readFileSync(join(workspace,'entry-held-target.json'),'utf8'))
