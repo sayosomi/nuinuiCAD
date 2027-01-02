@@ -1922,6 +1922,11 @@ function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:Read
     const selected=new Set<string>()
     if(route==='source'){
       if(!ts.isBlock(target.callback.body))continue
+      // A native selection is one all-or-nothing request. Never trim a
+      // cross-callback or outer declaration span to this Part's local hits.
+      // The brace interior still admits line indentation and whitespace.
+      const interior={start:target.callback.body.getStart(source)+1,end:target.callback.body.end-1}
+      if(selections.some(selection=>selection.start<interior.start||selection.end>interior.end))continue
       const declarations:ts.VariableDeclaration[]=[]
       const statements=target.callback.body.statements
       for(const statement of statements){

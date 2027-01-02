@@ -1465,3 +1465,27 @@ export const view=canvas({draw:()=>Draw({})})`.replaceAll('\n','\r\n')
     assert.equal(inspectNamedObjectAddition(snapshot(variant),file,[{start:at,end:at}]),undefined)
   }
 })
+
+
+test('Named object addition never trims an outer or cross-Part Source selection to a valid local declaration',()=>{
+  const text=`import {canvas,definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
+const Prior=definePart({draw:()=>{
+ const foreign=segment(point(5,5),point(10,10))
+ return {drawing:{foreign}}
+}})
+const Draw=definePart({draw:()=>{
+ const side=segment(point(0,0),point(40,0))
+ const upper=segment(point(0,10),point(40,10))
+ const cutting={} satisfies Named<Path>
+ return {drawing:{cutting},refs:{cutting}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const current=snapshot(text),file='entry.ts',start=text.indexOf(' const side'),end=text.indexOf(' const upper')
+  const valid=inspectNamedObjectAddition(current,file,[{start,end}])
+  assert.deepEqual(valid?.targets.map(target=>target.selected),[['side']])
+  for(const outside of [0,text.indexOf(' const foreign'),text.indexOf('const Draw=')]){
+    assert.equal(inspectNamedObjectAddition(current,file,[{start:outside,end}]),undefined)
+    assert.equal(proposeNamedObjectAddition(current,file,[{start:outside,end}],valid!.targets[0]!.id,['side']),undefined)
+  }
+  assert.equal(inspectNamedObjectAddition(current,file,[{start,end},{start:text.indexOf('foreign=segment'),end:text.indexOf('foreign=segment')}]),undefined)
+})
