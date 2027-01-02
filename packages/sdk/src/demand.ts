@@ -17,7 +17,7 @@ type ConstructionNumber=Readonly<{role:string;value:number}>
 type ConstructionChoice=Readonly<{role:string;value:string|boolean}>
 type ReversePolylineSeam=Readonly<{closed:boolean;sourceEnd:Readonly<{x:number;y:number}>;resultEnd:Readonly<{x:number;y:number}>}>
 type TransformPolylineTerminal=Readonly<{closed:boolean;end:Readonly<{x:number;y:number}>}>
-type Work = {transformPolylineTerminal?:TransformPolylineTerminal;reversePolylineSeam?:ReversePolylineSeam;extractionStations?:ExtractionStations;constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
+type Work = {aggregatePolylineTerminals?:readonly Readonly<{member:number;terminal:TransformPolylineTerminal}>[];transformPolylineTerminal?:TransformPolylineTerminal;reversePolylineSeam?:ReversePolylineSeam;extractionStations?:ExtractionStations;constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
 type MotionLiteral=Readonly<{site:string;operands:readonly Readonly<{role:string;original:number;value:number}>[]}>
@@ -455,8 +455,15 @@ export function createDemand(context:{
         })
         if(!members.length||!native.length)throw Error('Missing aggregate native work')
         const root=members[0]!.output,keys=selectiveOperands(first)
+        const constructionInputs=owner.observeSource?context.constructionInputs?.(fn,values):undefined
+        const terminals=owner.observeSource?[...selected].filter(([input])=>!projections.has(input)).flatMap(([,output],member)=>{
+          const terminal=context.transformPolylineTerminal?.(fn,output)
+          return terminal?[{member,terminal}]:[]
+        }):undefined
+        if(terminals)current(terminals.length*96)
+        if(constructionInputs)current(constructionInputs.numbers.reduce((n,row)=>n+row.role.length+32,0)+(constructionInputs.choices?.reduce((n,row)=>n+row.role.length+(typeof row.value==='string'?row.value.length:5)+32,0)??0))
         current(keys.reduce((n,key)=>n+key.length,0)+JSON.stringify(rows).length)
-        owner.work.push({site,instance,native,operands:keys,origin:root,aggregate:{leaves:rows,members,options},inputCount:keys.length,consumer:owner.consumer})
+        owner.work.push({site,instance,native,operands:keys,origin:root,aggregate:{leaves:rows,members,options},...(terminals?{aggregatePolylineTerminals:terminals}:{}),...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),inputCount:keys.length,consumer:owner.consumer})
         for(const container of containers)aggregateRecords.add(container)
         return result
       }finally{owner.native=undefined}

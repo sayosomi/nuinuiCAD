@@ -135,6 +135,33 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     }
     const privatePathMembers=(call:import('./source-sites.ts').CallSite)=>privateDemandPathMembers(call.operation,
       isTransform(call.operation)?demandTransformRoles(call)?.[0]?.[1]:undefined)
+    function aggregateProof(call:ts.CallExpression,site:import('./source-sites.ts').CallSite){
+      if(!isTransform(site.operation)||demandTransformRoles(site))return
+      const existing=aggregateTransforms.get(site.id)
+      if(existing)return existing
+      const operand=site.arguments.find(a=>a.role==='source'),source=operand&&argumentExpression(call,operand.value)
+      const proof=source&&demandTransformOptions(site)?proveDirectAggregateSource(checker,call,source,calls):undefined
+      if(proof)aggregateTransforms.set(site.id,proof)
+      return proof
+    }
+    // A named aggregate path is not a synthetic native result. Each
+    // compiler leaf is a full path to an actual ordered native member.
+    const aggregatePathCache=new WeakMap<readonly AggregateSourceLeaf[],readonly (readonly string[])[]>()
+    function aggregatePaths(proof:readonly AggregateSourceLeaf[]){
+      const cached=aggregatePathCache.get(proof)
+      if(cached)return cached
+      const paths=proof.flatMap(leaf=>[leaf.path,...(leaf.kind==='path'?['start','end','center'].map(endpoint=>[...leaf.path,endpoint]):[])])
+      aggregatePathCache.set(proof,paths)
+      return paths
+    }
+    const hasPrefix=(path:readonly string[],prefix:readonly string[])=>prefix.length<=path.length&&prefix.every((key,i)=>key===path[i])
+    function projectionStep(node:ts.Expression):{key:string;receiver:ts.Expression}|undefined{
+      if(ts.isPropertyAccessExpression(node)&&!node.questionDotToken)return {key:node.name.text,receiver:node.expression}
+      if(ts.isElementAccessExpression(node)&&!node.questionDotToken){
+        const index=boundedLiteralArrayIndex(checker,node)
+        if(index!==undefined)return {key:String(index),receiver:node.expression}
+      }
+    }
     // First optional public Source observation admits only a local immutable
     // geometry producer, proven from the declared refs path in this Program.
     // No parameter, import, dynamic branch or opaque alias gets such a proof.
@@ -170,10 +197,10 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         if(!members.length)return
         let call:ts.Expression=expression
         const projections:string[]=[]
-        while(ts.isPropertyAccessExpression(call)&&!call.questionDotToken&&['start','end','center','near','far','first','second','arc','intersection'].includes(call.name.text)){
-          projections.unshift(call.name.text)
-          if(projections.length>2)return
-          const parent=unwrap(call.expression,seen)
+        for(let step=projectionStep(call);step;step=projectionStep(call)){
+          projections.unshift(step.key)
+          if(projections.length>16)return
+          const parent=unwrap(step.receiver,seen)
           if(!parent)return
           call=parent
         }
@@ -181,6 +208,12 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         if(!ts.isCallExpression(call))return
         const source=calls.get(call.getStart(file))
         if(!source||source.call.end!==call.end||source.operation==='part'||sourceProducesScalar(source.operation)||!privateDemandSourceOperation(source.operation))return
+        const aggregate=aggregateProof(call,source)
+        if(aggregate){
+          for(const leaf of aggregatePaths(aggregate))if(hasPrefix(leaf,projections)&&members.length+leaf.length-projections.length<=16)
+            publicSourcePaths.push({definition:definitionSite,members:[...members,...leaf.slice(projections.length)],fieldSlots,site:source.id,projection:'result',aggregatePath:leaf})
+          return
+        }
         const pairProjections=privatePairProjections(source.operation)
         if(pairProjections.length){
           const emitProjection=(key:PrivateSourceProjection,suffix:readonly string[])=>publicSourcePaths.push({definition:definitionSite,members:[...members,...suffix],fieldSlots,site:source.id,projection:key})
@@ -318,13 +351,8 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       }
       let aggregate:readonly AggregateSourceLeaf[]|undefined
       if(isTransform(site.operation)&&!demandTransformRoles(site)){
-        // Existing aggregate selective evaluation remains available, but
-        // no aggregate Source observation or edit authority is granted.
-        admit(!observeSource,node)
-        const operand=site.arguments.find(a=>a.role==='source')
-        const source=operand&&argumentExpression(node,operand.value)
-        aggregate=source&&demandTransformOptions(site)?proveDirectAggregateSource(checker,node,source,calls):undefined
-        if(aggregate)aggregateTransforms.set(site.id,aggregate)
+        aggregate=aggregateProof(node,site)
+        if(observeSource&&aggregate)admit(aggregate.every(leaf=>leaf.path.length<16),node)
       }
       admit(ts.isFunctionDeclaration(target)&&(isTransform(site.operation)?demandTransformRoles(site)||aggregate:demandOperands(site.operation)),node)
       if(isTransform(site.operation)){
@@ -352,10 +380,11 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         if(seen.has(current))return
         seen.add(current)
         if(ts.isParenthesizedExpression(current)){current=current.expression;continue}
-        if(ts.isPropertyAccessExpression(current)&&!current.questionDotToken){
-          members.unshift(current.name.text)
-          if(members.length>2)return
-          current=current.expression;continue
+        const step=projectionStep(current)
+        if(step){
+          members.unshift(step.key)
+          if(members.length>16)return
+          current=step.receiver;continue
         }
         if(ts.isIdentifier(current)){
           const source=declaration(current)
@@ -366,6 +395,11 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         if(!ts.isCallExpression(current))return
         const call=calls.get(current.getStart(file))
         if(!call||call.call.end!==current.end||call.operation==='part'||sourceProducesScalar(call.operation)||!privateDemandSourceOperation(call.operation))return
+        const aggregate=aggregateProof(current,call)
+        if(aggregate){
+          if(!aggregatePaths(aggregate).some(path=>hasPrefix(path,members)))return
+          return {site:call.id,projection:'result',aggregatePath:members}
+        }
         const pair=privatePairProjections(call.operation),possible=pair.length?pair:privatePathMembers(call)
         const projection=(members.join('.')||'result') as PrivateSourceProjection
         if(projection!=='result'&&!possible.some(key=>key===projection))return

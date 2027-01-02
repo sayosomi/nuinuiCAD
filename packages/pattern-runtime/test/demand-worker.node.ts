@@ -1327,6 +1327,7 @@ const Hand=definePart({draw:()=>{
 }})
 export const view=canvas({draw:()=>Hand({})})`)
     await assert.rejects(fixture('Hand.ts',true,files),/Unsupported selective Canvas/,expr)
+    await assert.rejects(fixture('Hand.ts',true,files,true),/Unsupported selective Canvas|Unproven selective Source observation/,expr)
   }
 })
 
@@ -1344,6 +1345,11 @@ const Drawing=definePart({draw:()=>({drawing:{first:Piece({n:1}),second:Piece({n
 export const view=canvas({draw:()=>Drawing({})})`)
   const r=await compare('Hand.ts',files)
   const rows=r.demand.work.filter(w=>w.aggregate),value=JSON.parse(r.json)
+  const privatePlan=await fixture('Hand.ts',true,files,true),privateResult=await run(privatePlan)
+  assert.equal(privateResult.status,'success',privateResult.diagnostic)
+  assert.deepEqual(privateResult.calls,r.calls)
+  assert.deepEqual(privateResult.canvasGeometry,r.canvasGeometry)
+  assert.equal(privateResult.json,r.json)
   assert.equal(rows.length,2);assert.equal(rows[0]!.site,rows[1]!.site);assert.notEqual(rows[0]!.instance,rows[1]!.instance)
   assert.equal(r.demand.counts.collectionExtra,4)
   assert.equal(r.eagerCalls.filter(c=>c.op==='transform').length,4)
@@ -2301,12 +2307,12 @@ export const view=canvas({draw:()=>Hand({})})`)
   const record=segment as unknown as Record<string,{x:number;y:number}>
   record[control]!.x+=1
   assert.equal(validDemand(plan,receipt,'test',changed,value),false)
-  // Same aggregate expression retains its old geometry-only selective route
-  // but does not acquire the new private single-target Source receipt.
+  // Proven aggregate now has its own member roster, never a fake single target.
   const aggregate=hand(files['Hand.ts'].replace('transform(a,{from:base,to:dest})','transform({a},{from:base,to:dest})').replace('drawing:{moved,','drawing:{moved:moved.a,'))
-  await assert.rejects(fixture('Hand.ts',true,aggregate,true),/Unsupported selective Canvas|Unproven selective Source observation/)
+  assert.equal((await run(await fixture('Hand.ts',true,aggregate,true))).status,'success')
   assert.ok((await fixture('Hand.ts',true,aggregate)).selective)
   const coldAggregate=hand(files['Hand.ts'].replace('transform(point(99,0),{from:base,to:dest})','transform({a,base},{from:base,to:dest})'))
-  await assert.rejects(fixture('Hand.ts',true,coldAggregate,true),/Unsupported selective Canvas|Unproven selective Source observation/)
+  const coldObserved=await run(await fixture('Hand.ts',true,coldAggregate,true))
+  assert.equal(coldObserved.status,'success');assert.ok(!coldObserved.demand?.work.some(row=>row.aggregate))
   assert.ok((await fixture('Hand.ts',true,coldAggregate)).selective)
 })

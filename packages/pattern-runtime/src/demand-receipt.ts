@@ -2,7 +2,7 @@ import {canvasValueAtPath,polylineClosureLower,polylineClosureUpper} from './can
 import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
-import { demandOperands, demandTransformRoles } from './demand-operands.ts'
+import { demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 import {matchesDemandPathData} from './demand-path-data.ts'
 import {validPrivateConstructionInputs} from './demand-construction-inputs.ts'
@@ -160,12 +160,13 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
     if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
     const data=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null)&&Reflect.ownKeys(value).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(value,key);return !!d&&'value' in d&&d.enumerable})
-    if(plan.sourceObservationSites&&operation&&isTransform(operation)&&origin.pathKind==='polyline'){
+    if(plan.sourceObservationSites&&operation&&isTransform(operation)&&origin.pathKind==='polyline'&&!row.aggregate){
       const slot=Object.getOwnPropertyDescriptor(row,'transformPolylineTerminal')
       if(!slot?.enumerable||!('value' in slot))return false
       const terminal=row.transformPolylineTerminal
       if(!data(terminal,['closed','end'])||!terminal||typeof terminal.closed!=='boolean'||!data(terminal.end,['x','y'])||!Number.isFinite(terminal.end.x)||!Number.isFinite(terminal.end.y))return false
     }else if(Object.hasOwn(row,'transformPolylineTerminal'))return false
+    if((!plan.sourceObservationSites||!row.aggregate)&&Object.hasOwn(row,'aggregatePolylineTerminals'))return false
     if(plan.sourceObservationSites&&operation==='reverse'&&origin.pathKind==='polyline'){
       const slot=Object.getOwnPropertyDescriptor(row,'reversePolylineSeam')
       if(!slot?.enumerable||!('value' in slot))return false
@@ -187,12 +188,25 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     }
     const aggregatePlan=calls.get(site)?.aggregateSource,aggregate=row.aggregate
     if(aggregatePlan||aggregate){
-      if(plan.sourceObservationSites)return false
       const occurrence=JSON.stringify([instance,site])
       if(work.has(occurrence)||!validConsumer(consumer))return false
       const checked=validateAggregateDemandRow({row,call:calls.get(site),calls,frames,parents,inputs:receipt.inputs,next,
         invocationCount:transformCounts.get(site),kind,validOccurrence,pathKey,priorCenter:(instance,site)=>centers.get(JSON.stringify([instance,site,'result'])),sequence})
       if(!checked)return false
+      if(plan.sourceObservationSites){
+        const slot=Object.getOwnPropertyDescriptor(row,'aggregatePolylineTerminals')
+        if(!slot?.enumerable||!('value' in slot))return false
+        const terminals=row.aggregatePolylineTerminals
+        if(!Array.isArray(terminals)||Object.getPrototypeOf(terminals)!==Array.prototype||terminals.length>256||Reflect.ownKeys(terminals).length!==terminals.length+1)return false
+        const expected=aggregate?.members?.filter(member=>member.output.pathKind==='polyline')
+        if(!expected||expected.length!==terminals.length)return false
+        for(let i=0;i<terminals.length;i++){
+          const entry=Object.getOwnPropertyDescriptor(terminals,String(i))
+          if(!entry?.enumerable||!('value' in entry)||!data(entry.value,['member','terminal']))return false
+          const {member,terminal}=entry.value
+          if(member!==expected[i]!.output.member||!data(terminal,['closed','end'])||typeof terminal.closed!=='boolean'||!data(terminal.end,['x','y'])||!Number.isFinite(terminal.end.x)||!Number.isFinite(terminal.end.y))return false
+        }
+      }
       next=checked.next;collectionExtra+=checked.extra
       for(const [key,center] of checked.centers)centers.set(key,center)
       dispatches+=native.length;work.set(occurrence,row);continue
@@ -368,10 +382,11 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       ||sites.calls.some(site=>!privateDemandSourceOperation(site.operation)||calls.get(site.id)?.operation!==site.operation)
       ||!Array.isArray(packet.bindings)||packet.bindings.length>10000)return false
     const observedCalls=new Map(sites.calls.map(call=>[call.id,call]))
-    // A cold aggregate must not become a private Source proof either.
+    // Single or exactly compiler-proved aggregate role roster; never a synthetic geometry root.
     for(const site of sites.calls)if(isTransform(site.operation)){
       const expected=demandTransformRoles(site),planned=calls.get(site.id)
-      if(!expected||planned?.aggregateSource||JSON.stringify(expected)!==JSON.stringify(planned?.transformRoles))return false
+      if(expected?planned?.aggregateSource||JSON.stringify(expected)!==JSON.stringify(planned?.transformRoles):
+        !planned?.aggregateSource?.length||JSON.stringify(demandTransformOptions(site))!==JSON.stringify(planned.aggregateOptions))return false
     }
     const uniqueSites=new Set<string>()
     const workBySite=new Map<string,DemandReceipt['work'][number][]>()
@@ -422,27 +437,37 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const rowKey=(id:string,instance:string,members:readonly string[])=>JSON.stringify([id,instance,0,members])
     // Resolve authored projection paths to the exact native result occurrence,
     // retaining the pair container only as a name, not a geometry identity.
+    const projectionPath=(projection:string)=>projection==='result'?[]:projection.split('.')
+    const projectionKey=(projection:string,aggregatePath?:readonly string[])=>JSON.stringify(aggregatePath??projectionPath(projection))
     const projectionsByWork=new Map<DemandReceipt['work'][number],Map<string,SourceOccurrence>>()
     function workProjections(producer:DemandReceipt['work'][number]){
       const existing=projectionsByWork.get(producer)
       if(existing)return existing
       const projected=new Map<string,SourceOccurrence>()
       const operation=calls.get(producer.site)?.operation
-      if(['split','edge','corner'].includes(operation??'')&&producer.members){
+      if(producer.aggregate){
+        for(const leaf of producer.aggregate.leaves){
+          projected.set(JSON.stringify(leaf.path),leaf.output)
+          if(kind(leaf.output)==='path')for(const endpoint of privateDemandPathMembers(operation!,leaf.output.pathKind)){
+            const occurrence=endpoint==='center'?centers.get(pathKey(leaf.output)):{...leaf.output,projection:endpoint}
+            if(occurrence)projected.set(JSON.stringify([...leaf.path,endpoint]),occurrence)
+          }
+        }
+      }else if(['split','edge','corner'].includes(operation??'')&&producer.members){
         for(const member of producer.members){
           if(member.projection==='center')continue
-          projected.set(member.projection,member)
+          projected.set(projectionKey(member.projection),member)
           if(isResultProjection(member.projection)&&member.pathKind==='arc'){
             const center=centers.get(pathKey(member))
-            if(center)projected.set(member.projection+'.center',center)
+            if(center)projected.set(projectionKey(member.projection+'.center'),center)
           }
         }
       }else if(producer.origin.projection!=='scalar'&&operation){
         const origin=producer.origin
-        projected.set('result',origin)
+        projected.set(projectionKey('result'),origin)
         for(const endpoint of privateDemandPathMembers(operation,origin.resultKind??origin.pathKind)){
           const occurrence=endpoint==='center'?centers.get(pathKey(origin)):{...origin,projection:endpoint}
-          if(occurrence)projected.set(endpoint,occurrence)
+          if(occurrence)projected.set(projectionKey(endpoint),occurrence)
         }
       }
       projectionsByWork.set(producer,projected)
@@ -451,18 +476,19 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const aliases=new Map((plan.sourceAliases??[]).map(alias=>[alias.binding,alias]))
     if(aliases.size!==(plan.sourceAliases??[]).length||[...aliases.values()].some(alias=>!declared.has(alias.binding)||!calls.has(alias.site)||!privateDemandSourceOperation(calls.get(alias.site)!.operation)||calls.get(alias.site)!.operation==='part'||sourceProducesScalar(calls.get(alias.site)!.operation)))return false
     const relativeByWork=new Map<DemandReceipt['work'][number],Map<string,ReadonlyMap<string,SourceOccurrence>>>()
-    function aliasProjections(producer:DemandReceipt['work'][number],projection:string){
+    function aliasProjections(producer:DemandReceipt['work'][number],projection:string,aggregatePath?:readonly string[]){
       const projected=workProjections(producer)
-      if(projection==='result')return projected
+      const prefix=aggregatePath??projectionPath(projection),prefixKey=JSON.stringify(prefix)
+      if(!prefix.length)return projected
       const group=relativeByWork.get(producer)??new Map<string,ReadonlyMap<string,SourceOccurrence>>()
-      const cached=group.get(projection)
+      const cached=group.get(prefixKey)
       if(cached)return cached
       const relative=new Map<string,SourceOccurrence>()
       for(const [key,origin] of projected){
-        if(key===projection)relative.set('result',origin)
-        else if(key.startsWith(projection+'.'))relative.set(key.slice(projection.length+1),origin)
+        const path=JSON.parse(key) as string[]
+        if(prefix.length<=path.length&&prefix.every((part,i)=>part===path[i]))relative.set(JSON.stringify(path.slice(prefix.length)),origin)
       }
-      group.set(projection,relative);relativeByWork.set(producer,group)
+      group.set(prefixKey,relative);relativeByWork.set(producer,group)
       return relative
     }
     const expectedKeys=new Set<string>()
@@ -477,11 +503,11 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         if(alias){
           const producer=work.get(JSON.stringify([instance,alias.site]))
           if(!producer)return false
-          const relative=aliasProjections(producer,alias.projection)
+          const relative=aliasProjections(producer,alias.projection,alias.aggregatePath)
           if(!relative.size)return false
           for(const projection of relative.keys()){
             if(expectedKeys.size>=10000)return false
-            expectedKeys.add(rowKey(binding.id,instance,projection==='result'?[]:projection.split('.')))
+            expectedKeys.add(rowKey(binding.id,instance,JSON.parse(projection) as string[]))
           }
         }else if(call?.operation==='part'){
           const child=children.get(JSON.stringify([instance,call.id]))
@@ -490,8 +516,8 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
             if(!path.fieldSlots.every(slot=>readSlots.get(slot)?.instances.has(child.instance)))continue
             const producer=work.get(JSON.stringify([child.instance,path.site]))
             if(!producer)return false
-            if(!workProjections(producer).has(path.projection)){
-              if(path.projection==='center'||path.projection.endsWith('.center'))continue
+            if(!workProjections(producer).has(projectionKey(path.projection,path.aggregatePath))){
+              if(path.projection==='center'||path.projection.endsWith('.center')||path.aggregatePath?.at(-1)==='center')continue
               return false
             }
             if(expectedKeys.size>=10000)return false
@@ -502,7 +528,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           if(!producer)return false
           for(const projection of workProjections(producer).keys()){
             if(expectedKeys.size>=10000)return false
-            expectedKeys.add(rowKey(binding.id,instance,projection==='result'?[]:projection.split('.')))
+            expectedKeys.add(rowKey(binding.id,instance,JSON.parse(projection) as string[]))
           }
         }
       }
@@ -522,17 +548,17 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       if(!definition&&!alias)return false
       const origin=row.origin
       if(alias){
-        const producer=work.get(JSON.stringify([binding.instance,alias.site])),expected=producer&&aliasProjections(producer,alias.projection).get(binding.members.join('.')||'result')
+        const producer=work.get(JSON.stringify([binding.instance,alias.site])),expected=producer&&aliasProjections(producer,alias.projection,alias.aggregatePath).get(JSON.stringify(binding.members))
         if(!expected||!sameReferenceOccurrence(expected,origin))return false
       }else if(definition?.operation==='part'){
         const proof=definition.definition&&publicPaths.get(publicKey(definition.definition,binding.members))
         const child=children.get(JSON.stringify([binding.instance,definition.id]))
         if(!proof||!proof.fieldSlots.length||!child||proof.fieldSlots.some(slot=>!readSlots.get(slot)?.instances.has(child.instance)))return false
-        const producer=work.get(JSON.stringify([child.instance,proof.site])),expected=producer&&workProjections(producer).get(proof.projection)
+        const producer=work.get(JSON.stringify([child.instance,proof.site])),expected=producer&&workProjections(producer).get(projectionKey(proof.projection,proof.aggregatePath))
         if(!expected||!sameReferenceOccurrence(expected,origin))return false
       }else{
         if(!definition)return false
-        const producer=work.get(JSON.stringify([binding.instance,definition.id])),expected=producer&&workProjections(producer).get(binding.members.join('.')||'result')
+        const producer=work.get(JSON.stringify([binding.instance,definition.id])),expected=producer&&workProjections(producer).get(JSON.stringify(binding.members))
         if(!expected||!sameReferenceOccurrence(expected,origin))return false
       }
       const key=rowKey(binding.binding,binding.instance,binding.members)
@@ -562,6 +588,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     function resultOrigin(origin:SourceOccurrence):SourceOccurrence|undefined{
       const producer=work.get(JSON.stringify([origin.instance,origin.site]))
       if(!producer||producer.origin.projection==='scalar')return
+      if(producer.aggregate)return producer.aggregate.members.find(member=>member.output.member===origin.member)?.output
       if(producer.members){
         const member=origin.projection==='center'?producer.members.find(row=>isResultProjection(row.projection)&&row.splitId===origin.member):
           producer.members.find(row=>row.projection===resultProjection(origin.projection))
@@ -587,6 +614,15 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     }
     const transformedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>>()
     const reversedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['reversePolylineSeam']>>()
+    function checkTransformedTerminal(origin:SourceOccurrence,terminal:NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>|undefined,result:import('@nuinuicad/sdk/development').InspectionValue){
+      if(result.kind!=='path'||result.pathKind!=='polyline')return false
+      const sourceOrigin=transformSources.get(originKey(origin))
+      if(!terminal||!sourceOrigin)return false
+      const id=originKey(sourceOrigin),closed=polylines.get(id)?.closed??reversedPolylines.get(id)?.closed??transformedPolylines.get(id)?.closed??(calls.get(sourceOrigin.site)?.operation==='split'?false:undefined)
+      if(closed===undefined||terminal.closed!==closed||!samePoint(result.end,terminal.closed?result.start:terminal.end))return false
+      transformedPolylines.set(originKey(origin),terminal)
+      return true
+    }
     for(const row of receipt.work){
       const roles=inspected.get(originKey(row.origin))
       const operation=calls.get(row.site)?.operation
@@ -600,6 +636,23 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           const selector=roles.get(role),witness=role==='endpoint1'?row.scalarSelectors?.endpoint1:row.scalarSelectors?.endpoint2
           const path=roles.get(role==='endpoint1'?'line1':'line2')
           if(selector?.kind!=='choice'||selector.value!==witness||path?.kind!=='path'||(witness==='start'?path.startAngleDeg:path.endAngleDeg)===undefined)return false
+        }
+        continue
+      }
+      if(row.aggregate){
+        const call=observedCalls.get(row.site),planned=calls.get(row.site),options=planned?.aggregateOptions
+        if(!call||!options||!operation||!isTransform(operation))return false
+        const numbers=['angle','scale'].filter(role=>call.arguments.some(argument=>argument.role===role)),choices=call.arguments.some(argument=>argument.role==='mirrorX')?['mirrorX']:[]
+        if(JSON.stringify(row.constructionNumbers?.map(number=>number.role)??[])!==JSON.stringify(numbers)||JSON.stringify(row.constructionChoices?.map(choice=>choice.role)??[])!==JSON.stringify(choices))return false
+        for(const [i,member] of row.aggregate.members.entries()){
+          const map=inspected.get(originKey(member.output)),expected=i===0?['source',...options.map(([role])=>role),...numbers,...choices,'result']:['source','result']
+          const source=map?.get('source'),result=map?.get('result')
+          if(!map||map.size!==expected.length||!expected.every(role=>map.has(role))||!source||!result||source.kind!==result.kind||
+            (member.output.resultKind==='point'?result.kind!=='point':result.kind!=='path'||result.pathKind!==member.output.pathKind)||
+            source.kind==='path'&&(result.kind!=='path'||source.pathKind!==result.pathKind))return false
+          if(i===0&&(row.constructionNumbers?.some(number=>{const actual=map.get(number.role);return actual?.kind!=='number'||!Object.is(actual.value,number.value)})||
+            row.constructionChoices?.some(choice=>{const actual=map.get(choice.role);return actual?.kind!=='boolean'||actual.value!==choice.value})))return false
+          if(result.kind==='path'&&result.pathKind==='polyline'&&!checkTransformedTerminal(member.output,row.aggregatePolylineTerminals?.find(row=>row.member===i)?.terminal,result))return false
         }
         continue
       }
@@ -669,11 +722,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           source.kind==='path'&&(result.kind!=='path'||source.pathKind!==result.pathKind))return false
         if(result.kind==='path'&&result.pathKind==='polyline'){
           const terminal=row.transformPolylineTerminal
-          const sourceOrigin=transformSources.get(originKey(row.origin))
-          if(!terminal||!sourceOrigin)return false
-          const id=originKey(sourceOrigin),closed=polylines.get(id)?.closed??reversedPolylines.get(id)?.closed??transformedPolylines.get(id)?.closed??(calls.get(sourceOrigin.site)?.operation==='split'?false:undefined)
-          if(closed===undefined||terminal.closed!==closed||!samePoint(result.end,terminal.closed?result.start:terminal.end))return false
-          transformedPolylines.set(originKey(row.origin),terminal)
+          if(!checkTransformedTerminal(row.origin,terminal,result))return false
         }
         // Shared transform ledger verifies the consumed actual producer and
         // result. The existing path digest covers native interior data;
