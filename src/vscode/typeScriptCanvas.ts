@@ -19,6 +19,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { CanvasHoverIdentityMenu } from '../components/CanvasHoverIdentityMenu'
 import { CanvasModeStatus } from '../components/CanvasModeStatus'
 import { createCanvasHover, obscuredNamesAtSelection, pointCursor } from './typeScriptCanvasHover'
+import {structuralPathPointIds} from './typeScriptCanvasPointNames'
 import { canvasSelection, clickSelection, rectangleBodyPaths, rectangleSelection } from './typeScriptCanvasSelection'
 import { canvasRectangleMemberIds, RECTANGLE_DRAG_THRESHOLD_PX, rectangleUpdateMode, screenSelectionRectangleBetween } from '../components/canvasRectangleSelection'
 import { CanvasSelectionRectangle } from '../components/CanvasSelectionRectangle'
@@ -845,6 +846,13 @@ function isCommitted(frame:ReturnType<typeof committedInputs>,bounds:ViewportSiz
     bounds.width===canvas.clientWidth&&bounds.height===canvas.clientHeight
 }
 let displayFrame:ReturnType<typeof createDisplayFrame>|undefined
+let structuralNamesFrame:{geometry:readonly CanvasGeometry[];ids:ReadonlySet<string>}|undefined
+function structuralPointNames(){
+  // Use the complete accepted/retained geometry, not just visible Layers.
+  // Cache by the existing immutable frame identity, including drag frames.
+  if(structuralNamesFrame?.geometry!==geometry)structuralNamesFrame={geometry,ids:structuralPathPointIds(geometry)}
+  return structuralNamesFrame.ids
+}
 function refreshBezierRoster(){
   if(pointCreation||activeDrag||bezierAcceptedGeneration!==generation)return
   if(!navigationData||activePick||activeCopy||provisionalDisplay||commitDisplay){
@@ -894,10 +902,17 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
   const pathIds=selectionIds??(selected?new Set([selected]):undefined)
   const paths=allPaths?displayPaths(ordinary()):pathIds?.size?displayPaths(screenPaths(d,toScreen,pathIds)):[]
   const referencePick=!!activePick
-  const pointLabels=d.points.filter(p=>display.showCanvasPointNames||p.elementId===selected||selectionIds?.has(p.elementId)).map(p=>({id:p.elementId,name:p.name,screen:toScreen(p)}))
+  const structural=referencePick||!display.showCanvasPointNames?undefined:structuralPointNames()
+  const pointLabels=d.points.filter(p=>display.showCanvasPointNames||p.elementId===selected||selectionIds?.has(p.elementId))
+    .map(p=>({id:p.elementId,name:p.name,screen:toScreen(p),persistentName:!structural?.has(p.elementId)}))
   const points=referencePick?pickPointLabels(pointLabels,selected):pointLabels
-  const obscuredPointNames=display.showCanvasPointNames&&selectionIds?.size
-    ?obscuredNamesAtSelection(points,selectionIds,selected):undefined
+  const hiddenNames=display.showCanvasPointNames&&!referencePick
+    ?new Set(points.filter(p=>!p.persistentName&&p.id!==selected).map(p=>p.id)):undefined
+  const obscuredPointNames=(display.showCanvasPointNames&&selectionIds?.size
+    ?obscuredNamesAtSelection(points.filter(p=>!hiddenNames?.has(p.id)),selectionIds,selected):undefined)??new Set<string>()
+  // Hover menu needs to know which normally hidden point captions can be
+  // shown transiently. Keep every hit/selection/measurement row unchanged.
+  for(const id of hiddenNames??[])obscuredPointNames.add(id)
   const resolver=draggable&&navigationData?createNumericDragCandidates(d,s,navigationData,true):undefined
   const draggablePoints=resolver&&draggable?d.points.flatMap(p=>{
     if(!draggable.has(p.elementId))return []
@@ -918,8 +933,9 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
     if(!byId){
       byId=new Map()
       if(!frame.display.showCanvasGeometryNames)for(const path of allPaths?paths:displayPaths(ordinary()))byId.set(path.id,path)
-      if(!frame.display.showCanvasPointNames)for(const {point,screen} of ordinary().points)
-        byId.set(point.elementId,{id:point.elementId,name:point.name,screen})
+      if(!frame.display.showCanvasPointNames||hiddenNames?.size)for(const {point,screen} of ordinary().points)
+        if(!frame.display.showCanvasPointNames||hiddenNames?.has(point.elementId))
+          byId.set(point.elementId,{id:point.elementId,name:point.name,screen})
     }
     return byId.get(id)
   }

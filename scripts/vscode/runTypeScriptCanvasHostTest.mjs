@@ -9,8 +9,8 @@ import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--geometry-annotations','--selective-multifile','--numeric-wrapper-drag','--numeric-metadata-source','--selective-motion','--selective-read','--preview-artifact-draft','--preview-artifact','--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--fill-interior','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--entry-discovery-reuse','--command-boundary','--command-matrix','--command-menu','--numeric-activation','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--geometry-annotations|--selective-multifile|--numeric-wrapper-drag|--numeric-metadata-source|--selective-motion|--selective-read|--nested-record|--style-nested|--layer-nested|--style-visibility|--fill-interior|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-activation|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const selectedScenario=scenario[0]==='--geometry-annotations'?'geometryAnnotations':scenario[0]==='--selective-multifile'?'selectiveMultifile':scenario[0]==='--numeric-wrapper-drag'?'numericWrapperDrag':scenario[0]==='--numeric-metadata-source'?'numericMetadataSource':scenario[0]==='--selective-motion'?'selectiveMotion':scenario[0]==='--selective-read'?'selectiveRead':scenario[0]==='--preview-artifact-draft'?'previewArtifactDraft':scenario[0]==='--preview-artifact'?'previewArtifact':scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--fill-interior'?'fillInterior':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--entry-discovery-reuse'?'entryDiscoveryReuse':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-activation'?'numericActivation':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--projection-names','--geometry-annotations','--selective-multifile','--numeric-wrapper-drag','--numeric-metadata-source','--selective-motion','--selective-read','--preview-artifact-draft','--preview-artifact','--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--fill-interior','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--entry-discovery-reuse','--command-boundary','--command-matrix','--command-menu','--numeric-activation','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--projection-names|--geometry-annotations|--selective-multifile|--numeric-wrapper-drag|--numeric-metadata-source|--selective-motion|--selective-read|--nested-record|--style-nested|--layer-nested|--style-visibility|--fill-interior|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-activation|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const selectedScenario=scenario[0]==='--projection-names'?'projectionNames':scenario[0]==='--geometry-annotations'?'geometryAnnotations':scenario[0]==='--selective-multifile'?'selectiveMultifile':scenario[0]==='--numeric-wrapper-drag'?'numericWrapperDrag':scenario[0]==='--numeric-metadata-source'?'numericMetadataSource':scenario[0]==='--selective-motion'?'selectiveMotion':scenario[0]==='--selective-read'?'selectiveRead':scenario[0]==='--preview-artifact-draft'?'previewArtifactDraft':scenario[0]==='--preview-artifact'?'previewArtifact':scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--fill-interior'?'fillInterior':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--entry-discovery-reuse'?'entryDiscoveryReuse':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-activation'?'numericActivation':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 
 const extension=join(repository,'vscode-extension');
@@ -151,7 +151,7 @@ const Drawing=definePart((_:object)=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `
-if(testScenario==='geometryAnnotations'||testScenario==='numericWrapperDrag'||testScenario==='numericMetadataSource'||testScenario==='selectiveMotion'||testScenario==='selectiveRead'||testScenario==='qualifiedMulti'||testScenario==='indexedRelative'||testScenario==='qualifiedAbsolute'||testScenario==='expressionStep'||testScenario==='numericActivation'||testScenario==='numericEpoch'||testScenario==='numericDrag'||testScenario==='sourceConvert'||testScenario==='endpointConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideExtracted'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='pickMarkers'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
+if(testScenario==='projectionNames'||testScenario==='geometryAnnotations'||testScenario==='numericWrapperDrag'||testScenario==='numericMetadataSource'||testScenario==='selectiveMotion'||testScenario==='selectiveRead'||testScenario==='qualifiedMulti'||testScenario==='indexedRelative'||testScenario==='qualifiedAbsolute'||testScenario==='expressionStep'||testScenario==='numericActivation'||testScenario==='numericEpoch'||testScenario==='numericDrag'||testScenario==='sourceConvert'||testScenario==='endpointConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideExtracted'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='pickMarkers'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
@@ -234,6 +234,21 @@ const Drawing=definePart(()=>{
  const outline=polyline([point(0,0),point(40,0),point(40,40),point(0,40)],true)
  style(outline,{fill:'#cc3311',fillOpacity:1,color:'#0055aa',widthPx:2})
  return {outline}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+}
+if(testScenario==='projectionNames'){
+  writeFileSync(join(workspace,'projection-names.ts'),`import {canvas,definePart,point,segment,bezier,arc,polyline,join,offsetLine} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const Anchor=point(0,0), edge=segment(Anchor,point(20,0))
+  const curve=bezier(point(0,20),point(20,20),{startAngle:90,startLength:5,endAngle:270,endLength:5}), curveTip=curve.end
+  const sweep=arc({center:point(50,20),radius:8,startAngle:10,endAngle:100})
+  const outline=polyline([point(0,40),point(10,44),point(20,40)])
+  const joined=join([segment(point(40,40),point(60,40)),segment(point(60,40),point(60,50))],false)
+  const allowance=offsetLine([segment(point(0,60),point(20,60))],2,{side:'right',closed:false,suppressTrimWarnings:true})
+  const keys={start:point(40,65),end:point(50,65),center:point(60,65)}, marks=[point(0,80)]
+  return {Anchor,edge,curve,curveTip,sweep,outline,joined,allowance,keys,marks}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
@@ -2630,10 +2645,45 @@ try{
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
     await confirmConversionBase(frame,canvas,['edge','end'],'edge.end')
   }
+  if(testScenario==='projectionNames'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
+    const captions=frame.locator('text[data-element-identity]')
+    const label=name=>captions.filter({hasText:new RegExp('^'+name.replaceAll('.','\\.')+'$')})
+    const named=['Anchor','curveTip','keys.start','keys.end','keys.center','marks.0']
+    const paths=['edge','curve','sweep','outline','joined','allowance']
+    const listed=async names=>{
+      for(const name of names)await label(name).waitFor()
+      assert.deepEqual((await captions.allTextContents()).sort(),[...names].sort())
+    }
+    const toggle=async(id,state)=>{
+      await frame.locator(`[data-command-id="${id}"]`).click()
+      await frame.locator(`[data-command-id="${id}"][aria-pressed="${state}"]`).waitFor()
+    }
+    await waitCommandStep('projection names ready')
+    const positions=JSON.parse(readFileSync(join(workspace,'projection-names-positions.json'),'utf8'))
+    await canvas.hover({position:positions.blank});await listed([...named,...paths])
+    await toggle('toggleCanvasPointNames',false);await listed(paths)
+    await toggle('toggleCanvasPointNames',true);await listed([...named,...paths])
+    await toggle('toggleCanvasGeometryNames',false);await listed(named)
+    await toggle('toggleCanvasGeometryNames',true);await listed([...named,...paths])
+    await canvas.hover({position:positions.center});await label('sweep.center').waitFor()
+    await canvas.hover({position:positions.blank});await label('sweep.center').waitFor({state:'detached'})
+    await canvas.click({position:positions.center});await label('sweep.center').waitFor()
+    await waitCommandStep('projection names center copy')
+    await canvas.click({position:positions.line})
+    await waitCommandStep('projection names revealed')
+    await canvas.hover({position:positions.blank})
+    await listed([...named,...paths])
+    writeFileSync(join(workspace,'projection-names-done'),'ok')
+  }
   if(testScenario==='qualifiedMulti'){
     const palette=window.locator('.quick-input-widget:visible')
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
     await waitCommandStep('TS qualified multi target one')
+    for(const name of ['first.Anchor','right.Anchor','T','U','D','E'])
+      await frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name.replaceAll('.','\\.')+'$')}).waitFor()
+    for(const name of ['first.edge.start','first.edge.end','right.edge.start','right.edge.end'])
+      assert.equal(await frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name.replaceAll('.','\\.')+'$')}).count(),0)
     const positions=JSON.parse(readFileSync(join(workspace,'ts-qualified-multi-positions.json'),'utf8'))
     await canvas.click({position:positions.one,timeout:5000})
     await waitCommandStep('TS qualified multi target two')
@@ -3663,7 +3713,7 @@ try{
       await outline.getByText(name,{exact:true}).waitFor()
     }
     await waitCommandStep('plain range ready')
-    const a=await center('second.leaf.mark'),b=await center('second.leaf.stroke.end')
+    const a=await center('second.leaf.mark'),b=JSON.parse(readFileSync(join(workspace,'range-endpoints.json'),'utf8')).second
     await pick('second.leaf.mark')
     await waitCommandStep('plain range selected body')
     await range('second.leaf')
@@ -3709,7 +3759,8 @@ try{
       actual.box.forEach((v,i)=>assert.ok(Math.abs(v-expected[i])<0.01,JSON.stringify({actual,expected})))
     }
     await waitCommandStep('range ready')
-    const low=await center('second.leaf.mark'),end=await center('second.leaf.stroke.end'),extra=await center('second.extra')
+    const endpoints=JSON.parse(readFileSync(join(workspace,'range-endpoints.json'),'utf8'))
+    const low=await center('second.leaf.mark'),end=endpoints.second,extra=await center('second.extra')
     await pick('second.leaf.mark')
     await waitCommandStep('range key ready')
     await canvas.focus()
@@ -3751,7 +3802,7 @@ try{
     await window.keyboard.press('ArrowDown')
     await window.keyboard.press('Enter')
     await waitCommandStep('range palette')
-    const farLow=await center('far.leaf.mark'),farEnd=await center('far.leaf.stroke.end')
+    const farLow=await center('far.leaf.mark'),farEnd=endpoints.far
     await checkFrame('forward',farLow,farEnd)
     await canvas.focus()
     await window.keyboard.press(process.platform==='darwin'?'Control+Shift+u':'Control+Shift+Alt+u')

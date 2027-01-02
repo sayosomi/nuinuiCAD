@@ -1505,6 +1505,10 @@ const testPlainRange=async()=>{
     assert.deepEqual(result.paths.map(p=>p.join('.')),paths)
     await until(async()=>{const c=await context();return c.selectParentGroup===next&&c.selectInstance===false},'logical range '+name)
   }
+  const screen=(x,y)=>({x:accepted.size.width/2+accepted.viewport.panX+x*accepted.viewport.zoom,
+    y:accepted.size.height/2+accepted.viewport.panY-y*accepted.viewport.zoom})
+  // Independent fixture endpoint (the point name is intentionally not persistent).
+  fs.writeFileSync(path.join(root,'range-endpoints.json'),JSON.stringify({second:screen(30,3)}))
   write({step:'plain range ready'});await selected('second.leaf.mark')
   write({step:'plain range selected body'});await range('second.leaf',['second.leaf.mark','second.leaf.stroke'],true)
   write({step:'plain range leaf'});await range('second',['second.leaf.mark','second.leaf.stroke','second.extra'],false)
@@ -1543,6 +1547,9 @@ const testBelongingRange=async()=>{
     assert.deepEqual(result.paths.map(p=>p.join('.')),paths)
     await until(async()=>{const c=await context();return c.selectParentGroup===larger&&c.selectInstance===false},'logical range '+name)
   }
+  const screen=(x,y)=>({x:accepted.size.width/2+accepted.viewport.panX+x*accepted.viewport.zoom,
+    y:accepted.size.height/2+accepted.viewport.panY-y*accepted.viewport.zoom})
+  fs.writeFileSync(path.join(root,'range-endpoints.json'),JSON.stringify({second:screen(20,3),far:screen(55,3)}))
   write({step:'range ready'})
   await ordinary('second.leaf.mark',true)
   write({step:'range key ready'})
@@ -4334,6 +4341,41 @@ const testIndexedRelative=async()=>{
   await sum.save();await cmd('workbench.action.closeAllEditors')
 }
 
+const testProjectionNames=async()=>{
+  const doc=await open('projection-names.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0)
+  assert.ok(!view.diagnostic,view.diagnostic);await until(canvasActive,'actual projection names Canvas')
+  const paths=['edge','curve','sweep','outline','joined','allowance']
+  const named=['Anchor','curveTip','keys.start','keys.end','keys.center','marks.0']
+  const projected=[...paths.flatMap(name=>[name+'.start',name+'.end']),'sweep.center']
+  assert.deepEqual(view.geometry.filter(g=>g.kind!=='point').map(g=>g.path.join('.')).sort(),paths.sort())
+  assert.deepEqual(view.geometry.filter(g=>g.kind==='point').map(g=>g.path.join('.')).sort(),[...named,...projected].sort())
+  assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='Anchor').point,view.geometry.find(g=>g.path.join('.')==='edge.start').point)
+  assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='curveTip').point,view.geometry.find(g=>g.path.join('.')==='curve.end').point)
+  const screen=(x,y)=>({x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,
+    y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  fs.writeFileSync(path.join(root,'projection-names-positions.json'),JSON.stringify({center:screen(50,20),line:screen(10,0),blank:screen(34,12)}))
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  write({step:'projection names ready'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='sweep.center'},'generated center explicit native selection')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  await until(async()=> (await history()).some(o=>o.type==='referenceCopyResult'&&o.expression==='sweep.center'),'generated center Copy identity unchanged')
+  write({step:'projection names center copy'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='edge'},'named segment selected')
+  await until(canvasActive,'actual Canvas F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  const call='segment(Anchor,point(20,0))'
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)===call,'exact original edge producer F12')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.some(p=>p.join('.')==='edge')},'actual edge reveal')
+  await until(canvasActive,'revealed actual Canvas active')
+  write({step:'projection names revealed'})
+  await until(()=>fs.existsSync(path.join(root,'projection-names-done')),'actual labels after reveal')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  assert.equal((await history()).filter(o=>o.type==='rendered').length,1,'names and selection never trigger another evaluation')
+  write({step:'projection names ordinary/hover/selection/Copy/F12/Reveal and actual geometry PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testQualifiedMulti=async()=>{
   const doc=await open('qualified-multi.ts'),initial=doc.getText(),version=doc.version
   const childPath=path.join(root,'qualified-multi-child.ts'),childBefore=fs.readFileSync(childPath,'utf8')
@@ -7050,6 +7092,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideExtracted'){await testExtractedCurveSide();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointConvert'){await testEndpointConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='indexedRelative'){await testIndexedRelative();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='projectionNames'){await testProjectionNames();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='qualifiedMulti'){await testQualifiedMulti();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='qualifiedAbsolute'){await testQualifiedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedAbsolute'){await testSharedAbsolute();write({pass:true});return}
