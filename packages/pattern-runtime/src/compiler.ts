@@ -1133,7 +1133,7 @@ export function planFreshReference(table:SourceSites,prior:PatternSnapshot,curre
 // Authoring-only source query; never initializes or evaluates the Worker.
 export {mayAddReturnGeometry,returnGeometryTargetSpans,namedObjectContextSpans,sourceRosterContextSpans} from './source-sites.ts'
 
-import {returnGeometryCandidates,planReturnGeometryAddition,inspectNamedObjectAddition as inspectNamedObjectAdditionSource,planNamedObjectAddition} from './source-sites.ts'
+import {returnGeometryCandidates,planReturnGeometryAddition,inspectNamedObjectAddition as inspectNamedObjectAdditionSource,planNamedObjectAddition,inspectNamedObjectMemberEdit as inspectNamedObjectMemberEditSource,planNamedObjectMemberEdit} from './source-sites.ts'
 export function inspectReturnGeometry(snapshot:PatternSnapshot,file:string,offset:number){
   return returnGeometryCandidates(fileMap(snapshot.files),readSdk(),file,offset)
 }
@@ -1142,6 +1142,12 @@ export function inspectNamedObjectAddition(snapshot:PatternSnapshot,file:string,
 }
 export function proposeNamedObjectAddition(snapshot:PatternSnapshot,file:string,selections:readonly import('./source-sites.ts').Span[],target:number,selected:readonly string[],inspection?:import('./source-sites.ts').NamedObjectAdditionInspection){
   return planNamedObjectAddition(fileMap(snapshot.files),readSdk(),file,selections,target,selected,inspection)
+}
+export function inspectNamedObjectMemberEdit(snapshot:PatternSnapshot,file:string,selection:import('./source-sites.ts').Span){
+  return inspectNamedObjectMemberEditSource(fileMap(snapshot.files),readSdk(),file,selection)
+}
+export function proposeNamedObjectMemberEdit(snapshot:PatternSnapshot,file:string,selection:import('./source-sites.ts').Span,selected:readonly string[],inspection:import('./source-sites.ts').NamedObjectMemberEditInspection){
+  return planNamedObjectMemberEdit(fileMap(snapshot.files),readSdk(),file,selection,selected,inspection)
 }
 export function proposeReturnGeometry(snapshot:PatternSnapshot,file:string,offset:number,selected:readonly string[]){
   return planReturnGeometryAddition(fileMap(snapshot.files),readSdk(),file,offset,selected)
