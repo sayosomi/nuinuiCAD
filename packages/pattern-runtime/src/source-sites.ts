@@ -1800,7 +1800,7 @@ function geometryAuthoringAnalysis(program:ts.Program,source:ts.SourceFile,targe
   for(const property of object.properties){
     if(!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property))return undefined
     const key=propertyKey(property.name)
-    if(key===undefined||existing.has(key))return undefined
+    if(key===undefined||existing.has(key)||expected&&(!nameIsSafe(key)||Object.hasOwn(Object.prototype,key)))return undefined
     existing.add(key)
     if(ts.isShorthandPropertyAssignment(property)&&property.objectAssignmentInitializer)return undefined
     const symbol=ts.isShorthandPropertyAssignment(property)?checker.getShorthandAssignmentValueSymbol(property):returnedSymbol(property.initializer)
@@ -2160,7 +2160,12 @@ export function planNamedObjectMemberEdit(sources:ReadonlyMap<string,string>,sdk
   const retained=analysis.existingMembers.filter(row=>!remove.has(row.name)),originalStart=object.getStart(source)
   const intermediate=parse(removed),intermediateTarget=namedObjectTargets(intermediate).find(t=>t.object.getStart(intermediate)===originalStart)
   if(!intermediateTarget||intermediateTarget.object.properties.map(p=>propertyKey(p.name)).join('\0')!==retained.map(r=>r.name).join('\0'))return undefined
-  const additions=add.length?returnMemberEdits(intermediate,intermediateTarget.object,file,add):[]
+  // A complete replacement still belongs to the original literal. Preserve
+  // its explicit trailing-comma preference and authored member indentation.
+  const firstStart=object.properties[0]?.getStart(source)
+  const firstIndent=firstStart===undefined?undefined:source.text.slice(source.text.lastIndexOf('\n',firstStart-1)+1,firstStart)
+  const emptyStyle=!retained.length&&object.properties.length?{trailingComma:object.properties.hasTrailingComma,memberIndent:firstIndent!==undefined&&/^[\t ]*$/u.test(firstIndent)?firstIndent:undefined}:undefined
+  const additions=add.length?returnMemberEdits(intermediate,intermediateTarget.object,file,add,emptyStyle):[]
   if(!additions)return undefined
   const proposed=[...additions].reverse().reduce((text,edit)=>text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end),removed)
   const finalParse=parse(proposed),finalTarget=namedObjectTargets(finalParse).find(t=>t.object.getStart(finalParse)===originalStart)
@@ -2189,7 +2194,7 @@ export function planNamedObjectMemberEdit(sources:ReadonlyMap<string,string>,sdk
 
 // Internal compiler helpers shared with explicit coordinate creation.
 export {createProgram, analyzeProgramSites, AUTHOR, collectReturnGeometryTargets, authoringReturnTargets, returnPartCall, sdkValue, valueDeclaration, unwrapReturnExpression}
-export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralExpression,file:string,names:readonly string[]){
+export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralExpression,file:string,names:readonly string[],emptyStyle?:Readonly<{trailingComma:boolean;memberIndent?:string}>){
   const text=source.text,last=object.properties.at(-1),close=object.end-1
   if(text[close]!=='}')return undefined
   const edits:ArgumentEdit[]=[]
@@ -2203,9 +2208,9 @@ export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralEx
   if(lineStart>object.getStart(source)&&/^[\t ]*$/u.test(closeIndent)){
     const first=object.properties[0],firstStart=first?.getStart(source)
     const firstIndent=firstStart===undefined?'':text.slice(text.lastIndexOf('\n',firstStart-1)+1,firstStart)
-    const indent=firstStart!==undefined&&/^[\t ]*$/u.test(firstIndent)?firstIndent:closeIndent+(closeIndent.includes('\t')?'\t':'  ')
+    const indent=firstStart!==undefined&&/^[\t ]*$/u.test(firstIndent)?firstIndent:emptyStyle?.memberIndent??(closeIndent+(closeIndent.includes('\t')?'\t':'  '))
     if(last&&!object.properties.hasTrailingComma)add(last.end,',')
-    add(lineStart,indent+names.join(','+newline+indent)+(object.properties.hasTrailingComma?',':'')+newline)
+    add(lineStart,indent+names.join(','+newline+indent)+(object.properties.hasTrailingComma||!last&&emptyStyle?.trailingComma?',':'')+newline)
   }else if(last){
     const suffix=text.slice(last.end,close)
     if(!/^[\s,]*$/u.test(suffix)){
@@ -2221,7 +2226,7 @@ export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralEx
   }else{
     const inside=text.slice(object.getStart(source)+1,close)
     if(!/^\s*$/u.test(inside))return undefined
-    add(close,(inside?'':' ')+names.join(', ')+' ')
+    add(close,(inside?'':' ')+names.join(', ')+(emptyStyle?.trailingComma?',':'')+' ')
   }
   return edits
 }

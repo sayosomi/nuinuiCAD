@@ -1574,3 +1574,22 @@ test('Named membership locks public, inline and comment-adjacent rows and reject
   const dynamic=membership(membershipFixture('side, upper','const keys=Object.keys(cutting);return {drawing:{cutting},refs:{base}}'))
   assert.equal(dynamic.inspection,undefined)
 })
+
+
+test('Named membership rejects unsafe existing property keys and preserves full-replacement trailing comma style',()=>{
+  for(const key of ['__proto__','constructor','prototype','toJSON','valueOf','toString','hasOwnProperty']){
+    for(const property of [key,JSON.stringify(key)]){
+      const text=membershipFixture(property+': side, upper')
+      const checked=membership(text)
+      assert.equal(checked.inspection,undefined,property)
+      assert.equal(inspectNamedObjectAddition(checked.current,checked.file,[checked.selection]),undefined,property)
+    }
+  }
+  const inline=membershipFixture('side, upper,')
+  assert.equal(membership(inline).patch(['extra']),membershipFixture(' extra, '))
+  const multiline=membershipFixture('\n       side,\n       upper,\n ').replaceAll('\n','\r\n')
+  const patched=membership(multiline).patch(['extra'])
+  assert.ok(patched)
+  assert.ok(patched.includes('       extra,\r\n '),'original member indent and trailing comma preserved')
+  assert.equal(patched.replaceAll('\r\n','').includes('\n'),false)
+})

@@ -8062,7 +8062,8 @@ const testNamedObjectAssist=async(extension)=>{
   const locale=process.env.NUI_TS_NAMED_ASSIST_LOCALE??'en'
   assert.equal(vscode.env.language,locale)
   assert.equal(extension.isActive,false,'isolated unopened TypeScript workspace must be cold')
-  const doc=await open('named-object-assist.ts'),original=doc.getText(),version=doc.version
+  const doc=await open('named-object-assist.ts'),original=doc.getText()
+  let version=doc.version
   const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
   const source=()=>vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
   await until(()=>extension.isActive,'normal TypeScript activation, no explicit activate')
@@ -8075,6 +8076,18 @@ const testNamedObjectAssist=async(extension)=>{
     return editor
   }
   const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  await select('const other=')
+  await until(async()=> (await context()).namedMemberEditAvailable,'fresh actual member context')
+  assert.ok(!(await history()).some(row=>row.type==='namedObjectStatus'),'no preceding CAD authoring command')
+  write({step:'Named member cold first'})
+  const cold=original.replace('other={}','other={ edge007, edge008 }')
+  await until(()=>doc.getText()===cold,'cold first member search and filtered checked choices committed')
+  assert.equal(doc.version,version+1)
+  assert.ok((await history()).some(row=>row.type==='namedObjectStatus'&&row.state==='member candidates 120'))
+  await source();await cmd('workbench.action.focusActiveEditorGroup');write({step:'Named member cold undo'})
+  await until(()=>doc.getText()===original,'cold first membership native Undo')
+  assert.equal(doc.version,version+2);version=doc.version
+  write({step:'cold first actual localized member Palette, filter retained checked states and native Undo PASS',locale})
   await select(' const edge001=')
   write({step:'Named object source selection'})
   const selected=original.slice(original.indexOf(' const edge001='),original.indexOf(' const edge003='))
