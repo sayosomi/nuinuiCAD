@@ -2361,3 +2361,37 @@ export const view=canvas({draw:()=>Drawing({})})`)
   altered.sourceObservation={...altered.sourceObservation!,bindings:altered.sourceObservation!.bindings.filter(b=>b!==alias)}
   assert.equal(validDemand(plan,altered,'test',result.canvasGeometry,JSON.parse(result.json)),false)
 })
+
+test('forwarded presentation observes only the exact demanded static record member alias',async()=>{
+  const source=`
+import {style} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(10,0),line=segment(a,b)
+ const rec={visible:line,cold:point(1/0,0)}
+ const s=style(rec.visible,{widthPx:3})
+ return {drawing:{s}}
+}})
+export const view=canvas({draw:()=>Hand({})})`
+  const files=hand(source),pattern=await fixture('Hand.ts',true,files,true),result=await run(pattern)
+  assert.equal(result.status,'success',result.diagnostic)
+  const plan=pattern.selective!,receipt=result.demand!,value=JSON.parse(result.json)
+  assert.ok(validDemand(plan,receipt,'test',result.canvasGeometry,value))
+  assert.equal(receipt.work.length,3)
+  const visible=observedSourceOutputs(receipt)!.find(row=>row.path.join('.')==='s')!
+  const aliases=plan.sourceAliases!.filter(row=>row.site===visible.site)
+  const forwarded=aliases.find(row=>row.fieldSlots?.length)
+  assert.ok(forwarded);assert.ok(visible.bindings?.some(row=>row.binding===forwarded.binding&&!row.members.length))
+  const record=plan.sourceRecordPaths!.find(row=>row.members.join('.')==='visible')!
+  assert.ok(visible.bindings?.some(row=>row.binding===record.binding&&row.members.join('.')==='visible'))
+  assert.ok(!receipt.sourceObservation!.bindings.some(row=>row.binding.members.includes('cold')))
+  const altered=structuredClone(receipt)
+  altered.reads=altered.reads.filter(row=>row.slot!==forwarded.fieldSlots!.at(-1))
+  assert.equal(validDemand(plan,altered,'test',result.canvasGeometry,value),false)
+  const baseline=hand(source.replace('point(1/0,0)','point(99,0)'))
+  const ordinary=await run(await fixture('Hand.ts',false,baseline)),privateRun=await run(await fixture('Hand.ts',true,baseline,true))
+  assert.equal(ordinary.status,'success');assert.equal(privateRun.status,'success')
+  assert.deepEqual(ordinary.canvasGeometry,privateRun.canvasGeometry);assert.equal(ordinary.json,privateRun.json)
+  assert.equal(privateRun.calls.length+1,ordinary.calls.length)
+  const failure=await run(await fixture('Hand.ts',false,files))
+  assert.equal(failure.status,'error')
+})

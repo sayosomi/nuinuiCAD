@@ -486,7 +486,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       return projected
     }
     const aliases=new Map((plan.sourceAliases??[]).map(alias=>[alias.binding,alias]))
-    if(aliases.size!==(plan.sourceAliases??[]).length||[...aliases.values()].some(alias=>!declared.has(alias.binding)||!calls.has(alias.site)||!privateDemandSourceOperation(calls.get(alias.site)!.operation)||calls.get(alias.site)!.operation==='part'||privateDemandPresentationOperation(calls.get(alias.site)!.operation)||sourceProducesScalar(calls.get(alias.site)!.operation)))return false
+    if(aliases.size!==(plan.sourceAliases??[]).length||[...aliases.values()].some(alias=>!declared.has(alias.binding)||!calls.has(alias.site)||!privateDemandSourceOperation(calls.get(alias.site)!.operation)||calls.get(alias.site)!.operation==='part'||privateDemandPresentationOperation(calls.get(alias.site)!.operation)||sourceProducesScalar(calls.get(alias.site)!.operation)||alias.fieldSlots!==undefined&&(!Array.isArray(alias.fieldSlots)||!alias.fieldSlots.length||alias.fieldSlots.length>32||alias.fieldSlots.some(slot=>!slots.has(slot)))))return false
     const relativeByWork=new Map<DemandReceipt['work'][number],Map<string,ReadonlyMap<string,SourceOccurrence>>>()
     function aliasProjections(producer:DemandReceipt['work'][number],projection:string,aggregatePath?:readonly string[]){
       const projected=workProjections(producer)
@@ -506,7 +506,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const recordPaths=new Map<string,import('./contracts.ts').SelectiveSourceRecordPath[]>()
     for(const path of plan.sourceRecordPaths??[]){
       if(!path||!declared.get(path.binding)?.recordLiteral||aliases.has(path.binding)||!calls.has(path.site)||privateDemandPresentationOperation(calls.get(path.site)!.operation)||!Array.isArray(path.members)||!path.members.length||path.members.length>15||
-        !Array.isArray(path.fieldSlots)||path.fieldSlots.length!==path.members.length||path.fieldSlots.some(slot=>!slots.has(slot)))return false
+        !Array.isArray(path.fieldSlots)||path.fieldSlots.length<path.members.length||path.fieldSlots.length>32||path.fieldSlots.some(slot=>!slots.has(slot)))return false
       const rows=recordPaths.get(path.binding)??[]
       if(rows.some(row=>JSON.stringify(row.members)===JSON.stringify(path.members)))return false
       rows.push(path);recordPaths.set(path.binding,rows)
@@ -535,6 +535,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
             }
           }
         }else if(alias){
+          if(alias.fieldSlots?.some(slot=>!readSlots.get(slot)?.instances.has(instance)))return false
           const producer=work.get(JSON.stringify([instance,alias.site]))
           if(!producer)return false
           const relative=aliasProjections(producer,alias.projection,alias.aggregatePath)
@@ -586,6 +587,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         const expected=recordExpected.get(rowKey(binding.binding,binding.instance,binding.members))
         if(!expected||!sameReferenceOccurrence(expected,origin))return false
       }else if(alias){
+        if(alias.fieldSlots?.some(slot=>!readSlots.get(slot)?.instances.has(binding.instance)))return false
         const producer=work.get(JSON.stringify([binding.instance,alias.site])),expected=producer&&aliasProjections(producer,alias.projection,alias.aggregatePath).get(JSON.stringify(binding.members))
         if(!expected||!sameReferenceOccurrence(expected,origin))return false
       }else if(definition?.operation==='part'){

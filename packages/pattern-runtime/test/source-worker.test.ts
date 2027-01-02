@@ -7264,3 +7264,34 @@ export const view=canvas({draw:()=>Drawing({})})`
   if(changedResult.status!=='success')assert.fail(JSON.stringify(changedResult))
   assert.ok(changedResult.demand?.sourceObservation);assert.equal(changedResult.presentationReuse,undefined)
 }))
+
+test('fresh private forwarded record member retains current concrete public occurrence and never reads cold sibling',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,style} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{
+ const a=point(0,0),b=point(10,0),line=segment(a,b)
+ const rec={nested:{visible:line,cold:point(1/0,0)}}
+ const s=style(rec.nested.visible,{widthPx:3})
+ return {drawing:{s},refs:{shown:rec.nested.visible}}
+}})
+const Drawing=definePart({draw:()=>{
+ const piece=Piece({}),guide=segment(point(0,10),piece.shown.end)
+ return {drawing:{piece,guide}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-forwarded-record-member',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const plan=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:plan,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.demand?.work.length,5)
+  const outputs=observedSourceOutputs(result.demand!)!,shown=outputs.find(row=>row.path.join('.')==='piece.s.end')!
+  assert.ok(shown.bindings?.some(row=>row.members.join('.')==='shown.end'))
+  assert.ok(shown.bindings?.some(row=>row.members.join('.')==='nested.visible.end'))
+  assert.ok(!result.demand!.sourceObservation!.bindings.some(row=>row.binding.members.includes('cold')))
+  const alias=plan.selective!.sourceAliases!.find(row=>row.site===shown.site&&row.fieldSlots?.length)!
+  assert.ok(alias?.fieldSlots?.length===3)
+  const copy=referenceCopyExpressions(plan.selective!.sourceObservationSites!,snapshot,entry,auth(snapshot),'entry.ts',text.indexOf('return {drawing:{piece'),shown,result.demand!.inputs)
+  assert.ok(copy.some(row=>row.expression==='piece.shown.end'),JSON.stringify(copy))
+  const nav=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['piece','s','end']}))
+  assert.ok(nav);assert.equal(text.slice(nav.location.range.start,nav.location.range.end),'segment(a,b)')
+}))

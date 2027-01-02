@@ -20,7 +20,7 @@ export type PrivateDraftScope=Readonly<{prior:ExecutionIdentity;draft:ExecutionI
 // inspection evidence. Legacy Cartesian consumers only see dragTarget.
 export type SelectiveSourcePublicPath=Readonly<{definition:import('./source-sites.ts').Definition;members:readonly string[];fieldSlots:readonly string[];site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[]}>
 export type SelectiveSourceRecordPath=Readonly<{binding:string;members:readonly string[];fieldSlots:readonly string[];site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[]}>
-export type SelectiveSourceAlias=Readonly<{binding:string;site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[]}>
+export type SelectiveSourceAlias=Readonly<{binding:string;site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[];fieldSlots?:readonly string[]}>
 // A separate private transient lane: 1–2 canonical numeric literals in
 // one demanded Cartesian construction. It is never an author edit permit.
 export type SelectiveMotionRole='x'|'y'|'dx'|'dy'

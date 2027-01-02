@@ -202,20 +202,13 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           return
         }
         if(!members.length)return
-        let call:ts.Expression=expression
-        const projections:string[]=[]
-        for(let step=projectionStep(call);step;step=projectionStep(call)){
-          projections.unshift(step.key)
-          if(projections.length>16)return
-          const parent=unwrap(step.receiver,seen)
-          if(!parent)return
-          call=parent
-        }
-        const projection=(projections.join('.')||'result') as PrivateSourceProjection
-        if(!ts.isCallExpression(call))return
-        const source=calls.get(call.getStart(file))
-        if(!source||source.call.end!==call.end||source.operation==='part'||privateDemandPresentationOperation(source.operation)||sourceProducesScalar(source.operation)||!privateDemandSourceOperation(source.operation))return
-        const aggregate=aggregateProof(call,source)
+        const resolved=sourceAlias(definition,value,callback)
+        if(!resolved)return
+        const source=sites.calls.find(call=>call.id===resolved.site)
+        if(!source)return
+        const projection=resolved.projection,projections=resolved.aggregatePath??(projection==='result'?[]:projection.split('.'))
+        if(resolved.fieldSlots)fieldSlots=[...fieldSlots,...resolved.fieldSlots]
+        const aggregate=aggregateTransforms.get(source.id)
         if(aggregate){
           for(const leaf of aggregatePaths(aggregate))if(hasPrefix(leaf,projections)&&members.length+leaf.length-projections.length<=16)
             publicSourcePaths.push({definition:definitionSite,members:[...members,...leaf.slice(projections.length)],fieldSlots,site:source.id,projection:'result',aggregatePath:leaf})
@@ -376,12 +369,13 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     // Only an immutable same-lexical-scope alias of an actual supported
     // geometry constructor/member can inherit the exact Work projection. No
     // arbitrary object traversal or name/coordinate inference.
-    function sourceAlias(node:ts.VariableDeclaration,init:ts.Expression):Omit<SelectiveSourceAlias,'binding'>|undefined{
+    function sourceAlias(node:ts.VariableDeclaration,init:ts.Expression,scopeOwner?:ts.Node):Omit<SelectiveSourceAlias,'binding'>|undefined{
       const scope=(value:ts.Node):ts.Node=>{
         for(let p=value.parent;p;p=p.parent)if(ts.isFunctionLike(p)||ts.isSourceFile(p))return p
         return file
       }
-      const owner=scope(node),seen=new Set<ts.Node>(),members:string[]=[]
+      const owner=scopeOwner??scope(node),seen=new Set<ts.Node>(),members:string[]=[],fieldSlots:string[]=[]
+      let recordShape:import('@nuinuicad/sdk/development').SourceRecordShape|undefined
       let current=init
       for(let depth=0;depth<16;depth++){
         if(seen.has(current))return
@@ -399,7 +393,18 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           const source=declaration(current)
           if(!source||!ts.isVariableDeclaration(source)||source.getSourceFile()!==file||scope(source)!==owner||!source.initializer||
             !ts.isVariableDeclarationList(source.parent)||!(source.parent.flags&ts.NodeFlags.Const))return
+          recordShape=ts.isObjectLiteralExpression(source.initializer)?bindings.get(source.name.getStart(file))?.recordLiteral:undefined
+          if(recordShape&&members.length)fieldSlots.push(JSON.parse(slotOf(source.initializer)) as string)
           current=source.initializer;continue
+        }
+        if(ts.isObjectLiteralExpression(current)){
+          if(!recordShape||!members.length||current.properties.length!==recordShape.length)return
+          const name=members.shift()!,i=recordShape.findIndex(field=>field.key===name),field=recordShape[i],prop=current.properties[i]
+          if(!field||!prop||!ts.isPropertyAssignment(prop)&&!ts.isShorthandPropertyAssignment(prop)||!ts.isIdentifier(prop.name)||prop.name.text!==name)return
+          fieldSlots.push(JSON.parse(slotOf(prop)) as string)
+          recordShape=field.kind==='record'?field.members:undefined
+          current=ts.isPropertyAssignment(prop)?prop.initializer:prop.name
+          continue
         }
         if(!ts.isCallExpression(current))return
         const call=calls.get(current.getStart(file))
@@ -407,12 +412,12 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         const aggregate=aggregateProof(current,call)
         if(aggregate){
           if(!aggregatePaths(aggregate).some(path=>hasPrefix(path,members)))return
-          return {site:call.id,projection:'result',aggregatePath:members}
+          return {site:call.id,projection:'result',aggregatePath:members,...(fieldSlots.length?{fieldSlots}:{} )}
         }
         const pair=privatePairProjections(call.operation),possible=pair.length?pair:privatePathMembers(call)
         const projection=(members.join('.')||'result') as PrivateSourceProjection
         if(projection!=='result'&&!possible.some(key=>key===projection))return
-        return {site:call.id,projection}
+        return {site:call.id,projection,...(fieldSlots.length?{fieldSlots}:{})}
       }
     }
     // Only the existing compiler-certified immutable record literal. Its
@@ -431,7 +436,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           if(field.kind==='record')return !!field.members&&walk(child,field.members,path,slots)
           const proof=sourceAlias(node,child)
           if(!proof||proof.aggregatePath!==undefined)return false
-          rows.push({binding:binding.id,members:path,fieldSlots:slots,...proof})
+          rows.push({binding:binding.id,members:path,site:proof.site,projection:proof.projection,fieldSlots:[...slots,...(proof.fieldSlots??[])]})
           return rows.length<=1024
         })
       }
