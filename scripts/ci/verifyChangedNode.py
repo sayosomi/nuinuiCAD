@@ -5,6 +5,7 @@ Only scheduling changes: duplicate testcase names are a multiset, not a set.
 import collections
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -62,7 +63,7 @@ def validate_plan(envelope, expected):
     for key, value in expected.items():
         require(m["identity"][key] == value, "foreign manifest " + key)
     selected = m["selected"]
-    require(selected == js_sorted(set(selected)) and len(m["lanes"]) <= min(len(selected), 6),
+    require(selected == js_sorted(set(selected)) and len(m["lanes"]) <= min(len(selected), 4),
             "duplicate roster or invalid lane count")
     for key in selected:
         project, pool, path = json.loads(key)
@@ -127,63 +128,35 @@ def verify_binding(path):
     return cases
 
 
-def comparison(plan_path, lanes_root, old_junit, old_binding, new_binding, expected, old_receipt, new_receipt):
-    m, actual = verify_lanes(plan_path, lanes_root, expected)
-    old = xml_counter(old_junit)
-    require(old == actual, "old/new changed testcase MULTISET differs")
-    require(verify_binding(old_binding) == verify_binding(new_binding), "old/new binding invariant differs")
-    # Both serial and static-gate checkout receipts bind their exact cohort.
-    for path in (old_receipt, new_receipt):
-        row = load(path)
-        require(all(row[key] == value for key, value in expected.items() if key != "driverTree") and
-                row["tree"] == m["identity"]["tree"] and row["parents"] == [expected["base"], expected["head"]],
-                "old/new static checkout identity differs")
-    require(m["identity"]["tree"] == "11749f6b4e94b6f40c2902d17a2dd9960d15080c", "wrong historical tree")
-    require(len(m["selected"]) == 40 and sum(actual.values()) == 7005 and len(actual) == 6892,
-            "historical changed census differs")
-    require(multiset_digest(actual) == "b44f5e1d5df67ff7428f6457d6d6af8ae68a72887d00a1784712d76eac23751a",
-            "historical official changed multiset differs")
-    require(multiset_digest(verify_binding(new_binding)) == "dceecb8d2cf4d667e05b2128e553095359206ce2722210125780821fe2f120f5",
-            "historical official binding multiset differs")
-    return {"specifications": 40, "cases": 7005, "uniqueCaseRows": 6892,
-            "binding": 2, "laneCount": len(m["lanes"]), "multisetSha256": multiset_digest(actual)}
-
-
-
-def comparison_four(plan_path, lanes_root, binding, expected, checkout):
-    # Stage A2 only: Stage A attempt 1 independently matched the archived
-    # official #3838 and actual old serial multiset, including duplicate counts.
-    m, actual = verify_lanes(plan_path, lanes_root, expected)
-    row = load(checkout)
-    require(all(row[key] == value for key, value in expected.items() if key != "driverTree") and
-            row["tree"] == m["identity"]["tree"] and row["parents"] == [expected["base"], expected["head"]],
-            "new static checkout identity differs")
-    require(m["identity"]["tree"] == "11749f6b4e94b6f40c2902d17a2dd9960d15080c" and
-            expected["tested"] == "437e8ac32d003b439136eefed42ce73560ccba46" and
-            expected["base"] == "1888e94a0dfa692a168281a8f95d2f61e8a2883c" and
-            expected["head"] == "7134717a5a6e80c00b1f018803cff2a45859652b", "wrong historical source")
-    require(len(m["lanes"]) == 4 and len(m["selected"]) == 40 and sum(actual.values()) == 7005 and len(actual) == 6892,
-            "historical four-lane census differs")
-    require(multiset_digest(actual) == "b44f5e1d5df67ff7428f6457d6d6af8ae68a72887d00a1784712d76eac23751a",
-            "archived official and old serial changed multiset differs")
-    binding_cases = verify_binding(binding)
-    require(sum(binding_cases.values()) == 2 and
-            multiset_digest(binding_cases) == "dceecb8d2cf4d667e05b2128e553095359206ce2722210125780821fe2f120f5",
-            "archived official and old serial binding multiset differs")
-    return {"specifications": 40, "cases": 7005, "uniqueCaseRows": 6892, "binding": 2,
-            "laneCount": 4, "multisetSha256": multiset_digest(actual),
-            "bindingMultisetSha256": multiset_digest(binding_cases),
-            "archivedComparison": {"run": "53276824549", "attempt": "1", "officialRun": "53259814653"}}
-
 def expected_args(run, attempt, base, head, tested, driver):
     actual_driver = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    require(actual_driver == driver, "wrong aggregate driver checkout")
+    require(actual_driver == driver == tested, "wrong aggregate tested checkout")
     tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
-    return dict(run=run, attempt=attempt, base=base, head=head, tested=tested, driver=driver, driverTree=tree)
+    parents = subprocess.check_output(["git", "show", "-s", "--format=%P", tested], text=True).split()
+    event = os.environ["GITHUB_EVENT_NAME"]
+    if event == "pull_request":
+        require(parents == [base, head], "not the exact aggregate PR test merge")
+    elif event == "push":
+        require(head == tested, "push head must be aggregate tested checkout")
+        subprocess.check_call(["git", "merge-base", "--is-ancestor", base, tested])
+    else:
+        raise ValueError("unsupported changed Node event")
+    return dict(run=run, attempt=attempt, event=event, base=base, head=head, tested=tested, tree=tree,
+                parents=parents, driver=driver, driverTree=tree,
+                config=digest(pathlib.Path("vite.config.ts").read_bytes()),
+                package=digest(pathlib.Path("package.json").read_bytes()),
+                lock=digest(pathlib.Path("package-lock.json").read_bytes()),
+                weights=digest(pathlib.Path("scripts/ci/full-node-shard-weights.json").read_bytes()),
+                planner=digest(pathlib.Path("scripts/ci/weightedFullNodeSequencer.ts").read_bytes()))
 
 
 if __name__ == "__main__":
-    mode, plan, lanes, run, attempt, base, head, tested, driver, *rest = sys.argv[1:]
+    if sys.argv[1] == "binding":
+        require(len(sys.argv) == 3, "expected one binding report")
+        binding = verify_binding(sys.argv[2])
+        print(json.dumps({"binding": sum(binding.values()), "multisetSha256": multiset_digest(binding)}))
+        sys.exit(0)
+    mode, plan, lanes, run, attempt, base, head, tested, driver = sys.argv[1:]
     expected = expected_args(run, attempt, base, head, tested, driver)
     if mode == "lanes":
         m, cases = verify_lanes(plan, lanes, expected)
@@ -192,10 +165,6 @@ if __name__ == "__main__":
                        state: sum(n for row, n in cases.items() if row[-1] == state)
                        for state in {row[-1] for row in cases}})),
                    "multisetSha256": multiset_digest(cases)}
-    elif mode == "comparison":
-        summary = comparison(plan, lanes, *rest[:3], expected, *rest[3:])
-    elif mode == "comparison-four":
-        summary = comparison_four(plan, lanes, rest[0], expected, rest[1])
     else:
         raise ValueError("unknown verifier mode")
     print(json.dumps(summary, ensure_ascii=False))

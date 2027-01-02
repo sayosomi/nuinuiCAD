@@ -4,12 +4,12 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
-import { checkoutIdentity, comparisonFour, makeManifest, ordered, planChanged, sha256, specificationKey, validateManifest } from "./changedNodeManifest.mjs";
+import { checkoutIdentity, makeManifest, ordered, planChanged, sha256, specificationKey, validateManifest } from "./changedNodeManifest.mjs";
 
 const [mode, driverPath, expectedBase, expectedHead, expectedTested, expectedDriver, manifestDir, laneRaw, resultDir] = process.argv.slice(2);
 const root = process.cwd(), driver = resolve(driverPath);
 const expected = { base: expectedBase, head: expectedHead, tested: expectedTested, driver: expectedDriver };
-const identity = () => checkoutIdentity(root, driver, expected, process.env.GITHUB_RUN_ID, process.env.GITHUB_RUN_ATTEMPT);
+const identity = () => checkoutIdentity(root, driver, expected, process.env.GITHUB_RUN_ID, process.env.GITHUB_RUN_ATTEMPT, process.env.GITHUB_EVENT_NAME);
 assert.notEqual(process.env.NUINUICAD_PICK_NATIVE_ALL_SCOPES, "1", "full-only scope flag on changed route");
 const require = createRequire(resolve(root, "package.json"));
 const { createVitest } = await import(pathToFileURL(require.resolve("vitest/node")));
@@ -23,11 +23,10 @@ const start = performance.now();
 if (mode === "plan") {
   // Caller builds the same MCP input that the existing full Node build emits.
   // Freeze exact selection with the old --changed semantics before assigning lanes.
-  const forceFour = comparisonFour(source, process.env);
   const ctx = await createVitest("test", { root, run: true, watch: false, changed: source.base, passWithNoTests: true });
   try {
     const specs = await ctx.getRelevantTestSpecifications();
-    const envelope = makeManifest(source, sha256(readFileSync(bundle)), planChanged(specs, root, weights, planWeightedFullNode, forceFour));
+    const envelope = makeManifest(source, sha256(readFileSync(bundle)), planChanged(specs, root, weights, planWeightedFullNode));
     assert.deepEqual(identity(), source);
     mkdirSync(manifestDir, { recursive: true });
     writeFileSync(manifestFile, JSON.stringify(envelope, null, 2) + "\n", { flag: "wx" });
