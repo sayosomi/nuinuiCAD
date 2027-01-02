@@ -876,7 +876,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         waitingRoster?:Extract<PreviewViewMessage,{type:'keyboardPickRequest'}>;
         original:PatternSnapshot;sites:SourceSites;readPlan?:SelectivePlan;target?:CallSite;argument:ArgumentSite;fresh?:FreshReferenceDraft;state:'choosing'|'planning'|'verifying'|'claimed';
         draft?:{snapshot:PatternSnapshot;fingerprint:string;cursor:number;whitespace:string;predecessor:number};
-        proposal?:{sites:SourceSites;readPlan?:SelectivePlan;fingerprint:string;edit:ArgumentEdit;write:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];
+        proposal?:{sites:SourceSites;readPlan?:SelectivePlan;fingerprint:string;edit:ArgumentEdit;write:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];centerPaths?:NonNullable<Extract<PreviewViewMessage,{type:'referencePickChoice'}>['centerPaths']>;
           fresh?:{insertion:ArgumentEdit;call:{start:number;end:number};operation:string;choices:readonly FreshChoice[]};
           existing?:{target:CallSite;changes:readonly ExistingDraftChange[];choices:readonly FreshChoice[]}}}
       type PickCommit={request:number;generation:number;document:vscode.TextDocument;version:number;edit:ArgumentEdit;sites:SourceSites;
@@ -2187,7 +2187,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             const after=prepared?.pattern.sourceSites??prepared?.pattern.selective?.sourceObservationSites
             if(!prepared||!after||!pickCurrent(request)){finishPick(request,'The selected reference does not fit this argument.');return}
             const {pattern,edit,authority}=prepared
-            request.proposal={sites:after,readPlan:pattern.selective,fingerprint:pattern.sourceFingerprint,edit,write:edit,selected,uses:raw.uses}
+            request.proposal={sites:after,readPlan:pattern.selective,fingerprint:pattern.sourceFingerprint,edit,write:edit,selected,uses:raw.uses,...(raw.centerPaths?{centerPaths:raw.centerPaths}:{})}
             request.state='verifying'
             post({type:'verifyReferencePick',generation,request:request.id,pattern,authority,...(request.readPlan?{selectiveEdit:edit}:{})})
             return
@@ -2215,7 +2215,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const verified=raw.sourceFingerprint===proposal.fingerprint&&(!request.readPlan||!!proposal.readPlan&&raw.selectiveVerified===true)&&raw.outputs&&raw.uses&&(proposal.existing
           ?compiler.verifyExistingReferenceProposal(request.sites,proposal.sites,proposal.existing.target,proposal.existing.changes,proposal.existing.choices,raw.outputs,raw.uses)
           :proposal.fresh?compiler.verifyFreshReferenceProposal(request.sites,proposal.sites,proposal.fresh.insertion,proposal.fresh.call,proposal.fresh.operation,proposal.fresh.choices,raw.outputs,raw.uses)
-          :request.readPlan&&proposal.readPlan?compiler.verifyPrivateReferenceTransportProposal(request.readPlan,proposal.readPlan,proposal.edit,request.target!,request.argument.role,proposal.selected,proposal.uses,raw.outputs,raw.uses)
+          :request.readPlan&&proposal.readPlan?compiler.verifyPrivateReferenceTransportProposal(request.readPlan,proposal.readPlan,proposal.edit,request.target!,request.argument.role,proposal.selected,proposal.uses,raw.outputs,raw.uses,proposal.centerPaths,raw.centerPaths)
           :compiler.verifyReferenceProposal(request.sites,proposal.sites,proposal.edit,request.target!,request.argument.role,proposal.selected,proposal.uses,raw.outputs,raw.uses))
         if(!verified){
           if(request.target&&request.sites.pendingPicks?.some(p=>p.site===request.target!.id)){

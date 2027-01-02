@@ -21,7 +21,7 @@ import type { SourceSites, ArgumentEdit, CallSite } from './source-sites.ts'
 import {verifySelectiveReferenceProposal} from './reference-pick.ts'
 import type {SelectivePlan} from './contracts.ts'
 import {canvasSourceLocation,createCanvasNavigation} from './canvas-navigation.ts'
-import {observedSourceOutputs} from './demand-source-observation.ts'
+import {observedSourceOutputs,observedCenterPaths,type PrivateCenterPath} from './demand-source-observation.ts'
 import type { CanvasNavigationSelection } from './canvas-navigation.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
@@ -30,7 +30,7 @@ import type {StyleRevisionCertificate} from './style-revision.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
 
-type SelectiveReadNavigation={sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections:readonly BindingInspection[];sourceInspections:readonly SourceInspection[];index?:ReturnType<typeof createCanvasNavigation>}
+type SelectiveReadNavigation={sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections:readonly BindingInspection[];sourceInspections:readonly SourceInspection[];centerPaths:readonly PrivateCenterPath[];index?:ReturnType<typeof createCanvasNavigation>}
 type SelectiveNavigationQuery=Readonly<{path:readonly string[]}|{file:string;offset:number;previous?:Readonly<{evaluation:number;selection:CanvasNavigationSelection}>}>
 
 // Host-owned lifecycle. The transport is replaceable; this development
@@ -84,7 +84,7 @@ export class PatternSession {
   selectiveReadContext(expected:ExecutionResult){
     this.authorityChanged()
     const latest=this.latest,read=latest?.result===expected?latest.selectiveReadNavigation:undefined
-    return read?structuredClone({sites:read.sites,outputs:read.outputs,uses:read.uses,inspections:read.sourceInspections,bindingInspections:read.inspections}):undefined
+    return read?structuredClone({sites:read.sites,outputs:read.outputs,uses:read.uses,inspections:read.sourceInspections,bindingInspections:read.inspections,centerPaths:read.centerPaths}):undefined
   }
 
   // Complete reference replacement requires two live, separately admitted
@@ -330,7 +330,7 @@ export class PatternSession {
         // The authenticated private receipt has already been deeply frozen.
         // Keep shared rows; make a single detached projection at the read boundary.
         const observation=result.demand.sourceObservation
-        const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:observedSourceOutputs(result.demand)!,uses:result.demand.inputs,inspections:observation.bindingInspections,sourceInspections:observation.inspections}:undefined
+        const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:observedSourceOutputs(result.demand)!,uses:result.demand.inputs,inspections:observation.bindingInspections,sourceInspections:observation.inspections,centerPaths:observedCenterPaths(result.demand)}:undefined
         this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{}),...(layers?{selectiveLayers:layers}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective}:{})}
         return result
       }

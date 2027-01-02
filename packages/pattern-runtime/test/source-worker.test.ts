@@ -1,6 +1,6 @@
 import {validCanvasGeometry} from '../src/canvas-geometry.ts'
 import {validDemand,sameDemandPathInspection} from '../src/demand-receipt.ts'
-import {observedSourceOutputs} from '../src/demand-source-observation.ts'
+import {observedSourceOutputs,observedCenterPaths} from '../src/demand-source-observation.ts'
 import { checkReturnedParts } from './returned-parts.ts'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
@@ -6569,4 +6569,277 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(verifyReferenceProposal(sites,replacement.pattern.selective!.sourceObservationSites!,replacement.edit,between,'start',same,receipt.inputs,updated,replaced.demand!.inputs),false)
 
 
+}))
+
+test('private split direct pair line and raw arc preserve actual member identities',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,arc,split} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),cut=point(4,0)
+  const source=segment(a,b),halves=split(source,cut)
+  const circle=arc(a,5,{startAngle:0,endAngle:180}),arcHalves=split(circle,point(0,5))
+  const consumer=segment(b,cut)
+  return {drawing:{a,b,cut,source,halves,arcHalves,consumer}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-split-direct',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const outputs=observedSourceOutputs(result.demand!)!,a=outputs.find(row=>row.path.join('.')==='a')!
+  const near=outputs.find(row=>row.path.join('.')==='halves.near')!,far=outputs.find(row=>row.path.join('.')==='halves.far')!
+  assert.ok(near&&far&&near.splitId!==far.splitId)
+  for(const name of ['arcHalves.near.center','arcHalves.far.center']){
+    const actual=outputs.find(row=>row.path.join('.')===name)!
+    assert.ok(actual&&actual.site===a.site&&actual.instance===a.instance)
+  }
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!
+  const center=outputs.find(row=>row.path.join('.')==='arcHalves.near.center')!
+  const target=sites.calls.filter(call=>call.operation==='segment').at(-1)!
+  const resolver=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),target.id,'end',pattern.selective)
+  assert.ok(resolver?.([center],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='arcHalves.near.center'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'end','arcHalves.near.center','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'end',center))
+
+}))
+
+test('private split public one-member and pair aliases preserve actual Part instance and do not force unrelated refs',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,offset,segment,split,type Point} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:({base}:{base:Point})=>{
+  const end=offset(base,10,0),source=segment(base,end),at=offset(base,4,0)
+  const pair=split(source,at)
+  return {drawing:{half:pair.near},refs:{selected:pair.far,container:pair,bad:point(99,99)}}
+}})`
+  const text=`import {canvas,definePart,point,reverse} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart({draw:()=>{
+ const first=Piece({base:point(0,0)}),second=Piece({base:point(0,0)})
+ const near=reverse(first.selected),far=reverse(second.container.far)
+ return {drawing:{first,second,near,far}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-split-public',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern,snapshot:PatternSnapshot)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern,snapshot),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}),snapshot)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const hidden={...snapshot,revision:'2',files:[{path:'entry.ts',text},{path:'piece.ts',text:piece.replace('point(99,99)','point(0/0,0)')}]}
+  const resultHidden=await run(await preparePattern(hidden,entry,auth(hidden),{canvasPreview:true,selective:true,selectiveObserveSource:true}),hidden)
+  if(resultHidden.status!=='success')assert.fail(JSON.stringify(resultHidden))
+  assert.deepEqual(resultHidden.canvasGeometry,result.canvasGeometry)
+  const outputs=observedSourceOutputs(result.demand!)!
+  const first=outputs.find(row=>row.path.join('.')==='first.half')!,second=outputs.find(row=>row.path.join('.')==='second.half')!
+  assert.ok(first&&second&&first.instance!==second.instance)
+  assert.ok(result.demand!.sourceObservation!.bindings.some(row=>row.binding.members.join('.')==='selected'&&row.origin.instance===first.instance&&row.origin.projection==='far'))
+  assert.ok(result.demand!.sourceObservation!.bindings.some(row=>row.binding.members.join('.')==='container.far'&&row.origin.instance===second.instance&&row.origin.projection==='far'))
+  assert.ok(!result.demand!.sourceObservation!.bindings.some(row=>row.binding.members.includes('bad')))
+}))
+
+test('private split certified arc centers preserve distinct generated identities and fixed construction use',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,arc,extendTrim,split,between} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0)
+  const circle=extendTrim(arc(a,5,{startAngle:0,endAngle:180}),'end',point(0,5))
+  const pair=split(circle,point(3,4))
+  const p=between(pair.near.center,b,{ratio:.5}),q=between(pair.far.center,b,{ratio:.5})
+  return {drawing:{a,b,circle,pair,p,q}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-split-certified-centers',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value)
+  // Private transport adds actual generated-center object IDs; ordinary
+  // geometry has the same positions but no pairOccurrence for those IDs.
+  assert.deepEqual(result.canvasGeometry!.map(row=>{
+    if(row.path.join('.')!=='pair.near.center'&&row.path.join('.')!=='pair.far.center')return row
+    const copy:CanvasGeometry&{pairOccurrence?:string}={...row};delete copy.pairOccurrence;return copy
+  }),ordinary.canvasGeometry)
+  const outputs=observedSourceOutputs(result.demand!)!
+  const near=outputs.find(row=>row.path.join('.')==='pair.near.center')!,far=outputs.find(row=>row.path.join('.')==='pair.far.center')!
+  assert.ok(near&&far&&near.splitId!==far.splitId&&near.member!==far.member)
+  const swapped=structuredClone(result.demand!)
+  const wrongBinding=swapped.sourceObservation!.bindings.find(row=>row.binding.members.join('.')==='near.center')!
+  assert.ok(wrongBinding)
+  const farOrigin=swapped.work.flatMap(row=>row.members??[]).find(row=>row.projection==='center'&&row.splitId===far.splitId)!
+  Object.assign(wrongBinding,{origin:farOrigin})
+  assert.equal(validDemand(pattern.selective!,swapped,swapped.id,result.canvasGeometry!,result.value),false)
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!
+  const target=sites.calls.find(row=>row.operation==='between')!
+  const resolver=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),target.id,'start',pattern.selective)
+  assert.ok(resolver?.([far],receipt.inputs)[0]?.choices.some(row=>row.expression==='pair.far.center'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'start','pair.far.center','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'start',far))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'start',near),false)
+
+}))
+
+test('private split retains native polyline, Bezier, joined and offset members with open interval reversal',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polyline,bezier,segment,join,offsetLine,split,reverse} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(10,10),d=point(0,10),cut=point(4,0)
+  const l=segment(a,b),r=segment(b,c)
+  const open=polyline([a,b,c]),closed=polyline([a,b,c,d],true)
+  const curve=bezier(a,b,{startAngle:0,startLength:3,endAngle:0,endLength:3})
+  const joined=join([l,r]),seam=offsetLine([l],2,{side:'left'})
+  const openPair=split(open,cut),closedPair=split(closed,cut),bezPair=split(curve,cut),joinPair=split(joined,cut),offsetPair=split(seam,point(4,2))
+  const flipped=reverse(closedPair.near)
+  return {drawing:{openPair,closedPair,bezPair,joinPair,offsetPair,flipped}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-split-native-kinds',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+}))
+
+test('private edge and corner preserve actual independent member and generated arc ownership',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,edge,corner,split,onLine,between} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(20,0),base=segment(a,b),twin=segment(a,b)
+  const side=segment(point(20,-4),point(20,20))
+  const joint=edge(base,'end',side,'start')
+  const round=corner(base,side,{endpoint1:'end',endpoint2:'start',radius:3})
+  const rounded=round.first
+  const halves=split(round.arc,onLine(round.arc,1))
+  const mark=between(halves.far.center,b,{ratio:.5})
+  return {drawing:{a,b,base,twin,side,joint,round,rounded,halves,mark}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-edge-corner',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value)
+  assert.deepEqual(result.canvasGeometry!.map(row=>{
+    if(row.path.join('.')!=='halves.near.center'&&row.path.join('.')!=='halves.far.center')return row
+    const copy:CanvasGeometry&{pairOccurrence?:string}={...row};delete copy.pairOccurrence;return copy
+  }),ordinary.canvasGeometry)
+  const outputs=observedSourceOutputs(result.demand!)!,intersection=outputs.find(row=>row.path.join('.')==='joint.intersection')!,arc=outputs.find(row=>row.path.join('.')==='round.arc')!,center=outputs.find(row=>row.path.join('.')==='round.arc.center')!
+  assert.ok(intersection?.projection==='intersection'&&arc?.projection==='arc'&&center?.projection==='arc.center')
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,twin=outputs.find(row=>row.path.join('.')==='twin')!,base=outputs.find(row=>row.path.join('.')==='base')!
+  for(const operation of ['edge','corner']){
+    const target=sites.calls.find(call=>call.operation===operation)!
+    const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'line1','twin','2-'+operation,pattern.selective)
+    assert.ok(proposal?.pattern.selective)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),proposal.authority)
+    const next=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+    if(next.status!=='success')assert.fail(JSON.stringify(next))
+    assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'line1',twin))
+    assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'line1',base),false)
+  }
+  const bad=structuredClone(receipt),edge=bad.work.find(row=>row.site===sites.calls.find(call=>call.operation==='edge')!.id)!
+  edge.constructionChoices=edge.constructionChoices!.map(choice=>choice.role==='endpoint1'?{...choice,value:'start'}:choice)
+  assert.equal(validDemand(pattern.selective!,bad,bad.id,result.canvasGeometry!,result.value),false)
+
+}))
+
+test('private edge and corner retain mixed retained and ordinary paths and cold hidden siblings',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,offsetLine,edge,corner,split,onLine,reverse,extract} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const base=segment(point(0,0),point(20,0)),seam=offsetLine([base],1)
+  const side=segment(point(20,-4),point(20,20))
+  const meet=edge(seam,'end',side,'start')
+  const round=corner(meet.first,'end',meet.second,'start',3)
+  const halves=split(round.first,onLine(round.first,4))
+  const back=reverse(halves.far),section=extract(round.second,'start','end'),mid=onLine(round.arc,1)
+  return {drawing:{back,section,mid,center:round.arc.center,hit:meet.intersection}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-pair-mixed',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,corner=sites.calls.find(call=>call.operation==='corner')!
+  const bad=structuredClone(receipt)
+  const row=bad.sourceObservation!.inspections.find(i=>i.target.site===corner.id&&i.role==='radius')!
+  Object.assign(row,{value:{kind:'number',value:4}})
+  assert.equal(validDemand(pattern.selective!,bad,bad.id,result.canvasGeometry!,result.value),false)
+}))
+
+test('private split named local member alias preserves actual point and Path identity',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,split,onLine} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),cut=point(4,0),source=segment(a,b)
+  const pair=split(source,cut),renamed=pair.near,again=renamed,start=renamed.start
+  const measured=onLine(source,1)
+  return {drawing:{again,start,pair,measured}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-split-alias',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  const near=outputs.find(row=>row.path.join('.')==='again')!,far=outputs.find(row=>row.path.join('.')==='pair.far')!
+  const call=sites.calls.find(row=>row.operation==='onLine')!
+  assert.ok(prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),call.id,'path',pattern.selective)?.([near],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='again'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),call.id,'path','again','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,call,'path',near))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,call,'path',far),false)
+
+}))
+
+test('private generated pair center Pick maps actual semantic member across changed demand allocation order',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,arc,extendTrim,split,between} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),same=point(0,0),end=point(0,5),cut=point(3,4)
+  const c1=extendTrim(arc(a,5,{startAngle:0,endAngle:180}),'end',end)
+  const c2=extendTrim(arc(same,5,{startAngle:0,endAngle:180}),'end',end)
+  const first=split(c1,cut),second=split(c2,cut)
+  const mark=between(first.near.center,b,{ratio:.5})
+  return {drawing:{mark,first,second,b}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-pair-allocation-order',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  const selected=outputs.find(row=>row.path.join('.')==='second.far.center')!,wrong=outputs.find(row=>row.path.join('.')==='second.near.center')!
+  const target=sites.calls.find(call=>call.operation==='between')!
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'start','second.far.center','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  const actual=observedSourceOutputs(next.demand!)!,newCenter=actual.find(row=>row.path.join('.')==='second.far.center')!
+  assert.notEqual(selected.member,newCenter.member,'demand order must actually change allocation IDs')
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'start',selected))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'start',wrong),false)
+  assert.ok(verifyPrivateReferenceTransportProposal(pattern.selective!,proposal.pattern.selective!,proposal.edit,target,'start',selected,receipt.inputs,actual,next.demand!.inputs,observedCenterPaths(receipt),observedCenterPaths(next.demand!)))
+  assert.equal(verifyPrivateReferenceTransportProposal(pattern.selective!,proposal.pattern.selective!,proposal.edit,target,'start',selected,receipt.inputs,actual,next.demand!.inputs),false)
+  assert.equal(verifyPrivateReferenceTransportProposal(pattern.selective!,proposal.pattern.selective!,proposal.edit,target,'start',wrong,receipt.inputs,actual,next.demand!.inputs,observedCenterPaths(receipt),observedCenterPaths(next.demand!)),false)
 }))

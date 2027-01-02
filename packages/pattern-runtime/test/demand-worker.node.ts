@@ -201,7 +201,7 @@ test('independent Hand leaves 1024 unrelated Body native constructions cold with
   assert.ok(pattern.selective&&selected.demand?.sourceObservation&&validDemand(pattern.selective,selected.demand,'test',selected.canvasGeometry))
 })
 
-test('bounded observation preserves signed-zero operands and refuses unproved direct alias binding admission',async()=>{
+test('bounded observation preserves signed-zero operands and requires exact compiler proof for direct aliases',async()=>{
   const text=`const Drawing=definePart({draw:()=>{const a=point(-0,0);const b=offset(a,-0,2);return {drawing:{a,b,line:segment(a,b)}}}})\nexport const view=canvas({draw:()=>Drawing({})})`
   const files={'Hand.ts':text},plan=await fixture('Hand.ts',true,files,true),result=await run(plan)
   assert.equal(result.status,'success',result.diagnostic)
@@ -212,7 +212,9 @@ test('bounded observation preserves signed-zero operands and refuses unproved di
   const unproved=await fixture('Hand.ts',true,alias,true),reply=await run(unproved)
   assert.equal(reply.status,'success',reply.diagnostic)
   assert.ok(unproved.selective&&reply.demand)
-  assert.equal(validDemand(unproved.selective,reply.demand,'test',reply.canvasGeometry),false)
+  assert.ok(unproved.selective.sourceAliases?.some(alias=>alias.projection==='result'))
+  assert.equal(validDemand(unproved.selective,reply.demand,'test',reply.canvasGeometry),true)
+  assert.equal(validDemand({...unproved.selective,sourceAliases:[]},reply.demand,'test',reply.canvasGeometry),false)
 })
 
 test('rendered direct line retains exact binding and endpoint projections in the private packet',async()=>{
@@ -2197,4 +2199,28 @@ export const view=canvas({draw:()=>Drawing({})})`}
   assert.equal(observed.demand.counts.dispatches,hidden.demand!.counts.dispatches)
   const first=observed.calls.findIndex(c=>c.op==='offsetLine')
   console.log(JSON.stringify({native:observed.demand.counts.dispatches,beforeOffset:observed.calls.slice(0,first).flatMap(c=>c.native),digestCalls:observed.digestCalls,hiddenCalls:hidden.digestCalls,digestMs:observed.digestMs,wire:observed.wireBytes,baseWire:unobserved.wireBytes}))
+})
+
+test('private split path digest preserves every alias but includes a distinct native body once',async()=>{
+  for(const aliases of [1,16]){
+    const points=Array.from({length:200},(_,i)=>'point('+i+',0)').join(',')
+    const drawing=Array.from({length:aliases},(_,i)=>'a'+i+':pair.near').join(',')
+    const text='import {polyline,split} from "@nuinuicad/sdk"\n'+
+      'const Drawing=definePart({draw:()=>{const rail=polyline(['+points+']);'+
+      'const pair=split(rail,point(100.5,0));return {drawing:{'+drawing+'}}}})\n'+
+      'export const view=canvas({draw:()=>Drawing({})})'
+    const files={'Hand.ts':text},plan=await fixture('Hand.ts',true,files,true)
+    const observed=await run(plan,true,true),unobserved=await run(await fixture('Hand.ts',true,files),true,true)
+    assert.equal(observed.status,'success',observed.diagnostic);assert.equal(unobserved.status,'success',unobserved.diagnostic)
+    assert.ok(observed.demand&&plan.selective&&validDemand(plan.selective,observed.demand,'test',observed.canvasGeometry,JSON.parse(observed.json)))
+    assert.equal(observed.digestCalls,1)
+    assert.deepEqual(observed.calls,unobserved.calls)
+    assert.equal(observed.canvasGeometry.filter(row=>row.kind==='polyline').length,aliases)
+    if(aliases>1){
+      const modified=observed.canvasGeometry.map(row=>row.kind==='polyline'&&row.path.join('.')==='a1'?{...row,segments:row.segments.map((s,i)=>i?s:{...s,length:s.length+1})}:row)
+      assert.equal(validDemand(plan.selective,observed.demand,'test',modified,JSON.parse(observed.json)),false)
+      assert.ok(observed.digestBytes<30000,'alias names should not replicate 100 native primitives')
+    }
+    console.log(JSON.stringify({aliases,native:observed.demand.counts.dispatches,digestCalls:observed.digestCalls,digestBytes:observed.digestBytes,digestMs:observed.digestMs,wireBytes:observed.wireBytes}))
+  }
 })

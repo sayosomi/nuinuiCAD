@@ -38,6 +38,13 @@ export function validTarget(value:unknown,scalarAllowed=false):value is SourceIn
   return record(value)&&only(value,['site','instance','ordinal','projection','frames','pathKind','splitId','resultKind','member'])&&(value.member===undefined||ordinal(value.member))&&(value.resultKind===undefined||value.resultKind==='point'&&value.projection==='result'&&value.pathKind===undefined)&&(value.pathKind===undefined||sourceMatchesPathKind('reverse',value.pathKind))&&boundedText(value.site)&&boundedText(value.instance)
     &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center'||isPairProjection(value.projection)||scalarAllowed&&value.projection==='scalar'&&value.pathKind===undefined)&&validFrames(value.frames)&&(isPairProjection(value.projection)?ordinal(value.splitId):value.splitId===undefined)
 }
+type AdmittedKind=(origin:SourceOccurrence)=>'point'|'path'|undefined
+function validObservedOrigin(value:unknown,admittedKind?:AdmittedKind):value is SourceOccurrence{
+  if(validTarget(value))return true
+  if(!admittedKind||!record(value)||value.projection!=='center'||value.pathKind!=='arc'||!ordinal(value.splitId)||!ordinal(value.member))return false
+  const {splitId,member,...base}=value
+  return validTarget(base)&&admittedKind(value as SourceOccurrence)==='point'
+}
 export function validSpreadAngleCensus(values:unknown):values is readonly SpreadAngleInvocation[]{
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0
@@ -75,7 +82,7 @@ export function validOffsetInvocationCensus(values:unknown,endpoint=false):value
     return chars<=2*1024*1024
   })
 }
-export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
+export function validSourceInspections(values:unknown,admittedKind?:AdmittedKind):values is readonly SourceInspection[]{
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0,stationChars=0
   const tangent={paths:new Set<object>(),chars:0},curveSide={paths:new Set<object>(),chars:0}
@@ -88,7 +95,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
       if(side&&item.tangentMotion!==undefined)return false
       const m=side?item.curveSideInputs:item.tangentMotion,budget=side?curveSide:tangent
       if(item.role!=='result'||target.projection!=='result'||!record(m)||!only(m,side?['geometry','line','base']:['geometry','line','base','tangentAngleDeg'])
-        ||!validTarget(m.line)||!validTarget(m.base)||!side&&!finite(m.tangentAngleDeg)||!record(m.geometry))return false
+        ||!validObservedOrigin(m.line,admittedKind)||!validObservedOrigin(m.base,admittedKind)||!side&&!finite(m.tangentAngleDeg)||!record(m.geometry))return false
       for(const o of [m.line,m.base])budget.chars+=o.site.length+o.instance.length+128+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
       if(!budget.paths.has(m.geometry)){
         if(!validStationPath(m.geometry))return false
@@ -97,7 +104,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
       }
     }
     if(item.onLinePath!==undefined||item.onLineSource!==undefined){
-      if(item.role!=='result'||!validTarget(item.onLineSource)||!record(item.onLinePath))return false
+      if(item.role!=='result'||!validObservedOrigin(item.onLineSource,admittedKind)||!record(item.onLinePath))return false
       const o=item.onLineSource
       stationChars+=o.site.length+o.instance.length+128+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
       if(!paths.has(item.onLinePath)){
@@ -116,7 +123,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
       if(item.role!=='result'||target.projection!=='result'||!Array.isArray(item.offsetSources)||!item.offsetSources.length||item.offsetSources.length>10000)return false
       for(const origin of item.offsetSources){
         if(origin===null){chars+=4;continue}
-        if(!validTarget(origin)||!isResultProjection(origin.projection))return false
+        if(!validObservedOrigin(origin,admittedKind)||!isResultProjection(origin.projection))return false
         chars+=origin.site.length+origin.instance.length+128+origin.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
       }
     }
@@ -124,7 +131,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
       if(item.role!=='result'||!Array.isArray(item.endpointSources)||item.endpointSources.length!==(target.projection==='result'?2:1))return false
       for(const origin of item.endpointSources){
         if(origin===null)continue
-        if(!validTarget(origin))return false
+        if(!validObservedOrigin(origin,admittedKind))return false
         chars+=origin.site.length+origin.instance.length+128+origin.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
       }
     }
@@ -133,7 +140,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
       if(item.offsetSources!==undefined||item.betweenSources!==undefined&&item.polarLineSources!==undefined||item.role!=='result'||target.projection!=='result'||!Array.isArray(fixedSources)||fixedSources.length!==(item.betweenSources!==undefined?2:1))return false
       for(const origin of fixedSources){
         if(origin===null){chars+=4;continue}
-        if(!validTarget(origin))return false
+        if(!validObservedOrigin(origin,admittedKind))return false
         chars+=origin.site.length+origin.instance.length+128+origin.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
       }
     }
@@ -153,7 +160,7 @@ function choiceDomain(operation:string,role:string):readonly string[]|undefined{
   return undefined
 }
 export function validInspectionSites(sites:SourceSites,values:readonly SourceInspection[],admittedKind?:(origin:SourceOccurrence)=>'point'|'path'|undefined):boolean{
-  if(!validSourceInspections(values)||!completeTransformRosters(sites,values,true))return false
+  if(!validSourceInspections(values,admittedKind)||!completeTransformRosters(sites,values,true))return false
   const calls=new Map(sites.calls.map(call=>[call.id,call]))
   const referenceKind=admittedKind??((origin:SourceOccurrence)=>sourceReferenceKind(calls.get(origin.site)?.operation??'',origin))
   const seen=new Set<string>()
@@ -359,20 +366,20 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
 
 const unavailableValue=(value:unknown):value is {kind:'unavailable'}=>record(value)&&only(value,['kind'])&&value.kind==='unavailable'
 const frameChars=(frames:SourceOccurrence['frames'])=>frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
-export function validBindingInspections(values:unknown):values is readonly BindingInspection[]{
+export function validBindingInspections(values:unknown,admittedKind?:AdmittedKind):values is readonly BindingInspection[]{
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0
   return Array.from(values).every((item:unknown)=>{
     if(!record(item)||!only(item,['binding','instance','ordinal','frames','value','geometry'])||!boundedText(item.binding)
       ||!boundedText(item.instance)||!ordinal(item.ordinal)||!validFrames(item.frames)||(!validInspectionValue(item.value)&&!unavailableValue(item.value)))return false
-    if(item.geometry!==undefined&&(!validTarget(item.geometry)||item.geometry.projection==='scalar'||!record(item.value)||item.value.kind!=='point'&&item.value.kind!=='path'))return false
+    if(item.geometry!==undefined&&(!validObservedOrigin(item.geometry,admittedKind)||!record(item.value)||item.value.kind!=='point'&&item.value.kind!=='path'))return false
     const geometry=item.geometry as SourceOccurrence|undefined
     chars+=item.binding.length+item.instance.length+frameChars(item.frames)+128+(geometry?geometry.site.length+geometry.instance.length+frameChars(geometry.frames):0)
     return chars<=2*1024*1024
   })
 }
 export function validBindingInspectionSites(sites:SourceSites,values:readonly BindingInspection[],admittedKind?:(origin:SourceOccurrence)=>'point'|'path'|undefined):boolean{
-  if(!validBindingInspections(values))return false
+  if(!validBindingInspections(values,admittedKind))return false
   const declarations=new Map(sites.bindings?.map(binding=>[binding.id,binding])??[])
   const calls=new Map(sites.calls.map(call=>[call.id,call]))
   const validScope=(instance:string,frames:SourceOccurrence['frames'])=>instance===(frames.at(-1)?.instance??'entry')

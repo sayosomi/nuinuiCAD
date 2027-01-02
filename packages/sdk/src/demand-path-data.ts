@@ -55,9 +55,25 @@ export function demandPathDataDigest(receipt:DemandReceipt,geometry:readonly Can
   const {id,identity,outputs,inputs,work}=receipt
   if(!id||!identity||outputs.length!==geometry.length)throw Error('Missing complex path data')
   const key=(site:string,instance:string)=>JSON.stringify([site,instance])
+  const encode=(_key:string,value:unknown)=>Object.is(value,-0)?'-0':value
+  const bodies:CanvasGeometry[]=[]
+  const byOccurrence=new Map<string,{index:number;text?:string}>()
   const rows=geometry.flatMap((row,index)=>{
-    if(!complexPathData(row,outputs[index]))return []
-    return [[outputs[index]!,row] as const]
+    const output=outputs[index]
+    if(!complexPathData(row,output)||!output)return []
+    // Path names are separate from native geometry. Bind every displayed
+    // path to the exact occurrence, but hash each distinct native body once.
+    const occurrence=JSON.stringify([output.site,output.instance,output.ordinal,output.projection,output.splitId,output.member,output.pathKind,output.frames])
+    const body={...row,path:[]}
+    const previous=byOccurrence.get(occurrence)
+    if(previous){
+      previous.text??=JSON.stringify(bodies[previous.index],encode)
+      if(previous.text!==JSON.stringify(body,encode))throw Error('Inconsistent visible native path alias')
+      return [[output,previous.index] as const]
+    }
+    const bodyIndex=bodies.length
+    bodies.push(body);byOccurrence.set(occurrence,{index:bodyIndex})
+    return [[output,bodyIndex] as const]
   })
   // Bind the displayed native result to its original ordered invocation
   // and exact consumed occurrences, including hidden/repeated inputs. Use
@@ -66,7 +82,7 @@ export function demandPathDataDigest(receipt:DemandReceipt,geometry:readonly Can
   const keys=new Set(rows.map(([output])=>key(output.site,output.instance)))
   const ownedWork=work.filter(row=>keys.has(key(row.site,row.instance)))
   const ownedInputs=inputs.filter(row=>keys.has(key(row.target.site,row.target.instance)))
-  const text=JSON.stringify([id,identity,ownedWork,ownedInputs,rows],(_key,value)=>Object.is(value,-0)?'-0':value)
+  const text=JSON.stringify([id,identity,ownedWork,ownedInputs,rows,bodies],encode)
   if(text.length>8*1024*1024)throw Error('Complex path witness exceeds its bound')
   return demandPathSha256(new TextEncoder().encode(text))
 }
