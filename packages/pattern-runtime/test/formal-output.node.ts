@@ -870,3 +870,103 @@ test('private print fails closed on geometric overflow; extreme representable pa
   const page=physical.physical.print.observedPages[0]!
   assert.deepEqual([page.index,page.row,page.column,page.origin],[grid.pageCount-1,farRows-1,farColumns-1,{x:(farColumns-1)*190-10,y:(farRows-1)*277-10}])
 }))
+
+test('same saved graph keeps two independent private format selections and placements separately current',()=>actualBrowser(async(_run,project)=>{
+  const projectRoot=mkdtempSync(join(tmpdir(),'nui-independent-layouts-')),entry=join(projectRoot,'entry.ts')
+  const printPart=`
+export const PrintOnly=definePart({draw:()=>{
+  const origin=point(2,3)
+  const cutting={edge:segment(origin,point(12,3))}
+  const cold=segment(point(1/0,0),origin)
+  return {drawing:{cutting,cold},refs:{cutting,origin}}
+}})`
+  const source=layoutSource+printPart
+  const svg:FormalOutputDeclaration={...layoutDeclaration,id:'svg-sheet'}
+  const print:FormalOutputDeclaration={kind:'formal-output',id:'pdf-sheet',root:{file:'entry.ts',exportName:'PrintOnly'},
+    layout:{kind:'private-print-layout',selection:['cutting'],origin:['origin'],placements:[
+      {id:'pdf-place',at:{x:40,y:80},scale:2,angleDeg:90,mirror:'both'}
+    ],paper:'a4',orientation:'portrait',overlapMm:10}}
+  let selectedOutput=svg,revision='1'
+  const workspace={isTrusted:true,textDocuments:[]}
+  const owner={projectRoot,workspace,selection:()=>({revision,permitted:true,selectedOutput})}
+  const cancelled={status:'cancelled',exportEligible:false}
+  try{
+    writeFileSync(entry,source)
+    const a=await prepareSavedFormalSelection(owner,compiler)
+    const aAuthority=a.authority();assert(aAuthority)
+    const aResult=await project(a.prepared,aAuthority)
+    assert.equal(aResult.drawing.status,'drawing-computed')
+    if(aResult.drawing.status!=='drawing-computed')assert.fail()
+    const aDemand=aResult.drawing.drawing.demand!
+    assert.equal(aDemand.counts.dispatches,13)
+    const rootOffset=layoutSource.length
+    assert(aDemand.work.every(w=>w.site.startsWith('entry.ts:')&&Number(w.site.slice('entry.ts:'.length))<rootOffset),'no work from unselected PrintOnly')
+    const aPhysical=aResult.physical as {status:string;designationId:string;preparationSeal:string;exportEligible:boolean;placements:Parameters<typeof assertLayoutPhysicalOracle>[0];physical:Parameters<typeof assertLayoutPhysicalOracle>[1]}
+    assert.equal(aPhysical.status,'physical-computed');assert.equal(aPhysical.designationId,svg.id)
+    assert.equal(aPhysical.preparationSeal,aAuthority.preparationSeal);assert.equal(aPhysical.exportEligible,false)
+    assertLayoutPhysicalOracle(aPhysical.placements,aPhysical.physical)
+    assert.deepEqual(aResult.copied,cancelled);assert.deepEqual(aResult.repeated,cancelled)
+    assert.equal(readFileSync(entry,'utf8'),source)
+
+    // Selection changes, not source bytes. A stale result cannot authorize
+    // the newly selected independent layout, even in this same saved graph.
+    selectedOutput=print;revision='2'
+    assert.equal(a.authority(),undefined)
+    assert.equal((await project(a.prepared,a.authority(),'no-dispatch')).drawing.status,'cancelled')
+    const b=await prepareSavedFormalSelection(owner,compiler)
+    const bAuthority=b.authority();assert(bAuthority)
+    assert.equal(a.prepared.identity.projectId,b.prepared.identity.projectId)
+    assert.equal(a.prepared.identity.sourceFingerprint,b.prepared.identity.sourceFingerprint)
+    assert.deepEqual(a.prepared.identity.dependencies,b.prepared.identity.dependencies)
+    assert.deepEqual([a.prepared.identity.entry.exportName,b.prepared.identity.entry.exportName],['Selected','PrintOnly'])
+    assert.notEqual(aAuthority.preparationSeal,bAuthority.preparationSeal)
+    assert.equal((await project(a.prepared,bAuthority,'no-dispatch')).drawing.status,'cancelled')
+    const bResult=await project(b.prepared,bAuthority)
+    assert.equal(bResult.drawing.status,'drawing-computed')
+    if(bResult.drawing.status!=='drawing-computed')assert.fail()
+    const bDemand=bResult.drawing.drawing.demand!
+    assert.equal(bDemand.counts.dispatches,3)
+    const required=['point(2,3)','segment(origin,point(12,3))','point(12,3)'].map(token=>'entry.ts:'+(rootOffset+printPart.indexOf(token))).sort()
+    assert.deepEqual(bDemand.work.map(w=>w.site).sort(),required,'only the selected print line and endpoints')
+    const bPhysical=bResult.physical as {status:string;designationId:string;preparationSeal:string;exportEligible:boolean;
+      placements:readonly {id:string;drawables:readonly {kind:string;start:unknown;end:unknown;elementId:string}[]}[];
+      physical:{svg?:unknown;renderedBounds:{minX:number;minY:number;maxX:number;maxY:number};print:{grid:{pageCount:number};observedPages:readonly {index:number;origin:unknown}[]}}}
+    assert.equal(bPhysical.status,'physical-computed',JSON.stringify(bPhysical))
+    assert.equal(bPhysical.designationId,print.id);assert.equal(bPhysical.preparationSeal,bAuthority.preparationSeal);assert.equal(bPhysical.exportEligible,false)
+    assert.equal(bPhysical.physical.svg,undefined)
+    assert.deepEqual(bPhysical.placements.map(p=>p.id),['pdf-place'])
+    const lines=bPhysical.placements[0]!.drawables
+    assert.deepEqual(lines.map(l=>[l.kind,l.start,l.end]),[
+      ['line',{x:40,y:80},{x:40,y:100}],['line',{x:40,y:80},{x:40,y:60}]
+    ])
+    assert.equal(lines[0]!.elementId,lines[1]!.elementId,'both sides share the actual selected constructor')
+    const half=25.4/96/2,bounds=bPhysical.physical.renderedBounds
+    assert(Math.abs(bounds.minX-(40-half))<1e-9&&Math.abs(bounds.maxX-(40+half))<1e-9)
+    assert(Math.abs(bounds.minY-(60-half))<1e-9&&Math.abs(bounds.maxY-(100+half))<1e-9)
+    assert.equal(bPhysical.physical.print.grid.pageCount,1)
+    assert.equal(bPhysical.physical.print.observedPages.length,1)
+    assert.deepEqual([bPhysical.physical.print.observedPages[0]!.index,bPhysical.physical.print.observedPages[0]!.origin],[0,{x:-10,y:-10}])
+    assert.deepEqual(bResult.copied,cancelled);assert.deepEqual(bResult.repeated,cancelled)
+
+    // Changing placement in the *same* revision is still not the same
+    // sealed selection. Restore cannot revive observed retired custody.
+    assert(print.layout?.kind==='private-print-layout')
+    selectedOutput={...print,layout:{...print.layout,placements:[{...print.layout.placements[0]!,at:{x:60,y:80}}]}}
+    assert.equal(b.authority(),undefined)
+    assert.equal((await project(b.prepared,b.authority(),'no-dispatch')).drawing.status,'cancelled')
+    selectedOutput=print;assert.equal(b.authority(),undefined)
+    const clean=await prepareSavedFormalSelection(owner,compiler)
+    const cleanAuthority=clean.authority();assert(cleanAuthority)
+    const altered={...clean.prepared,declaration:{...clean.prepared.declaration,layout:{...print.layout,placements:[{...print.layout.placements[0]!,at:{x:60,y:80}}]}}}
+    assert.equal((await project(altered,cleanAuthority,'no-dispatch')).drawing.status,'cancelled')
+    const wrongFormat=await project(clean.prepared,cleanAuthority,undefined,'wrong-format')
+    assert.deepEqual(wrongFormat.physical,{status:'error',diagnostic:'Formal Layout format mismatch.',exportEligible:false})
+    assert.deepEqual(wrongFormat.repeated,cancelled)
+    writeFileSync(entry,source.replace('point(12,3)','point(13,3)'))
+    assert.equal(clean.authority(),undefined)
+    writeFileSync(entry,source);assert.equal(clean.authority(),undefined)
+    selectedOutput=svg;revision='3';assert.equal(a.authority(),undefined)
+    assert.equal(readFileSync(entry,'utf8'),source)
+    console.log(JSON.stringify({selectedSvgNative:aDemand.counts.dispatches,selectedPrintNative:bDemand.counts.dispatches,printPageCount:1,distinctSourceEntries:true,unchangedGraph:true}))
+  }finally{rmSync(projectRoot,{recursive:true,force:true})}
+}))
