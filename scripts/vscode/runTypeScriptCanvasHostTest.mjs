@@ -2249,7 +2249,59 @@ try{
     assert.ok(blank,'Fixture has no uncovered blank Canvas position')
     return blank
   }
-  if(testScenario==='numericActivation'){
+  const activeBlurMode=process.env.NUI_TS_ACTIVATION_CASE
+  if(testScenario==='numericActivation'&&activeBlurMode?.startsWith('active-')){
+    assert.ok(['active-terminal','active-notification','active-control','active-terminal-early-up','active-terminal-revision','active-terminal-newer'].includes(activeBlurMode))
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
+    const trace=async phase=>{
+      const owner=locator=>locator.evaluate(el=>({focused:el.ownerDocument.hasFocus(),active:el.ownerDocument.activeElement===el,activeTag:el.ownerDocument.activeElement?.tagName,activeClass:typeof el.ownerDocument.activeElement?.className==='string'?el.ownerDocument.activeElement.className:undefined,captured:typeof el.hasPointerCapture==='function'?el.hasPointerCapture(1):undefined,visible:el.ownerDocument.visibilityState,at:performance.timeOrigin+performance.now()}))
+      const outer=await owner(window.locator('iframe.webview')),wrapper=await owner(window.frameLocator('iframe.webview').locator('iframe#active-frame')),inner=await owner(canvas)
+      const row={phase,outer,wrapper,inner};writeFileSync(join(scratch,'active-local-blur-focus.ndjson'),JSON.stringify(row)+'\n',{flag:'a'});return row
+    }
+    await waitCommandStep('local blur seed focus')
+    await canvas.click({position:await uncoveredBlank(canvas)})
+    const initial=await trace('native seed blank click')
+    assert.ok([initial.outer,initial.wrapper,initial.inner].every(owner=>owner.active&&owner.focused))
+    writeFileSync(join(workspace,'local-blur-seed-focused'),'ok')
+    await waitCommandStep('local blur target focus')
+    if(activeBlurMode.startsWith('active-terminal'))await window.locator('.xterm-helper-textarea:focus').waitFor({state:'attached',timeout:5000})
+    if(activeBlurMode!=='active-control')await window.waitForFunction(()=>document.activeElement?.tagName!=='IFRAME',{},{timeout:5000})
+    const lost=await trace('actual same-group local focus')
+    if(activeBlurMode!=='active-control')assert.ok(!lost.outer.active&&!lost.wrapper.focused&&!lost.inner.focused)
+    writeFileSync(join(workspace,'local-blur-observed'),'ok')
+    await waitCommandStep('local blur direct ready')
+    const ready=readFileSync(log,'utf8').split('\n').filter(Boolean).map(JSON.parse).find(row=>row.step==='local blur direct ready')
+    const box=await canvas.boundingBox(),size=await canvas.evaluate(el=>({width:el.clientWidth,height:el.clientHeight}))
+    assert.ok(box)
+    const x=size.width/2+ready.viewport.panX+ready.point.x*ready.viewport.zoom,y=size.height/2+ready.viewport.panY-ready.point.y*ready.viewport.zoom
+    assert.ok(await canvas.evaluate((el,p)=>{const r=el.getBoundingClientRect();return el.ownerDocument.elementFromPoint(r.left+p.x,r.top+p.y)===el},{x,y}))
+    const begin=async()=>{await window.mouse.move(box.x+x,box.y+y);await window.mouse.down({button:'left'});await window.mouse.move(box.x+x+ready.delta.x,box.y+y+ready.delta.y);await trace('actual native held return')}
+    await begin()
+    const controlled=activeBlurMode.startsWith('active-terminal-')
+    if(controlled){
+      await waitCommandStep('local blur owner held')
+      if(activeBlurMode==='active-terminal-revision')await waitCommandStep('local blur owner retired')
+      await window.mouse.up({button:'left'})
+      await trace('actual released predecessor')
+      writeFileSync(join(workspace,'local-blur-released'),'ok')
+      if(activeBlurMode==='active-terminal-early-up'){
+        await waitCommandStep('local blur owner retired')
+        // One passive read after exact Host sends its preserved old reply.
+        await trace('late old owner reply after physical up')
+        writeFileSync(join(workspace,'local-blur-receipt-observed'),'ok')
+      }else if(activeBlurMode==='active-terminal-newer'){
+        await waitCommandStep('local blur newer ready')
+        await begin()
+      }
+    }
+    if(!controlled||activeBlurMode==='active-terminal-newer'){
+      await waitCommandStep('local blur first move')
+      await window.mouse.up({button:'left'})
+      await trace('actual released current')
+      writeFileSync(join(workspace,'local-blur-final-released'),'ok')
+    }
+  }
+  if(testScenario==='numericActivation'&&!activeBlurMode?.startsWith('active-')){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
     const readStep=name=>readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(row=>row.step===name)
     const assertSource=()=>window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor'),{},{timeout:5000})

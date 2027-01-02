@@ -4,6 +4,9 @@
 export type NumericCanvasScope=Readonly<{session:string;generation:number;revision:number;fingerprint:string}>
 export type NumericCanvasState=Readonly<{epoch:number;active:boolean;scope?:NumericCanvasScope}>
 export type NumericActivationIntent=Readonly<{epoch:number;scope:NumericCanvasScope;inactiveObserved:boolean}>
+export function matchesNumericOwnerReply(intent:number,currentIntent:number|undefined,epoch:number,currentEpoch:number){
+  return Number.isSafeInteger(intent)&&intent>0&&intent===currentIntent&&epoch===currentEpoch
+}
 export function sameNumericCanvasScope(a:NumericCanvasScope|undefined,b:NumericCanvasScope|undefined){
   return !!a&&!!b&&a.session===b.session&&a.generation===b.generation&&a.revision===b.revision&&a.fingerprint===b.fingerprint
 }
@@ -25,17 +28,25 @@ export class NumericActivationLane {
     this.epoch=state.epoch;this.scope={...state.scope};this.inactiveObserved=!state.active
   }
   get offer(){return this.offered}
+  get canProbeCurrent(){return !this.terminal&&!this.offered&&!this.inactiveObserved}
   retire(){this.terminal=true;this.offered=undefined}
   observe(state:NumericCanvasState){
     if(this.terminal)return false
     if(!sameNumericCanvasScope(this.scope,state.scope)){this.retire();return false}
     if(!this.offered&&!state.active&&state.epoch===this.epoch){this.inactiveObserved=true;return true}
+    // An identical active observation alone is not an owner grant. Only
+    // the correlated request receipt below can resolve a tentative return.
+    if(this.canProbeCurrent&&state.active&&state.epoch===this.epoch)return true
     if(this.offered&&state.active&&state.epoch===this.offered.epoch)return true
     this.retire();return false
   }
   grant(state:NumericCanvasState|undefined,predecessor:NumericCanvasState|undefined){
     if(this.terminal||this.offered)return false
     if(!numericActivationMatches({epoch:this.epoch,scope:this.scope,inactiveObserved:this.inactiveObserved},state,predecessor)){this.retire();return false}
+    this.offered=state;return true
+  }
+  grantCurrent(state:NumericCanvasState|undefined){
+    if(!this.canProbeCurrent||!state?.active||state.epoch!==this.epoch||!sameNumericCanvasScope(this.scope,state.scope))return false
     this.offered=state;return true
   }
   consume(current:NumericCanvasState|undefined,facts:{context:boolean;captured:boolean;held:boolean;visible:boolean;focused:boolean}):'wait'|'refuse'|'consume'{

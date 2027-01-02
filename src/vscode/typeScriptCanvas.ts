@@ -7,7 +7,7 @@ import type {CoordinateCreationScope} from '../../packages/pattern-runtime/src/c
 import {acceptedPointCreationArtifact} from './typeScriptPointCreationProof'
 import {PreviewArtifactReceiver,type PreviewArtifactKey,type PreviewArtifactPayload,type ResolvedPreviewArtifact} from './typeScriptPreviewArtifact'
 import {nativeDragShortcut} from './typeScriptCanvasNativeShortcut'
-import {NumericActivationLane,type NumericCanvasState} from './typeScriptCanvasActivation'
+import {NumericActivationLane,matchesNumericOwnerReply,type NumericCanvasState,type NumericCanvasScope} from './typeScriptCanvasActivation'
 import {bindVscodeWebviewEditableFocus} from './webviewEditableFocus'
 import { TypeScriptReferencePick } from './typeScriptReferencePick'
 import { acceptedPickCandidates, choicesByElement, fitPickViewport, pickPointLabels, referencePickOutputs, type PickCandidate, type PickChoice, type PickMenu, type PickShape } from './typeScriptPickCandidates'
@@ -89,6 +89,7 @@ type DragRole='curveSide'|keyof NumericDragValues|keyof PolarDragValues|keyof Be
 export type PreviewHostMessage =
   | {type:'numericInteraction';generation:number;epoch:number;enabled:boolean;claimed?:number;canvasState?:NumericCanvasState;activationFrom?:NumericCanvasState}
   | {type:'numericCanvasState';generation:number;state:NumericCanvasState}
+  | {type:'numericActivationOwnerReceipt';generation:number;epoch:number;intent:number;state:NumericCanvasState}
   | {type:'rangeChoice';generation:number;request:number;index?:number}
   | {type:'canvasCommand';generation:number;commandId:PreviewCanvasCommand}
   | {type:'paintMotionGrant'|'paintMotionCancel';generation:number;gesture:number}
@@ -151,7 +152,10 @@ export type PreviewViewMessage =
   | {type:'numericDragCancelled';generation:number;epoch:number;request:number;diagnostic?:string}
   | {type:'numericDragRefused';generation:number;epoch:number;request:number;reason:string}
   | {type:'numericActivationHostState';generation:number;state:NumericCanvasState;activationFrom?:NumericCanvasState;viewStateAt?:number;computedAt?:number;testHeld?:boolean}
-  | {type:'numericActivationTrace';generation:number;epoch:number;pointerId:number;stage:'pending'|'held-move'|'offer'|'consumed'|'retired';at:number;wallAt:number;moved:boolean;origin:CanvasPosition;latest:CanvasPosition;focus:boolean;activeElement:boolean;visible:boolean;captured:boolean}
+  | {type:'numericActivationOwnerProbe';generation:number;epoch:number;intent:number;scope:NumericCanvasScope}
+  | {type:'numericActivationOwnerObserved';generation:number;epoch:number;intent:number;granted:boolean}
+  | {type:'numericActivationOwnerIgnored';generation:number;epoch:number;intent:number}
+  | {type:'numericActivationTrace';generation:number;epoch:number;pointerId:number;stage:'pending'|'held-move'|'owner-probe'|'owner-receipt'|'offer'|'consumed'|'retired';at:number;wallAt:number;moved:boolean;origin:CanvasPosition;latest:CanvasPosition;focus:boolean;activeElement:boolean;visible:boolean;captured:boolean}
   | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[];selectiveNativeCalls?:number;selectiveTiming?:Readonly<{inputAt:number;startedAt:number;completedAt:number;worker?:SelectiveMotionTiming}>;canvasPaintedAt?:number;paintPhases?:Readonly<Record<string,number>>;visibility?:DocumentVisibilityState;focused?:boolean;observedAt?:number} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string;paintOnly?:true;artifactReceipt?:PreviewArtifactKey} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;selectiveNativeCalls?:number;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[];selectiveNativeCalls?:number;diagnostic?:string}
   | {type:'layerNavigation';generation:number;sourceFingerprint:string;kind:'definition'|'assignment';targets:readonly CanvasSourceTarget[]}
@@ -171,7 +175,7 @@ const resolveCanvasTheme=createVSCodeCanvasThemeResolver()
 const observe=document.documentElement.dataset.previewObservation==='true'
 const observePaired=observe&&document.documentElement.dataset.previewPairedCapture==='true'
 let pairedPaintSequence=0
-const send=(m:PreviewViewMessage)=>{if(m.type==='paintLayerNavigationRetired'||m.type==='paintLayerNavigationRequest'||m.type==='paintLayerNavigationResolved'||m.type==='paintMotionRequest'||m.type==='paintMotionCandidate'||m.type==='paintMotionRetired'||m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='paintLayerNavigationRetired'||m.type==='paintLayerNavigationRequest'||m.type==='paintLayerNavigationResolved'||m.type==='paintMotionRequest'||m.type==='paintMotionCandidate'||m.type==='paintMotionRetired'||m.type==='numericDragBusy'||m.type==='numericActivationOwnerProbe'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -377,7 +381,7 @@ let activePick:ActivePick|undefined
 let keyboardRosterSequence=0
 let proofSession:PatternSession|undefined
 let activeCopy:{request:number;selection:string;claimed:boolean;privateRead?:{result:ExecutionResult;artifact:Uint8Array;data:NonNullable<typeof navigationData>;selected:SourceOutput}}|undefined
-let numericEpoch=0,numericEnabled=false,numericCanvasState:NumericCanvasState|undefined,awaitingCanvasOwner=false
+let numericEpoch=0,numericEnabled=false,numericCanvasState:NumericCanvasState|undefined,awaitingCanvasOwner=false,activationIntentSequence=0
 type ActiveDrag={epoch:number;request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
   selected:SourceOutput;privateResult?:ExecutionResult;artifact:Uint8Array;selectiveRoles?:readonly SelectiveMotionRole[];start?:CanvasPosition;polarOperation:boolean;tangentOperation:boolean;tangent?:CertifiedTangentDragTarget;curveSide?:CertifiedCurveSideStepTarget;stationGesture?:RelativePathStationGesture;station?:CertifiedStationDragTarget;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptSelectiveCartesianDrag|TypeScriptSelectivePolarDrag|TypeScriptSelectiveBetweenDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag|TypeScriptTangentDrag|TypeScriptCurveSideStep;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
   expressionStep?:true;directMotionSession?:PatternSession;final?:{values:DragMotionValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession;verifiedPrivate?:{authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>;owner:PatternSession}}
@@ -1023,6 +1027,19 @@ window.addEventListener('message',async event=>{
     if(intent){
       if(!activationFrameCurrent(intent)||!intent.lane.observe(state))clearPendingPointer()
     }
+    return
+  }
+  if(message.type==='numericActivationOwnerReceipt'){
+    const pointer=drag,held=pointer?.activationIntent
+    // A correlated read-only current-owner answer is not an epoch change
+    // and never replaces the current state or affects a newer intent.
+    if(!pointer||!held?.probeSent||message.generation!==generation||typeof message.intent!=='number'||typeof message.epoch!=='number'||
+      !matchesNumericOwnerReply(message.intent,held.id,message.epoch,numericEpoch)||numericCanvasState?.active!==true||numericCanvasState.epoch!==numericEpoch||
+      !activationFrameCurrent(held)||!held.lane.grantCurrent(message.state)){
+      if(observe&&typeof message.intent==='number'&&typeof message.epoch==='number')send({type:'numericActivationOwnerIgnored',generation,epoch:message.epoch,intent:message.intent})
+      return
+    }
+    noteActivationPointer(pointer,'owner-receipt');tryActivatePointer(pointer)
     return
   }
   if(message.type==='numericInteraction'){
@@ -1918,7 +1935,7 @@ const rectangleAt=(start:CanvasPosition,end:CanvasPosition)=>({
   mode:end.x>=start.x?'window' as const:'crossing' as const
 })
 type RectangleGesture={update:ReturnType<typeof rectangleUpdateMode>;current:()=>boolean;fillOrigin?:readonly string[]}
-type ActivationPointer={lane:NumericActivationLane;target:SourceOutput;frame:ReturnType<typeof committedInputs>;bounds:ViewportSize;grid:CanvasGridSettings;buttons:number}
+type ActivationPointer={id:number;probeSent?:true;lane:NumericActivationLane;target:SourceOutput;frame:ReturnType<typeof committedInputs>;bounds:ViewportSize;grid:CanvasGridSettings;buttons:number}
 type PaintMotionPointer={id:number;sourceGeneration:number;fingerprint:string;path:readonly string[];hit:CanvasPosition;geometry:readonly CanvasGeometry[];viewport:Viewport;bounds:ViewportSize;selectionKey:string;display:CanvasDisplayDefaults;grid:CanvasGridSettings;numericEpoch:number;buttons:number;requested:boolean;refreshGeneration?:number;candidate?:PointCandidate}
 let drag:{activationIntent?:ActivationPointer;paintMotion?:PaintMotionPointer;paintQualified?:true;rectangle?:RectangleGesture;dismissedOverlap:boolean;clickMode?:ReturnType<typeof rectangleUpdateMode>;id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;stationSamples?:CanvasPosition[];zoom:number;shiftKey:boolean;mode:'ordinary'|'space-primary'|'middle'}|undefined
 function showMixedPolarFeedback(active:ActiveDrag){
@@ -1979,10 +1996,21 @@ function tryActivatePointer(pointer:NonNullable<typeof drag>){
     captured:canvas.hasPointerCapture(pointer.id),held:held.buttons===1,visible:document.visibilityState==='visible',
     focused:document.hasFocus()&&document.activeElement===canvas})
   if(decision==='refuse'){clearPendingPointer();return}
-  if(decision==='wait')return
+  if(decision==='wait'){
+    // Local DOM focus may return while VS Code's active editor never
+    // changed (terminal/notification). Ask only for current ownership,
+    // not focus or execution; the same held intent must still consume it.
+    if(!held.probeSent&&held.lane.canProbeCurrent&&pointer.moved&&numericCanvasState?.active===true&&numericCanvasState.epoch===numericEpoch&&
+      document.hasFocus()&&document.activeElement===canvas){
+      held.probeSent=true
+      noteActivationPointer(pointer,'owner-probe')
+      send({type:'numericActivationOwnerProbe',generation,epoch:numericEpoch,intent:held.id,scope:held.lane.scope})
+    }
+    return
+  }
   const fresh=numericDragCandidate(pointer.start)
   if(!fresh||fresh.handle||!sameReferenceOccurrence(fresh.output,held.target)||JSON.stringify(fresh.output.path)!==JSON.stringify(held.target.path)){clearPendingPointer();return}
-  noteActivationPointer(pointer,'consumed');delete pointer.activationIntent
+  noteActivationPointer(pointer,'consumed');awaitingCanvasOwner=false;delete pointer.activationIntent
   pointer.candidate=fresh
   if(pointer.moved){
     if(beginNumericDrag(fresh.output)){viewportElement.classList.add('is-point-dragging');movePoint(pointer,pointer.last)}
@@ -2263,7 +2291,7 @@ canvas.addEventListener('pointerdown',event=>{
     const scope=numericCanvasState.scope
     if(!event.isTrusted||!event.isPrimary||event.button!==0||event.buttons!==1||!numericEnabled||!scope||scope.session!==previewArtifacts.documentId||
       scope.generation!==generation||scope.fingerprint!==navigationData?.sites.identity.sourceFingerprint||numericCanvasState.epoch!==numericEpoch)return
-    activationIntent={lane:new NumericActivationLane({...numericCanvasState,scope}),target:candidate.output,frame:committedInputs(),bounds:size(),grid,buttons:1}
+    activationIntent={id:++activationIntentSequence,lane:new NumericActivationLane({...numericCanvasState,scope}),target:candidate.output,frame:committedInputs(),bounds:size(),grid,buttons:1}
     candidate=undefined
   }
   let paintMotion:PaintMotionPointer|undefined

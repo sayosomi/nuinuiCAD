@@ -2289,6 +2289,91 @@ const testFillDisplay=async()=>{
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
 }
 
+const testActiveLocalBlur=async(mode)=>{
+  const doc=await open('drag-positional.ts'),initial=doc.getText(),version=doc.version
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory'),gate=(action,state)=>cmd('nuinuiCAD.testTsCanvasNumericStart',action,state)
+  const controlled=mode.startsWith('active-terminal-')
+  await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0);await until(canvasActive,'current active Canvas')
+  write({step:'local blur seed focus'})
+  await until(()=>fs.existsSync(path.join(root,'local-blur-seed-focused')),'actual initial native Canvas focus')
+  const initialState=(await history()).filter(o=>o.type==='numericActivationHostState').at(-1).state
+  assert.ok(initialState.active&&initialState.scope.generation===view.generation)
+  if(mode.startsWith('active-terminal'))await cmd('workbench.action.terminal.focus')
+  if(mode==='active-notification'){void vscode.window.showInformationMessage('Synthetic activation focus diagnostic','Keep');await cmd('notifications.focusToasts')}
+  write({step:'local blur target focus',mode,initialState})
+  await until(()=>fs.existsSync(path.join(root,'local-blur-observed')),'actual native workbench focus observation')
+  assert.ok(await canvasActive(),'Host panel stays active while local webview loses focus')
+  const before=(await history()).filter(o=>o.type==='numericActivationHostState').at(-1).state
+  assert.deepEqual(before,initialState)
+  const startHistory=await history(),starts=startHistory.filter(o=>o.type==='numericDragStart').length,traceCount=startHistory.filter(o=>o.type==='numericActivationTrace').length,probeCount=startHistory.filter(o=>o.type==='numericActivationOwnerObserved').length
+  const point=view.geometry.find(x=>x.path.join('.')==='hand.tip').point
+  if(controlled)assert.equal(await gate('hold-owner-receipt',before),0)
+  try{
+    write({step:'local blur direct ready',point,viewport:view.viewport,delta:{x:12,y:-8},before})
+    if(controlled){
+      await until(async()=>await gate('count-owner-receipt')===1&&(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount).some(t=>t.stage==='owner-probe'),'actual moved tentative intent awaiting read-only owner receipt')
+      assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts)
+      write({step:'local blur owner held'})
+      if(mode==='active-terminal-revision'){
+        // Actual native Source revision without moving focus or authorizing
+        // a numeric edit; the preserved old receipt must become inert.
+        await replace(doc,initial+'// changed active owner source\n')
+        await renderedAfter(view.generation)
+        assert.equal(doc.version,version+1)
+        assert.equal(await gate('release-owner-receipt'),1)
+        await until(async()=>(await history()).some(o=>o.type==='numericActivationOwnerIgnored'&&o.epoch===before.epoch),'actual stale owner receipt ignored by renderer')
+        write({step:'local blur owner retired'})
+        await until(()=>fs.existsSync(path.join(root,'local-blur-released')),'actual native pointer release after revision')
+        assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts)
+        assert.equal(doc.version,version+1);assert.equal(doc.getText(),initial+'// changed active owner source\n')
+        await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+        write({step:'active owner stale revision refused',mode,before,trace:(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount),version:doc.version})
+        return
+      }
+      await until(async()=>fs.existsSync(path.join(root,'local-blur-released'))&&(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount).some(t=>t.stage==='retired'),'actual early physical release retires probe')
+      assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+      if(mode==='active-terminal-early-up'){
+        assert.equal(await gate('release-owner-receipt'),1)
+        await until(async()=>(await history()).some(o=>o.type==='numericActivationOwnerIgnored'&&o.epoch===before.epoch),'actual stale owner receipt ignored by renderer')
+        write({step:'local blur owner retired'})
+        await until(()=>fs.existsSync(path.join(root,'local-blur-receipt-observed')),'old reply delivered without new pointer')
+        assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts)
+        assert.equal(doc.version,version)
+        write({step:'active owner early release refused',mode,before,trace:(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount),version:doc.version})
+        return
+      }
+      assert.equal(mode,'active-terminal-newer')
+      write({step:'local blur newer ready'})
+    }
+    const observed=await until(async()=>{
+      const rows=await history(),drag=rows.filter(o=>o.type==='numericDragStart').slice(starts).at(-1),trace=rows.filter(o=>o.type==='numericActivationTrace').slice(traceCount),probes=rows.filter(o=>o.type==='numericActivationOwnerObserved').slice(probeCount)
+      return drag?{drag,trace,probes}:undefined
+    },'actual current ordinary numeric start after same-active return')
+    assert.equal(observed.drag.epoch,before.epoch);assert.equal(observed.drag.generation,view.generation)
+    assert.equal(observed.drag.selected.path.join('.'),'hand.tip')
+    if(mode==='active-control'){assert.deepEqual(observed.trace,[]);assert.deepEqual(observed.probes,[])}
+    else if(mode==='active-terminal-newer'){
+      assert.equal(observed.probes.length,2);assert.notEqual(observed.probes[0].intent,observed.probes[1].intent)
+      assert.ok(observed.probes.every(p=>p.granted));assert.equal(await gate('release-owner-receipt'),1)
+      await until(async()=>(await history()).some(o=>o.type==='numericActivationOwnerIgnored'&&o.intent===observed.probes[0].intent),'old owner reply ignored while newer drag held')
+    }else{
+      assert.equal(observed.probes.length,1);assert.equal(observed.probes[0].granted,true)
+      assert.deepEqual(observed.trace.map(t=>t.stage),['pending','held-move','owner-probe','owner-receipt','consumed'])
+    }
+    const frame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'&&o.request===observed.drag.request&&o},'real current retained drag frame')
+    const actual=frame.geometry.find(x=>x.path.join('.')==='hand.tip').point
+    assert.ok(Math.abs(actual.x-point.x-12/view.viewport.zoom)<.05&&Math.abs(actual.y-point.y-8/view.viewport.zoom)<.05)
+    write({step:'local blur first move',observed})
+    await until(()=>fs.existsSync(path.join(root,'local-blur-final-released')),'actual released current held pointer')
+    await until(()=>doc.version===version+1,'one actual ordinary current Source commit')
+    assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts+1)
+    const final=await renderedAfter(view.generation);assert.deepEqual(final.geometry,frame.geometry)
+    const edited=doc.getText();assert.notEqual(edited,initial)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
+    assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+    write({step:'active local blur direct accepted',mode,expected:actual,observed,version:doc.version})
+  }finally{await gate('discard-owner-receipt')}
+}
 const testNumericActivation=async()=>{
   const doc=await open('drag-positional.ts'),initial=doc.getText()
   const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
@@ -7007,7 +7092,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='expressionStep'){await testExpressionStep();await testNoncartExpressionStep();await testTangentBezierExpressionStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericActivation'){await testNumericActivation();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericActivation'){const mode=process.env.NUI_TS_ACTIVATION_CASE??'normal';if(mode.startsWith('active-'))await testActiveLocalBlur(mode);else await testNumericActivation();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericEpoch'){await testNumericEpoch();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='freshPick'){await testFreshPick();write({pass:true});return}

@@ -794,6 +794,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   let holdPickVerification=false
   const heldPickVerifications:Array<()=>void>=[]
   let testActivationHold:{predecessor:NumericCanvasState;deliver?:()=>void}|undefined
+  let testOwnerReceiptHold:{state:NumericCanvasState;deliver?:()=>void}|undefined
   let holdNumericStart=false
   const heldNumericStarts:Array<()=>Promise<void>>=[]
   let holdKeyboardRoster=false
@@ -2586,9 +2587,26 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericActivationHostState',generation,state:numericCanvasState})
         post({type:'numericCanvasState',generation,state:numericCanvasState})
       }
+      const numericActivationContextAvailable=()=>!pendingDrag&&!pendingStep&&!pendingPick&&!pendingCopy&&!pointCreation&&!pendingPointConversion&&!paintSourceIntent&&!expectedDragCommit&&!nativeEditPending()
+      const confirmCurrentNumericOwner=(raw:Extract<PreviewViewMessage,{type:'numericActivationOwnerProbe'}>)=>{
+        // Read-only confirmation for a tentative focused held intent. Do
+        // not activate/reveal/focus a panel, execute geometry or relax the
+        // independently current exact Source guard in requestDrag.
+        const scope=numericCanvasScope()
+        const granted=Number.isSafeInteger(raw.intent)&&raw.intent>0&&raw.generation===generation&&raw.epoch===numericEpoch&&numericActive&&panel.active&&panel.visible&&
+          activeCanvas()===sessions.get(key)&&numericCanvasState?.active===true&&numericCanvasState.epoch===numericEpoch&&numericActivationContextAvailable()&&!!scope&&
+          sameNumericCanvasScope(numericCanvasState.scope,scope)&&sameNumericCanvasScope(raw.scope,scope)
+        if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericActivationOwnerObserved',generation,epoch:numericEpoch,intent:raw.intent,granted})
+        if(granted){
+          const reply:PreviewHostMessage={type:'numericActivationOwnerReceipt',generation,epoch:numericEpoch,intent:raw.intent,state:{epoch:numericEpoch,active:true,scope}}
+          const hold=testOwnerReceiptHold
+          if(context.extensionMode===vscode.ExtensionMode.Test&&hold&&!hold.deliver&&hold.state.epoch===numericEpoch&&sameNumericCanvasScope(hold.state.scope,scope))hold.deliver=()=>post(reply)
+          else post(reply)
+        }
+      }
       const syncNumericInteraction=(focused:boolean,retireUnclaimed=false,activationOnly=false,viewStateAt?:number)=>{
         const previous=numericCanvasState,scope=numericCanvasScope()
-        const eligible=activationOnly&&!!scope&&!pendingDrag&&!pendingStep&&!pendingPick&&!pendingCopy&&!pointCreation&&!pendingPointConversion&&!paintSourceIntent&&!expectedDragCommit&&!nativeEditPending()&&
+        const eligible=activationOnly&&!!scope&&numericActivationContextAvailable()&&
           previous?.active===false&&previous.epoch===numericEpoch&&sameNumericCanvasScope(previous.scope,scope)
         numericVisible=panel.visible
         numericActive=panel.active
@@ -2911,7 +2929,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         else if(!disposed&&raw?.type==='numericDragBusy'){
           if(pendingDrag&&!pendingDrag.step&&matchesNumericDrag(raw,pendingDrag)&&
             activeCanvas()===sessions.get(key)&&panel.active)reportBusy('capture')
-        }else if(!disposed&&raw?.type==='numericActivationTrace'&&context.extensionMode===vscode.ExtensionMode.Test){
+        }else if(!disposed&&raw?.type==='numericActivationOwnerProbe'){
+          confirmCurrentNumericOwner(raw)
+        }else if(!disposed&&(raw?.type==='numericActivationTrace'||raw?.type==='numericActivationOwnerIgnored')&&context.extensionMode===vscode.ExtensionMode.Test){
           pickHistory.push(raw)
         }else if(!disposed&&raw?.type==='numericDragStart'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
@@ -3143,8 +3163,19 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     setPointConversionDecision:(decision:boolean|readonly boolean[])=>{if(context.extensionMode===vscode.ExtensionMode.Test){const values=typeof decision==='boolean'?[decision]:Array.isArray(decision)?[...decision]:[];testPointConversionDecisions=values.every(value=>typeof value==='boolean')?values:[]}},
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
     setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}},
-    testNumericStart:async(action:'hold'|'count'|'release-one'|'release-all'|'hold-activation'|'count-activation'|'release-activation'|'discard-activation',predecessor?:NumericCanvasState)=>{
+    testNumericStart:async(action:'hold'|'count'|'release-one'|'release-all'|'hold-activation'|'count-activation'|'release-activation'|'discard-activation'|'hold-owner-receipt'|'count-owner-receipt'|'release-owner-receipt'|'discard-owner-receipt',predecessor?:NumericCanvasState)=>{
       if(context.extensionMode!==vscode.ExtensionMode.Test)return 0
+      if(action==='hold-owner-receipt'){
+        if(testOwnerReceiptHold||!predecessor?.scope||predecessor.active!==true)return -1
+        testOwnerReceiptHold={state:predecessor};return 0
+      }
+      if(action==='count-owner-receipt')return testOwnerReceiptHold?.deliver?1:0
+      if(action==='discard-owner-receipt'){testOwnerReceiptHold=undefined;return 0}
+      if(action==='release-owner-receipt'){
+        const held=testOwnerReceiptHold;testOwnerReceiptHold=undefined
+        if(!held?.deliver)return 0
+        held.deliver();return 1
+      }
       if(action==='hold-activation'){
         if(testActivationHold||!predecessor?.scope||predecessor.active!==false)return -1
         testActivationHold={predecessor};return 0

@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest'
-import {NumericActivationLane,type NumericCanvasScope,type NumericCanvasState} from './typeScriptCanvasActivation'
+import {NumericActivationLane,matchesNumericOwnerReply,type NumericCanvasScope,type NumericCanvasState} from './typeScriptCanvasActivation'
 const scope:NumericCanvasScope={session:'panel-a',generation:5,revision:3,fingerprint:'source-A'}
 const before:NumericCanvasState&{scope:NumericCanvasScope}={epoch:1,active:false,scope}
 const after:NumericCanvasState={epoch:2,active:true,scope}
@@ -51,5 +51,47 @@ describe('single held native activation intent',()=>{
     expect(lane.observe({...before,scope:{...scope,revision:4}})).toBe(false)
     expect(lane.observe(before)).toBe(false)
     expect(lane.grant(after,before)).toBe(false)
+  })
+})
+
+describe('tentative same-active owner confirmation',()=>{
+  const active={...before,active:true}
+  it('does not grant from generic active observation; exact same-current receipt is single use',()=>{
+    const lane=new NumericActivationLane(active)
+    expect(lane.canProbeCurrent).toBe(true)
+    expect(lane.observe(active)).toBe(true)
+    expect(lane.consume(active,facts)).toBe('wait')
+    expect(lane.grantCurrent(active)).toBe(true)
+    expect(lane.canProbeCurrent).toBe(false)
+    expect(lane.grantCurrent(active)).toBe(false)
+    expect(lane.consume(active,facts)).toBe('consume')
+    expect(lane.consume(active,facts)).toBe('refuse')
+  })
+  it('actual inactive predecessor wins over an older same-epoch active reply',()=>{
+    const lane=new NumericActivationLane(active)
+    expect(lane.observe(before)).toBe(true)
+    expect(lane.grantCurrent(active)).toBe(false)
+    expect(lane.grant(after,before)).toBe(true)
+    expect(lane.consume(after,facts)).toBe('consume')
+    const replyFirst=new NumericActivationLane(active)
+    expect(replyFirst.grantCurrent(active)).toBe(true)
+    expect(replyFirst.observe(before)).toBe(false)
+    expect(replyFirst.consume(active,facts)).toBe('refuse')
+  })
+  it('never accepts stale scope, epoch, local release/cancel, or a newer intent',()=>{
+    for(const stale of [{...active,epoch:2},{...active,scope:{...scope,revision:4}},{...active,scope:{...scope,session:'different'}}]){
+      const lane=new NumericActivationLane(active)
+      expect(lane.grantCurrent(stale)).toBe(false)
+    }
+    for(const invalid of [{held:false},{captured:false},{context:false},{visible:false}]){
+      const lane=new NumericActivationLane(active)
+      expect(lane.grantCurrent(active)).toBe(true)
+      expect(lane.consume(active,{...facts,...invalid})).toBe('refuse')
+      expect(lane.grantCurrent(active)).toBe(false)
+    }
+    expect(matchesNumericOwnerReply(1,2,1,1)).toBe(false)
+    expect(matchesNumericOwnerReply(2,2,1,2)).toBe(false)
+    expect(matchesNumericOwnerReply(1,undefined,1,1)).toBe(false)
+    expect(matchesNumericOwnerReply(2,2,1,1)).toBe(true)
   })
 })
