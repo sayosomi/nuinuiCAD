@@ -7637,8 +7637,12 @@ const testCommandMatrix=async(menu=false)=>{
     write({step:'custom Source menu command events',commandEvents})
     assert.deepEqual(commandEvents.filter(event=>event.endsWith(':registered-command')),expected)
   }
+  const openingFrames=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
   write({step:'matrix readonly open menu'})
-  const first=await renderedAfter(0);assert.ok(!first.diagnostic);assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+  // A cold Reveal may publish its navigation refusal immediately after the
+  // valid frame, before the polling test observes the latest message.
+  const first=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').slice(openingFrames).find(o=>o.viewName==='hand'&&!o.diagnostic),'fresh readonly Canvas frame')
+  assert.ok(!first.diagnostic);assert.equal(panels('nuinuiCAD.tsCanvas'),1)
   if(menu)await assertMenuRoute(['open:registered-command'])
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const at=original.indexOf('point(24,14)');assert.ok(at>=0)
