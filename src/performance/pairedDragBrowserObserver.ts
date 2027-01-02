@@ -15,21 +15,27 @@ export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:(
   type State={arm:BrowserPairedDragArm;version:number;admission?:BrowserPairedDragAdmission;pointers:BrowserPairedDragPointer[];inputs:{producer:string;key:string;sequence:number}[];paints:BrowserPairedDragPaint[];discardedPaints:number;source:BrowserPairedDragSource[];unmatchedPaints:number;paintSequence:number;keys:Map<string,number>};
   let state:State|undefined;
   let latestSource:BrowserPairedDragSource|undefined;
+  let contradictoryVersion:number|undefined;
   let latestFormal:Readonly<{geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;sourceVersion:number;zoom:number;viewport:{panX:number;panY:number};at:number}>|undefined;
   const binding=(producer:string,key:string)=>JSON.stringify([producer,key]);
   const snapshot=():BrowserPairedDragSnapshot|undefined=>state&&({gesture:state.arm.gesture,admission:state.admission,
     pointers:[...state.pointers],inputs:[...state.inputs],paints:[...state.paints],discardedPaints:state.discardedPaints,source:[...state.source],unmatchedPaints:state.unmatchedPaints});
   return {
     arm(arm:BrowserPairedDragArm){
-      if(!arm.gesture||!arm.targetPath||latestFormal?.sourceVersion!==arm.sourceVersion||latestSource?.version!==arm.sourceVersion)return false;
+      if(!arm.gesture||!arm.targetPath||latestFormal?.sourceVersion!==arm.sourceVersion||latestSource?.version!==arm.sourceVersion||contradictoryVersion===arm.sourceVersion)return false;
       state={arm:{...arm},version:arm.sourceVersion,pointers:[],inputs:[],paints:[],discardedPaints:0,source:[],unmatchedPaints:0,paintSequence:0,keys:new Map()};return true;
     },
     snapshot,
-    settled:()=>latestFormal,
+    settled:()=>latestFormal&&latestSource?.version===latestFormal.sourceVersion&&contradictoryVersion!==latestFormal.sourceVersion?latestFormal:undefined,
     disarm(){state=undefined},
     source(version:number,text:string){
-      const receipt={version,text,receivedAt:clock()};latestSource=receipt;
-      if(state){state.version=version;state.source.push(receipt)}
+      const receipt={version,text,receivedAt:clock()};
+      if(state)state.source.push(receipt);
+      // Retain contradictory raw notifications, but never make an older or
+      // same-version/different-text notification eligible as current custody.
+      if(!Number.isSafeInteger(version)||version<1||latestSource&&version<latestSource.version)return;
+      if(latestSource?.version===version){if(latestSource.text!==text){latestFormal=undefined;contradictoryVersion=version;}return;}
+      latestSource=receipt;if(state)state.version=version;
     },
     pointer(event:Pick<PointerEvent,"type"|"pointerId"|"isTrusted"|"buttons"|"clientX"|"clientY">){
       const s=state;if(!s||!(event.type==="pointerdown"||event.type==="pointermove"||event.type==="pointerup"||event.type==="pointercancel"))return;
@@ -61,11 +67,11 @@ export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:(
         s.paints.push({paintId:`${s.arm.gesture}:${drawn}`,at:clock(),gesture:s.arm.gesture,inputSequence:sequence,kind:paint.kind,sourceVersion:version,geometry:paint.geometry,surface:paint.surface,current:true,producer:paint.producer});
       });
     },
-    formalPaint(paint:{geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;zoom:number;viewport:{panX:number;panY:number};stillCurrent:()=>boolean}){
+    formalPaint(paint:{sourceVersion:number;geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;zoom:number;viewport:{panX:number;panY:number};stillCurrent:()=>boolean}){
       const accepted=latestSource,s=state,drawn=s?.paintSequence;
-      if(!accepted)return;
+      if(!accepted||paint.sourceVersion!==accepted.version||contradictoryVersion===accepted.version)return;
       raf(()=>{
-        if(latestSource!==accepted||state!==s||s&&s.paintSequence!==drawn||!paint.stillCurrent()){if(s)s.discardedPaints++;return;}
+        if(latestSource!==accepted||contradictoryVersion===accepted.version||state!==s||s&&s.paintSequence!==drawn||!paint.stillCurrent()){if(s)s.discardedPaints++;return;}
         const at=clock();latestFormal={geometry:paint.geometry,surface:paint.surface,sourceVersion:accepted.version,zoom:paint.zoom,viewport:paint.viewport,at};
         if(s?.admission){const last=[...s.pointers].reverse().find(p=>p.type==="pointermove");
           s.paints.push({paintId:`${s.arm.gesture}:${drawn}`,at,gesture:s.arm.gesture,inputSequence:last?.sequence??0,kind:"formal",sourceVersion:accepted.version,geometry:paint.geometry,surface:paint.surface,current:true,producer:s.admission.producer});}

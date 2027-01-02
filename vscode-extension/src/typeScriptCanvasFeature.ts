@@ -2623,7 +2623,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               ownStepSource(doc,{root,canonicalPath,paths:reader.tracked})
             }
           }
-          published=raw.paintOnly?{...admitted,sites:undefined,readSites:undefined,readPlan:undefined,paintOnly:true}:admitted;admitted=undefined;post({type:'accept',generation,restorePaths});refreshContext()
+          published=raw.paintOnly?{...admitted,sites:undefined,readSites:undefined,readPlan:undefined,paintOnly:true}:admitted;admitted=undefined;post({type:'accept',generation,restorePaths,...(pairedDragCapture?{pairedDragSourceVersion:document.version}:{})});refreshContext()
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
       let numericVisible=panel.visible,numericActive=panel.active,numericFocused=vscode.window.state.focused

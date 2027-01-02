@@ -4767,7 +4767,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     const observer=pairedDragObserverRef.current,paint=pairedDragFormalPaint.current,runtime=multiDocumentRuntimePresentationRef.current;
     if(observer&&paint&&runtime&&frame.graphIdentity&&frame.documentVersion===latestHostDocumentVersionRef.current&&
       frame.graphIdentity.graphRevision===runtime.graphRevision&&frame.graphIdentity.sourceRevision===runtime.rootSourceRevision){
-      observer.formalPaint({geometry:paint.geometry,surface:paint.observation.surface,zoom:paint.observation.viewport.zoom,viewport:paint.observation.viewport,
+      observer.formalPaint({sourceVersion:frame.documentVersion,geometry:paint.geometry,surface:paint.observation.surface,zoom:paint.observation.viewport.zoom,viewport:paint.observation.viewport,
         stillCurrent:()=>pairedDragFormalPaint.current===paint&&multiDocumentRuntimePresentationRef.current===runtime&&latestHostDocumentVersionRef.current===frame.documentVersion&&document.visibilityState==="visible"});
     }
     const capture = nativeReleaseCaptureRef.current;
