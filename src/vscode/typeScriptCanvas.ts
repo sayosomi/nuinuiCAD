@@ -151,7 +151,7 @@ export type PreviewViewMessage =
   | {type:'numericDragCancelled';generation:number;epoch:number;request:number;diagnostic?:string}
   | {type:'numericDragRefused';generation:number;epoch:number;request:number;reason:string}
   | {type:'numericActivationHostState';generation:number;state:NumericCanvasState;activationFrom?:NumericCanvasState}
-  | {type:'numericActivationTrace';generation:number;epoch:number;pointerId:number;stage:'pending'|'offer'|'consumed'|'retired';at:number;moved:boolean;origin:CanvasPosition;latest:CanvasPosition}
+  | {type:'numericActivationTrace';generation:number;epoch:number;pointerId:number;stage:'pending'|'held-move'|'offer'|'consumed'|'retired';at:number;moved:boolean;origin:CanvasPosition;latest:CanvasPosition}
   | {type:'numericDragFrame';generation:number;request:number;values:DragMotionValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[];selectiveNativeCalls?:number;selectiveTiming?:Readonly<{inputAt:number;startedAt:number;completedAt:number;worker?:SelectiveMotionTiming}>;canvasPaintedAt?:number;paintPhases?:Readonly<Record<string,number>>;visibility?:DocumentVisibilityState;focused?:boolean;observedAt?:number} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string;paintOnly?:true;artifactReceipt?:PreviewArtifactKey} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;preferredExpression:string;uses:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;selectiveNativeCalls?:number;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;selectiveVerified?:true;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];centerPaths?:readonly PrivateCenterPath[];selectiveNativeCalls?:number;diagnostic?:string}
   | {type:'layerNavigation';generation:number;sourceFingerprint:string;kind:'definition'|'assignment';targets:readonly CanvasSourceTarget[]}
@@ -1016,7 +1016,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='numericCanvasState'){
     const state=message.state
-    if(message.generation!==generation||!Number.isSafeInteger(state?.epoch)||state.epoch<numericEpoch||state.epoch<(numericCanvasState?.epoch??numericEpoch)||typeof state.active!=='boolean')return
+    if(message.generation!==generation||!state||!Number.isSafeInteger(state.epoch)||state.epoch<numericEpoch||state.epoch<(numericCanvasState?.epoch??numericEpoch)||typeof state.active!=='boolean')return
     numericCanvasState=state
     if(state.active)awaitingCanvasOwner=false
     const intent=drag?.activationIntent
@@ -1026,16 +1026,17 @@ window.addEventListener('message',async event=>{
     return
   }
   if(message.type==='numericInteraction'){
-    if(!Number.isSafeInteger(message.epoch)||message.epoch!<=numericEpoch||typeof message.enabled!=='boolean')return
+    const nextEpoch=message.epoch
+    if(typeof nextEpoch!=='number'||!Number.isSafeInteger(nextEpoch)||nextEpoch<=numericEpoch||typeof message.enabled!=='boolean')return
     const pointer=drag,intent=pointer?.activationIntent
     // A later authoritative state may overtake a held receipt (e.g. a
     // second deactivation or new accepted Source). Never overwrite it with
     // the obsolete activation state or treat it as a fresh offer.
-    const laterState=numericCanvasState&&numericCanvasState.epoch>=message.epoch?numericCanvasState:undefined
-    const granted=!!(!laterState&&intent&&message.enabled&&message.generation===generation&&message.canvasState?.epoch===message.epoch&&
+    const laterState=numericCanvasState&&numericCanvasState.epoch>=nextEpoch?numericCanvasState:undefined
+    const granted=!!(!laterState&&intent&&message.enabled&&message.generation===generation&&message.canvasState?.epoch===nextEpoch&&
       activationFrameCurrent(intent)&&intent.lane.grant(message.canvasState,message.activationFrom))
-    numericEpoch=message.epoch!;numericEnabled=message.enabled
-    numericCanvasState=laterState??(message.generation===generation?message.canvasState:message.canvasState?{epoch:message.epoch,active:message.canvasState.active}:undefined)
+    numericEpoch=nextEpoch;numericEnabled=message.enabled
+    numericCanvasState=laterState??(message.generation===generation?message.canvasState:message.canvasState?{epoch:nextEpoch,active:message.canvasState.active}:undefined)
     awaitingCanvasOwner=numericCanvasState?.active===false
     // A pending activation is not an old candidate or issued request. Only
     // the exact ordinary activation offer may mint a new current candidate.
@@ -2313,7 +2314,8 @@ canvas.addEventListener('pointermove',event=>{
   if(drag.activationIntent){
     const held=drag.activationIntent
     if(!event.isTrusted||event.buttons!==1||!canvas.hasPointerCapture(drag.id)||!activationFrameCurrent(held)){clearPendingPointer();return}
-    held.buttons=event.buttons;drag.last=p;drag.moved ||= Math.hypot(delta.x,delta.y)>3
+    held.buttons=event.buttons;drag.last=p
+    if(!drag.moved&&Math.hypot(delta.x,delta.y)>3){drag.moved=true;noteActivationPointer(drag,'held-move')}
     tryActivatePointer(drag)
     return
   }
@@ -2461,6 +2463,7 @@ const clearSpacePan=()=>{
   if(drag?.mode==='space-primary'){clearPendingPointer();reportInteraction()}
 }
 const updatePointShift=(event:KeyboardEvent)=>{
+  if(event.key==='Shift'&&drag?.activationIntent){drag.shiftKey=event.shiftKey;return}
   if(event.key!=='Shift'||!drag?.candidate||!drag.moved||!activeDrag)return
   if(drag.shiftKey!==event.shiftKey){drag.shiftKey=event.shiftKey;movePoint(drag,drag.last)}
 }

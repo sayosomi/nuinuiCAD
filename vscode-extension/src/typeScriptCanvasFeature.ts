@@ -3132,13 +3132,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     setPointConversionDecision:(decision:boolean|readonly boolean[])=>{if(context.extensionMode===vscode.ExtensionMode.Test){const values=typeof decision==='boolean'?[decision]:Array.isArray(decision)?[...decision]:[];testPointConversionDecisions=values.every(value=>typeof value==='boolean')?values:[]}},
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
     setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}},
-    testNumericStart:async(action:'hold'|'count'|'release-one'|'release-all'|'hold-activation'|'count-activation'|'release-activation',predecessor?:NumericCanvasState)=>{
+    testNumericStart:async(action:'hold'|'count'|'release-one'|'release-all'|'hold-activation'|'count-activation'|'release-activation'|'discard-activation',predecessor?:NumericCanvasState)=>{
       if(context.extensionMode!==vscode.ExtensionMode.Test)return 0
       if(action==='hold-activation'){
         if(testActivationHold||!predecessor?.scope||predecessor.active!==false)return -1
         testActivationHold={predecessor};return 0
       }
       if(action==='count-activation')return testActivationHold?.deliver?1:0
+      if(action==='discard-activation'){testActivationHold=undefined;return 0}
       if(action==='release-activation'){
         const held=testActivationHold;testActivationHold=undefined
         if(!held?.deliver)return 0

@@ -2325,7 +2325,7 @@ const testNumericActivation=async()=>{
         write({step:label+' activated',activation})
       }
       if(gated){
-        await until(async()=>await gate('count-activation')===1&&(await history()).slice(start).some(o=>o.type==='numericActivationTrace'&&o.stage==='pending'),'actual held pointer awaiting real activation receipt')
+        await until(async()=>await gate('count-activation')===1&&(await history()).slice(start).some(o=>o.type==='numericActivationTrace'&&o.stage==='held-move'),'actual moved held pointer awaiting real activation receipt')
         assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,priorStarts)
         write({step:label+' held'})
         if(kind==='held-early-up'){
@@ -2371,8 +2371,8 @@ const testNumericActivation=async()=>{
         // If the native event loop delivered the offer before pointerdown,
         // the already-active route is valid; when down won, prove the exact
         // pending -> grant -> consumed lifecycle (not a stale retry).
-        if(kind==='held-positive')assert.equal(traces.length,3)
-        if(traces.length){assert.deepEqual(traces.map(t=>t.stage),['pending','offer','consumed']);assert.equal(traces[0].epoch,inactive.epoch);assert.equal(traces[2].epoch,starts[0].epoch);assert.equal(traces[0].pointerId,traces[2].pointerId)}
+        if(kind==='held-positive')assert.deepEqual(traces.map(t=>t.stage),['pending','held-move','offer','consumed'])
+        if(traces.length){assert.deepEqual(traces.filter(t=>t.stage!=='held-move').map(t=>t.stage),['pending','offer','consumed']);assert.equal(traces[0].epoch,inactive.epoch);assert.equal(traces.at(-1).epoch,starts[0].epoch);assert.equal(traces[0].pointerId,traces.at(-1).pointerId)}
       }else assert.equal(traces.length,0)
       assert.equal(doc.version,version);assert.equal(nativeChanges.length,changedCount)
       write({step:label+' frame',request:starts[0],activation,traces,actualPoint:frame.geometry.find(g=>g.path.join('.')==='hand.tip').point})
@@ -2388,7 +2388,7 @@ const testNumericActivation=async()=>{
       write({step:label+' complete',version:doc.version,request:starts[0].request,source:edited,nativeChanges:nativeChanges.slice(changedCount),restoredGeneration:view.generation})
     }
     write({step:'TS direct first native ordinary drag, blank activation and active control exact Source/write/Undo/Redo PASS'})
-  }finally{await cmd('nuinuiCAD.testTsCanvasNumericStart','release-activation');listener.dispose()}
+  }finally{await cmd('nuinuiCAD.testTsCanvasNumericStart','discard-activation');listener.dispose()}
 }
 const testNumericEpoch=async()=>{
   const doc=await open('drag-positional.ts'),initial=doc.getText(),version=doc.version
