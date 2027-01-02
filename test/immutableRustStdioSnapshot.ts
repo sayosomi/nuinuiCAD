@@ -19,4 +19,3 @@ export const requireRustStdioSnapshot = (value: unknown): { path: string; sha256
   accessSync(value, constants.X_OK);
   return { path: value, sha256: createHash("sha256").update(readFileSync(value)).digest("hex") };
 };
-
