@@ -14,7 +14,7 @@ export const pick = Object.freeze({
   point(): Point { throw new Error('Unassigned point reference. Select pick.point() on Canvas.') },
   path(): Path { throw new Error('Unassigned path reference. Select pick.path() on Canvas.') }
 })
-export type Path = Readonly<{
+type PathBase<K extends string> = Readonly<{
   start: Point
   end: Point
   length: number
@@ -22,15 +22,16 @@ export type Path = Readonly<{
   // segment has no direction, not a fabricated zero.
   startAngleDeg: number | undefined
   endAngleDeg: number | undefined
-  kind: 'segment' | 'bezier' | 'arc' | 'polyline' | 'joinedPath' | 'offsetLine'
+  kind: K
 }>
-export type Segment = Path & Readonly<{ kind: 'segment' }>
-export type Bezier = Path & Readonly<{ kind: 'bezier' }>
-export type Polyline = Path & Readonly<{kind:'polyline';closed:boolean}>
+export type Segment = PathBase<'segment'>
+export type Bezier = PathBase<'bezier'>
+export type Polyline = PathBase<'polyline'> & Readonly<{closed:boolean}>
 export type PolylineOptions = Readonly<{closed?:boolean}>
 export type PolylineInput = Readonly<{points:readonly Point[]}> & PolylineOptions
-export type JoinedPath = Path & Readonly<{kind:'joinedPath';closed:boolean}>
-export type OffsetPath = Path & Readonly<{kind:'offsetLine';closed:boolean;warnings:readonly string[]}>
+export type JoinedPath = PathBase<'joinedPath'> & Readonly<{closed:boolean}>
+export type OffsetPath = PathBase<'offsetLine'> & Readonly<{closed:boolean;warnings:readonly string[]}>
+export type Path = Segment | Bezier | Arc | Polyline | JoinedPath | OffsetPath
 export type OffsetLineOptions = Readonly<{side?:'right'|'left';closed?:boolean;suppressTrimWarnings?:boolean}>
 export type OffsetLineInput = Readonly<{sources:readonly Path[];distance:number}> & OffsetLineOptions
 export type JoinOptions = Readonly<{closed?:boolean}>
@@ -60,8 +61,8 @@ export type TangentSide = 'left' | 'right'
 export type CommonTangentOptions = Readonly<{kind:TangentKind;side:TangentSide}>
 export type CommonTangentInput = Readonly<{first:Path;second:Path}> & CommonTangentOptions
 export type ArcDirection = 'counterclockwise' | 'clockwise'
-export type Arc = Path & Readonly<{
-  kind:'arc';center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
+export type Arc = PathBase<'arc'> & Readonly<{
+  center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
   startRadiusAngleDeg:number|undefined;endRadiusAngleDeg:number|undefined
 }>
 export type ArcOptions = Readonly<{startAngle?:number;endAngle?:number;direction?:ArcDirection}>
@@ -203,7 +204,7 @@ function pointResult(value: unknown): Point {
 function direction(value: unknown): number | undefined {
   return value === null ? undefined : finite(value, 'tangent direction')
 }
-function pathResult<K extends Path['kind']>(kind: K, value: Record<string, unknown>) {
+function pathResult<K extends Segment['kind']|Bezier['kind']>(kind: K, value: Record<string, unknown>) {
   const path = Object.freeze({
     kind,
     start: pointFromPair(value.start),
@@ -1099,7 +1100,7 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
 }
 export type CornerOptions=EdgeOptions & Readonly<{radius:number}>
 export type CornerInput<A extends Path=Path,B extends Path=Path>=Readonly<{line1:A;line2:B}>&CornerOptions
-export type CornerTrim<P extends Path>=P extends Segment?Segment:'segment' extends P['kind']?Segment|OffsetPath:OffsetPath
+export type CornerTrim<P extends Path>=P extends Segment?Segment:OffsetPath
 export type CornerResult<A extends Path=Path,B extends Path=Path>=Readonly<{first:CornerTrim<A>;second:CornerTrim<B>;arc:Arc}>
 
 function cornerOperand(path:Path):object{
@@ -1208,7 +1209,9 @@ export function split(input:unknown,...rest:unknown[]):SplitResult {
   }
   const raw=objectRecord(result,['near','far'])
   const shape=(value:unknown):Path=>{
-    switch(path.kind){
+    // Keep the runtime defensive offset rejection even though the preceding
+    // retained branch now narrows the declared union for ordinary callers.
+    switch(path.kind as Path['kind']){
       case 'segment':return pathResult('segment',objectRecord(value,pathFields))
       case 'arc':return arcResult(value,(path as Arc).center)
       case 'bezier':return bezierResult(value)

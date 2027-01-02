@@ -288,6 +288,16 @@ reversal must match the verified native path and warnings exactly. If raw
 arc normalization changes a start angle, even by rounding or a full turn,
 the request fails and the original geometry remains unchanged.
 
+### Common path types
+
+Use `Path` for a value that may be any supported path kind, and `Point` for
+a point. Concrete constructor results still infer their concrete types.
+Ordinary TypeScript can narrow a `Path` by `kind` when a kind-specific
+property is needed (for example, `path.kind === 'arc'` exposes `radius`).
+The explicit `EndpointPath` roster currently contains all six supported
+path kinds. Value-dependent restrictions, such as a closed or ambiguous
+polyline, remain native runtime diagnostics.
+
 ### Open polyline endpoint processing
 
 `extendTrim(polylinePath, 'end', target)` and `edge(polylinePath, 'end',
