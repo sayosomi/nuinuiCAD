@@ -1509,7 +1509,7 @@ export const Child=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Child({})})
 `
-  writeFileSync(join(workspace,'history-child.ts'),child)
+  writeFileSync(join(workspace,'history-child.ts'),process.env.NUI_TS_FOREIGN_HISTORY_DRAFT==='1'?child.replace('  const guide=segment(point(-30,-20),point(30,-20))','  const base=point(-30,-20)\n  const last=point(30,-20)\n  const guide=segment(base,last)').replace('return {tip,guide}','return {tip,guide,base,last}'):child)
   writeFileSync(join(workspace,'history-root.ts'),`import {canvas,definePart} from '@nuinuicad/sdk'
 import {Child} from './history-child.ts'
 const Root=definePart(()=>({item:Child({})}))
@@ -1518,6 +1518,7 @@ export const drawing=canvas({draw:()=>Root({})})
   writeFileSync(join(workspace,'history-no-entry.ts'),child.replace('export const drawing=canvas({draw:()=>Child({})})',''))
   writeFileSync(join(workspace,'history-no-entry-root.ts'),readFileSync(join(workspace,'history-root.ts'),'utf8').replace('./history-child.ts','./history-no-entry.ts'))
 }
+if(testScenario==='nativeEntryHistory')writeFileSync(join(workspace,'history-unrelated.ts'),'export const untouched = 1\n');
 if(testScenario==='nativeEntryHistory')writeFileSync(join(workspace,'history-entries.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
 const make=definePart(()=>{
   const tip=point(12,10)
@@ -1655,6 +1656,14 @@ try{
     assert.equal(await inert.locator('canvas').count(),0)
     writeFileSync(join(workspace,'entry-inert-observed'),'ok')
     await waitCommandStep('entry choose alpha');await choose('alpha')
+    const boundary=process.env.NUI_TS_ENTRY_BOUNDARY==='1'
+    const nativeKey=operation=>process.platform==='darwin'?(operation==='undo'?'Meta+z':'Meta+Shift+z'):(operation==='undo'?'Control+z':'Control+y')
+    if(boundary){
+      await waitCommandStep('entry empty history ready')
+      const c=window.frameLocator('iframe.webview:visible').frameLocator('iframe#active-frame').locator('canvas'),b=await c.boundingBox();assert.ok(b)
+      await window.mouse.click(b.x+20,b.y+b.height-20);assert.ok(await c.evaluate(el=>el.ownerDocument.activeElement===el&&el.ownerDocument.hasFocus()))
+      await window.keyboard.press(nativeKey('undo'));await window.keyboard.press(nativeKey('redo'));writeFileSync(join(workspace,'entry-empty-keys'),'ok')
+    }
     await waitCommandStep('entry alpha ready')
     const request=JSON.parse(readFileSync(join(workspace,'entry-target.json'),'utf8'))
     const canvas=window.frameLocator('iframe.webview:visible').frameLocator('iframe#active-frame').locator('canvas')
@@ -1668,6 +1677,28 @@ try{
     writeFileSync(join(workspace,'entry-drag-released'),'ok')
     await new Promise(r=>setTimeout(r,300))
     console.log('native entry physical drag status',await frame.locator('header [role=status]').innerText())
+    if(boundary){
+      await waitCommandStep('entry mixed drag ready')
+      const request=JSON.parse(readFileSync(join(workspace,'entry-mixed-target.json'),'utf8')),b=await canvas.boundingBox();assert.ok(b)
+      const mx=b.x+(request.size.width/2+request.viewport.panX+request.point.x*request.viewport.zoom)*b.width/request.size.width,my=b.y+(request.size.height/2+request.viewport.panY-request.point.y*request.viewport.zoom)*b.height/request.size.height
+      await window.mouse.click(mx,my);await waitCommandStep('entry mixed activated');await window.mouse.move(mx,my);await window.mouse.down();await window.mouse.move(mx+20,my-10,{steps:6});await window.mouse.up();writeFileSync(join(workspace,'entry-mixed-released'),'ok')
+      for(const [index,operation] of ['undo','undo','undo','redo','redo','redo'].entries()){
+        await waitCommandStep('entry mixed history '+index)
+        const bounds=await canvas.boundingBox();assert.ok(bounds)
+        await window.mouse.click(bounds.x+20,bounds.y+bounds.height-20);assert.ok(await canvas.evaluate(el=>el.ownerDocument.activeElement===el&&el.ownerDocument.hasFocus()),'real Canvas keyboard owner throughout mixed history')
+        await window.keyboard.press(nativeKey(operation));writeFileSync(join(workspace,'entry-mixed-key-'+index),'ok')
+      }
+      await waitCommandStep('entry mixed editable input ready')
+      // Test-only ordinary HTML control in the actual renderer, to witness
+      // Chrome's input history distinct from the native document history.
+      await canvas.evaluate(el=>{const input=el.ownerDocument.createElement('input');input.id='native-history-input-control';input.value='keep';Object.assign(input.style,{position:'fixed',left:'5px',bottom:'32px',zIndex:2147483647,width:'130px'});const events=[];for(const type of ['keydown','beforeinput','input'])input.addEventListener(type,e=>events.push({type:e.type,key:e.key,meta:e.metaKey,ctrl:e.ctrlKey,inputType:e.inputType,prevented:e.defaultPrevented,value:input.value}));input.ownerDocument.defaultView.__nativeHistoryInputEvents=events;el.ownerDocument.body.append(input)})
+      const input=frame.locator('#native-history-input-control');await input.click();await input.press('End');await window.keyboard.type('x');assert.equal(await input.inputValue(),'keepx')
+      await window.keyboard.press(nativeKey('undo'));const afterUndo=await input.inputValue()
+      await window.keyboard.press(nativeKey('redo'));const afterRedo=await input.inputValue()
+      writeFileSync(join(workspace,'entry-mixed-input-diagnostic.json'),JSON.stringify({afterUndo,afterRedo,events:await input.evaluate(el=>el.ownerDocument.defaultView.__nativeHistoryInputEvents)}))
+      await input.evaluate(el=>el.remove());writeFileSync(join(workspace,'entry-mixed-input-keys'),'ok')
+      await waitCommandStep('entry empty, mixed native and editable history verified')
+    }else{
     await waitCommandStep('entry choose cancel')
     await window.locator('.quick-input-widget:visible').waitFor({state:'visible',timeout:10000})
     await window.keyboard.press('Escape')
@@ -1705,8 +1736,25 @@ try{
       writeFileSync(join(workspace,'entry-held-refocused'),'ok')
       await waitCommandStep('entry held write completed without replacement or replay')
     }
+    }
   }
-  if(testScenario==='foreignHistory'){
+  if(testScenario==='foreignHistory'&&process.env.NUI_TS_FOREIGN_HISTORY_DRAFT==='1'){
+    const sourceKey=async step=>{await waitCommandStep(step);await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000});await window.keyboard.press('Alt+Enter')}
+    await sourceKey('foreign draft prior refused')
+    await sourceKey('foreign own draft Pick ready')
+    await waitCommandStep('foreign own draft target')
+    const row=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).find(row=>row.step==='foreign own draft target')
+    const frames=window.locator('iframe.webview:visible'),matches=[]
+    for(let i=0;i<await frames.count();i++){const f=frames.nth(i).contentFrame().frameLocator('iframe#active-frame');if(await f.locator('[data-canvas-mode-chrome=true]').isVisible())matches.push(f.locator('canvas'))}
+    assert.equal(matches.length,1,'only destination Canvas enters Pick mode')
+    await matches[0].click({position:{x:row.x,y:row.y}})
+    await waitCommandStep('foreign own draft confirm');await window.keyboard.press('Enter')
+    await waitCommandStep('foreign own draft verification held')
+    const keys=process.platform==='darwin'?['Meta+z','Meta+Shift+z','Meta+s']:['Control+z','Control+y','Control+s']
+    for(const key of keys)await window.keyboard.press(key)
+    writeFileSync(join(workspace,'foreign-draft-busy-keys'),'ok')
+    await waitCommandStep('foreign own draft physical Pick and busy history verified')
+  }else if(testScenario==='foreignHistory'){
     assert.ok(customHistoryPrototype&&process.env.NUI_TS_FOREIGN_HISTORY_PROTOTYPE==='1')
     const actualTarget=async tag=>{
       const request=JSON.parse(readFileSync(join(workspace,'foreign-'+tag+'.json'),'utf8'))
@@ -3415,6 +3463,14 @@ try{
       else await input.press(action==='cancel'?'Escape':'Enter')
       await palette.waitFor({state:'hidden',timeout:5000})
       if(action==='multiStale'){
+        if(process.env.NUI_TS_CONVERSION_HISTORY_BOUNDARY==='1'){
+          await waitCommandStep('TS conversion native history busy proof')
+          await canvas.waitFor({state:'visible',timeout:5000});await canvas.focus()
+          const owner=el=>el.ownerDocument.activeElement===el&&el.ownerDocument.hasFocus()
+          assert.ok((await Promise.all([window.locator('iframe.webview:visible').evaluate(owner),window.frameLocator('iframe.webview:visible').locator('iframe#active-frame').evaluate(owner),canvas.evaluate(owner)])).every(Boolean),'actual nested native Canvas focus after conversion picker')
+          for(const key of process.platform==='darwin'?['Meta+z','Meta+Shift+z','Meta+s']:['Control+z','Control+y','Control+s'])await window.keyboard.press(key)
+          writeFileSync(join(workspace,'conversion-busy-keys'),'ok');await waitCommandStep('TS conversion native history busy verified')
+        }
         await waitCommandStep('TS replace selection during actual proof')
         await clickPoint('absolute')
       }
@@ -3503,6 +3559,21 @@ try{
     for(const p of samples)await clickAt(p.x,p.y)
     try{await waitCommandStep('TS creation three accepted')}catch(error){console.log('creation pointer diagnostic',JSON.stringify(await canvas.evaluate(el=>el.ownerDocument.defaultView.__creationEvents)));console.log(readFileSync(log,'utf8'));throw error}
     await frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^P4$/}).waitFor({state:'visible',timeout:5000})
+    if(process.env.NUI_TS_CREATION_HISTORY_BOUNDARY==='1'){
+      for(const operation of ['undo','redo']){
+        await waitCommandStep('TS creation idle '+operation)
+        assert.ok(await canvas.evaluate(el=>el.ownerDocument.activeElement===el&&el.ownerDocument.hasFocus()))
+        await window.keyboard.press(process.platform==='darwin'?(operation==='undo'?'Meta+z':'Meta+Shift+z'):(operation==='undo'?'Control+z':'Control+y'))
+        writeFileSync(join(workspace,'ts-create-idle-'+operation),'ok')
+      }
+      await waitCommandStep('TS creation busy restart');await window.keyboard.press('Control+Shift+n');await mode.waitFor({state:'attached',timeout:5000});writeFileSync(join(workspace,'ts-create-busy-started'),'ok')
+      await waitCommandStep('TS creation busy click');await clickAt(samples[0].x,samples[0].y)
+      await waitCommandStep('TS creation busy verification held')
+      for(const key of process.platform==='darwin'?['Meta+z','Meta+Shift+z','Meta+s']:['Control+z','Control+y','Control+s'])await window.keyboard.press(key)
+      writeFileSync(join(workspace,'ts-create-busy-keys'),'ok')
+      await waitCommandStep('TS creation busy cancel');await window.keyboard.press('Escape');await mode.waitFor({state:'detached',timeout:5000});writeFileSync(join(workspace,'ts-create-busy-cancelled'),'ok')
+      await waitCommandStep('TS creation idle and held physical native history verified')
+    }else{
     const p={x:Math.round(box.width*.5),y:Math.round(box.height*.7)}
     await window.mouse.move(box.x+p.x,box.y+p.y);await window.mouse.down();await window.mouse.move(box.x+p.x+25,box.y+p.y+15,{steps:5});await window.mouse.up()
     await window.keyboard.press('Enter');await mode.waitFor({state:'detached',timeout:5000})
@@ -3544,6 +3615,7 @@ try{
       writeFileSync(join(workspace,'ts-create-expression-source-undo.keys'),'ok')
       await waitCommandStep('TS expression physical Source Undo verified',30000)
       await waitCommandStep('TS expression Source Undo reopened full geometry verified',30000)
+    }
     }
   }
   if(testScenario==='pointCreateMenu'){
@@ -3889,6 +3961,15 @@ try{
     await waitCommandStep('legacy Cartesian vertical')
     await checkLegacyWorld('legacy Cartesian vertical')
     writeFileSync(join(workspace,'legacy-cartesian-visual-verified'),'ok')
+    if(process.env.NUI_TS_LEGACY_HISTORY_PHYSICAL==='1')for(const [tag,operation] of [['undo-one','undo'],['undo-two','undo'],['redo-one','redo'],['redo-two','redo']]){
+      await waitCommandStep('legacy native history '+tag)
+      const box=await canvas.boundingBox();assert.ok(box)
+      await window.mouse.click(box.x+20,box.y+box.height-20)
+      const legacyViewport=frame.locator('[data-canvas-viewport=true]');assert.ok(await legacyViewport.evaluate(el=>el.ownerDocument.activeElement===el&&el.ownerDocument.hasFocus()),'actual legacy native Canvas viewport focus')
+      await window.keyboard.press(process.platform==='darwin'?(operation==='undo'?'Meta+z':'Meta+Shift+z'):(operation==='undo'?'Control+z':'Control+y'))
+      writeFileSync(join(workspace,'legacy-history-'+tag),'ok')
+      await waitCommandStep('legacy native history verified '+tag);await checkLegacyWorld('legacy native history verified '+tag);writeFileSync(join(workspace,'legacy-history-visual-'+tag),'ok')
+    }
     // The same registered real Host now exercises TS Cartesian input.
     await waitCommandStep('TS Cartesian ready')
     const rings=frame.locator('[data-draggable-point]')

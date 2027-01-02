@@ -4114,6 +4114,15 @@ const testLegacyCartesian=async()=>{
   assert.ok(second.x===first.x&&second.y>first.y,vertical)
   write({step:'legacy Cartesian vertical',coords:second})
   await barrier('legacy-cartesian-visual-verified')
+  if(process.env.NUI_TS_LEGACY_HISTORY_PHYSICAL==='1'){
+    const owner=()=>{const tab=vscode.window.tabGroups.activeTabGroup.activeTab?.input;return tab instanceof vscode.TabInputCustom&&tab.uri.toString()===doc.uri.toString()&&tab.viewType==='nuinuiCAD.canvas'}
+    for(const [tag,operation,text,reason] of [['undo-one','undo',horizontal,vscode.TextDocumentChangeReason.Undo],['undo-two','undo',original,vscode.TextDocumentChangeReason.Undo],['redo-one','redo',horizontal,vscode.TextDocumentChangeReason.Redo],['redo-two','redo',vertical,vscode.TextDocumentChangeReason.Redo]]){
+      const version=doc.version,changes=[],listen=vscode.workspace.onDidChangeTextDocument(event=>{if(event.document===doc&&event.contentChanges.length)changes.push(event.reason)})
+      try{write({step:'legacy native history '+tag,operation,coords:coords(text)});await barrier('legacy-history-'+tag);await until(()=>owner()&&doc.getText()===text,'actual legacy physical native '+tag);assert.equal(doc.version,version+1);assert.deepEqual(changes,[reason])}finally{listen.dispose()}
+      write({step:'legacy native history verified '+tag,coords:coords(text)});await barrier('legacy-history-visual-'+tag)
+    }
+    write({step:'legacy native Canvas physical history comparison PASS'})
+  }
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===horizontal)
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
   write({step:'legacy Shift dominant-axis movement and one undo per gesture PASS'})
@@ -4772,6 +4781,15 @@ const testNativeEntryHistory=async()=>{
   const listener=vscode.workspace.onDidChangeTextDocument(e=>{if(e.contentChanges.length)changes.push({uri:e.document.uri.toString(),version:e.document.version,reason:e.reason})})
   const tabListener=vscode.window.tabGroups.onDidChangeTabs(e=>{for(const type of ['opened','closed'])for(const tab of e[type])if(tab.input instanceof vscode.TabInputCustom&&tab.input.uri.toString()===doc.uri.toString())nativeEvents.push(type)})
   const geom=(x,y,beta=false)=>[...foreignHistoryGeometry(beta?18:x,beta?16:y),...(beta?[{kind:'point',path:['marker'],point:{x:-20,y:14}}]:[])]
+  const boundary=process.env.NUI_TS_ENTRY_BOUNDARY==='1'
+  let unrelated,unrelatedVersion,unrelatedText
+  if(boundary){
+    unrelated=await open('history-unrelated.ts');const editor=vscode.window.activeTextEditor
+    assert.ok(await editor.edit(edit=>edit.replace(new vscode.Range(unrelated.positionAt(0),unrelated.positionAt(unrelated.getText().length)),'export const untouched = 2\n')))
+    unrelatedVersion=unrelated.version;unrelatedText=unrelated.getText();assert.ok(unrelated.isDirty)
+    assert.equal(changes.length,1);assert.equal(changes[0].uri,unrelated.uri.toString());changes.length=0
+    await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+  }
   const activateSource=async()=>{await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false});assert.equal(vscode.window.activeTextEditor.document,doc)}
   try{
     await cmd('vscode.openWith',doc.uri,'nuinuiCAD.tsCanvas',{viewColumn:vscode.ViewColumn.Beside,preview:false,preserveFocus:false})
@@ -4784,6 +4802,11 @@ const testNativeEntryHistory=async()=>{
     await activateSource()
     write({step:'entry choose alpha'});await cmd('nuinuiCAD.openCanvas')
     let view=await sameDocumentRenderedAfter(doc,0);assert.equal(view.viewName,'alpha');assert.deepEqual(view.geometry,geom(12,10));assert.ok(own());assert.equal(nativeTab(),native)
+    if(boundary){
+      write({step:'entry empty history ready'})
+      await until(()=>fs.existsSync(path.join(root,'entry-empty-keys'))&&own(),'actual empty native history keys')
+      assert.equal(doc.version,version);assert.equal(doc.getText(),initial);assert.equal(unrelated.version,unrelatedVersion);assert.equal(unrelated.getText(),unrelatedText);assert.ok(unrelated.isDirty);assert.deepEqual(changes,[])
+    }
     const point=view.geometry.find(g=>g.path.join('.')==='tip').point
     fs.writeFileSync(path.join(root,'entry-target.json'),JSON.stringify({point,size:view.size,viewport:view.viewport}))
     write({step:'entry alpha ready'})
@@ -4793,6 +4816,38 @@ const testNativeEntryHistory=async()=>{
     view=await sameDocumentRenderedAfter(doc,view.generation);assert.deepEqual(view.geometry,geom(...xy))
     const beforeScope=(await sameDocumentNativeFrame(doc)).scope
     assert.ok(doc.isDirty);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+    if(boundary){
+      const alpha=(x,y,left=-30)=>geom(x,y).map(row=>row.kind==='segment'&&row.path.join('.')==='guide'?{...row,start:{x:left,y:-20}}:row.path.join('.')==='guide.start'?{...row,point:{x:left,y:-20}}:row)
+      await activateSource();const editor=vscode.window.activeTextEditor,at=changed.indexOf('point(-30,-20)')
+      assert.ok(at>=0);assert.ok(await editor.edit(edit=>edit.replace(new vscode.Range(doc.positionAt(at),doc.positionAt(at+'point(-30,-20)'.length)),'point(-35,-20)')))
+      const sourceEdited=changed.replace('point(-30,-20)','point(-35,-20)'),sourceVersion=doc.version
+      assert.equal(doc.getText(),sourceEdited);assert.equal(sourceVersion,version+2)
+      view=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).findLast(row=>row.type==='rendered'&&row.viewName==='alpha'&&row.generation>view.generation&&JSON.stringify(row.geometry)===JSON.stringify(alpha(...xy,-35))),'actual mixed Source edit rendered')
+      fs.writeFileSync(path.join(root,'entry-mixed-target.json'),JSON.stringify({point:view.geometry.find(g=>g.path.join('.')==='tip').point,size:view.size,viewport:view.viewport}))
+      write({step:'entry mixed drag ready'})
+      await until(async()=>own()&&!!(await sameDocumentNativeFrame(doc)),'actual native Canvas activation receipt after Source edit');write({step:'entry mixed activated'})
+      await until(()=>fs.existsSync(path.join(root,'entry-mixed-released'))&&own()&&doc.version===sourceVersion+1,'second physical Canvas edit after Source edit')
+      const mixed=doc.getText(),m=mixed.match(/const tip=point\(([-+\d.eE]+),\s*([-+\d.eE]+)\)/);assert.ok(m);assert.equal(mixed.replace(m[0],match[0]),sourceEdited)
+      const mixedXY=[Number(m[1]),Number(m[2])]
+      view=await sameDocumentRenderedAfter(doc,view.generation);assert.deepEqual(view.geometry,alpha(...mixedXY,-35))
+      assert.equal(changes.length,3);assert.ok(changes.every(event=>event.uri===doc.uri.toString()&&event.reason===undefined))
+      const steps=[['undo',sourceEdited,alpha(...xy,-35)],['undo',changed,alpha(...xy)],['undo',initial,alpha(12,10)],['redo',changed,alpha(...xy)],['redo',sourceEdited,alpha(...xy,-35)],['redo',mixed,alpha(...mixedXY,-35)]]
+      for(const [index,[operation,text,geometry]] of steps.entries()){
+        const previous=doc.version,prior=view.generation
+        write({step:'entry mixed history '+index,operation})
+        await until(()=>fs.existsSync(path.join(root,'entry-mixed-key-'+index))&&own()&&doc.getText()===text,'mixed actual native '+operation)
+        assert.equal(doc.version,previous+1);assert.equal(changes.at(-1).reason,operation==='undo'?vscode.TextDocumentChangeReason.Undo:vscode.TextDocumentChangeReason.Redo)
+        view=await sameDocumentRenderedAfter(doc,prior);assert.deepEqual(view.geometry,geometry);assert.equal((await sameDocumentNativeFrame(doc)).scope.session,beforeScope.session)
+      }
+      const beforeInput=doc.version
+      write({step:'entry mixed editable input ready'});await until(()=>fs.existsSync(path.join(root,'entry-mixed-input-keys')),'actual webview editable input history keys')
+      const inputDiagnostic=JSON.parse(fs.readFileSync(path.join(root,'entry-mixed-input-diagnostic.json'),'utf8'))
+      write({step:'entry mixed editable input diagnostic',inputDiagnostic,beforeInput,version:doc.version,text:doc.getText(),changes})
+      assert.equal(doc.version,beforeInput);assert.equal(doc.getText(),mixed);assert.equal(changes.length,9);assert.equal(unrelated.version,unrelatedVersion);assert.equal(unrelated.getText(),unrelatedText);assert.ok(unrelated.isDirty)
+      assert.equal(inputDiagnostic.afterUndo,'keep');assert.equal(inputDiagnostic.afterRedo,'keepx')
+      write({step:'entry empty, mixed native and editable history verified',changes})
+      await doc.save();await unrelated.save();await cmd('workbench.action.closeAllEditors');return
+    }
     await activateSource();write({step:'entry choose cancel'});await cmd('nuinuiCAD.openCanvas')
     assert.equal(nativeTab(),native);assert.equal(doc.version,version+1);assert.equal(doc.getText(),changed);assert.ok(doc.isDirty);assert.deepEqual(nativeEvents,['opened'])
     write({step:'entry cancel preserved'})
@@ -4895,6 +4950,53 @@ const testForeignHistory=async()=>{
       assert.equal(vscode.window.activeTextEditor.document,rootDoc)
     }
     await cmd('nuinuiCAD.openCanvas');let view=await sameDocumentRenderedAfter(rootDoc,0);assert.ok(activeOwner(rootDoc))
+    if(process.env.NUI_TS_FOREIGN_HISTORY_DRAFT==='1'){
+      const removeArgument=async()=>{
+        const editor=await vscode.window.showTextDocument(child,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+        const at=child.getText().indexOf('segment(base,last)')+'segment(base,'.length;assert.ok(at>=0)
+        assert.ok(await editor.edit(edit=>edit.delete(new vscode.Range(child.positionAt(at),child.positionAt(at+4)))))
+        editor.selection=new vscode.Selection(child.positionAt(at),child.positionAt(at))
+        return editor
+      }
+      await removeArgument();const draft=child.getText(),draftVersion=child.version
+      assert.equal(draft,childText.replace('segment(base,last)','segment(base,)'))
+      const before=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(row=>row.type==='referencePickStatus').length
+      const priorRefusals=(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents.filter(event=>event==='native-history:foreign-pick-needs-own-preview').length
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).visualSources.includes(child.uri.toString()),'actual foreign source Pick key enabled')
+      write({step:'foreign draft prior refused'})
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents.filter(event=>event==='native-history:foreign-pick-needs-own-preview').length>priorRefusals,'refuse foreign blank before staging importer Pick')
+      assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(row=>row.type==='referencePickStatus').length,before)
+      assert.equal(child.getText(),draft);assert.equal(child.version,draftVersion);assert.equal(rootDoc.getText(),original);assert.equal(rootDoc.version,rootVersion)
+      assert.equal(childTab(),undefined)
+      await replace(child,childText);await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).findLast(row=>row.type==='rendered'&&row.generation>view.generation&&!row.diagnostic&&row.geometry?.some(g=>g.path.join('.')==='item.tip')),'parent current restored geometry while Source owns focus')
+      await vscode.window.showTextDocument(child,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false});await cmd('nuinuiCAD.openCanvas')
+      view=await sameDocumentRenderedAfter(child,0);assert.ok(activeOwner(child))
+      await removeArgument();const beforePickVersion=child.version,counts=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(row=>row.type==='referencePickStatus').length
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).visualSources.includes(child.uri.toString()),'actual own draft Pick key enabled')
+      write({step:'foreign own draft Pick ready'})
+      const ready=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(row=>row.type==='referencePickStatus').slice(counts).find(row=>row.status==='ready'),'actual current destination draft Pick')
+      await until(()=>activeOwner(child),'destination Canvas owns Pick')
+      const point=view.geometry.find(row=>row.path.join('.')==='tip').point
+      write({step:'foreign own draft target',x:ready.size.width/2+ready.viewport.panX+point.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-point.y*ready.viewport.zoom})
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).some(row=>row.type==='referencePickStatus'&&row.request===ready.request&&row.status==='staged'),'destination draft point staged')
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+      try{
+        const busyBefore=(await cmd('nuinuiCAD.testTsCanvasCommandContext')).busyCount
+        write({step:'foreign own draft confirm'})
+        await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).some(row=>row.type==='referencePickVerified'&&row.request===ready.request),'actual held destination Pick verification')
+        assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).nativeEditPending,true)
+        write({step:'foreign own draft verification held'})
+        await until(()=>fs.existsSync(path.join(root,'foreign-draft-busy-keys')),'actual native history/save keys during held Pick')
+        await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).busyCount>=busyBefore+3,'three explicit native busy refusals')
+        assert.equal(child.getText(),draft);assert.equal(child.version,beforePickVersion);assert.equal(fs.readFileSync(child.uri.fsPath,'utf8'),childText)
+      }finally{await cmd('nuinuiCAD.testTsCanvasHoldPick',false)}
+      const expected=childText.replace('segment(base,last)','segment(base,tip)')
+      await until(()=>child.getText()===expected&&child.version===beforePickVersion+1,'one exact destination draft Pick write')
+      assert.equal(rootDoc.getText(),original);assert.equal(rootDoc.version,rootVersion);assert.equal(dep.getText(),depText);assert.equal(dep.version,depVersion)
+      assert.equal(writes.filter(row=>row.uri!==child.uri.toString()).length,0)
+      write({step:'foreign own draft physical Pick and busy history verified',writes})
+      await child.save();await cmd('workbench.action.closeAllEditors');return
+    }
     target('root',view,'item.tip');write({step:'foreign root ready'})
     await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='item.tip'},'actual selected imported point')
     assert.ok(activeOwner(rootDoc));assert.equal(writes.length,0);write({step:'foreign selection only unchanged'})
@@ -5173,6 +5275,14 @@ const testSourceConvert=async()=>{
     if(action==='multiStale'){
       const status=async state=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='pointConversionStatus'&&o.state===state)
       await until(()=>status('verification held'),'verified multi-target proposal')
+      if(process.env.NUI_TS_CONVERSION_HISTORY_BOUNDARY==='1'){
+        const before=(await targetState()).busyCount;assert.equal((await targetState()).nativeEditPending,true)
+        write({step:'TS conversion native history busy proof'})
+        await until(()=>fs.existsSync(path.join(root,'conversion-busy-keys')),'actual physical history and save during held conversion')
+        await until(async()=>(await targetState()).busyCount>=before+3,'three native busy refusals for conversion')
+        assert.equal(doc.version,startVersion);assert.equal(doc.getText(),expected);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+        write({step:'TS conversion native history busy verified'})
+      }
       write({step:'TS replace selection during actual proof'})
       await until(()=>status('finished'),'second selection cancels multi-target proposal')
       await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='absolute'},'replacement Canvas selection')
@@ -5538,7 +5648,41 @@ const testPointCreate=async()=>{
   assert.equal(text,fullText)
   if(customHistoryPrototype)assert.deepEqual(view.geometry,fullGeometry)
   assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='pointCreationStatus'&&o.state==='verified publication').length,3)
-  write({step:'TS creation three accepted'});await barrier('finished')
+  write({step:'TS creation three accepted'})
+  if(process.env.NUI_TS_CREATION_HISTORY_BOUNDARY==='1'){
+    const currentState=()=>cmd('nuinuiCAD.testTsCanvasCommandContext'),nativeChanges=[]
+    const watch=vscode.workspace.onDidChangeTextDocument(event=>{if(event.document===doc&&event.contentChanges.length)nativeChanges.push(event.reason)})
+    try{
+      assert.equal((await currentState()).creatingPoint,true);assert.equal((await currentState()).nativeEditPending,false,'idle creation admits native history')
+      for(const [operation,expected,geometry,reason] of [['undo',undoText,undoGeometry,vscode.TextDocumentChangeReason.Undo],['redo',fullText,fullGeometry,vscode.TextDocumentChangeReason.Redo]]){
+        const version=doc.version,prior=view.generation
+        write({step:'TS creation idle '+operation})
+        await barrier('idle-'+operation);await until(()=>doc.getText()===expected,'idle point-create actual native '+operation)
+        assert.equal(doc.version,version+1);assert.equal(nativeChanges.at(-1),reason)
+        view=await sameDocumentRenderedAfter(doc,prior);assert.deepEqual(view.geometry,geometry)
+        assert.equal((await currentState()).creatingPoint,false,'native source history retires old creation anchor')
+      }
+      assert.deepEqual(nativeChanges,[vscode.TextDocumentChangeReason.Undo,vscode.TextDocumentChangeReason.Redo]);const stableVersion=doc.version
+      write({step:'TS creation busy restart'});await barrier('busy-started')
+      await until(async()=>(await currentState()).creatingPoint===true,'fresh creation mode')
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+      try{
+        const before=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(row=>row.type==='pointCreationStatus'&&row.state==='verification held').length
+        write({step:'TS creation busy click'})
+        await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(row=>row.type==='pointCreationStatus'&&row.state==='verification held').length>before,'actual ordinary point creation proof held before write')
+        const busy=(await currentState()).busyCount;assert.equal((await currentState()).nativeEditPending,true)
+        write({step:'TS creation busy verification held'});await barrier('busy-keys')
+        await until(async()=>(await currentState()).busyCount>=busy+3,'three native busy refusals during point verification')
+        assert.equal(doc.getText(),fullText);assert.equal(doc.version,stableVersion);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initialText)
+        write({step:'TS creation busy cancel'});await barrier('busy-cancelled');await until(async()=>(await currentState()).creatingPoint===false,'Escape cancels pending native creation')
+      }finally{await cmd('nuinuiCAD.testTsCanvasHoldPick',false)}
+      assert.equal(doc.getText(),fullText);assert.equal(doc.version,stableVersion);assert.equal((await currentState()).nativeEditPending,false)
+      assert.deepEqual(nativeChanges,[vscode.TextDocumentChangeReason.Undo,vscode.TextDocumentChangeReason.Redo])
+      write({step:'TS creation idle and held physical native history verified',changes:nativeChanges})
+      await doc.save();await cmd('workbench.action.closeAllEditors');return
+    }finally{watch.dispose()}
+  }
+  await barrier('finished')
   await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'Enter ends creation')
   assert.equal(doc.getText(),text);assert.equal(doc.version,initialVersion+3)
   if(visibleHistory)view=await sourceVisibleUndoOrRedo(doc,'undo',()=>doc.getText()===undoText,'create',view,'anchor',{beforeText:fullText,afterText:undoText,beforeGeometry:fullGeometry,afterGeometry:undoGeometry})
