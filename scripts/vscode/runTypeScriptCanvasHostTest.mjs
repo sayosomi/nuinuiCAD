@@ -1328,7 +1328,8 @@ const Drawing=definePart({draw:()=>({drawing:{tip:point(bounded,ordinary)}})})
 export const view=canvas({draw:()=>Drawing({})})
 `)
 }
-const args=['--new-window',...(testScenario==='numericMetadataSource'?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+const fenceDiagnostic=testScenario==='numericDrag'&&process.env.NUI_TS_FENCE_DIAGNOSTIC==='1'
+const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
 // Use the actual Electron test window's focus emulation instead of
@@ -2326,9 +2327,35 @@ try{
         const canvas=frame.locator('canvas')
         // Busy notices may temporarily move workbench focus. Route the
         // next shortcut to the actual same Canvas without a pointer click.
+        const observe=async(locator,install=false)=>locator.evaluate((el,install)=>{
+          const doc=el.ownerDocument,win=doc.defaultView
+          if(install&&!win.__nuiFenceKeys){
+            const rows=[];win.__nuiFenceKeys=rows
+            win.addEventListener('keydown',event=>{
+              if(!['s','z','y'].includes(event.key.toLowerCase())||!event.metaKey&&!event.ctrlKey)return
+              const row={at:performance.timeOrigin+performance.now(),key:event.key,code:event.code,trusted:event.isTrusted,meta:event.metaKey,ctrl:event.ctrlKey,shift:event.shiftKey,
+                focused:doc.hasFocus(),activeTag:doc.activeElement?.tagName,target:event.target?.tagName,prevented:event.defaultPrevented}
+              rows.push(row);queueMicrotask(()=>{row.prevented=event.defaultPrevented})
+            },{capture:true})
+          }
+          return {focused:doc.hasFocus(),active:doc.activeElement===el,activeTag:doc.activeElement?.tagName,activeClass:typeof doc.activeElement?.className==='string'?doc.activeElement.className:undefined,
+            visibility:doc.visibilityState,at:performance.timeOrigin+performance.now(),keys:win.__nuiFenceKeys?.slice(-12)}
+        },install)
+        const trace=async(stage,install=false)=>{
+          const outer=await observe(window.locator('iframe.webview'),install),wrapper=await observe(window.frameLocator('iframe.webview').locator('iframe#active-frame'),install),inner=await observe(canvas,install)
+          const row={phase,key,stage,outer,wrapper,inner}
+          writeFileSync(join(scratch,'native-fence-focus.ndjson'),JSON.stringify(row)+'\n',{flag:'a'})
+          return row
+        }
+        if(fenceDiagnostic)await trace('before-existing-focus',true)
         await canvas.focus()
         assert.ok(await canvas.evaluate(el=>el.ownerDocument.activeElement===el))
+        if(fenceDiagnostic){
+          const before=await trace('before-key')
+          assert.ok([before.outer,before.wrapper,before.inner].every(owner=>owner.focused&&owner.active),'native fence shortcut must target full actual Canvas focus chain, not just inner activeElement')
+        }
         await window.keyboard.press(mod+'+'+key)
+        if(fenceDiagnostic)await trace('after-key')
       }
     }
   }
