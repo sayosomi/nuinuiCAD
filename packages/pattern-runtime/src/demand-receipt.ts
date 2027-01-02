@@ -2,7 +2,7 @@ import {acceptComputedReveals} from './computed-reveal.ts'
 import type {ColdComputedTopology} from './cold-computed-topology.ts'
 import {canvasValueAtPath,polylineClosureLower,polylineClosureUpper} from './canvas-geometry.ts'
 import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence,PolylineContourWitness,PolylineContourTransform } from '@nuinuicad/sdk/development'
-import type { SelectivePlan } from './contracts.ts'
+import {observedMotionNumber,type SelectivePlan,type SelectiveContourPoint} from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import { arrayLimit, demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
 import {validSelectiveGroups} from './demand-group-membership.ts'
@@ -782,29 +782,51 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const polylines=new Map<string,{points:readonly {x:number;y:number}[];closed:boolean}>()
     const beziers=new Map<string,readonly {x:number;y:number}[]>()
     const reverseSources=new Map<string,SourceOccurrence>(),transformSources=new Map<string,SourceOccurrence>()
-    const endpointSources=new Map<string,SourceOccurrence>()
+    const endpointSources=new Map<string,SourceOccurrence>(),transformOptions=new Map<string,Map<string,SourceOccurrence>>()
     for(const use of receipt.inputs)if(use.input){
       const operation=calls.get(use.target.site)?.operation
       if((operation==='extendTrim'&&use.role==='source')||(operation==='edge'&&['line1','line2'].includes(use.role)))endpointSources.set(originKey(use.target),use.input)
       if(operation==='reverse'&&use.role==='path')reverseSources.set(originKey(use.target),use.input)
-      if(operation&&isTransform(operation)&&use.role==='source')transformSources.set(originKey(use.target),use.input)
+      if(operation&&isTransform(operation)){
+        const id=originKey(use.target)
+        if(use.role==='source')transformSources.set(id,use.input)
+        else {const options=transformOptions.get(id)??new Map<string,SourceOccurrence>();options.set(use.role,use.input);transformOptions.set(id,options)}
+      }
     }
     const transformedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>>()
     const reversedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['reversePolylineSeam']>>()
     const transformLineage=new Map<string,{source:SourceOccurrence;spec:PolylineContourTransform}>()
     const transformMemo=new Map<string,readonly {x:number;y:number}[]>()
-    function contourSpec(operation:string,roles:ReadonlyMap<string,InspectionValue>):PolylineContourTransform|undefined{
-      const point=(key:string)=>{const value=roles.get(key);return value?.kind==='point'?[value.point.x,value.point.y] as const:undefined}
-      if(operation==='mirrorMove'){
-        const axisPoint1=point('axisPoint1'),axisPoint2=point('axisPoint2')
+    function contourSpec(origin:SourceOccurrence,operation:string,roles:ReadonlyMap<string,InspectionValue>):PolylineContourTransform|undefined{
+      const proof=calls.get(origin.site)?.contourTransform,id=originKey(origin),source=transformSources.get(id),options=transformOptions.get(id)
+      // A contour witness is an authority boundary: every input value and
+      // occurrence below comes from the checked authored plan, not a
+      // self-consistent pair of Worker inspection/choice fields.
+      if(!proof||!source||source.site!==proof.sourceSite||source.instance!==origin.instance||source.projection!=='result'||source.member!==undefined||source.splitId!==undefined)return
+      function point(role:string,expected:SelectiveContourPoint){
+        const input=options?.get(role),actual=roles.get(role),producer=input&&resultFor(input)
+        const planned={x:observedMotionNumber(expected.x),y:observedMotionNumber(expected.y)}
+        if(!input||input.site!==expected.site||input.instance!==origin.instance||input.projection!=='result'||input.member!==undefined||input.splitId!==undefined||
+          calls.get(input.site)?.operation!=='point'||actual?.kind!=='point'||producer?.kind!=='point'||
+          !samePoint(actual.point,planned)||!samePoint(producer.point,planned))return
+        return [planned.x,planned.y] as const
+      }
+      if(operation==='mirrorMove'&&proof.kind==='reflect'){
+        const axisPoint1=point('axisPoint1',proof.axisPoint1),axisPoint2=point('axisPoint2',proof.axisPoint2)
         return axisPoint1&&axisPoint2?{kind:'reflect',axisPoint1,axisPoint2}:undefined
       }
-      if(operation!=='transform')return
-      const from=point('from'),to=roles.has('to')?point('to'):from
-      const number=(key:string,fallback:number)=>{const value=roles.get(key);return !value?fallback:value.kind==='number'?value.value:undefined}
+      if(operation!=='transform'||proof.kind!=='move')return
+      const from=point('from',proof.from),to=proof.to?point('to',proof.to):!roles.has('to')?from:undefined
+      const number=(key:'angle'|'scale',fallback:number)=>{
+        const authored=proof[key],observed=roles.get(key)
+        if(authored===undefined)return observed?undefined:fallback
+        const planned=observedMotionNumber(authored)
+        return observed?.kind==='number'&&Object.is(observed.value,planned)?planned:undefined
+      }
       const angle=number('angle',0),scale=number('scale',1),choice=roles.get('mirrorX')
-      if(!from||!to||angle===undefined||scale===undefined||scale<=0||choice&&choice.kind!=='boolean')return
-      return {kind:'move',from,to,angle,scale,mirrorX:choice?.value??false}
+      if(!from||!to||angle===undefined||scale===undefined||scale<=0||
+        (proof.mirrorX===undefined?!!choice:choice?.kind!=='boolean'||choice.value!==proof.mirrorX))return
+      return {kind:'move',from,to,angle,scale,mirrorX:proof.mirrorX??false}
     }
     // Full contour evidence is demanded only by a consuming endpoint.
     // Follow the already-validated producer occurrences, memoize within
@@ -958,7 +980,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           source.kind==='path'&&(result.kind!=='path'||source.pathKind!==result.pathKind))return false
         if(result.kind==='path'&&result.pathKind==='polyline'){
           const terminal=row.transformPolylineTerminal
-          if(!checkTransformedTerminal(row.origin,terminal,result,contourSpec(operation,roles)))return false
+          if(!checkTransformedTerminal(row.origin,terminal,result,contourSpec(row.origin,operation,roles)))return false
         }
         // Shared transform ledger verifies the consumed actual producer and
         // result. The existing path digest covers native interior data;

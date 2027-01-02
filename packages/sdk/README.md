@@ -317,7 +317,10 @@ zero-length results and targets off the path or outward tangent are errors.
 The private selected-computation experiment additionally requires independent
 ordered input-vertex proof. Direct polyline constructions, previously proved
 endpoint results, their open reversals, and independently verified single-path
-open transforms have that proof. Split or aggregate-transformed polylines without it are not admitted for private endpoint processing,
+open transforms have that proof when their consumed options have independently
+checked authored values (literal or local immutable aliases to literal
+Point coordinates, angle/scale, and mirror choice). Dynamic option values
+without that proof, split or aggregate-transformed polylines are not admitted for private endpoint processing,
 even if displayed. Ordinary SDK/native endpoint processing is unaffected.
 
 ### Single-target transformations

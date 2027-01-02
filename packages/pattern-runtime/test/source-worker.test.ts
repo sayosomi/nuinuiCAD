@@ -8804,7 +8804,7 @@ export const view=canvas({draw:()=>Drawing({})})`
 
 test('private polyline transform endpoint custody uses one independent native contour witness per actual producer',()=>withSourceWorker(async page=>{
   const fixtures=[
-    {name:'move',call:(subject:string)=>`transform(${subject},{from:a,to:point(3,-4),angle:37,scale:1.25,mirrorX:true})`},
+    {name:'move',call:(subject:string)=>`transform(${subject},{from:a,to:destination,angle,scale,mirrorX})`},
     {name:'axis',call:(subject:string)=>`mirrorMove(${subject},point(2,3),point(7,11))`},
     {name:'zero',call:(subject:string)=>`transform(${subject},{from:a,angle:-0})`},
   ]
@@ -8813,6 +8813,7 @@ test('private polyline transform endpoint custody uses one independent native co
     const source=(other:boolean)=>`import {canvas,definePart,point,polyline,extendTrim,transform,mirrorMove} from '@nuinuicad/sdk'
 const Drawing=definePart({draw:()=>{
  const a=point(-0,-0),original=polyline([a,a,point(10,0),point(15,${other?-5:5}),point(20,0),point(30,0),point(30,0)])
+ ${fixture.name==='move'?'const destination=point(3,-4),angle=37,scale=1.25,mirrorX=true':''}
  const moved=${fixture.call('original')}
  const first=extendTrim(moved,'end',${fixture.call('point(5,0)')})
  const second=extendTrim(moved,'end',${fixture.call('point(6,0)')})
@@ -8932,4 +8933,106 @@ export const view=canvas({draw:()=>Drawing({})})`
     calls++;return witness(points,spec)
   }))
   assert.equal(calls,2)
+}))
+
+test('private polyline transform contour options are independently pinned to checked authored values',()=>withSourceWorker(async page=>{
+  const program=(expression:string,displayOnly=false)=>`import {canvas,definePart,point,offset,polyline,transform,mirrorMove,extendTrim} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const initial=polyline([point(0,0),point(0,10),point(10,10),point(10,20),point(0,20),point(0,30)])
+ const derived=${expression}
+ ${displayOnly?'':'const moved=extendTrim(derived,\'end\',point(0,5))'}
+ return {drawing:{${displayOnly?'derived':'moved'}}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const run=async(text:string,selective:boolean)=>{
+    const snapshot:PatternSnapshot={projectId:'polyline-authored-transform-options',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,...(selective?{selective:true,selectiveObserveSource:true}:{})})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    return {pattern,result:await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  }
+  const module=new WebAssembly.Module(Uint8Array.from(wasm))
+  const cases=[
+    {expression:'transform(initial,{from:point(0,0),to:point(0,0),angle:0,scale:1,mirrorX:false})',roles:['angle','scale','mirrorX','from','to']},
+    {expression:'mirrorMove(initial,point(0,0),point(0,10))',roles:['axisPoint1','axisPoint2']},
+  ]
+  for(const fixture of cases){
+    const text=program(fixture.expression),{pattern,result}=await run(text,true),ordinary=(await run(text,false)).result
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+    assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+    const receipt=result.demand!,plan=pattern.selective!,transformed=receipt.work.find(row=>plan.calls.find(call=>call.id===row.site)?.contourTransform)!
+    assert.ok(transformed)
+    const expected=plan.calls.find(call=>call.id===transformed.site)!.contourTransform!
+    const verify=(r:DemandReceipt)=>{
+      let calls=0
+      const witness=createPolylineContourWitness(()=>module)
+      const ok=validDemand(plan,r,r.id,result.canvasGeometry!,result.value,undefined,undefined,undefined,(points,spec)=>{
+        calls++;return witness(points,spec)
+      })
+      return {ok,calls}
+    }
+    assert.deepEqual(verify(receipt),{ok:true,calls:1})
+    for(const role of fixture.roles){
+      const forged=structuredClone(receipt),work=forged.work.find(row=>row.site===transformed.site)!
+      const packet=forged.sourceObservation!
+      let inspections=packet.inspections
+      if(role==='mirrorX'){
+        assert.ok(expected.kind==='move'&&expected.mirrorX===false)
+        work.constructionChoices=work.constructionChoices!.map(choice=>choice.role===role?{...choice,value:true}:choice)
+        inspections=inspections.map(i=>i.target.site===work.site&&i.role===role?{...i,value:{kind:'boolean',value:true}}:i)
+        const endpoint=forged.work.find(row=>row.endpointPolylineContours?.length)!,contour=endpoint.endpointPolylineContours![0]!
+        const alternate={...contour,source:contour.source.map(p=>({x:p.x===0?p.x:-p.x,y:p.y}))}
+        // Exact historical attack: transform mirror choice and inspection are
+        // both altered, only the subsequently discarded contour changes.
+        const actualRoles=new Map(packet.inspections.filter(i=>i.target.site===endpoint.site).map(i=>[i.role,i.value]))
+        assert.equal(endpointPolylineMatches(alternate,actualRoles.get('source'),actualRoles.get('result'),actualRoles.get('endpoint'),actualRoles.get('target')),true)
+        endpoint.endpointPolylineContours=[alternate]
+      }else if(role==='angle'||role==='scale'){
+        const value=role==='angle'?37:2
+        work.constructionNumbers=work.constructionNumbers!.map(number=>number.role===role?{...number,value}:number)
+        inspections=inspections.map(i=>i.target.site===work.site&&i.role===role?{...i,value:{kind:'number',value}}:i)
+      }else{
+        const input=forged.inputs.find(use=>use.target.site===work.site&&use.role===role)?.input
+        assert.ok(input)
+        const original=inspections.find(i=>i.target.site===input.site&&i.role==='result')?.value
+        assert.ok(original?.kind==='point')
+        const point={x:original.point.x+1,y:original.point.y}
+        inspections=inspections.map(i=>i.target.site===input.site?
+          i.role==='x'?{...i,value:{kind:'number',value:point.x}}:i.role==='result'?{...i,value:{kind:'point',point}}:i:
+          i.target.site===work.site&&i.role===role?{...i,value:{kind:'point',point}}:i)
+      }
+      forged.sourceObservation={...packet,inspections}
+      forged.sourceObservation={...forged.sourceObservation,pathDataDigest:demandPathDataDigest(forged,result.canvasGeometry!)}
+      // Even if every supplied field now agrees, no native witness may run
+      // against a spec that differs from the host's checked authored proof.
+      assert.deepEqual(verify(forged),{ok:false,calls:0},role)
+    }
+    if(expected.kind==='move'){
+      const forged=structuredClone(receipt),row=forged.work.find(work=>work.site===transformed.site)!
+      const input=forged.inputs.find(use=>use.target.site===row.site&&use.role==='from')!,other=forged.inputs.find(use=>use.target.site===row.site&&use.role==='to')!
+      assert.ok(input.input&&other.input&&!Object.is(input.input.site,other.input.site))
+      // Equal-valued points must not be interchangeable option producers,
+      // including when all Worker copies of the operand occurrence change.
+      const index=row.operands.findIndex(key=>JSON.parse(key)[0]==='from')
+      assert.ok(index>=0)
+      Object.assign(input,{input:other.input})
+      row.operands[index]=JSON.stringify(['from',other.input.instance,other.input.site,other.input.projection,other.input.splitId,input.cornerArguments])
+      row.authoredTransform![index]=other.input
+      forged.sourceObservation={...forged.sourceObservation!,pathDataDigest:demandPathDataDigest(forged,result.canvasGeometry!)}
+      assert.deepEqual(verify(forged),{ok:false,calls:0},'same-coordinate wrong Point occurrence')
+    }
+  }
+  for(const expression of [
+    'transform(initial,{from:point(0,0),scale:1+0})',
+    'transform(initial,{from:offset(point(0,0),0,0)})',
+  ]){
+    const ordinary=(await run(program(expression),false)).result
+    assert.equal(ordinary.status,'success')
+    const rejected=(await run(program(expression),true)).result
+    assert.equal(rejected.status,'error')
+    if(rejected.status==='error')assert.match(rejected.diagnostic,/Unsupported private polyline endpoint: complete input contour proof unavailable/)
+    // A display-only transform keeps the existing private drawing contract.
+    const display=(await run(program(expression,true),true)).result
+    assert.equal(display.status,'success')
+  }
 }))
