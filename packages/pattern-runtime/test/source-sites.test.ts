@@ -1336,3 +1336,51 @@ export const view=canvas({draw:()=>Draw({})})`
     .replace('segment(point(0,0),point(10,0))','segment(pick.point(),point(10,0))')
   await assert.rejects(prepare(pending),/unsupported Pick marker location/)
 })
+
+test('ordinary finite Named bulk publication has exact source and caller proof only for stable checked literals',async()=>{
+ const source=`import {canvas,definePart,point,segment,offset,type Named,type Path} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{
+ const side=segment(point(0,0),point(40,0)),upper=segment(side.end,point(40,30))
+ const cutting={side,upper} satisfies Named<Path>
+ return {drawing:{cutting},refs:{outline:{cutting}}}
+}})
+const Draw=definePart({draw:()=>{
+ const first=Piece({}),second=Piece({})
+ const alias=second
+ const guide=offset(alias.outline.cutting.upper.end,2,3)
+ return {drawing:{first,second,guide}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+ const prepare=async(text:string)=>{
+   const current=snapshot(text),entry={file:'entry.ts',exportName:'view'}
+   return preparePattern(current,entry,{...inspectPatternIdentity(current,entry),trusted:true},{canvasPreview:true})
+ }
+ const ordinary=await prepare(source),table=ordinary.sourceSites!
+ const alias=table.bindings!.find(b=>source.slice(b.name.start,b.name.end)==='alias')!
+ const member=alias.publicNamed!.part.members.find(m=>m.members.join('.')==='outline.cutting.upper')!
+ assert.equal(source.slice(member.definition.range.start,member.definition.range.end),'upper')
+ assert.equal(member.origin.site,'entry.ts:'+source.indexOf('segment(side.end,point(40,30))'))
+ assert.equal(member.localMembers.join('.'),'upper')
+ assert.equal(alias.publicNamed!.callerSite,'entry.ts:'+source.indexOf('Piece({})',source.indexOf('second=')))
+ assert.equal(alias.publicNamed!.reads.some(row=>row.members.join('.')==='outline.cutting.upper.end'),true)
+ assert.deepEqual(table.calls.find(c=>c.operation==='offset')?.arguments[0]?.definition,member.definition)
+ for(const text of [
+   source.replace('const alias=second','let alias=second'),
+   source.replace('const alias=second','const alias=({other:second}).other'),
+   source.replace('const alias=second','const alias=([second])[0]!'),
+ ]){
+   const result=await prepare(text)
+   assert.equal(result.sourceSites!.bindings!.find(row=>text.slice(row.name.start,row.name.end)==='alias')?.publicNamed,undefined)
+ }
+ for(const text of [
+   source.replace('return {drawing:{cutting},refs:', 'cutting.upper=side;return {drawing:{cutting},refs:'),
+   source.replace('return {drawing:{cutting},refs:', 'if(Math.random()>0) return {drawing:{cutting},refs:{outline:{cutting:{side:upper,upper:side}}}};return {drawing:{cutting},refs:'),
+   source.replace('satisfies Named<Path>','as Named<Path>'),
+   source.replace('return {drawing:{cutting},refs:{outline:{cutting}}}','return {drawing:{cutting},refs:{outline:{other:cutting}}}'),
+   source.replace('type Named,type Path','type Path').replace('const Piece=', 'type Named<T>=Record<string,T>;const Piece='),
+ ]){
+   const result=await prepare(text)
+   const proof=result.sourceSites!.bindings!.find(row=>text.slice(row.name.start,row.name.end)==='alias')?.publicNamed
+   assert.equal(proof?.part.members.some(member=>member.members.join('.')==='outline.cutting.upper')??false,false)
+ }
+})

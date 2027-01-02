@@ -8,7 +8,8 @@ import { isEndpointChoice, isTransform } from './source-operation.ts'
 import {nameIsSafe} from './source-names.ts'
 import {SDK,SDK_GEOMETRY,SDK_INDEX,referenceType} from './sdk-source-types.ts'
 export {referenceType,isSdkNamedType} from './sdk-source-types.ts'
-import {localNamedSourceBindings,type LocalNamedBinding} from './local-sequential-source.ts'
+import {localNamedSourceBindings,type LocalNamedBinding,type PublishedNamedPart} from './local-sequential-source.ts'
+import {publicNamedCallerBindings,type PublicNamedBinding} from './public-named-source.ts'
 import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
@@ -33,7 +34,7 @@ export type CallSite = Readonly<{
   calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null;layerOperand?:LayerHandleProof
   arguments: readonly ArgumentSite[]
 }>
-export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;sequential?:LocalNamedBinding;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
+export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;sequential?:LocalNamedBinding;publicNamed?:PublicNamedBinding;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
 export type SourceSites = Readonly<{
   hasAuthorDiagnostics?:true
   // Filled only by the executable bundle compiler, not the TS type graph.
@@ -588,6 +589,26 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
   const entryDecl=entrySymbol?.valueDeclaration
   const entryPath=entryDecl&&authorPath(entryDecl.getSourceFile().fileName)
   const entryDefinition=entryPath&&entryDecl?{file:entryPath,range:range((entryDecl as ts.NamedDeclaration).name??entryDecl)}:undefined
+  const diagnosticsByFile=new Map<ts.SourceFile,readonly ts.Diagnostic[]>()
+  const localByFile=new Map<ts.SourceFile,ReturnType<typeof localNamedSourceBindings>>()
+  const publications=new Map<ts.VariableDeclaration,PublishedNamedPart>()
+  const literalUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
+  const diagnosticsFor=(file:ts.SourceFile)=>{
+    let diagnostics=diagnosticsByFile.get(file)
+    if(!diagnostics){diagnostics=[...program.getSyntacticDiagnostics(file),...program.getSemanticDiagnostics(file)];diagnosticsByFile.set(file,diagnostics)}
+    return diagnostics
+  }
+  const cleanNode=(node:ts.Node)=>!diagnosticsFor(node.getSourceFile()).some(d=>d.start!==undefined&&d.start<node.end&&d.start+(d.length??0)>=node.getStart())
+  if(ordinaryNamed)for(const file of program.getSourceFiles()){
+    const path=authorPath(file.fileName);if(!path)continue
+    const local=localNamedSourceBindings(checker,file,path,e=>!!sdkValue(checker,e,'definePart'),call=>{
+      if(call.questionDotToken||!cleanNode(call))return
+      const op=sdkOperation(checker.getResolvedSignature(call)?.getDeclaration())
+      return op&&sdkValue(checker,call.expression,op)?op:undefined
+    },call=>!!markerKind(call,e=>valueDeclaration(checker,e)),(decl,literal)=>cleanNode(decl)&&stableLiteralRecordUses(checker,decl,literalUses)?literalRecordShape(checker,literal):undefined)
+    localByFile.set(file,local)
+    for(const [decl,publication] of local.publications)publications.set(decl,publication)
+  }
   for (const file of program.getSourceFiles()) {
     const path = authorPath(file.fileName)
     if (!path) continue
@@ -595,15 +616,16 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
     const identifiers=new Set<string>()
     const literalRecordUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
     const initialCount=calls.length,initialBindings=bindings.length
-    const diagnostics = [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)]
-    const localNamed=ordinaryNamed?localNamedSourceBindings(checker,file,path,e=>!!sdkValue(checker,e,'definePart'),call=>{
-      if(call.questionDotToken||diagnostics.some(d=>d.start!==undefined&&d.start<call.end&&d.start+(d.length??0)>=call.getStart(file)))return undefined
-      const op=sdkOperation(checker.getResolvedSignature(call)?.getDeclaration())
-      return op&&sdkValue(checker,call.expression,op)?op:undefined
-    },call=>!!markerKind(call,e=>valueDeclaration(checker,e))):undefined
+    const diagnostics=diagnosticsFor(file)
+    const localNamed=localByFile.get(file)
+    const publicNamed=ordinaryNamed&&publications.size?publicNamedCallerBindings(checker,file,path,publications,
+      call=>checker.getResolvedSignature(call)&&valueDeclaration(checker,call.expression),
+      e=>!!sdkValue(checker,e,'definePart'),cleanNode):undefined
+    const namedDefinition=(expression:ts.Expression)=>localNamed?.definition(expression)??publicNamed?.definition(expression)
     const wrapperCalls:Span[]=[]
     if(diagnostics.length)hasAuthorDiagnostics=true
     const visit = (node: ts.Node) => {
+      publicNamed?.observe(node)
       if(ts.isIdentifier(node))identifiers.add(node.text)
       if(bindingsEnabled&&(ts.isIdentifier(node)||ts.isPropertyAccessExpression(node))&&!(ts.isPropertyAccessExpression(node.parent)&&node.parent.expression===node)){
         const isPart=(e:ts.Expression)=>!!sdkValue(checker,e,'definePart')
@@ -646,7 +668,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
 
         const aggregateTransform=clean&&directGeometry&&isTransform(directOperation!)
         const candidateRecord=clean&&ts.isObjectLiteralExpression(init)?literalRecordShape(checker,init):undefined
-        const recordLiteral=candidateRecord&&stableLiteralRecordUses(checker,node,literalRecordUses)?candidateRecord:undefined
+        const recordLiteral=localNamed?.finiteBindings.get(node)?.shape??(candidateRecord&&stableLiteralRecordUses(checker,node,literalRecordUses)?candidateRecord:undefined)
         const sequential=localNamed?.bindings.get(node)
         if(sequential){
           bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
@@ -657,7 +679,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
             &&init.arguments.length===1&&(ts.isArrowFunction(init.arguments[0]!)||ts.isFunctionExpression(init.arguments[0]!))
             ?{receiverEnd:init.expression.expression.end,argsStart:init.arguments.pos}:undefined
           bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
-            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(recordLiteral?{recordLiteral}:{}),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{}),...(directReference?{directReference:true as const}:{}),...(computed?{computed}:{})})
+            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(recordLiteral?{recordLiteral}:{}),...(publicNamed?.bindings.get(node)?{publicNamed:publicNamed.bindings.get(node)!}:{}),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{}),...(directReference?{directReference:true as const}:{}),...(computed?{computed}:{})})
         }
       }
       if (ts.isCallExpression(node) && !node.questionDotToken) {
@@ -672,7 +694,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         if(!diagnostics.length&&decl&&ts.isFunctionDeclaration(decl)&&isSdkFunctionDeclaration(decl)&&decl.name?.text==='numeric'&&literalNumericMetadata(node))wrapperCalls.push(call)
         if (operation && sig && (part || sdkValue(checker,node.expression,operation)) && !diagnostics.some(d => d.start !== undefined && d.start < call.end
           && d.start + (d.length ?? 0) >= call.start)) {
-          const args = part||presentation ? [] : argumentsFor(checker, sig, node,localNamed?.definition)
+          const args = part||presentation ? [] : argumentsFor(checker, sig, node,namedDefinition)
           // Opaque object arguments retain their source/navigation evidence,
           // but no individual writable field is inferred.
           const definitionFile=part&&decl&&authorPath(decl.getSourceFile().fileName)
@@ -829,7 +851,7 @@ export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity,
   const candidate=argumentEditCandidate(table,current,sources,site,role,replacement)
   if(!candidate)return undefined
   const program=createProgram(candidate.sources,sdk,current.entry.file)
-  const verified=analyzeProgramSites({...current,sourceFingerprint:candidate.fingerprint},program,false,!!table.bindings?.some(binding=>binding.sequential))
+  const verified=analyzeProgramSites({...current,sourceFingerprint:candidate.fingerprint},program,false,!!table.bindings?.some(binding=>binding.sequential||binding.publicNamed))
   return candidate.validate(verified)
 }
 

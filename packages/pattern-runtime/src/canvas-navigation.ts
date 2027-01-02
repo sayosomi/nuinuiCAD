@@ -118,6 +118,26 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     const priorLocation=previous&&canvasSourceLocation(sites,previous.target)
     if(priorLocation?.file===file&&selectedRange&&selectedRange.start===priorLocation.range.start&&selectedRange.end===priorLocation.range.end
       &&previous?.paths.every(path=>byPath.has(pathKey(path))))return previous
+    // A checked public finite member read identifies the actual caller
+    // binding, not just the shared child definition or coincident sibling.
+    const publicHits=(sites.bindings??[]).flatMap(binding=>binding.file===file&&binding.publicNamed?
+      binding.publicNamed.reads.filter(read=>hit(read.range,offset)!=='none').map(read=>({binding,read})):[])
+    if(publicHits.length){
+      const active=publicHits.some(row=>hit(row.read.range,offset)==='inside')?publicHits.filter(row=>hit(row.read.range,offset)==='inside'):publicHits
+      if(active.length!==1)return
+      const {binding,read}=active[0]!,groups=new Map<string,{output:SourceOutput;paths:(readonly string[])[]}>()
+      for(const output of visibleOutputs)for(const receipt of output.bindings??[]){
+        if(receipt.binding!==binding.id||receipt.members.length!==read.members.length||!read.members.every((key,i)=>receipt.members[i]===key))continue
+        if(!validNamedBinding(output,receipt))return
+        const key=JSON.stringify([receipt.instance,receipt.ordinal,receipt.frames])
+        const group=groups.get(key)
+        if(group){if(!sameReferenceOccurrence(group.output,output))return;group.paths.push(output.path)}
+        else groups.set(key,{output,paths:[output.path]})
+      }
+      const prior=new Set(previous?.paths.map(pathKey)??[]),all=[...groups.values()],matches=all.length===1?all:all.filter(group=>group.paths.some(path=>prior.has(pathKey(path))))
+      if(matches.length!==1)return
+      return {paths:matches[0]!.paths,target:{site:matches[0]!.output.site,kind:'call'}}
+    }
     // A checked Named property token identifies its exact local captured
     // member, not the enclosing SDK call or another coincident output.
     const namedHits=(sites.bindings??[]).flatMap(binding=>binding.file===file&&binding.sequential?

@@ -3,7 +3,7 @@ import {boundedLiteralArrayIndex,checkedArrayReceiver,literalArrayLength} from '
 import {proveDirectAggregateSource,type AggregateSourceLeaf} from './demand-aggregate-proof.ts'
 import {proveLocalDrawingGroups,type SelectiveGroupProof} from './demand-group-proof.ts'
 import {proveStyleRevision} from './style-revision.ts'
-import {hasSequentialMemberSyntax,proveSequentialRecords,sequentialAccess,type SequentialRecord,type SequentialField,type SequentialFieldNode} from './sequential-record.ts'
+import {hasSequentialMemberSyntax,proveSequentialRecords,sequentialAccess,sequentialRecordPublication,type SequentialRecord,type SequentialField,type SequentialFieldNode} from './sequential-record.ts'
 import ts from 'typescript'
 import {literalNumericMetadata,numericLiteral} from './numeric-metadata-syntax.ts'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer,numericWrapperProofFor,admitsNumericWrapper,numericWrapperGraphCurrent } from './source-sites.ts'
@@ -340,25 +340,22 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       const fieldSlot=(node:ts.Node)=>path+':'+node.getStart(file)+'-'+node.end
       function emit(value:ts.Expression,members:readonly string[],fieldSlots:readonly string[],ancestry:ReadonlySet<ts.Node>){
         if(members.length>16||visited>4096||ancestry.has(value))return
-        const sequential=sequentialAccess(checker,sequentialRecords,value)
-        if(sequential&&!sequential.rest.length){
-          const last=sequential.fields.at(-1)
-          if(!last||last.kind==='record'){
-            const prefix=[...fieldSlots,fieldSlot(sequential.root.initializer),...sequential.fields.map(f=>fieldSlot(f.node))]
-            function walk(fields:readonly SequentialField[],path:readonly string[],slots:readonly string[]){
-              if(path.length>16||++visited>4096)return
-              for(const field of fields){
-                const next=[...path,field.name.text],nextSlots=[...slots,fieldSlot(field.node)]
-                if(field.kind==='record')walk(field.children!,next,nextSlots)
-                else emit(field.value,next,nextSlots,ancestry)
-              }
+        const sequential=sequentialRecordPublication(checker,sequentialRecords,value)
+        if(sequential){
+          const prefix=[...fieldSlots,fieldSlot(sequential.root.initializer),...sequential.fields.map(f=>fieldSlot(f.node))]
+          function walk(fields:readonly SequentialField[],path:readonly string[],slots:readonly string[]){
+            if(path.length>16||++visited>4096)return
+            for(const field of fields){
+              const next=[...path,field.name.text],nextSlots=[...slots,fieldSlot(field.node)]
+              if(field.kind==='record')walk(field.children!,next,nextSlots)
+              else emit(field.value,next,nextSlots,ancestry)
             }
-            const fields=last?.children??sequential.root.fields
-            const key=definitionKey(definitionSite),published=sequentialPublic.get(key)??[]
-            published.push({prefix:members,fields});sequentialPublic.set(key,published)
-            walk(fields,members,prefix)
-            return
           }
+          const fields=sequential.publishedFields
+          const key=definitionKey(definitionSite),published=sequentialPublic.get(key)??[]
+          published.push({prefix:members,fields});sequentialPublic.set(key,published)
+          walk(fields,members,prefix)
+          return
         }
         const expression=unwrap(value,ancestry)
         if(!expression)return

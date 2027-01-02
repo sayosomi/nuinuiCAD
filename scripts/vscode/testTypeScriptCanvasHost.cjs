@@ -7455,8 +7455,11 @@ const testOnLine=async()=>{
   write({step:'real native station point and extension, hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
-const testNamedReference=async()=>{
-  const doc=await open('named-reference.ts'),original=doc.getText(),version=doc.version
+const testNamedReference=async(publicCase=false)=>{
+  const doc=await open(publicCase?'named-public-reference.ts':'named-reference.ts'),original=doc.getText(),version=doc.version
+  const step=name=>(publicCase?'Named public reference ':'Named reference ')+name
+  const chosenBody=publicCase?'second.cutting.side':'cutting.side',twinBody=publicCase?'first.cutting.side':'other.side'
+  const expression=publicCase?'second.cutting.side':'cutting.lines.side'
   const source=()=>vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
   const select=async(start,length=0)=>{
     const editor=await source();editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+length))
@@ -7470,37 +7473,37 @@ const testNamedReference=async()=>{
   const first=await renderedAfter(0)
   assert.ok(!first.diagnostic,first.diagnostic)
   assert.equal(first.selectiveNativeCalls,undefined)
-  assert.deepEqual(shape(first,'cutting.side').start,{x:0,y:0})
-  assert.deepEqual(shape(first,'cutting.side').end,{x:40,y:0})
-  assert.deepEqual(shape(first,'other.side').end,{x:40,y:0})
+  assert.deepEqual(shape(first,chosenBody).start,{x:0,y:0})
+  assert.deepEqual(shape(first,chosenBody).end,{x:40,y:0})
+  assert.deepEqual(shape(first,twinBody).end,{x:40,y:0})
   assert.deepEqual(shape(first,'picked').point,{x:11,y:32})
-  assert.ok(first.geometry.every(row=>!row.path.includes('data')))
+  assert.ok(first.geometry.every(row=>!row.path.includes(publicCase?'hidden':'data')))
   await until(canvasActive,'ordinary Named Canvas active')
-  write({step:'Named reference body overlap',...screen(first,20,0)})
-  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='cutting.side'},'actual selected Named body, not twin')
+  write({step:step('body overlap'),...screen(first,20,0)})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===chosenBody},'actual selected Named body, not twin')
   const prior=(await history()).length
-  write({step:'Named reference Copy'})
+  write({step:step('Copy')})
   const copy=await until(async()=>(await history()).slice(prior).find(row=>row.type==='referenceCopyResult'),'actual ordinary Named Copy')
-  assert.equal(copy.expression,'cutting.lines.side')
+  assert.equal(copy.expression,expression)
   await until(async()=> (await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection===true,'Copy selection remains')
-  write({step:'Named reference Canvas F12'})
-  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='segment(point(0,0),point(cutting.data.width,0))','Canvas F12 exact original producer rather than twin')
-  const key=original.indexOf('cutting.lines.side=')+'cutting.lines.'.length
+  write({step:step('Canvas F12')})
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)===(publicCase?'segment(point(0,0),point(40,0))':'segment(point(0,0),point(cutting.data.width,0))'),publicCase?'Canvas F12 shared child producer definition':'Canvas F12 exact original producer rather than twin')
+  const key=publicCase?original.indexOf('second.cutting.upper.end')+'second.cutting.upper.'.length:original.indexOf('cutting.lines.side=')+'cutting.lines.'.length
   await select(key+1)
-  write({step:'Named reference exact key Reveal'})
-  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='cutting.side')?o:undefined},'actual Reveal original Named assignment')
-  assert.deepEqual(revealed.paths,[['cutting','side']])
+  write({step:step(publicCase?'qualified read Reveal':'exact key Reveal')})
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')===(publicCase?'second.cutting.upper.end':'cutting.side'))?o:undefined},publicCase?'actual Reveal exact qualified second instance':'actual Reveal original Named assignment')
+  assert.deepEqual(revealed.paths,[publicCase?['second','cutting','upper','end']:['cutting','side']])
   const at=original.indexOf('offset(seed,1,2)')+'offset('.length
   await select(at,'seed'.length)
-  write({step:'Named reference Pick'})
+  write({step:step('Pick')})
   const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'ordinary local Named Pick ready')
   await until(canvasActive,'ordinary Named Pick Canvas active')
-  write({step:'Named reference endpoint overlap',...screen(ready,40,0)})
+  write({step:step('endpoint overlap'),...screen(ready,40,0)})
   const staged=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='staged'?o:undefined},'actual selected Named endpoint')
-  assert.equal(staged.diagnostic,'cutting.lines.side.end')
+  assert.equal(staged.diagnostic,expression+'.end')
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
-  write({step:'Named reference confirm'})
-  const picked=original.replace('offset(seed,1,2)','offset(cutting.lines.side.end,1,2)')
+  write({step:step('confirm')})
+  const picked=original.replace('offset(seed,1,2)','offset('+expression+'.end,1,2)')
   await until(()=>doc.getText()===picked,'one exact native Named Pick edit')
   assert.equal(doc.version,version+1)
   const chosen=await renderedAfter(first.generation)
@@ -7513,7 +7516,7 @@ const testNamedReference=async()=>{
   const redone=await reopen();assert.deepEqual(redone.geometry,chosen.geometry)
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
   const restored=await reopen();assert.deepEqual(restored.geometry,first.geometry)
-  write({step:'actual ordinary Named body Copy/F12/assignment Reveal/endpoint Pick edit and Undo/Redo PASS',before:first.geometry,after:chosen.geometry,source:doc.uri.fsPath})
+  write({step:publicCase?'actual finite Named public second-instance Copy/F12/qualified endpoint Reveal/Pick edit and Undo/Redo PASS':'actual ordinary Named body Copy/F12/assignment Reveal/endpoint Pick edit and Undo/Redo PASS',before:first.geometry,after:chosen.geometry,source:doc.uri.fsPath})
   await cmd('workbench.action.closeAllEditors')
 }
 const testNamedSource=async()=>{
@@ -7589,6 +7592,7 @@ exports.run=async()=>{try{
     assert.equal(configured.replace(/^Default /,''),canonical)
     write({step:'actual requested VS Code theme',theme:configured,kind:vscode.window.activeColorTheme.kind})
   }
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='namedPublicReference'){await testNamedReference(true);write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='namedReference'){await testNamedReference();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='namedSource'){await testNamedSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='belongingRange'){await testBelongingRange();write({pass:true});return}

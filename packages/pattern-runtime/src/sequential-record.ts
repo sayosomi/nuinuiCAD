@@ -50,6 +50,16 @@ export function sequentialAccess(checker:ts.TypeChecker,roots:ReadonlyMap<ts.Var
   return {root,fields:chain,rest:[]}
 }
 
+// Common checked publication selection: a full record or nested record
+// (never an indexed/optional access or geometry leaf).
+export function sequentialRecordPublication(checker:ts.TypeChecker,roots:ReadonlyMap<ts.VariableDeclaration,SequentialRecord>,value:ts.Expression){
+  const selected=sequentialAccess(checker,roots,value)
+  if(!selected||selected.rest.length)return
+  const last=selected.fields.at(-1)
+  if(last&&last.kind!=='record')return
+  return {...selected,publishedFields:last?.children??selected.root.fields}
+}
+
 export function hasSequentialMemberSyntax(file:ts.SourceFile):boolean{
   return file.statements.some(stmt=>ts.isVariableStatement(stmt)&&stmt.declarationList.declarations.some(decl=>{
     const init=decl.initializer

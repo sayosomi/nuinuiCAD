@@ -9236,3 +9236,112 @@ export const view=canvas({draw:()=>Draw({})})`
   await replay(outputs.map(row=>row.bindings?{...row,bindings:row.bindings.map(b=>b.binding===binding.id?{...b,totalCount:2}:b)}:row))
   await replay(outputs.map(row=>row===first?{...row,bindings:row.bindings!.map(b=>b===left?right:b)}:row))
 }))
+
+test('ordinary finite Named public bulk proves actual caller occurrence, alias and fresh Pick without indexed authority',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,offset,type Named,type Path} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{
+ const side=segment(point(0,0),point(40,0))
+ const upper=segment(side.end,point(40,30))
+ const privateMark=segment(point(0,0),point(40,0))
+ const cutting={side,upper} satisfies Named<Path>
+ return {drawing:{cutting,privateMark},refs:{cutting}}
+}})
+const Draw=definePart({draw:()=>{
+ const first=Piece({}),second=Piece({}),hidden=Piece({})
+ const alias=second
+ const seed=point(10,30)
+ const guide=offset(alias.cutting.upper.end,2,3)
+ const picked=offset(seed,1,2)
+ return {drawing:{first,second,guide,picked,seed}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'named-public-finite',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const run=async(pattern:PreparedPattern,authority:ExecutionAuthority)=>{
+    await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+    return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  }
+  const result=await run(pattern,auth(snapshot))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const sites=pattern.sourceSites!,outputs=result.sourceOutputs!,uses=result.sourceUses!
+  assert.ok(outputs&&uses,'actual ordinary finite publication admitted')
+  const bind=(name:string)=>sites.bindings!.find(b=>text.slice(b.name.start,b.name.end)===name)!
+  const child=bind('cutting'),firstBinding=bind('first'),secondBinding=bind('second'),aliasBinding=bind('alias')
+  assert.ok(child.recordLiteral&&firstBinding.publicNamed&&secondBinding.publicNamed&&aliasBinding.publicNamed)
+  assert.equal(firstBinding.publicNamed.callerSite,'entry.ts:'+text.indexOf('Piece({})',text.indexOf('const first')))
+  assert.equal(secondBinding.publicNamed.callerSite,aliasBinding.publicNamed.callerSite)
+  assert.notEqual(firstBinding.publicNamed.callerSite,secondBinding.publicNamed.callerSite)
+  const output=(name:string)=>outputs.find(o=>o.path.join('.')===name)!
+  const first=output('first.cutting.side'),second=output('second.cutting.side')
+  const firstReceipt=first.bindings!.find(b=>b.binding===firstBinding.id)!,secondReceipt=second.bindings!.find(b=>b.binding===secondBinding.id)!
+  assert.equal(first.site,second.site);assert.notEqual(first.instance,second.instance)
+  assert.equal(firstReceipt.frames.length+1,first.frames.length)
+  assert.equal(second.bindings!.find(b=>b.binding===child.id)?.totalCount,3)
+  const copyAt=text.indexOf('return {drawing:{first')
+  const copy=(row:SourceOutput)=>referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',copyAt,row,uses).map(c=>c.expression)
+  assert.deepEqual(copy(first),['first.cutting.side'])
+  assert.deepEqual(copy(second),['alias.cutting.side','second.cutting.side'])
+  assert.deepEqual(copy(output('second.privateMark')),[])
+  assert.deepEqual(referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.indexOf('const first'),first,uses),[])
+  assert.deepEqual(referenceCopyExpressions(sites,{...snapshot,revision:'stale'},entry,auth({...snapshot,revision:'stale'}),'entry.ts',copyAt,second,uses),[])
+
+  const nav=createCanvasNavigation(sites,outputs,result.canvasGeometry!.map(o=>o.path),result.bindingInspections)
+  const use=text.indexOf('alias.cutting.upper.end')
+  assert.deepEqual(nav.fromSource('entry.ts',use+'alias.cutting.'.length)?.paths,[['second','cutting','upper']])
+  assert.deepEqual(nav.fromSource('entry.ts',use+'alias.cutting.upper.'.length)?.paths,[['second','cutting','upper','end']])
+  assert.equal(nav.fromCanvas(second.path)?.target.site,second.site)
+  const target=sites.calls.filter(c=>c.operation==='offset').at(-1)!,end=output('second.cutting.side.end')
+  const choices=referencePickExpressions(sites,snapshot,entry,auth(snapshot),target.id,'from',end,uses)
+  assert.ok(choices.some(row=>row.expression==='alias.cutting.side.end'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'from','alias.cutting.side.end','public-pick')
+  assert.ok(proposal)
+  const fresh=await run(proposal.pattern,proposal.authority)
+  if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
+  assert.equal(verifyReferenceProposal(sites,proposal.pattern.sourceSites!,proposal.edit,target,'from',end,uses,fresh.sourceOutputs!,fresh.sourceUses!),true)
+  assert.equal(verifyReferenceProposal(sites,proposal.pattern.sourceSites!,proposal.edit,target,'from',output('first.cutting.side.end'),uses,fresh.sourceOutputs!,fresh.sourceUses!),false)
+  assert.deepEqual(fresh.canvasGeometry!.find(row=>row.path.join('.')==='picked'),{kind:'point',path:['picked'],point:{x:41,y:2}})
+  const replay=async(sourceOutputs:typeof outputs)=>{
+    const session=new PatternSession(()=>auth(snapshot),()=>({run:async()=>({...result,sourceOutputs}),dispose(){}}),5000)
+    const response=await session.run(pattern,Uint8Array.from(wasm),{})
+    assert.equal(response.status,'success')
+    if(response.status==='success'){assert.equal(response.sourceOutputs,undefined);assert.deepEqual(response.canvasGeometry,result.canvasGeometry)}
+  }
+  await replay(outputs.map(row=>row===second?{...row,bindings:row.bindings!.map(b=>b===secondReceipt?firstReceipt:b)}:row))
+  await replay(outputs.map(row=>row===second?{...row,bindings:row.bindings!.map(b=>b===secondReceipt?{...b,members:['cutting','upper']}:b)}:row))
+  await replay(outputs.map(row=>row===second?{...row,bindings:row.bindings!.map(b=>b===secondReceipt?{...b,members:['cutting','typo']}:b)}:row))
+  await replay(outputs.map(row=>row===second?{...row,bindings:row.bindings!.map(b=>b.binding===child.id?{...b,totalCount:2}:b)}:row))
+  await replay(outputs.map(row=>row===second?{...row,bindings:row.bindings!.filter(b=>b.binding!==child.id)}:row))
+}))
+
+test('ordinary finite Named publication follows actual imported child definition and nested public path in Browser Worker',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:()=>{
+ const body=segment(point(0,0),point(40,0))
+ const cutting={body} satisfies Named<Path>
+ return {drawing:{cutting},refs:{outline:{cutting}}}
+}})`
+  const text=`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Draw=definePart({draw:()=>{
+ const first=Piece({}),second=Piece({})
+ const guide=offset(second.outline.cutting.body.end,1,2)
+ return {drawing:{first,second,guide}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'named-public-import',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const sites=pattern.sourceSites!,outputs=result.sourceOutputs!,uses=result.sourceUses!
+  const second=outputs.find(o=>o.path.join('.')==='second.cutting.body')!
+  const binding=sites.bindings!.find(b=>b.file==='entry.ts'&&text.slice(b.name.start,b.name.end)==='second')!
+  assert.equal(binding.publicNamed?.part.definition.file,'piece.ts')
+  assert.equal(binding.publicNamed?.part.members[0]?.origin.site,'piece.ts:'+piece.indexOf('segment(point'))
+  const choices=referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.indexOf('return {drawing:{first'),second,uses)
+  assert.deepEqual(choices.map(row=>row.expression),['second.outline.cutting.body'])
+  const nav=createCanvasNavigation(sites,outputs,result.canvasGeometry!.map(row=>row.path),result.bindingInspections)
+  assert.deepEqual(nav.fromSource('entry.ts',text.indexOf('second.outline.cutting.body.end')+'second.outline.cutting.body.'.length)?.paths,[['second','cutting','body','end']])
+  assert.equal(sites.calls.find(call=>call.operation==='offset')?.arguments[0]?.definition?.file,'piece.ts')
+  assert.equal(nav.fromCanvas(second.path)?.target.site,second.site)
+}))

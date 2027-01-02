@@ -32,6 +32,7 @@ export {indexNumericSource,selectNumericSource,finiteSourceGraphCurrent,advanceF
 export type {NumericSourceSyntaxIndex,NumericSourceScope,NumericSourceReceipt,NumericSourceSelection} from './numeric-source.ts'
 export type {NumericMetadata,NumericLiteral,NumericOptionName} from './numeric-metadata-syntax.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
+import {publicNamedMember} from './public-named-source.ts'
 import { analyzeSourceSites, analyzeCanvasSourceSites, numericWrapperProofFor,numericWrapperGraphCurrent, discoverCanvasEntries, programInputsCurrent, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
 import type { SourceSites, Span, ArgumentEdit, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange, CanvasSourceDiscovery } from './source-sites.ts'
 import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
@@ -980,7 +981,7 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
         &&candidate.members.length>0
       const explicitPartMember=sdkInitializer?.operation==='part'&&sdkInitializer.explicitPart===true
         &&candidate.members.length>0&&candidate.members.every(member=>!(/^(0|[1-9][0-9]*)$/u.test(member)))
-      const stableMember=pairMember||aggregateMember||explicitPartMember||declaration.recordLiteral!==undefined&&literalRecordMemberKind(declaration.recordLiteral,candidate.members)===referenceKind(table,selected,kind)||candidate.members.length===0||candidate.members.length===1
+      const stableMember=pairMember||aggregateMember||explicitPartMember||!!(declaration.publicNamed&&publicNamedMember(declaration.publicNamed.part,candidate.members))||declaration.recordLiteral!==undefined&&literalRecordMemberKind(declaration.recordLiteral,candidate.members)===referenceKind(table,selected,kind)||candidate.members.length===0||candidate.members.length===1
         &&sdkInitializer!==undefined&&(sdkInitializer.operation==='part'||sourceProducesPath(sdkInitializer.operation)
           ||isTransform(sdkInitializer.operation)&&sdkInitializer.id===selected.site&&selected.pathKind!==undefined)
         &&!candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))
