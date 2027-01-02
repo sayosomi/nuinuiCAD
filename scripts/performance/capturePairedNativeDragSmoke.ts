@@ -11,7 +11,7 @@ import {sourceFingerprint} from "../../packages/pattern-runtime/src/source-finge
 import type {PairedDragBrowserCaptureReader,BrowserPairedDragSnapshot} from "../../src/performance/pairedDragBrowserObserver";
 import {preparePairedDragFixture,verifyPairedDragReleaseSource,PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA} from "./preparePairedDragFixture";
 import {analyzeNativeDrag,verifyPairedDragRows,type NativeDragRaw} from "./pairedNativeDragProtocol";
-import {PAIRED_OUTER_FOCUS_TRACE_SCRIPT} from "./pairedOuterFocusTrace";
+import {installPairedOuterFocusTrace} from "./pairedOuterFocusTrace";
 import {calibrateNativeDragPointer} from "./pairedNativeDragCalibration";
 import {streamNativeDragPointer,type PointerDispatchReceipt,type PointerStreamAbortReceipt} from "./pairedNativePointerStream";
 import {browserPaintFrame,pairedDragSourceReceipts,firstCurrentFormalDragFrame,type DragHostSnapshot} from "./pairedNativeDragReceipt";
@@ -34,7 +34,7 @@ type Settled=NonNullable<ReturnType<PairedDragBrowserCaptureReader["settled"]>>;
 // workbench and inner Webview ownership before physical input. No focus
 // restoration or synthetic event occurs during the measured gesture.
 async function installOuterFocusTrace(locator:Locator){
-  await locator.evaluate(PAIRED_OUTER_FOCUS_TRACE_SCRIPT);
+  await locator.evaluate(installPairedOuterFocusTrace);
   return ()=>locator.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedDragOuterFocus?:unknown[]}).__nuiPairedDragOuterFocus);
 }
 
