@@ -55,11 +55,15 @@ function validateRoster(keys) {
   assert.deepEqual(keys, ordered(keys), "noncanonical roster order");
 }
 
-// Measured historical #3838 setup budget (about 137s checkout/install/changed
-// discovery/native provisioning, ~2.61 observed suite-seconds per wall-second).
-// A scheduling hint only: no selected file may be admitted or omitted by weight.
-// Choose the fewest lanes attaining the larger of startup budget and the best
-// existing <=6-lane plan. The historical 40-file cohort selects six.
+// #3838 measured setup: checkout through npm ci ~61s, changed command through
+// native snapshot ~76s; 1581.029 suite-seconds / 604.94 Vitest wall-seconds is
+// ~2.61 suite-seconds per wall-second. Rounded-up scheduling budget ~359s in
+// suite-weight units. The canonical historical max weights for 1..6 lanes are
+// 2152.507, 1076.293, 717.546, 538.162, 430.624 and 402.485s. Thus a budget
+// <=402.485 chooses six on that cohort; 450/600/800 would choose five/four/three.
+// Tiny work stays one lane. This is a scheduling hint only: no selected file
+// may be admitted or omitted by weight, and actual runner wall/cost must decide
+// deployment, not this numerical model.
 const startupBudgetSuiteMs = 359000;
 export function planChanged(files, root, weightManifest, planner) {
   const selected = ordered(files.map(file => specificationKey(root, file)));
