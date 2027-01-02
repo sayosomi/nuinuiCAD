@@ -229,3 +229,11 @@ export function verifyCoordinatePointCreation(plan:CoordinatePointPlan,after:Sou
   const scope=coordinateCreationScope(plan)
   return scope&&verifyCoordinateCorrespondence(scope,plan.before,after,plan.accepted,actual,isDeepStrictEqual)
 }
+
+// Host transport replay supplements the separately verified live private
+// Worker pair. This never upgrades a private plan to ordinary authority.
+export function verifyPrivateCoordinatePointTransport(plan:CoordinatePointPlan,after:SourceSites,actual:CoordinatePointEvidence){
+  if(coordinatePointPlanLane(plan)!=='private')return
+  const scope=coordinateCreationScope(plan)
+  return scope&&verifyCoordinateCorrespondence(scope,plan.before,after,plan.accepted,actual,isDeepStrictEqual)
+}

@@ -657,6 +657,17 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+if(process.env.NUI_TS_PRIVATE_CREATION==='1')writeFileSync(join(workspace,'point-create-anchor.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(-40,-20)
+
+  const b=point(a.x+80,a.y+40)
+  const line=segment(a,b)
+  const cold=point(1/0,0)
+  return {drawing:{a,b,line},refs:{a}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'point-create.ts'),`import {canvas,definePart,point as dotPoint} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const anchor=dotPoint(-40,-30)
@@ -2474,6 +2485,18 @@ try{
       if(stage!=='first'&&stage!=='stale'){
         await canvas.focus();await window.keyboard.press('Enter')
         await mode.waitFor({state:'detached',timeout:5000})
+      }
+    }
+    if(process.env.NUI_TS_PRIVATE_CREATION==='1'){
+      for(const stage of ['cancel','revision']){
+        await waitCommandStep('TS private creation '+stage+' click')
+        await mode.waitFor({state:'attached',timeout:5000})
+        const box=await canvas.boundingBox();assert.ok(box)
+        await canvas.click({position:{x:Math.round(box.width*.41),y:Math.round(box.height*.66)},timeout:5000})
+        await waitCommandStep('TS private creation '+stage+' held')
+        if(stage==='cancel'){await canvas.focus();await window.keyboard.press('Escape')}
+        await mode.waitFor({state:'detached',timeout:5000})
+        await waitCommandStep('TS private creation '+stage+' refused')
       }
     }
   }

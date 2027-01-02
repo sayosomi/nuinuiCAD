@@ -1,4 +1,5 @@
-// A proof may reuse only the exact artifact of the accepted ordinary frame.
+// A proof may reuse only the exact artifact of the accepted frame. Private callers must separately revalidate the
+// live selective publication, not merely this artifact lease.
 // The data object is the frame's identity, not an equivalent-looking geometry
 // or a source fingerprint supplied by the author.
 export function acceptedPointCreationArtifact<T extends object>(requestedGeneration:number,generation:number,

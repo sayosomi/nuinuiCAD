@@ -3,6 +3,7 @@ import type {BenchmarkRenderSurface} from "../performance/benchmarkResultSchema"
 import type {PrivateCenterPath} from '../../packages/pattern-runtime/src/demand-source-observation'
 import {cartesianRole,motionNumber,observedMotionNumber,type MotionNumber,type SelectiveMotionRole} from '../../packages/pattern-runtime/src/contracts'
 import {computedRevealAt,type ComputedReveal} from '../../packages/pattern-runtime/src/computed-reveal'
+import type {CoordinateCreationScope} from '../../packages/pattern-runtime/src/coordinate-point-evidence'
 import {acceptedPointCreationArtifact} from './typeScriptPointCreationProof'
 import {PreviewArtifactReceiver,type PreviewArtifactKey,type PreviewArtifactPayload,type ResolvedPreviewArtifact} from './typeScriptPreviewArtifact'
 import {nativeDragShortcut} from './typeScriptCanvasNativeShortcut'
@@ -102,7 +103,7 @@ export type PreviewHostMessage =
   | {type:'finishPointConversion';generation:number;request:number}
   | {type:'startPointCreation';generation:number;run:number}
   | {type:'requestPointCreationFrame';generation:number;run:number;request:number}
-  | {type:'verifyPointCreation';generation:number;run:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority}
+  | {type:'verifyPointCreation';generation:number;run:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;privateScope?:CoordinateCreationScope}
   | {type:'selectCreatedPoint';generation:number;run:number;path:readonly string[]}
   | {type:'finishPointCreation';generation:number;run:number;diagnostic?:string}
   | {type:'finishNumericDrag';generation:number;epoch:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;operation:string;provisionalGeneration?:number}
@@ -119,8 +120,8 @@ export type PreviewViewMessage =
   | {type:'pointConversionVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:string;inspections?:PolarInspectionReceipt}
   | {type:'pointConversionStatus';generation:number;request:number;state:string;diagnostic?:string}
   | {type:'pointCreationClick';generation:number;run:number;point:CanvasPosition}
-  | {type:'pointCreationFrame';generation:number;run:number;request:number;outputs:readonly SourceOutput[];uses:readonly SourceUse[];geometry:readonly CanvasGeometry[]}
-  | {type:'pointCreationVerified';generation:number;run:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:readonly CanvasGeometry[]}
+  | {type:'pointCreationFrame';generation:number;run:number;request:number;privateRead?:true;sourceFingerprint?:string;outputs:readonly SourceOutput[];uses:readonly SourceUse[];geometry:readonly CanvasGeometry[]}
+  | {type:'pointCreationVerified';generation:number;run:number;request:number;sourceFingerprint:string;privateVerified?:true;selectiveNativeCalls?:number;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];geometry?:readonly CanvasGeometry[]}
   | {type:'pointCreationFinished';generation:number;run:number}
   | {type:'pointCreationStarted';generation:number;run:number}
   | {type:'pointCreationStatus';generation:number;run:number;state:string;diagnostic?:string}
@@ -375,7 +376,7 @@ type ActiveDrag={epoch:number;request:number;normal:NonNullable<typeof navigatio
 let activeDrag:ActiveDrag|undefined,dragSequence=0
 let conversionProof:{request:number;session:PatternSession}|undefined
 const stopConversionProof=()=>{conversionProof?.session.stop();conversionProof=undefined}
-let pointCreation:{run:number;proof?:PatternSession;verified?:{request:number;authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>};pointer?:{id:number;start:CanvasPosition}}|undefined
+let pointCreation:{run:number;proof?:PatternSession;privateFrame?:{request:number;generation:number;result:ExecutionResult;data:NonNullable<typeof navigationData>};verified?:{request:number;authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>;owner?:PatternSession};pointer?:{id:number;start:CanvasPosition}}|undefined
 const pointCreationText=()=>webviewCanvasChromePresentationFor(ribbonPresentation).text('canvas.coordinatePointCreation.instruction','Click the Canvas to create coordinate points')
 function renderPointCreationChrome(){
   modeChrome.style.display=pointCreation?'':'none'
@@ -1112,30 +1113,49 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='requestPointCreationFrame'){
     if(message.generation===generation&&pointCreation&&pointCreation.run===message.run&&typeof message.request==='number'&&Number.isSafeInteger(message.request)&&navigationData&&!commitDisplay&&!provisionalDisplay){
-      send({type:'pointCreationFrame',generation,run:pointCreation.run,request:message.request,outputs:navigationData.outputs,uses:navigationData.uses,geometry})
+      const mode=pointCreation,accepted=lastDisplay
+      delete mode.privateFrame
+      if(accepted?.privateResult){
+        if(accepted.generation!==generation||accepted.data!==navigationData||!session.hasCurrentSelectiveRead(accepted.privateResult)){endPointCreation(true);return}
+        mode.privateFrame={request:message.request,generation,result:accepted.privateResult,data:navigationData}
+      }
+      send({type:'pointCreationFrame',generation,run:mode.run,request:message.request,outputs:navigationData.outputs,uses:navigationData.uses,geometry,
+        ...(mode.privateFrame?{privateRead:true as const,sourceFingerprint:navigationData.sites.identity.sourceFingerprint}:{})})
     }
     return
   }
   if(message.type==='verifyPointCreation'){
-    const mode=pointCreation
+    const mode=pointCreation,pattern=message.pattern,proposalAuthority=message.authority
     if(message.generation!==generation||!mode||mode.run!==message.run||typeof message.request!=='number'||!Number.isSafeInteger(message.request)||mode.proof)return
     const artifact=acceptedPointCreationArtifact(message.generation,generation,navigationData,lastDisplay,commitDisplay||provisionalDisplay)
-    if(!message.pattern?.sourceSites||!message.authority||!artifact){
+    const privateFrame=mode.privateFrame
+    const privateCurrent=()=>!!privateFrame&&privateFrame.request===message.request&&privateFrame.generation===generation&&
+      lastDisplay?.privateResult===privateFrame.result&&lastDisplay.data===privateFrame.data&&navigationData===privateFrame.data&&session.hasCurrentSelectiveRead(privateFrame.result)
+    if(!proposalAuthority||!pattern||!artifact||(message.privateScope?!pattern.selective?.sourceObservationSites||!!pattern.sourceSites||!privateCurrent():!pattern.sourceSites||!!privateFrame)){
       send({type:'pointCreationVerified',generation,run:mode.run,request:message.request,sourceFingerprint:message.pattern?.sourceFingerprint??''})
       return
     }
     // The accepted Canvas already owns this exact packaged geometry artifact,
     // as for Reference Pick. Do not marshal its millions of bytes as a host
     // number array again; the proof still starts a fresh isolated Worker.
-    const proposalAuthority=message.authority,currentGeneration=generation,proof=new PatternSession(()=>proposalAuthority,()=>new BrowserWorkerTransport(document,nonce),5000)
+    const currentGeneration=generation,proof=new PatternSession(()=>proposalAuthority,()=>new BrowserWorkerTransport(document,nonce),5000)
     mode.proof=proof;delete mode.verified
-    const result=await proof.run(message.pattern,artifact,{})
+    const result=await proof.run(pattern,artifact,{})
     if(pointCreation!==mode||generation!==currentGeneration){proof.stop();return}
-    if(result.status==='success'&&result.canvasGeometry&&result.sourceOutputs&&result.sourceUses)
-      mode.verified={request:message.request,authority:proposalAuthority,display:displayCandidate(proof,result,message.pattern,artifact)}
+    if(message.privateScope){
+      const verified=privateCurrent()&&privateFrame&&session.verifySelectivePointCreation(privateFrame.result,proof,result,message.privateScope)
+      const read=verified&&proof.selectiveReadContext(result)
+      if(read&&result.status==='success'&&result.canvasGeometry&&result.demand){
+        mode.verified={request:message.request,authority:proposalAuthority,display:displayCandidate(proof,result,pattern,artifact),owner:proof}
+        send({type:'pointCreationVerified',generation,run:mode.run,request:message.request,sourceFingerprint:pattern.sourceFingerprint,
+          privateVerified:true,selectiveNativeCalls:result.demand.counts.constructions,outputs:read.outputs,uses:read.uses,geometry:result.canvasGeometry})
+        return
+      }
+    }else if(result.status==='success'&&result.canvasGeometry&&result.sourceOutputs&&result.sourceUses)
+      mode.verified={request:message.request,authority:proposalAuthority,display:displayCandidate(proof,result,pattern,artifact)}
     proof.stop();delete mode.proof
-    send({type:'pointCreationVerified',generation,run:mode.run,request:message.request,sourceFingerprint:message.pattern.sourceFingerprint,
-      ...(result.status==='success'&&result.canvasGeometry&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses,geometry:result.canvasGeometry}:{})})
+    send({type:'pointCreationVerified',generation,run:mode.run,request:message.request,sourceFingerprint:pattern.sourceFingerprint,
+      ...(!message.privateScope&&result.status==='success'&&result.canvasGeometry&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses,geometry:result.canvasGeometry}:{})})
     return
   }
   if(message.type==='selectCreatedPoint'){
@@ -1546,7 +1566,12 @@ window.addEventListener('message',async event=>{
     const creation=message.reusePointCreation
     const creationVerified=keepCreation&&creation&&creation.run===pointCreation?.run&&message.generation===generation+1
       &&pointCreation.verified?.request===creation.request?pointCreation.verified:undefined
-    if(pointCreation)delete pointCreation.verified
+    const creationOwner=creationVerified?.owner
+    if(pointCreation){
+      if(creationOwner&&pointCreation.proof===creationOwner)delete pointCreation.proof
+      else if(pointCreation.proof){pointCreation.proof.stop();delete pointCreation.proof}
+      delete pointCreation.verified;delete pointCreation.privateFrame
+    }
     const held=drag?.paintMotion
     const keepPaintMotion=!!held&&message.paintRefresh===true&&message.paintMotion===held.id&&message.generation===generation+1&&held.requested&&!!drag&&paintMotionCurrent(drag)&&!message.diagnostic&&!message.retireArtifact&&!reuse&&!privateReuse&&!creation&&!keepCreation&&!nextDraft
     if(observe&&held&&drag)send({type:'paintMotionTrace',generation,gesture:held.id,stage:'invalidate:'+keepPaintMotion,capture:canvas.hasPointerCapture(drag.id),focused:document.activeElement===canvas&&document.hasFocus(),scope:paintMotionCurrent(drag)})
@@ -1559,7 +1584,7 @@ window.addEventListener('message',async event=>{
       send({type:'pairedSourceReaction',generation,documentId:previewArtifacts.documentId,sourceVersion:message.pairedSourceVersion})
     retainedPrivateDraft=nextDraft
     if(retained&&message.retainNumericDrag!==undefined)send({type:'numericDragCommitDisplay',generation,request:message.retainNumericDrag,geometry:retained})
-    if(message.diagnostic){privateVerified?.owner.stop();report(message.diagnostic);return}
+    if(message.diagnostic){privateVerified?.owner.stop();creationOwner?.stop();report(message.diagnostic);return}
     if(privateReuse){
       if(privateVerified){
         authority=privateVerified.authority
@@ -1578,11 +1603,19 @@ window.addEventListener('message',async event=>{
     if(creation){
       // As for exact Pick transactions, this is only a candidate.
       // The host still requires the native edit result and fresh source proof.
-      const sites=creationVerified?.display.sites
-      if(creationVerified&&sites&&sites.identity.revision===String(generation)&&sites.identity.sourceFingerprint===creation.sourceFingerprint){
-        pending=creationVerified.display;startedGeneration=generation;authority=creationVerified.authority
-        send({type:'candidate',generation,sourceFingerprint:creation.sourceFingerprint,creation:creation.request})
-      }else send({type:'candidate',generation,sourceFingerprint:creation.sourceFingerprint})
+      const sites=creationVerified?.display.sites??creationVerified?.display.readOnly?.sites
+      if(creationVerified&&sites&&sites.identity.revision===String(generation)&&sites.identity.sourceFingerprint===creation.sourceFingerprint&&
+        (creationOwner?!!creationVerified.display.readOnly&&!creationVerified.display.sites:!!creationVerified.display.sites&&!creationVerified.display.readOnly)){
+        authority=creationVerified.authority
+        if(!creationOwner||session.adoptSelectivePreview(creationOwner,creationVerified.display.result)){
+          pending=creationVerified.display;startedGeneration=generation
+          send({type:'candidate',generation,sourceFingerprint:creation.sourceFingerprint,creation:creation.request})
+          return
+        }
+        authority=undefined
+      }
+      creationOwner?.stop()
+      send({type:'candidate',generation,sourceFingerprint:creation.sourceFingerprint})
       return
     }
     if(reuse){

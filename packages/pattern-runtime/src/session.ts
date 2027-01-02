@@ -122,6 +122,12 @@ export class PatternSession {
     return this.latest?.result===expected?this.latest.selectiveLayerOwners:undefined
   }
 
+  // Check custody without cloning the full current private read roster.
+  hasCurrentSelectiveRead(expected:ExecutionResult){
+    this.authorityChanged()
+    return this.latest?.result===expected&&!!this.latest.selectiveReadNavigation
+  }
+
   // Read-only projection for the normal Canvas read/selection adapters.
   // Do not assign it to latest.sourceSites or use it as write authority.
   selectiveReadContext(expected:ExecutionResult){

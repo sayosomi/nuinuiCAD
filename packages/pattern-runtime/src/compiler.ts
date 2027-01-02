@@ -924,7 +924,7 @@ export function proposeReturnGeometry(snapshot:PatternSnapshot,file:string,offse
 import { coordinatePointPlan,coordinatePointSourceSites,coordinateCreationScope,coordinatePointPlanLane } from './coordinate-point.ts'
 import type { CoordinatePointEvidence, CoordinatePointInsertionAnchor, CoordinatePointPlan } from './coordinate-point.ts'
 export type { CoordinatePointEvidence, CoordinatePointInsertionAnchor, CoordinatePointPlan } from './coordinate-point.ts'
-export { verifyCoordinatePointCreation } from './coordinate-point.ts'
+export { verifyCoordinatePointCreation,verifyPrivateCoordinatePointTransport } from './coordinate-point.ts'
 
 export function planCoordinatePointCreation(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
   accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor,nextRevision=snapshot.revision,previousPlan?:CoordinatePointPlan):CoordinatePointPlan|undefined{
