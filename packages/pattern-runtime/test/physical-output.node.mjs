@@ -237,3 +237,28 @@ test('independent native legacy document agrees with the private formal SVG phys
   const svg=plan(doc.document.svgOutputs[0])
   assertLayoutPhysicalOracle(svg.placements,svg)
 })
+
+test('strict canonical SVG analytic preflight refuses hidden invalid grouped primitive and cubic discriminant overflow',()=>{
+  const valid={kind:'line',start:{x:0,y:0},end:{x:0,y:1}}
+  const invalidArc={kind:'arc',center:{x:1e308,y:0},radius:1e308,startAngleDeg:0,sweepAngleDeg:10}
+  const joined={kind:'joinedPath',elementId:'test',name:'joined',segments:[valid,invalidArc],stroke}
+  assert.throws(()=>resolvePhysicalOutput(svgSettings,[joined],true),/arc bounds/)
+  const invalidLine={kind:'line',start:{x:-1e308,y:0},end:{x:1e308,y:0}}
+  const polyline={kind:'polyline',elementId:'test',name:'polyline',segments:[valid,invalidLine],closed:false,stroke}
+  assert.throws(()=>resolvePhysicalOutput(svgSettings,[polyline],true),/line bounds/)
+  const cubic={kind:'bezier',start:{x:0,y:0},control1:{x:1e155,y:0},control2:{x:0,y:0.1},end:{x:0,y:0.1},
+    elementId:'test',name:'cubic',stroke}
+  assert.throws(()=>resolvePhysicalOutput(svgSettings,[cubic],true),/cubic discriminant/)
+  const normal={...cubic,control1:{x:1e6,y:0}}
+  // x(t)=3*(1-t)^2*t*1e6 has its maximum at t=1/3.
+  const actual=resolvePhysicalOutput(svgSettings,[normal],true)
+  equalGeometry(actual.svg.widthMm,4e6/9+stroke.widthMm+8)
+  equalGeometry(actual,resolvePhysicalOutput(svgSettings,[normal]))
+  const tinyArc={...invalidArc,center:{x:1,y:1},radius:Number.MIN_VALUE,elementId:'tiny',name:'tiny',stroke}
+  assert.throws(()=>resolvePhysicalOutput(svgSettings,[tinyArc],true),/arc bounds collapse/)
+  const tinyStroke={...valid,elementId:'tiny',name:'tiny',stroke:{...stroke,widthMm:Number.MIN_VALUE}}
+  assert.throws(()=>resolvePhysicalOutput(svgSettings,[tinyStroke],true),/stroke expansion/)
+  const zero=placeResolvedPathRecipe({kind:'paths',segments:[{kind:'line',start:{x:0,y:0},end:{x:0,y:0}}]},
+    'zero','zero',stroke,undefined,{origin:{x:0,y:0},at:{x:0,y:0},scale:1,angleDeg:0,mirror:false},true)
+  equalGeometry(resolvePhysicalOutput(svgSettings,zero,true),resolvePhysicalOutput(svgSettings,zero))
+})

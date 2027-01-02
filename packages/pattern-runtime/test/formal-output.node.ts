@@ -556,3 +556,48 @@ test('private formal SVG discovery refuses missing, refs-only, mismatched drawin
   const staticError=layoutHost(layoutSource+'\nconst wrong:number="bad"')
   assert.throws(()=>discoverFormalOutput(layoutDeclaration,staticError.current()),/static errors/)
 })
+
+test('actual formal SVG refuses unrepresentable cubic and arc extrema before union, but preserves finite large geometry',()=>actualBrowser(async(_run,project)=>{
+  const sourceFor=(body:string)=>`import {definePart,point,segment,bezier,arc} from '@nuinuicad/sdk'
+export const Selected=definePart({draw:()=>{
+  const origin=point(0,0)
+  ${body}
+  return {drawing:{cutting},refs:{cutting,origin}}
+}})`
+  const cubic=sourceFor('const a=point(0,0),b=point(0,0.1);const curve=bezier(a,b,{startAngle:0,startLength:1,endAngle:180,endLength:1});const cutting={curve}')
+  const mixedArc=sourceFor("const curve=arc(point(1,0),1,0,10,'counterclockwise');const line=segment(point(0,0),point(0,0.1));const cutting={curve,line}")
+  const hugeLine=sourceFor('const line=segment(point(1,0),point(1,1));const cutting={line}')
+  const tinyLine=sourceFor('const line=segment(point(0,0),point(0.1,0));const cutting={line}')
+  async function placed(text:string,scale:number,marginMm=4){
+    const selected:FormalOutputDeclaration={...layoutDeclaration,layout:{...layoutDeclaration.layout!,marginMm,
+      placements:[{id:'p',at:{x:0,y:0},scale,angleDeg:0,mirror:false}]}}
+    const h=layoutHost(text,selected)
+    const prepared=await prepareFormalComputation(discoverFormalOutput(selected,h.current()),h.current)
+    const result=await project(prepared,formalComputationAuthority(prepared,h.current()))
+    assert.equal(result.drawing.status,'drawing-computed',JSON.stringify(result.drawing))
+    return result.physical as {status:string;diagnostic?:string;exportEligible:false;physical?:{svg:{widthMm:number;heightMm:number}}}
+  }
+  // Actual local cubic has x(0.5)=0.75. The placed controls are finite at
+  // 1e308, but the ordinary analytic coefficient arithmetic can overflow.
+  const largeCubic=await placed(cubic,1e308)
+  assert.equal(largeCubic.status,'error')
+  assert.match(largeCubic.diagnostic!,/cubic coefficient/)
+  // Arc endpoints overflow even though center, radius and sweep are finite;
+  // the following valid line must not hide that invalid selected primitive.
+  const largeArc=await placed(mixedArc,1e308)
+  assert.equal(largeArc.status,'error')
+  assert.match(largeArc.diagnostic!,/arc bounds/)
+  const moderate=await placed(cubic,1e6)
+  assert.equal(moderate.status,'physical-computed',JSON.stringify(moderate))
+  assert.ok(Math.abs(moderate.physical!.svg.widthMm-(750000+25.4/96+8))<1e-8)
+  const stroke=await placed(hugeLine,1e16)
+  assert.equal(stroke.status,'error')
+  assert.match(stroke.diagnostic!,/stroke expansion/)
+  const collapse=await placed(tinyLine,Number.MIN_VALUE)
+  assert.equal(collapse.status,'error')
+  assert.match(collapse.diagnostic!,/placement collapse/)
+  const margin=await placed(cubic,1e6,Number.MIN_VALUE)
+  assert.equal(margin.status,'error')
+  assert.match(margin.diagnostic!,/margin expansion/)
+  for(const outcome of [largeCubic,largeArc,moderate,stroke,collapse,margin])assert.equal(outcome.exportEligible,false)
+}))

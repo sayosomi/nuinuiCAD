@@ -57,12 +57,12 @@ function compute(inputs:FormalLayoutInputs){
   const placements=inputs.layout.placements.map(p=>{
     const drawables=placementSides(p.mirror,mirror=>recipes.flatMap(item=>placeResolvedPathRecipe(item.recipe,item.id,item.name,stroke,undefined,{
       origin:inputs.origin.position,at:p.at,scale:p.scale,angleDeg:((p.angleDeg%360)+360)%360,mirror
-    })));
+    },true)));
     if(!drawables.length||drawables.some(d=>d.kind==="text"||("segments" in d?!d.segments.length||!d.segments.every(finiteGeometry):!finiteGeometry(d))))
       throw new OutputPlanError("Invalid formal SVG placed geometry.");
     return {id:p.id,drawables};
   });
-  const physical=resolvePhysicalOutput({kind:"svg",marginMm:inputs.layout.marginMm},placements.flatMap(p=>p.drawables));
+  const physical=resolvePhysicalOutput({kind:"svg",marginMm:inputs.layout.marginMm},placements.flatMap(p=>p.drawables),true);
   if(physical.empty||!physical.svg||![...Object.values(physical.renderedBounds),...Object.values(physical.bounds),
     physical.svg.widthMm,physical.svg.heightMm,...Object.values(physical.svg.viewBox)].every(Number.isFinite))
     throw new OutputPlanError("Invalid formal SVG physical bounds.");
