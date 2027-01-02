@@ -1,4 +1,4 @@
-import type { DemandReceipt } from './demand.ts'
+import type { DemandReceipt,ColdProbeReceipt } from './demand.ts'
 
 // Private selective receipt only. The existing transport limit remains 2MiB
 // of wire data. A canonical DAG stores repeated immutable evidence once.
@@ -171,4 +171,14 @@ export function decodeDemandReceipt(wire:unknown):DemandReceipt{
   // The existing demand validator owns every semantic field and its actual
   // operation, producer, source, frame and role evidence after decoding.
   return result as DemandReceipt
+}
+
+// A caller must explicitly select the target-only codec; the normal drawing
+// codec has no union or self-selected terminal fallback.
+export function encodeColdProbeReceipt(receipt:ColdProbeReceipt):string{return encodeCanonicalDemandValue(receipt)}
+export function decodeColdProbeReceipt(wire:unknown):ColdProbeReceipt{
+  const result=decodeCanonicalDemandValue(wire)
+  const required=['terminal','id','identity','target','counts','angles','root','frames','work','reads','branches','computed','inputs','inspections']
+  if(!result||typeof result!=='object'||Array.isArray(result)||Object.keys(result).length!==required.length||required.some(key=>!Object.hasOwn(result,key))||Reflect.get(result,'terminal')!=='cold-computed-point')return invalid('cold probe root')
+  return result as ColdProbeReceipt
 }

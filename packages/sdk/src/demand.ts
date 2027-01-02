@@ -25,18 +25,24 @@ type EmittedPart={path:readonly string[];frame:SourceFrame}
 type Branch = {slot:string;instance:string;taken:boolean;consumer:number}
 // Private observed evidence is not a complete ordinary Source receipt.
 export type DemandSourceObservation=Readonly<{pathDataDigest?:string;bindings:readonly SourceBindingObservation[];inspections:readonly SourceInspection[];bindingInspections:readonly BindingInspection[]}>
-export type DemandReceipt = {
+export type DemandWorkEvidence = {
   counts:{constructions:number;parts:number;attempts:number;dispatches:number;disposals:number;layerDeclarations?:number;collectionExtra?:number}
   angles:readonly SpreadAngleInvocation[]
   id:string;identity:string;root:string
   frames:SourceFrame[];work:Work[];reads:Read[];branches:Branch[]
+  inputs:readonly SourceUse[]
+}
+export type DemandReceipt = DemandWorkEvidence & {
   presentation?:{returned:unknown;parts:readonly EmittedPart[]}
   partRanges?:{returned:unknown;parts:readonly EmittedPart[]}
   pairPaths:readonly string[]
   aggregateOutputs?:readonly Readonly<{path:readonly string[];output:SourceOccurrence}>[]
-  outputs:readonly SourceOutput[];inputs:readonly SourceUse[]
+  outputs:readonly SourceOutput[]
   sourceObservation?:DemandSourceObservation
 }
+export type ColdProbeTarget=Readonly<{slot:string;rootSite:string;site:string;slots:readonly string[];producers:readonly string[]}>
+export type ColdProbeReceipt=DemandWorkEvidence & {terminal:'cold-computed-point';target:ColdProbeTarget['site'];computed:import('./part-reuse.ts').ComputedBindingReveal;inspections:readonly SourceInspection[]}
+type ProbeState={target:ColdProbeTarget;phase:'registration'|'read'|'complete';cell?:Cell;instance?:string}
 type Read = {slot:string;instance:string;consumer:number;cell:number}
 
 // The compiler supplies closures, never source text. Only this module can
@@ -70,7 +76,7 @@ export function createDemand(context:{
   // Inspection may observe a completed cell, but never creates a read.
   const observedCells=new WeakMap<Cell,()=>{value:unknown}|undefined>()
   let state:{
-    work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[]
+    work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[];probe?:ProbeState
     next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number;observeSource:boolean
     attempts:number;dispatches:number;disposals:number;native:string[]|undefined;motion?:MotionLiteral;motionReads:Set<string>
     presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>
@@ -88,6 +94,7 @@ export function createDemand(context:{
     let status:'new'|'active'|'done'|'failed'='new',value:unknown
     const result:Cell={read(){
       if(current(slot.length+instance.length+48)!==owner)throw Error('Stale selective value')
+      if(owner.probe&&(owner.probe.phase!=='read'||owner.probe.instance!==instance||!owner.probe.target.slots.includes(slot)))throw Error('Unapproved cold probe read')
       const consumer=owner.consumer
       owner.reads.push({slot,instance,consumer,cell})
       if(status==='done')return value
@@ -101,6 +108,10 @@ export function createDemand(context:{
       }catch(error){status='failed';throw error}
       finally{owner.consumer=consumer}
     }}
+    if(owner.probe?.phase==='registration'&&slot===owner.probe.target.slot){
+      if(owner.probe.cell||instance==='entry')throw Error('Ambiguous cold probe target')
+      owner.probe.cell=result;owner.probe.instance=instance
+    }
     if(owner.observeSource)observedCells.set(result,()=>{
       if(state!==owner||!sourceRecordingActive())throw Error('Stale selective binding observation')
       return status==='done'?{value}:undefined
@@ -180,6 +191,7 @@ export function createDemand(context:{
   }
   function schedulePresentation(site:string,fn:(...args:never[])=>unknown,target:Cell,properties:Cell,proof:PresentationProof){
     const owner=current(),instance=selectiveInstance()
+    if(owner.probe)throw Error('Cold probe cannot schedule presentation')
     if(instance==='entry'||!context.presentation)throw Error('Missing selective presentation owner')
     const restore=captureSourceProducer(),invoke=context.capture()
     const rows=owner.presentations.get(instance)??[]
@@ -240,6 +252,15 @@ export function createDemand(context:{
     walk(value,[])
     return true
   }
+  function evidenceCensus(work:Work[],frames:SourceFrame[],attempts:number,dispatches:number,disposals:number,declaredLayers:number){
+    const {angles,parts:partCount,constructions,layerDeclarations,collectionExtra}=selectiveCensus()
+    const counts={parts:partCount,constructions,attempts,dispatches,disposals,...(layerDeclarations?{layerDeclarations}:{}),...(collectionExtra?{collectionExtra}:{})}
+    if(layerDeclarations!==declaredLayers||counts.parts!==frames.length||counts.constructions!==work.length||attempts!==work.length
+      ||dispatches!==work.reduce((n,row)=>n+row.native.length,0)
+      ||disposals!==Number(work.some(row=>row.native.includes('nativePathInit'))))
+      throw Error('Incomplete selective construction census')
+    return {counts,angles}
+  }
   return {
     memo,record,field,resolvedBindingLeaves,
     observeRecord(binding:string,value:object){
@@ -261,9 +282,10 @@ export function createDemand(context:{
       arrays.set(value,Object.freeze(elements))
       return value
     },
-    begin(observeSource=false,motion?:MotionLiteral){
+    begin(observeSource=false,motion?:MotionLiteral,probeTarget?:ColdProbeTarget){
+      if(probeTarget&&(!observeSource||motion||!probeTarget.slots.includes(probeTarget.slot)||!probeTarget.producers.includes(probeTarget.site)))throw Error('Invalid cold probe target')
       if(state||!sourceRecordingActive()||motion&&(!observeSource||motion.operands.length<1||motion.operands.length>2||new Set(motion.operands.map(o=>o.role)).size!==motion.operands.length||motion.operands.some(o=>!Number.isFinite(o.original)||!Number.isFinite(o.value))))throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set()}
+      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set(),...(probeTarget?{probe:{target:probeTarget,phase:'registration' as const}}:{})}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
@@ -299,16 +321,20 @@ export function createDemand(context:{
       return part
     },
     project(root:object){
+      if(state?.probe)throw Error('Cold probe cannot project drawing')
       if(!parts.has(root))throw Error('Expected selective Part')
       current().root=root
       return materialize(root,true)
     },
     branch(slot:string,value:unknown,nullish=false){
+      if(state?.probe)throw Error('Cold probe cannot branch')
       const instance=selectiveInstance(),owner=current(slot.length+instance.length+48)
       owner.branches.push({slot,instance,taken:nullish?value==null:!!value,consumer:owner.consumer})
       return value
     },
     part(site:string,fn:(...args:never[])=>unknown,arg:Cell){
+      const probe=state?.probe
+      if(probe&&(probe.phase!=='registration'||site!==probe.target.rootSite||selectiveInstance()!=='entry'||current().frames.length))throw Error('Unapproved cold probe Part')
       const value=context.trace(site,fn,[arg as never]) as object
       const frame=selectiveFrame(value)
       if(frame.site!==site||!parts.has(value))throw Error('Unproven selective Part')
@@ -316,12 +342,14 @@ export function createDemand(context:{
       return value
     },
     group(fn:(...args:never[])=>unknown,arg:unknown){
+      if(state?.probe)throw Error('Cold probe cannot declare Group')
       current()
       const value=fn(materialize(arg,false) as never)
       if(!value||typeof value!=='object'||!context.group(value))throw Error('Invalid selective Group handle')
       return value
     },
     layer(site:string,fn:(...args:never[])=>unknown,name:string){
+      if(state?.probe)throw Error('Cold probe cannot declare Layer')
       const value=context.trace(site,fn,[name as never])
       if(!value||typeof value!=='object'||!context.layer(value))throw Error('Invalid selective Layer handle')
       current().declaredLayers++
@@ -329,6 +357,7 @@ export function createDemand(context:{
     },
     declareLayer(cell:Cell){
       const owner=current(),instance=selectiveInstance()
+      if(owner.probe)throw Error('Cold probe cannot declare Layer')
       // Executable module declarations are metadata (no native dispatch),
       // and their root rows must be present even if never assigned. Type-
       // only imports are erased by the actual bundler and cannot call here.
@@ -343,6 +372,8 @@ export function createDemand(context:{
       return schedulePresentation(site,fn,target,properties,proof)
     },
     call(site:string,fn:(...args:never[])=>unknown,args:unknown[]){
+      const probe=state?.probe
+      if(probe&&(probe.phase!=='read'||selectiveInstance()!==probe.instance||!probe.target.producers.includes(site)))throw Error('Unapproved cold probe construction')
       const values=args.map(arg=>materialize(arg,false))
       const owner=current(),instance=selectiveInstance(),native:string[]=[]
       const first=selectiveUseCount()
@@ -396,6 +427,7 @@ export function createDemand(context:{
       }finally{owner.native=undefined}
     },
     aggregateCall(site:string,fn:(...args:never[])=>unknown,args:unknown[],proof:readonly AggregateSourceLeaf[]){
+      if(state?.probe)throw Error('Cold probe cannot aggregate')
       const values=args.map(arg=>materialize(arg,false))
       const owner=current(),instance=selectiveInstance(),native:string[]=[]
       const first=selectiveUseCount(),operands=context.transformOperands?.(fn,values)
@@ -493,15 +525,32 @@ export function createDemand(context:{
         return result
       }finally{owner.native=undefined}
     },
+    readColdTarget(root:object){
+      const owner=current(),probe=owner.probe
+      if(!probe||probe.phase!=='registration'||!parts.has(root)||partDrawings.has(root)||owner.frames.length!==1||
+        owner.frames[0]!.site!==probe.target.rootSite||owner.frames[0]!.instance!==probe.instance||selectiveFrame(root).instance!==probe.instance||
+        !probe.cell||owner.work.length||owner.reads.length||owner.branches.length||owner.dispatches||owner.declaredLayers)throw Error('Invalid cold probe registration')
+      owner.root=root;probe.phase='read'
+      const result=probe.cell.read()
+      if(!result||typeof result!=='object'||!context.geometry(result)||context.pathParts(result))throw Error('Invalid cold probe geometry')
+      probe.phase='complete'
+      return result
+    },
+    coldReceipt(id:string,identity:string,capture:Pick<ColdProbeReceipt,'computed'|'inspections'|'inputs'>):ColdProbeReceipt{
+      const {computed,inputs,inspections}=capture
+      const {root,work,reads,frames,branches,attempts,dispatches,disposals,declaredLayers,probe}=current()
+      if(!id||!identity||!root||partDrawings.has(root)||!probe||probe.phase!=='complete'||frames.length!==1||branches.length||
+        declaredLayers||disposals||computed.origin.site!==probe.target.site||computed.instance!==probe.instance||
+        reads.filter(row=>row.consumer===0).length!==1||reads[0]?.slot!==probe.target.slot||
+        new Set(work.map(row=>row.site)).size!==work.length||work.length!==probe.target.producers.length||work.some(row=>!probe.target.producers.includes(row.site)))throw Error('Invalid cold probe terminal')
+      const {counts,angles}=evidenceCensus(work,frames,attempts,dispatches,disposals,declaredLayers)
+      if(counts.collectionExtra||angles.length)throw Error('Invalid cold probe census')
+      return {terminal:'cold-computed-point',id,identity,target:probe.target.site,root:selectiveFrame(root).instance,counts,angles,frames,work,reads,branches,computed,inputs,inspections}
+    },
     receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown,sourceObservation?:DemandSourceObservation,rangeOnly=false):DemandReceipt{
       const {root,work,reads,frames,branches,attempts,dispatches,disposals,declaredLayers}=current()
-      if(!root||!id||!partDrawings.has(root)||state?.motion&&state.motionReads.size!==state.motion.operands.length)throw Error('Missing selective root or motion operand')
-      const {angles,parts:partCount,constructions,layerDeclarations,collectionExtra}=selectiveCensus()
-      const counts={parts:partCount,constructions,attempts,dispatches,disposals,...(layerDeclarations?{layerDeclarations}:{}),...(collectionExtra?{collectionExtra}:{})}
-      if(layerDeclarations!==declaredLayers||counts.parts!==frames.length||counts.constructions!==work.length||attempts!==work.length
-        ||dispatches!==work.reduce((n,row)=>n+row.native.length,0)
-        ||disposals!==Number(work.some(row=>row.native.includes('nativePathInit'))))
-        throw Error('Incomplete selective construction census')
+      if(state?.probe||!root||!id||!partDrawings.has(root)||state?.motion&&state.motionReads.size!==state.motion.operands.length)throw Error('Missing selective root or motion operand')
+      const {counts,angles}=evidenceCensus(work,frames,attempts,dispatches,disposals,declaredLayers)
       // Independently observe the actual drawn leaves, before trusting the
       // ordinary serializer output roster. Automatically emitted endpoints
       // are checked separately by the host against their path owner.

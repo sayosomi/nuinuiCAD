@@ -4,7 +4,8 @@ import {authorPath,sdkValue} from './source-sites.ts'
 
 export type ColdComputedTopology=Readonly<{
   binding:string;site:string;slot:string;rootSite:string;file:string;
-  slots:readonly string[];producers:readonly string[]
+  slots:readonly string[];producers:readonly string[];
+  producerSlots:readonly Readonly<{site:string;slot:string}>[];reads:readonly Readonly<{consumer:string|null;slot:string;count:number}>[]
 }>
 
 // First admission slice only. Reuse the actual compiler Program and source
@@ -37,6 +38,10 @@ export function coldComputedTopology(program:ts.Program,plan:SelectivePlan,file:
   if(!ts.isObjectLiteralExpression(rootArg)||rootArg.properties.length)return
   const rootDecl=checker.getSymbolAtLocation(entryDraw.body.expression)?.valueDeclaration
   if(!rootDecl||!ts.isVariableDeclaration(rootDecl)||rootDecl.getSourceFile()!==sf||!call(rootDecl.initializer,'definePart'))return
+  // One root declaration and one selected Canvas only. No unrelated
+  // module initializer is allowed to run even before target registration.
+  if(sf.statements.some(stmt=>!ts.isImportDeclaration(stmt)&&!ts.isTypeAliasDeclaration(stmt)&&!ts.isInterfaceDeclaration(stmt)&&
+    (!ts.isVariableStatement(stmt)||stmt.declarationList.declarations.some(d=>d!==rootDecl&&d!==entry))))return
   const rootDraw=draw(rootDecl.initializer)
   if(!rootDraw||!ts.isBlock(rootDraw.body))return
   const rootSite=sites.calls.find(row=>row.file===file&&row.operation==='part'&&row.call.start===entryDraw.body.getStart(sf)&&row.call.end===entryDraw.body.end)
@@ -58,6 +63,12 @@ export function coldComputedTopology(program:ts.Program,plan:SelectivePlan,file:
   if(!target?.initializer||binding.id!==file+':binding:'+target.name.getStart(sf)||target.initializer.getStart(sf)!==binding.initializer.start||target.initializer.end!==binding.initializer.end||candidate.site!==file+':'+target.initializer.getStart(sf))return
   const slotOf=(node:ts.Node)=>file+':'+node.getStart(sf)+'-'+node.end
   const slots=new Set<string>(),producers=new Set<string>(),active=new Set<ts.VariableDeclaration>(),seen=new Set<ts.VariableDeclaration>()
+  const producerSlots:{site:string;slot:string}[]=[],edges=new Map<string,{consumer:string|null;slot:string;count:number}>()
+  let consumer:string|null=null
+  function read(slot:string){
+    const key=JSON.stringify([consumer,slot]),row=edges.get(key)
+    if(row)row.count++;else edges.set(key,{consumer,slot,count:1})
+  }
   const knownSlots=new Set(plan.slots)
   const slot=(node:ts.Node)=>{const key=slotOf(node);if(!knownSlots.has(key))return false;slots.add(key);return true}
   const arithmetic=new Set([ts.SyntaxKind.PlusToken,ts.SyntaxKind.MinusToken,ts.SyntaxKind.AsteriskToken,ts.SyntaxKind.SlashToken,ts.SyntaxKind.PercentToken,ts.SyntaxKind.AsteriskAsteriskToken])
@@ -70,25 +81,31 @@ export function coldComputedTopology(program:ts.Program,plan:SelectivePlan,file:
       const d=checker.getSymbolAtLocation(node)?.valueDeclaration
       return !!d&&ts.isVariableDeclaration(d)&&visit(d)
     }
-    if(ts.isObjectLiteralExpression(node))return node.properties.every(prop=>ts.isPropertyAssignment(prop)&&ts.isIdentifier(prop.name)&&slot(prop)&&expression(prop.initializer))
+    if(ts.isObjectLiteralExpression(node))return node.properties.every(prop=>{
+      if(!ts.isPropertyAssignment(prop)||!ts.isIdentifier(prop.name)||!slot(prop))return false
+      const key=slotOf(prop),prior=consumer;read(key);consumer=key
+      try{return expression(prop.initializer)}finally{consumer=prior}
+    })
     return false
   }
   function visit(d:ts.VariableDeclaration):boolean{
-    if(seen.has(d))return true
     if(active.has(d)||!locals.has(d)||!d.initializer||!slot(d.initializer))return false
+    const key=slotOf(d.initializer);read(key)
+    if(seen.has(d))return true
+    const prior=consumer;consumer=key
     active.add(d)
     const init=d.initializer
     let okay:boolean
     if(call(init,'point')||call(init,'offset')){
       const site=sites!.calls.find(row=>row.file===file&&row.call.start===init.getStart(sf)&&row.call.end===init.end&&(row.operation==='point'||row.operation==='offset'))
       okay=!!site&&site.id===file+':'+init.getStart(sf)&&init.arguments.every(expression)
-      if(okay)producers.add(site!.id)
+      if(okay){producers.add(site!.id);producerSlots.push({site:site!.id,slot:key})}
     }else okay=!ts.isIdentifier(init)&&expression(init)
-    active.delete(d)
+    active.delete(d);consumer=prior
     if(okay)seen.add(d)
     return okay
   }
   if(!visit(target)||!producers.has(candidate.site))return
   return {binding:binding.id,site:candidate.site,slot:slotOf(target.initializer),rootSite:rootSite.id,file,
-    slots:[...slots].sort(),producers:[...producers].sort()}
+    slots:[...slots].sort(),producers:[...producers].sort(),producerSlots,reads:[...edges.values()]}
 }

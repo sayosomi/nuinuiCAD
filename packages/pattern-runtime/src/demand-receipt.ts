@@ -1,3 +1,5 @@
+import {acceptComputedReveals} from './computed-reveal.ts'
+import type {ColdComputedTopology} from './cold-computed-topology.ts'
 import {canvasValueAtPath,polylineClosureLower,polylineClosureUpper} from './canvas-geometry.ts'
 import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
@@ -45,7 +47,17 @@ export function sameDemandPathInspection(actual:InspectionValue|undefined,value:
 
 // Root and frame census is also independent of the requested terminal.
 // Preserve the original drawing validation order at its caller.
-function validateDemandFrames(plan:SelectivePlan,receipt:DemandReceipt){
+function matchesDirectPointResult(operation:'point'|'offset',roles:ReadonlyMap<string,InspectionValue>){
+  const result=roles.get('result')
+  if(operation==='point'){
+    const x=roles.get('x'),y=roles.get('y')
+    return x?.kind==='number'&&y?.kind==='number'&&result?.kind==='point'&&Object.is(result.point.x,x.value)&&Object.is(result.point.y,y.value)
+  }
+  const from=roles.get('from'),dx=roles.get('dx'),dy=roles.get('dy')
+  return from?.kind==='point'&&dx?.kind==='number'&&dy?.kind==='number'&&result?.kind==='point'&&Object.is(result.point.x,from.point.x+dx.value)&&Object.is(result.point.y,from.point.y+dy.value)
+}
+
+function validateDemandFrames(plan:SelectivePlan,receipt:import('@nuinuicad/sdk/development').DemandWorkEvidence){
   const counts=receipt.counts
   if(!validSpreadAngleCensus(receipt.angles)||!counts||counts.parts!==receipt.frames.length||counts.constructions!==receipt.work.length
     ||counts.attempts!==receipt.work.length||(counts.collectionExtra!==undefined&&(!Number.isSafeInteger(counts.collectionExtra)||counts.collectionExtra<0)))return false
@@ -70,7 +82,7 @@ function validateDemandFrames(plan:SelectivePlan,receipt:DemandReceipt){
 // Canvas rows and presentation. The drawing terminal retains its own
 // envelope, frame and Source/geometry validation; no new terminal is
 // accepted by extracting this helper.
-function validateDemandWork(plan:SelectivePlan,receipt:DemandReceipt,
+function validateDemandWork(plan:SelectivePlan,receipt:import('@nuinuicad/sdk/development').DemandWorkEvidence,
   calls:ReadonlyMap<string,SelectivePlan['calls'][number]>,
   frames:ReadonlyMap<string,DemandReceipt['frames'][number]>,
   parents:ReadonlyMap<string,string>,counts:DemandReceipt['counts']){
@@ -282,6 +294,56 @@ function validateDemandWork(plan:SelectivePlan,receipt:DemandReceipt,
     ||angleIndex!==receipt.angles.length||next!==receipt.inputs.length||(counts.collectionExtra??0)!==collectionExtra)return false
   if(!completeConstructionUseRosters(plan,roster))return false
   return {slots,cells,work,centers,pathKey,generated,kind}
+}
+
+// Caller selects the distinct terminal and the exact compiler topology.
+// No drawing evidence or SourceOutput is fabricated by this validator.
+export function validColdProbe(plan:SelectivePlan,target:ColdComputedTopology,receipt:import('@nuinuicad/sdk/development').ColdProbeReceipt,id:string){
+  try{
+    const sites=plan.sourceObservationSites
+    if(!sites||receipt.terminal!=='cold-computed-point'||receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)||receipt.target!==target.site||
+      receipt.frames.length!==1||receipt.branches.length||receipt.angles.length||receipt.frames[0]!.site!==target.rootSite||receipt.frames[0]!.instance!==receipt.root||
+      receipt.counts.layerDeclarations||receipt.counts.collectionExtra||receipt.counts.disposals||receipt.reads.filter(r=>r.consumer===0).length!==1||receipt.reads[0]?.slot!==target.slot||
+      receipt.reads.some(r=>r.instance!==receipt.root||!target.slots.includes(r.slot))||new Set(receipt.reads.map(r=>r.slot)).size!==target.slots.length||
+      receipt.work.length!==target.producers.length||new Set(receipt.work.map(r=>r.site)).size!==receipt.work.length||receipt.work.some(r=>r.instance!==receipt.root||!target.producers.includes(r.site)||!r.consumer))return
+    const cells=new Map<number,string>(),slotCells=new Map<string,number>(),edges=new Map<string,number>()
+    for(const row of receipt.reads){
+      if(cells.has(row.cell)&&cells.get(row.cell)!==row.slot||slotCells.has(row.slot)&&slotCells.get(row.slot)!==row.cell)return
+      cells.set(row.cell,row.slot);slotCells.set(row.slot,row.cell)
+      const parent=row.consumer===0?null:cells.get(row.consumer)
+      if(parent===undefined)return
+      const key=JSON.stringify([parent,row.slot]);edges.set(key,(edges.get(key)??0)+1)
+    }
+    if(edges.size!==target.reads.length||target.reads.some(row=>edges.get(JSON.stringify([row.consumer,row.slot]))!==row.count)||
+      receipt.work.some(row=>target.producerSlots.find(p=>p.site===row.site)?.slot!==cells.get(row.consumer)))return
+    const frames=validateDemandFrames(plan,receipt)
+    if(!frames||!validateDemandWork(plan,receipt,frames.calls,frames.frames,frames.parents,frames.counts))return
+    if(!validInspectionSites(sites,receipt.inspections))return
+    const bySite=new Map(receipt.work.map(row=>[row.site,row]))
+    const results=new Map<string,InspectionValue>(),rolesBySite=new Map<string,Map<string,InspectionValue>>()
+    for(const row of receipt.inspections){
+      const work=bySite.get(row.target.site)
+      if(!work||!sameReferenceOccurrence(row.target,work.origin))return
+      const roles=rolesBySite.get(row.target.site)??new Map<string,InspectionValue>()
+      if(roles.has(row.role))return
+      roles.set(row.role,row.value);rolesBySite.set(row.target.site,roles)
+    }
+    for(const row of receipt.work){
+      const operation=frames.calls.get(row.site)?.operation,roles=rolesBySite.get(row.site)
+      if((operation!=='point'&&operation!=='offset')||!roles||roles.size!==(operation==='point'?3:4)||!matchesDirectPointResult(operation,roles))return
+      if(operation==='offset'){
+        const use=receipt.inputs.filter(u=>sameReferenceOccurrence(u.target,row.origin)&&u.role==='from')
+        if(use.length!==1||!use[0]!.input||!sameSummary(results.get(use[0]!.input.site),roles.get('from')))return
+      }
+      results.set(row.site,roles.get('result')!)
+    }
+    const computed=receipt.computed,origin=bySite.get(target.site)?.origin
+    if(!origin||computed.binding!==target.binding||!sameReferenceOccurrence(computed.origin,origin))return
+    // This terminal intentionally contains no drawn outputs. Validation of
+    // the actual target uses the same independent computed geometry rule.
+    const overlays=acceptComputedReveals([computed],sites,receipt.inspections,[])
+    return overlays?.length===1?overlays[0]:undefined
+  }catch{return}
 }
 
 // This proves work in one admitted generation only. It grants neither
@@ -769,13 +831,8 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       // (actual WASM witness). Reconcile the actual results with those exact
       // consumed numbers, never a display value or inferred expression.
       const result=roles.get('result')
-      if(operation==='point'){
-        const x=roles.get('x'),y=roles.get('y')
-        if(x?.kind!=='number'||y?.kind!=='number'||result?.kind!=='point'||!Object.is(result.point.x,x.value)||!Object.is(result.point.y,y.value))return false
-      }else if(operation==='offset'){
-        const from=roles.get('from'),dx=roles.get('dx'),dy=roles.get('dy')
-        if(from?.kind!=='point'||dx?.kind!=='number'||dy?.kind!=='number'||result?.kind!=='point'
-          ||!Object.is(result.point.x,from.point.x+dx.value)||!Object.is(result.point.y,from.point.y+dy.value))return false
+      if(operation==='point'||operation==='offset'){
+        if(!matchesDirectPointResult(operation,roles))return false
       }else if(operation==='polar'||operation==='between'||operation==='onLine'||operation==='tangentOffset'||operation==='intersection'||operation==='bezierExtremePoint'||operation==='bezierBulgePoint'){
         // The exact materialized option shape and ordinary Source role
         // domain have already been checked. Native use rows below match
