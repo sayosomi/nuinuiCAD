@@ -8,7 +8,7 @@ import { isEndpointChoice, isTransform } from './source-operation.ts'
 import {nameIsSafe} from './source-names.ts'
 import {SDK,SDK_GEOMETRY,SDK_INDEX,referenceType} from './sdk-source-types.ts'
 export {referenceType,isSdkNamedType} from './sdk-source-types.ts'
-import {localNamedSourceBindings,type LocalNamedBinding,type PublishedNamedPart} from './local-sequential-source.ts'
+import {localNamedSourceBindings,type LocalNamedBinding,type FiniteNamedBinding,type PublishedNamedPart} from './local-sequential-source.ts'
 import {publicNamedCallerBindings,type PublicNamedBinding} from './public-named-source.ts'
 import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 import { authorized } from './contracts.ts'
@@ -34,7 +34,7 @@ export type CallSite = Readonly<{
   calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null;layerOperand?:LayerHandleProof
   arguments: readonly ArgumentSite[]
 }>
-export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;sequential?:LocalNamedBinding;publicNamed?:PublicNamedBinding;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
+export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;sequential?:LocalNamedBinding;finiteNamed?:FiniteNamedBinding;publicNamed?:PublicNamedBinding;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
 export type SourceSites = Readonly<{
   hasAuthorDiagnostics?:true
   // Filled only by the executable bundle compiler, not the TS type graph.
@@ -668,7 +668,8 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
 
         const aggregateTransform=clean&&directGeometry&&isTransform(directOperation!)
         const candidateRecord=clean&&ts.isObjectLiteralExpression(init)?literalRecordShape(checker,init):undefined
-        const recordLiteral=localNamed?.finiteBindings.get(node)?.shape??(candidateRecord&&stableLiteralRecordUses(checker,node,literalRecordUses)?candidateRecord:undefined)
+        const finiteNamed=localNamed?.finiteBindings.get(node)
+        const recordLiteral=finiteNamed?.shape??(candidateRecord&&stableLiteralRecordUses(checker,node,literalRecordUses)?candidateRecord:undefined)
         const sequential=localNamed?.bindings.get(node)
         if(sequential){
           bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
@@ -679,7 +680,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
             &&init.arguments.length===1&&(ts.isArrowFunction(init.arguments[0]!)||ts.isFunctionExpression(init.arguments[0]!))
             ?{receiverEnd:init.expression.expression.end,argsStart:init.arguments.pos}:undefined
           bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
-            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(recordLiteral?{recordLiteral}:{}),...(publicNamed?.bindings.get(node)?{publicNamed:publicNamed.bindings.get(node)!}:{}),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{}),...(directReference?{directReference:true as const}:{}),...(computed?{computed}:{})})
+            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(recordLiteral?{recordLiteral}:{}),...(finiteNamed?{finiteNamed:{...finiteNamed.proof,drawing:finiteNamed.drawing}}:{}),...(publicNamed?.bindings.get(node)?{publicNamed:publicNamed.bindings.get(node)!}:{}),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{}),...(directReference?{directReference:true as const}:{}),...(computed?{computed}:{})})
         }
       }
       if (ts.isCallExpression(node) && !node.questionDotToken) {
@@ -995,7 +996,9 @@ export function programReferenceExpressions(table:SourceSites,program:ts.Program
     }
   }
   visit(source)
-  const bindingIds=new Map((table.bindings??[]).filter(b=>b.inspection!=='number').map(b=>[b.id,b]))
+  // Finite capture exists only to authenticate an actual public caller.
+  // Local B1 and ordinary literal query lanes remain unchanged.
+  const bindingIds=new Map((table.bindings??[]).filter(b=>b.inspection!=='number'&&!b.finiteNamed).map(b=>[b.id,b]))
   const typeOnly=(symbol:ts.Symbol)=>symbol.declarations?.some(d=>{
     if(ts.isImportClause(d))return d.isTypeOnly
     if(ts.isImportSpecifier(d))return d.isTypeOnly||d.parent.parent.isTypeOnly

@@ -11,6 +11,8 @@ export type LocalNamedMember=Readonly<{
   producer?:LocalProducer;reads:readonly Readonly<{range:Span;projection?:'start'|'end'}>[]
 }>
 export type LocalNamedBinding=Readonly<{captureAt:number;members:readonly LocalNamedMember[]}>
+export type FiniteNamedDrawing=Readonly<{members:readonly string[];paths:readonly (readonly string[])[]}>
+export type FiniteNamedBinding=LocalNamedBinding&Readonly<{drawing:readonly FiniteNamedDrawing[]}>
 export type PublishedNamedMember=Readonly<{members:readonly string[];localBinding:string;localMembers:readonly string[];origin:LocalProducer;definition:Definition;fieldSlots:readonly string[]}>
 export type PublishedNamedPart=Readonly<{definition:Definition;members:readonly PublishedNamedMember[];prefixes:readonly (readonly string[])[]}>
 const span=(node:ts.Node):Span=>({start:node.getStart(),end:node.end})
@@ -58,7 +60,7 @@ export function localNamedSourceBindings(checker:ts.TypeChecker,file:ts.SourceFi
   isDefinePart:(expression:ts.Expression)=>boolean,operation:(call:ts.CallExpression)=>string|undefined,isMarker:(call:ts.CallExpression)=>boolean,stableFinite?:(declaration:ts.VariableDeclaration,literal:ts.ObjectLiteralExpression)=>SourceRecordShape|undefined){
   const bindings=new Map<ts.VariableDeclaration,{record:SequentialRecord;shape:SourceRecordShape;proof:LocalNamedBinding}>()
   const publications=new Map<ts.VariableDeclaration,PublishedNamedPart>()
-  const finiteBindings=new Map<ts.VariableDeclaration,{record:SequentialRecord;shape:SourceRecordShape;proof:LocalNamedBinding}>()
+  const finiteBindings=new Map<ts.VariableDeclaration,{record:SequentialRecord;shape:SourceRecordShape;proof:LocalNamedBinding;drawing:readonly FiniteNamedDrawing[]}>()
   if(!hasSequentialMemberSyntax(file)&&!hasFiniteNamedSyntax(file))return {bindings,finiteBindings,publications,definition:()=>undefined}
   for(const statement of file.statements){
     if(!ts.isVariableStatement(statement)||!(statement.declarationList.flags&ts.NodeFlags.Const))continue
@@ -135,7 +137,7 @@ export function localNamedSourceBindings(checker:ts.TypeChecker,file:ts.SourceFi
         }
         const recordShape=shape(record.fields,[])
         if(valid&&geometry&&captureAt)bindings.set(decl,{record,shape:recordShape,proof:{captureAt,members}})
-        else if(valid&&geometry&&!captureAt&&ts.isSatisfiesExpression(record.initializer))finiteBindings.set(decl,{record,shape:recordShape,proof:{captureAt:record.initializer.end,members}})
+        else if(valid&&geometry&&!captureAt&&ts.isSatisfiesExpression(record.initializer))finiteBindings.set(decl,{record,shape:recordShape,proof:{captureAt:record.initializer.end,members},drawing:[]})
       }
       // Only an explicit final refs literal may publish these already
       // proved records. No drawing name, aliasing through arbitrary object,
@@ -146,9 +148,10 @@ export function localNamedSourceBindings(checker:ts.TypeChecker,file:ts.SourceFi
           ts.isIdentifier(property.name)&&['drawing','refs'].includes(property.name.text))||
         !last.expression.properties.some(property=>ts.isIdentifier(property.name!)&&property.name.text==='drawing'))continue
       const refs=last.expression.properties.find(p=>ts.isPropertyAssignment(p)&&ts.isIdentifier(p.name)&&p.name.text==='refs')
-      if(!refs||!ts.isPropertyAssignment(refs)||!ts.isObjectLiteralExpression(refs.initializer))continue
+      const drawing=last.expression.properties.find(p=>ts.isPropertyAssignment(p)&&ts.isIdentifier(p.name)&&p.name.text==='drawing')
+      if(!refs||!ts.isPropertyAssignment(refs)||!ts.isObjectLiteralExpression(refs.initializer)||!drawing||!ts.isPropertyAssignment(drawing)||!ts.isObjectLiteralExpression(drawing.initializer))continue
       const finiteRoots=new Map([...roots].filter(([decl])=>finiteBindings.has(decl)))
-      const published:PublishedNamedMember[]=[],prefixes:string[][]=[]
+      let published:PublishedNamedMember[]=[],prefixes:string[][]=[]
       let budget=0,valid=true
       const slot=(node:ts.Node)=>path+':'+node.getStart(file)+'-'+node.end
       const emit=(value:ts.Expression,members:readonly string[],slots:readonly string[])=>{
@@ -179,8 +182,32 @@ export function localNamedSourceBindings(checker:ts.TypeChecker,file:ts.SourceFi
           emit(ts.isPropertyAssignment(property)?property.initializer:property.name,[...members,property.name.text],[...slots,slot(property)])
         }
       }
+      // Resolve drawing and public projections independently from the same
+      // original finite record. Display names may differ from public names,
+      // but every admitted body must map to its own exact local member.
+      emit(drawing.initializer,[],[slot(drawing)])
+      const drawn=published
+      if(!valid)continue
+      published=[];prefixes=[];budget=0
       emit(refs.initializer,[],[slot(refs)])
-      if(valid&&published.length)publications.set(declaration,{definition:{file:path,range:span(declaration.name)},members:published,prefixes})
+      if(!valid||!published.length)continue
+      const identity=(row:PublishedNamedMember)=>JSON.stringify([row.localBinding,row.localMembers])
+      const drawnByMember=new Map<string,(readonly string[])[]>()
+      for(const row of drawn){const key=identity(row),paths=drawnByMember.get(key)??[];paths.push(row.members);drawnByMember.set(key,paths)}
+      // This first scope requires all published finite leaves actually drawn
+      // in their own child Part. Hidden/borrowed/unproved aliases get no new
+      // custody rather than manufacturing a returned path from their name.
+      if(published.some(row=>!drawnByMember.has(identity(row))))continue
+      const retained=new Set(published.map(row=>row.localBinding))
+      for(const [decl,binding] of finiteBindings){
+        const id=path+':binding:'+decl.name.getStart(file)
+        if(!retained.has(id))continue
+        binding.drawing=binding.proof.members.flatMap(member=>{
+          const paths=drawnByMember.get(JSON.stringify([id,member.members]))
+          return paths?.length?[{members:member.members,paths}]:[]
+        })
+      }
+      publications.set(declaration,{definition:{file:path,range:span(declaration.name)},members:published,prefixes})
     }
   }
   // Finite literal capture is only for a proved explicit bulk publication

@@ -1357,6 +1357,11 @@ export const view=canvas({draw:()=>Draw({})})`
  }
  const ordinary=await prepare(source),table=ordinary.sourceSites!
  const alias=table.bindings!.find(b=>source.slice(b.name.start,b.name.end)==='alias')!
+ const finite=table.bindings!.find(b=>source.slice(b.name.start,b.name.end)==='cutting')!
+ assert.ok(finite.recordLiteral&&finite.finiteNamed&&!finite.sequential)
+ assert.deepEqual(finite.finiteNamed.members.map(m=>[m.members.join('.'),m.producer?.site]),[
+   ['side','entry.ts:'+source.indexOf('segment(point(0,0),point(40,0))')],['upper','entry.ts:'+source.indexOf('segment(side.end,point(40,30))')]
+ ])
  const member=alias.publicNamed!.part.members.find(m=>m.members.join('.')==='outline.cutting.upper')!
  assert.equal(source.slice(member.definition.range.start,member.definition.range.end),'upper')
  assert.equal(member.origin.site,'entry.ts:'+source.indexOf('segment(side.end,point(40,30))'))

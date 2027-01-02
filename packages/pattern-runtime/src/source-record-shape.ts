@@ -22,12 +22,16 @@ export function literalRecordMemberKind(shape:SourceRecordShape,members:readonly
 // A local complete root captures once in its containing Part. The actual
 // producer and its projection must agree with the compiler's exact member,
 // not just its geometry kind or same-coordinate value.
+const memberIndexes=new WeakMap<import('./local-sequential-source.ts').LocalNamedBinding,ReadonlyMap<string,import('./local-sequential-source.ts').LocalNamedMember>>()
 export function sequentialMemberOrigin(binding:import('./local-sequential-source.ts').LocalNamedBinding,members:readonly string[]){
-  const field=binding.members.find(row=>row.producer&&row.members.every((key,i)=>members[i]===key)&&
-    (members.length===row.members.length||row.kind==='path'&&members.length===row.members.length+1&&['start','end'].includes(members.at(-1)!)))
-  if(!field?.producer)return
-  return members.length===field.members.length?field.producer:
-    field.producer.kind==='path'&&field.producer.projection==='result'?{...field.producer,projection:members.at(-1)!}:undefined
+  let index=memberIndexes.get(binding)
+  if(!index){index=new Map(binding.members.filter(row=>row.producer).map(row=>[JSON.stringify(row.members),row]));memberIndexes.set(binding,index)}
+  const field=index.get(JSON.stringify(members))
+  if(field?.producer)return field.producer
+  const endpoint=members.at(-1)
+  if(endpoint!=='start'&&endpoint!=='end')return
+  const parent=index.get(JSON.stringify(members.slice(0,-1)))
+  if(parent?.producer?.kind==='path'&&parent.producer.projection==='result')return {...parent.producer,projection:endpoint}
 }
 
 /** Independently reconcile the existing binding receipt with the checked
@@ -35,7 +39,10 @@ export function sequentialMemberOrigin(binding:import('./local-sequential-source
  * A hidden eager sibling is still in the native result census, even if it
  * has no painted output or displayed binding row. */
 export function localNamedBindingValidator(sites:SourceSites,inspections?:readonly SourceInspection[],requireCensus=false){
-  const sequential=new Map((sites.bindings??[]).flatMap(binding=>binding.sequential?[[binding.id,binding.sequential] as const]:[]))
+  const sequential=new Map((sites.bindings??[]).flatMap(binding=>{
+    const proof=binding.sequential??binding.finiteNamed
+    return proof?[[binding.id,proof] as const]:[]
+  }))
   const published=new Map((sites.bindings??[]).flatMap(binding=>binding.publicNamed?[[binding.id,binding.publicNamed] as const]:[]))
   const producers=new Set([...sequential.values()].flatMap(proof=>proof.members.flatMap(member=>member.producer?[member.producer.site]:[])))
   for(const proof of published.values())for(const member of proof.part.members)producers.add(member.origin.site)

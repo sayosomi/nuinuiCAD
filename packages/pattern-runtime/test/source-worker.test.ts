@@ -9267,7 +9267,8 @@ export const view=canvas({draw:()=>Draw({})})`
   assert.ok(outputs&&uses,'actual ordinary finite publication admitted')
   const bind=(name:string)=>sites.bindings!.find(b=>text.slice(b.name.start,b.name.end)===name)!
   const child=bind('cutting'),firstBinding=bind('first'),secondBinding=bind('second'),aliasBinding=bind('alias')
-  assert.ok(child.recordLiteral&&firstBinding.publicNamed&&secondBinding.publicNamed&&aliasBinding.publicNamed)
+  assert.ok(child.recordLiteral&&child.finiteNamed&&firstBinding.publicNamed&&secondBinding.publicNamed&&aliasBinding.publicNamed)
+  assert.equal(child.finiteNamed.members.find(member=>member.members.join('.')==='side')?.producer?.site,'entry.ts:'+text.indexOf('segment(point(0,0),point(40,0))'))
   assert.equal(firstBinding.publicNamed.callerSite,'entry.ts:'+text.indexOf('Piece({})',text.indexOf('const first')))
   assert.equal(secondBinding.publicNamed.callerSite,aliasBinding.publicNamed.callerSite)
   assert.notEqual(firstBinding.publicNamed.callerSite,secondBinding.publicNamed.callerSite)
@@ -9282,6 +9283,8 @@ export const view=canvas({draw:()=>Draw({})})`
   assert.deepEqual(copy(first),['first.cutting.side'])
   assert.deepEqual(copy(second),['alias.cutting.side','second.cutting.side'])
   assert.deepEqual(copy(output('second.privateMark')),[])
+  const localAt=text.indexOf('return {drawing:{cutting,privateMark}')
+  assert.ok(referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',localAt,second,uses).every(row=>row.binding!==child.id),'public-custody-only finite record never becomes local Copy candidate')
   assert.deepEqual(referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.indexOf('const first'),first,uses),[])
   assert.deepEqual(referenceCopyExpressions(sites,{...snapshot,revision:'stale'},entry,auth({...snapshot,revision:'stale'}),'entry.ts',copyAt,second,uses),[])
 
@@ -9318,7 +9321,7 @@ test('ordinary finite Named publication follows actual imported child definition
 export const Piece=definePart({draw:()=>{
  const body=segment(point(0,0),point(40,0))
  const cutting={body} satisfies Named<Path>
- return {drawing:{cutting},refs:{outline:{cutting}}}
+ return {drawing:{contour:cutting},refs:{outline:{cutting}}}
 }})`
   const text=`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
 import {Piece} from './piece.ts'
@@ -9334,14 +9337,48 @@ export const view=canvas({draw:()=>Draw({})})`
   const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   const sites=pattern.sourceSites!,outputs=result.sourceOutputs!,uses=result.sourceUses!
-  const second=outputs.find(o=>o.path.join('.')==='second.cutting.body')!
+  const second=outputs.find(o=>o.path.join('.')==='second.contour.body')!
+  const membership=await page.evaluate(()=>window.patternTest.membership())
+  const body=membership?.bodies.find(row=>row.path.join('.')==='second.contour.body')
+  assert.ok(body&&membership)
+  assert.deepEqual(membership.parts[body.owner]?.frames,second.frames)
+  assert.deepEqual(membership.parts[body.owner]?.path,['second'])
   const binding=sites.bindings!.find(b=>b.file==='entry.ts'&&text.slice(b.name.start,b.name.end)==='second')!
   assert.equal(binding.publicNamed?.part.definition.file,'piece.ts')
   assert.equal(binding.publicNamed?.part.members[0]?.origin.site,'piece.ts:'+piece.indexOf('segment(point'))
   const choices=referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.indexOf('return {drawing:{first'),second,uses)
   assert.deepEqual(choices.map(row=>row.expression),['second.outline.cutting.body'])
   const nav=createCanvasNavigation(sites,outputs,result.canvasGeometry!.map(row=>row.path),result.bindingInspections)
-  assert.deepEqual(nav.fromSource('entry.ts',text.indexOf('second.outline.cutting.body.end')+'second.outline.cutting.body.'.length)?.paths,[['second','cutting','body','end']])
+  assert.deepEqual(nav.fromSource('entry.ts',text.indexOf('second.outline.cutting.body.end')+'second.outline.cutting.body.'.length)?.paths,[['second','contour','body','end']])
   assert.equal(sites.calls.find(call=>call.operation==='offset')?.arguments[0]?.definition?.file,'piece.ts')
   assert.equal(nav.fromCanvas(second.path)?.target.site,second.site)
+}))
+
+
+test('ordinary finite Named public custody refuses an unsupported borrowed body owner while retaining actual geometry',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{
+ const side=segment(point(0,0),point(40,0))
+ const cutting={side} satisfies Named<Path>
+ return {drawing:{cutting},refs:{cutting}}
+}})
+const Draw=definePart({draw:()=>{
+ const child=Piece({})
+ const borrowed=child.cutting.side
+ return {drawing:{child,borrowed}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'named-public-borrowed-owner',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.sourceOutputs,undefined,'unproved borrowed public geometry must not gain new source authority')
+  const membership=await page.evaluate(()=>window.patternTest.membership())
+  const borrowed=membership?.bodies.find(row=>row.path.join('.')==='borrowed'),owned=membership?.bodies.find(row=>row.path.join('.')==='child.cutting.side')
+  assert.ok(membership&&borrowed&&owned)
+  assert.deepEqual(membership.parts[borrowed.owner]?.path,[])
+  assert.deepEqual(membership.parts[owned.owner]?.path,['child'])
+  assert.deepEqual(result.canvasGeometry!.find(g=>g.path.join('.')==='borrowed'),{kind:'segment',path:['borrowed'],start:{x:0,y:0},end:{x:40,y:0}})
+  assert.deepEqual(result.canvasGeometry!.find(g=>g.path.join('.')==='child.cutting.side'),{kind:'segment',path:['child','cutting','side'],start:{x:0,y:0},end:{x:40,y:0}})
 }))
