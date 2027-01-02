@@ -3,6 +3,7 @@ import type {DemandReceipt,InspectionValue} from '@nuinuicad/sdk/development'
 type Point=Readonly<{x:number;y:number}>
 type Contour=NonNullable<DemandReceipt['work'][number]['endpointPolylineContours']>[number]
 const equal=(a:Point,b:Point)=>Object.is(a.x,b.x)&&Object.is(a.y,b.y)
+const sameCoordinate=(a:Point,b:Point)=>a.x===b.x&&a.y===b.y
 const distance=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y)
 const plain=(o:unknown,keys:string[]):boolean=>!!o&&typeof o==='object'&&(Object.getPrototypeOf(o)===Object.prototype||Object.getPrototypeOf(o)===null)&&Reflect.ownKeys(o).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(o,key);return !!d&&'value' in d&&d.enumerable})
 function points(value:unknown):value is readonly Point[]{
@@ -41,7 +42,7 @@ export function endpointPolylineMatches(witness:Contour,source:InspectionValue|u
   const stations=new Set<string>()
   for(let i=1;i<a.length;i++){
     const first=a[i-1]!,last=a[i]!,length=distance(first,last)
-    if(length<=1e-9){if(!equal(first,last))return false;continue}
+    if(length<=1e-9){if(!sameCoordinate(first,last))return false;continue}
     const dx=(last.x-first.x)/length,dy=(last.y-first.y)/length
     const along=(end.x-first.x)*dx+(end.y-first.y)*dy
     if(along < -1e-9||along > length+1e-9||Math.abs((end.x-first.x)*dy-(end.y-first.y)*dx)>1e-7)continue
@@ -49,7 +50,7 @@ export function endpointPolylineMatches(witness:Contour,source:InspectionValue|u
     if(vertex===undefined)stations.add('segment:'+i)
     else {
       let index=vertex
-      while(index+1<a.length&&equal(a[index]!,a[index+1]!))index++
+      while(index+1<a.length&&sameCoordinate(a[index]!,a[index+1]!))index++
       stations.add('vertex:'+index)
     }
   }
@@ -69,5 +70,5 @@ export function endpointPolylineMatches(witness:Contour,source:InspectionValue|u
   const along=(end.x-anchor.x)*dx+(end.y-anchor.y)*dy
   if(Math.abs((end.x-anchor.x)*dy-(end.y-anchor.y)*dx)>1e-7)return false
   if(prefix===b.length-1&&along>0&&along<len+1e-9)return stations.size===1
-  return stations.size===0&&along>len&&b.length===a.length&&a.slice(prefix).every(p=>equal(p,next))&&b.slice(prefix).every(p=>equal(p,end))
+  return stations.size===0&&along>len&&b.length===a.length&&a.slice(prefix).every(p=>sameCoordinate(p,next))&&b.slice(prefix).every(p=>equal(p,end))
 }

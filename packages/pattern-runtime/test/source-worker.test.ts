@@ -8601,13 +8601,14 @@ test('private open polyline endpoint processing preserves geometry, exact source
   const text=`import {canvas,definePart,point,polyline,segment,extendTrim,edge,reverse} from '@nuinuicad/sdk'
 const Drawing=definePart({draw:()=>{
   const a=point(0,0),b=point(10,0),c=point(10,10),target=point(10,6)
-  const original=polyline([a,b,c]),twin=polyline([a,b,c])
+  const duplicate=point(10,-0)
+  const original=polyline([a,b,duplicate,c]),twin=polyline([a,b,duplicate,c])
   const guide=segment(point(4,6),point(14,6))
   const shortened=extendTrim(original,'end',target),connected=edge(original,'end',guide,'start')
-  const reversed=reverse(shortened),again=extendTrim(reversed,'start',point(10,8))
+  const reversed=reverse(shortened),again=extendTrim(reversed,'start',point(10,8)),atJoint=extendTrim(original,'end',b)
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const cold=polyline([point(99,99),point(100,100)])
-  return {drawing:{original,twin,target,guide,shortened,connected,reversed,again}}
+  return {drawing:{original,twin,target,guide,shortened,connected,reversed,again,atJoint}}
 }})
 export const view=canvas({draw:()=>Drawing({})})`
   const snapshot:PatternSnapshot={projectId:'private-polyline-endpoint',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
@@ -8617,9 +8618,13 @@ export const view=canvas({draw:()=>Drawing({})})`
   if(result.status!=='success')assert.fail(JSON.stringify(result))
   if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
   assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const joint=result.canvasGeometry!.find(item=>item.path.join('.')==='atJoint')
+  assert.ok(joint?.kind==='polyline'&&joint.segments.length===2&&joint.length===10)
+  assert.ok(Object.is(joint.segments[1]!.end.y,-0))
   const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!
-  const cold=sites.calls.find(call=>text.slice(call.call.start,call.call.end).startsWith('polyline([point(99'))!
-  assert.ok(cold);assert.ok(!receipt.work.some(row=>row.site===cold.id))
+  const cold=sites.calls.filter(call=>['polyline([point(99','point(99,99)','point(100,100)'].some(prefix=>text.slice(call.call.start,call.call.end).startsWith(prefix)))
+  assert.equal(cold.length,3)
+  assert.ok(cold.every(call=>!receipt.work.some(row=>row.site===call.id)))
   for(const mutate of [
     (row:DemandReceipt['work'][number])=>{delete row.endpointPolylineContours},
     (row:DemandReceipt['work'][number])=>{Object.assign(row.endpointPolylineContours![0]!.source[1]!,{x:11})},

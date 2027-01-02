@@ -142,10 +142,7 @@ function validateDemandWork(plan:SelectivePlan,receipt:import('@nuinuicad/sdk/de
     }else if(Object.hasOwn(row,'extractionStations'))return false
     const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
     if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
-    const endpointPoly=plan.sourceObservationSites?(operation==='extendTrim'&&origin.pathKind==='polyline'?['result']:
-      operation==='edge'?(row.members??[]).filter(m=>['first','second'].includes(m.projection)&&m.pathKind==='polyline').map(m=>m.projection):[]):[]
-    if(endpointPoly.length){if(!endpointPolylineRoster(row.endpointPolylineContours,endpointPoly))return false}
-    else if(Object.hasOwn(row,'endpointPolylineContours'))return false
+    if((!plan.sourceObservationSites||!['extendTrim','edge'].includes(operation??''))&&Object.hasOwn(row,'endpointPolylineContours'))return false
     const data=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null)&&Reflect.ownKeys(value).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(value,key);return !!d&&'value' in d&&d.enumerable})
     if(plan.sourceObservationSites&&operation&&isTransform(operation)&&origin.pathKind==='polyline'&&!row.aggregate){
       const slot=Object.getOwnPropertyDescriptor(row,'transformPolylineTerminal')
@@ -229,6 +226,10 @@ function validateDemandWork(plan:SelectivePlan,receipt:import('@nuinuicad/sdk/de
       }
       if(members.length!==end)return false
     }else if(members!==undefined)return false
+    const endpointPoly=plan.sourceObservationSites?(operation==='extendTrim'&&origin.pathKind==='polyline'?['result']:
+      operation==='edge'?(members??[]).filter(m=>['first','second'].includes(m.projection)&&m.pathKind==='polyline').map(m=>m.projection):[]):[]
+    if(endpointPoly.length){if(!endpointPolylineRoster(row.endpointPolylineContours,endpointPoly))return false}
+    else if(Object.hasOwn(row,'endpointPolylineContours'))return false
     let parent='entry'
     for(const frame of origin.frames){
       const observed=frames.get(frame.instance)
