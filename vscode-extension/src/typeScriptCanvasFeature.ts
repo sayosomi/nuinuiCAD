@@ -2656,7 +2656,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }else if(!disposed&&raw?.type==='pointCreationFrame'){
           void planPointCreation(raw)
         }else if(!disposed&&raw?.type==='pointCreationVerified'){
-          const apply=()=>{void verifyPointCreation(raw)}
+          const apply=()=>{void verifyPointCreation(raw).finally(()=>{
+            if(context.extensionMode===vscode.ExtensionMode.Test&&raw.privateVerified)
+              creationObservation(raw.run,'private proof response settled')
+          })}
           if(context.extensionMode===vscode.ExtensionMode.Test&&raw.privateVerified){
             pickHistory.push(raw)
             if(holdPickVerification){heldPickVerifications.push(apply);return}

@@ -4459,6 +4459,7 @@ const testPointCreateAnchor=async()=>{
       view=await start()
       const text=doc.getText(),version=doc.version,oldGeometry=view.geometry
       const proofCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='pointCreationVerified'&&o.privateVerified).length
+      const settled=(await creationHistory()).filter(o=>o.state==='private proof response settled').length
       await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
       try{
         write({step:'TS private creation '+stage+' click'})
@@ -4472,6 +4473,7 @@ const testPointCreateAnchor=async()=>{
         }
         await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'private creation mode revoked')
       }finally{await cmd('nuinuiCAD.testTsCanvasHoldPick',false)}
+      await until(async()=>(await creationHistory()).filter(o=>o.state==='private proof response settled').length>settled,'late private proposal actually settled after cancellation')
       assert.equal(doc.getText(),text);assert.equal(doc.version,version+(stage==='revision'?2:0))
       if(stage==='revision'){
         const fresh=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'&&o.generation>view.generation).at(-1),'fresh exact restored source')
