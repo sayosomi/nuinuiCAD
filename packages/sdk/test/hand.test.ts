@@ -240,18 +240,27 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, sdk)
   assert.deepEqual(parsed.errors, [])
   const host = ts.createCompilerHost(parsed.options)
-  const typeFile = join(sdk, 'test/types.ts')
-  const source = readFileSync(typeFile, 'utf8')
-  const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 116)
+  // The three formerly unsupported Named<Path> endpoint operations now
+  // have exact positive type assertions. Retain every other old negative
+  // and independently check the new discriminated Path author fixture.
+  const controls = [
+    {file:join(sdk,'test/types.ts'),count:113},
+    {file:join(sdk,'test/path-types.ts'),count:14},
+  ].map(({file,count})=>{
+    const source=readFileSync(file,'utf8')
+    const lines=source.split('\n').flatMap((line,i)=>line.includes('// @ts-expect-error ')?[i+2]:[])
+    assert.equal(lines.length,count,file)
+    return {file,source,lines}
+  })
+  const expected=controls.flatMap(({file,lines})=>lines.map(line=>JSON.stringify([file,line]))).sort()
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
-  host.readFile = file => file === typeFile ? source.replaceAll('@ts-expect-error', 'negative-control') : read(file)
+  host.readFile = file => controls.find(control=>control.file===file)?.source.replaceAll('@ts-expect-error','negative-control')??read(file)
   const diagnostics = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
-  const actual = new Set(diagnostics.map(d => d.file?.fileName === typeFile && d.start !== undefined
-    ? d.file.getLineAndCharacterOfPosition(d.start).line + 1 : -1))
-  assert.deepEqual([...actual].sort((a, b) => a - b), expected)
+  const actual = new Set(diagnostics.map(d => d.file&&d.start!==undefined?
+    JSON.stringify([d.file.fileName,d.file.getLineAndCharacterOfPosition(d.start).line+1]):'unexpected diagnostic'))
+  assert.deepEqual([...actual].sort(),expected)
 })
 
 test('actual TypeScript Language Service reports resolved SDK signature roles, units and option keys', () => {
