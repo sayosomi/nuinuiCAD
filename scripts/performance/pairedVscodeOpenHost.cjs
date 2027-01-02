@@ -5,11 +5,9 @@ const {verifyImportedPairGeometry,readPairedSourceOracle}=require('../../src/per
 const config=JSON.parse(fs.readFileSync(process.env.NUINUICAD_VSCODE_PAIRED_HOST_CONFIG,'utf8'))
 const cmd=(name,...args)=>vscode.commands.executeCommand(name,...args)
 const now=()=>performance.now()
-async function wait(check,label){
-  const deadline=now()+60000
-  while(now()<deadline){const result=await check();if(result)return result;await new Promise(r=>setTimeout(r,30))}
-  throw Error(label)
-}
+const {waitForPairedHost}=require('./pairedHostWait.cjs')
+const wait=(check,label,timeoutMs=60000)=>waitForPairedHost(check,label,timeoutMs)
+
 const closeCanvas=async()=>{
   for(const group of vscode.window.tabGroups.all)for(const tab of [...group.tabs])
     if(tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))assert(await vscode.window.tabGroups.close(tab))
@@ -25,7 +23,11 @@ exports.run=async()=>{
       await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
       // Existing legacy tracker automatically opens the measured Canvas and
       // owns the frame admission, result file and isolated Host shutdown.
-      await wait(()=>fs.existsSync(config.resultPath)||fs.existsSync(config.resultPath+'.error.json'),'legacy current-frame tracker result')
+      // The controller and driver own the bounded plan's per-frame and
+      // whole-Host deadlines. A single-frame wait must not abort that entire
+      // multi-operation Host before its actual completion/error receipt.
+      assert(Number.isSafeInteger(config.hostTimeoutMs)&&config.hostTimeoutMs>=60000)
+      await wait(()=>fs.existsSync(config.resultPath)||fs.existsSync(config.resultPath+'.error.json'),'legacy current-frame tracker result',config.hostTimeoutMs)
       return
     }
     const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(config.workspace,'imported-root.ts')))

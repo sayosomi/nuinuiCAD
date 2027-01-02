@@ -14,8 +14,8 @@ import { CANVAS_OPEN_PHASE_METRICS } from "../../src/performance/canvasOpenPhase
 import { comparePairedVscodeOperations,pairedManifestSha256,PAIRED_VSCODE_SCHEMA,type PairedOperationManifest,type PairedOperationCapture,type PairedOperationTrial } from "./pairedVscodeOperations";
 import type { BenchmarkRenderSurface } from "../../src/performance/benchmarkResultSchema";
 import type { PairedCanvasGeometry } from "../../src/performance/pairedCanvasGeometryContract";
-import { openingRunPlan, openingHostSlots, openingPanelSlot, assertOpeningRows, assertProtectedMeasurementHead, executeOpeningPlan, type OpeningHost } from "./pairedOpeningPlan";
-import { DEFAULT_CANVAS_OPEN_COLD_SAMPLES, DEFAULT_CANVAS_OPEN_WARMUPS, DEFAULT_CANVAS_OPEN_WARM_SAMPLES, DEFAULT_CANVAS_OPEN_HOST_TIMEOUT_MS, DEFAULT_CANVAS_OPEN_PANEL_TIMEOUT_MS } from "../../src/performance/canvasOpenCapture";
+import { openingRunPlan, pairedOpeningHostTimeoutMs, openingHostSlots, openingPanelSlot, assertOpeningRows, assertProtectedMeasurementHead, executeOpeningPlan, type OpeningHost } from "./pairedOpeningPlan";
+import { DEFAULT_CANVAS_OPEN_COLD_SAMPLES, DEFAULT_CANVAS_OPEN_WARMUPS, DEFAULT_CANVAS_OPEN_WARM_SAMPLES, DEFAULT_CANVAS_OPEN_PANEL_TIMEOUT_MS } from "../../src/performance/canvasOpenCapture";
 import { pairedNativeSourceCycleSlots } from "../../src/performance/pairedNativeSourceCycles";
 import { sourceFingerprint } from "../../packages/pattern-runtime/src/source-fingerprint.ts";
 
@@ -36,11 +36,11 @@ type RawRun={run:OpeningHost;side:Side;mode:Mode;observedBuild:PairedOperationMa
 
 async function main(){
   const [outputArg,vscodeExecutable,nativeRelease,...rest]=process.argv.slice(2);
-  assert(outputArg&&vscodeExecutable&&nativeRelease&&(rest.length===0||rest.length===1&&["--measure-opening","--measure-source","--smoke-source-cycles"].includes(rest[0]!)),
-    "usage: tsx scripts/performance/capturePairedVscodeOpenSmoke.ts <new-output-dir> <VSCode executable> <verified release evaluation_stdio> [--measure-opening|--measure-source|--smoke-source-cycles]");
+  assert(outputArg&&vscodeExecutable&&nativeRelease&&(rest.length===0||rest.length===1&&["--measure-opening","--measure-source","--smoke-source-cycles","--verify-source-plan"].includes(rest[0]!)),
+    "usage: tsx scripts/performance/capturePairedVscodeOpenSmoke.ts <new-output-dir> <VSCode executable> <verified release evaluation_stdio> [--measure-opening|--measure-source|--smoke-source-cycles|--verify-source-plan]");
   const purpose=rest[0]?.startsWith("--measure-")?"measurement":"smoke";
-  const scope=rest[0]?.endsWith("source")||rest[0]==="--smoke-source-cycles"?"source":"opening";
-  const runs=openingRunPlan(purpose,scope);
+  const scope=rest[0]?.endsWith("source")||(rest[0]==="--smoke-source-cycles"||rest[0]==="--verify-source-plan")?"source":"opening";
+  const runs=openingRunPlan(rest[0]==="--verify-source-plan"?"measurement":purpose,scope);
   const output=resolve(outputArg);mkdirSync(output);
   try{await capture(output,vscodeExecutable,nativeRelease,purpose,runs,scope);}
   catch(error){writeFileSync(join(output,"cohort-failure.json"),JSON.stringify({error:String(error)},null,2),{flag:"wx"});throw error;}
@@ -124,8 +124,8 @@ async function capture(output:string,vscodeExecutable:string,nativeRelease:strin
     for(const [name,text] of files)writeFileSync(join(workspace,name),text,{flag:"wx"});
     const resultPath=join(scratch,"result.json"),statusPath=join(scratch,"status.json"),progressPath=join(scratch,"progress.json"),viewportReady=join(scratch,"viewport-ready");
     const hostConfig=join(scratch,"paired-host.json");
-    const hostTimeoutMs=DEFAULT_CANVAS_OPEN_HOST_TIMEOUT_MS+(plan.sourceCycles?pairedNativeSourceCycleSlots(plan.sourceCycles).length*DEFAULT_CANVAS_OPEN_PANEL_TIMEOUT_MS:0);
-    writeFileSync(hostConfig,JSON.stringify({side,mode,warmups:plan.warmups,measured:plan.measured,nativeSourceEdit:plan.nativeSourceEdit,sourceCycles:sourceOracle,workspace,resultPath,progressPath,viewportReady,beforeFingerprint:pair.sourceSha256.typescript,afterFingerprint:pair.afterEdit.typescript}),{flag:"wx"});
+    const hostTimeoutMs=pairedOpeningHostTimeoutMs(plan);
+    writeFileSync(hostConfig,JSON.stringify({side,mode,warmups:plan.warmups,measured:plan.measured,hostTimeoutMs,nativeSourceEdit:plan.nativeSourceEdit,sourceCycles:sourceOracle,workspace,resultPath,progressPath,viewportReady,beforeFingerprint:pair.sourceSha256.typescript,afterFingerprint:pair.afterEdit.typescript}),{flag:"wx"});
     const marker="instance Panel000 = pattern::Panel(x: ",oldSource=pair.legacyFiles[0][1];
     const markerOffset=oldSource.indexOf(marker);
     assert(markerOffset>=0&&oldSource.slice(markerOffset+marker.length,markerOffset+marker.length+4)==="-180");

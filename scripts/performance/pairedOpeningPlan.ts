@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { DEFAULT_CANVAS_OPEN_COLD_SAMPLES, DEFAULT_CANVAS_OPEN_WARMUPS, DEFAULT_CANVAS_OPEN_WARM_SAMPLES } from "../../src/performance/canvasOpenCapture";
+import { DEFAULT_CANVAS_OPEN_COLD_SAMPLES, DEFAULT_CANVAS_OPEN_WARMUPS, DEFAULT_CANVAS_OPEN_WARM_SAMPLES, DEFAULT_CANVAS_OPEN_HOST_TIMEOUT_MS, DEFAULT_CANVAS_OPEN_PANEL_TIMEOUT_MS } from "../../src/performance/canvasOpenCapture";
 import { pairedNativeSourceCycleSlots } from "../../src/performance/pairedNativeSourceCycles";
 import type { PairedNativeSourceCycleConfig } from "../../src/performance/canvasOpenCapture";
 import type { PairedOperationManifest } from "./pairedVscodeOperations";
@@ -19,6 +19,12 @@ export function openingRunPlan(purpose:OpeningPurpose,scope:"opening"|"source"="
   const sides:readonly Side[]=["legacy","typescript"];
   const runs=Array.from({length:DEFAULT_CANVAS_OPEN_COLD_SAMPLES},(_,i)=>(i%2===0?sides:[...sides].reverse()).map(s=>cold(s,i))).flat();
   return [...runs,warm("typescript"),warm("legacy")];
+}
+
+// Whole-Host budget includes every predeclared native forward/reset
+// operation. The existing per-frame budget remains unchanged.
+export function pairedOpeningHostTimeoutMs(run:OpeningHost):number {
+  return DEFAULT_CANVAS_OPEN_HOST_TIMEOUT_MS+(run.sourceCycles?pairedNativeSourceCycleSlots(run.sourceCycles).length*DEFAULT_CANVAS_OPEN_PANEL_TIMEOUT_MS:0);
 }
 
 export function openingHostSlots(run:OpeningHost): readonly Slot[] {
