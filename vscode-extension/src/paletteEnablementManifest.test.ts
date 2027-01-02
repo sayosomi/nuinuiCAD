@@ -238,7 +238,7 @@ describe("VS Code contextual Command Palette enablement", () => {
     }
     function assertRoutes(entry:boolean,reveal:boolean,expected:string|undefined,ext:string,focus=true){
       expect(bindings.filter(k=>match(k.when,entry,reveal,focus,ext)).map(k=>k.command)).toEqual(expected?[expected]:[])
-      if(focus)expect(menus.filter(m=>match(m.when,entry,reveal,true,ext)).map(k=>k.command)).toEqual(expected?[expected]:[])
+      if(focus)expect(menus.filter(m=>match(m.when,entry,reveal,true,ext)).map(k=>k.command)).toEqual(expected?[expected,...(entry&&!reveal?["nuinuiCAD.openCanvas"]:[])]:[])
     }
   });
 

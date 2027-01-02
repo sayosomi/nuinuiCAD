@@ -226,7 +226,7 @@
         "command": "nuinuiCAD.pickReferenceFromCanvas",
         "key": "alt+enter",
         "mac": "alt+enter",
-        "when": "editorTextFocus && (editorLangId == nui && resourceScheme == file && resourceExtname == .nui || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasVisualSources))"
+        "when": "editorTextFocus && (editorLangId == nui && resourceScheme == file && resourceExtname == .nui || ((editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasVisualSources) && !editorReadonly))"
       },
       {
         "command": "nuinuiCAD.copyCanvasReference",
@@ -783,7 +783,7 @@
         },
         {
           "command": "nuinuiCAD.openCanvas",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !nuinuiCAD.revealInCanvasSourceTarget || ((editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasEntryAvailable) && !nuinuiCAD.tsCanvasVisualAvailable)",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !nuinuiCAD.revealInCanvasSourceTarget || ((editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasEntryAvailable) && !nuinuiCAD.tsCanvasRevealAvailable)",
           "group": "1_view@1"
         },
         {

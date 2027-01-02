@@ -7139,6 +7139,27 @@ const testSourceVisualOpen=async extension=>{
   await cmd('nuinuiCAD.revealInCanvas')
   await until(async()=>{const c=await state();return !c.visualPending&&c.commandEvents.at(-1)==='open:entries:0'},'registered Reveal refuses unresolved cold imported source')
   assert.equal(panels('nuinuiCAD.tsCanvas'),0);assert.equal(dependency.getText(),dt);assert.equal(dependency.version,dv)
+  // Current configured read-only permission is real VS Code policy in
+  // this synthetic workspace. Pick must not auto-open via a direct command
+  // bypass or an actual key on the matching read-only source.
+  await select(pick,'/* keep */ target','/* keep */ '.length,6)
+  const config=vscode.workspace.getConfiguration('files',pick.uri)
+  await config.update('readonlyInclude',{'**/pick.ts':true},vscode.ConfigurationTarget.Workspace)
+  try{
+    const roVersion=pick.version,roText=pick.getText(),roFrames=(await history()).filter(o=>o.type==='rendered').length
+    await cmd('workbench.action.files.setActiveEditorReadonlyInSession')
+    await cmd('type',{text:'X'})
+    assert.equal(pick.getText(),roText);assert.equal(pick.version,roVersion)
+    await cmd('nuinuiCAD.pickReferenceFromCanvas')
+    write({step:'Visual readonly Pick key'})
+    await until(()=>fs.existsSync(path.join(root,'visual-readonly-key')),'actual read-only Pick key delivered')
+    assert.equal((await state()).visualPending,false)
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0);assert.equal((await history()).filter(o=>o.type==='rendered').length,roFrames)
+    assert.equal(pick.getText(),roText);assert.equal(pick.version,roVersion)
+  }finally{
+    await config.update('readonlyInclude',undefined,vscode.ConfigurationTarget.Workspace)
+    await cmd('workbench.action.files.setActiveEditorWriteableInSession')
+  }
   // Multiple own entries require the existing explicit chooser, never first.
   const multi=await open('visual-multi.ts'),multiText=multi.getText(),mv=multi.version
   await select(multi,'point(22,0)',2)
@@ -7266,9 +7287,15 @@ const testCommandMatrix=async(menu=false)=>{
   const shared=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'param.ts')))
   const sharedEditor=await vscode.window.showTextDocument(shared,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   await until(stateOf(shared,false,false),'shared source with two visible associated previews is ambiguous')
+  const ambiguousText=shared.getText(),ambiguousVersion=shared.version
+  assert.ok(!(await state()).visualSources.includes(shared.uri.toString()))
   await cmd('nuinuiCAD.revealInCanvas')
   assert.equal(vscode.window.activeTextEditor,sharedEditor)
+  await cmd('nuinuiCAD.pickReferenceFromCanvas')
+  assert.equal((await state()).visualPending,false)
+  assert.equal(vscode.window.activeTextEditor,sharedEditor)
   assert.equal(panels('nuinuiCAD.tsCanvas'),2)
+  assert.equal(shared.version,ambiguousVersion);assert.equal(shared.getText(),ambiguousText)
   const tabs=vscode.window.tabGroups.all.flatMap(g=>g.tabs)
   const secondPanel=tabs.find(t=>t.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')&&t.label.includes('second'))
   assert.ok(secondPanel);assert.ok(await vscode.window.tabGroups.close(secondPanel))

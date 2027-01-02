@@ -229,7 +229,7 @@ const sourceVisualPaletteWhen = `(${sourcePaletteWhen}) || ${tsVisualContextWhen
 const sourceStepPaletteWhen = sourceRevealPaletteWhen.replace("nuinuiCAD.tsCanvasRevealAvailable)", "(nuinuiCAD.tsCanvasRevealAvailable || nuinuiCAD.tsCanvasEntryAvailable || nuinuiCAD.tsSourceValueStepTarget))");
 const canvasDefinitionPaletteWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'";
 const tsCanvasEntryContextWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasEntryAvailable)";
-const canvasOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInCanvasSourceTarget || (${tsCanvasEntryContextWhen} && !nuinuiCAD.tsCanvasVisualAvailable)`;
+const canvasOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInCanvasSourceTarget || (${tsCanvasEntryContextWhen} && !nuinuiCAD.tsCanvasRevealAvailable)`;
 const outputPreviewRevealContextWhen = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const outputPreviewOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const referencePickContextWhen = sourcePaletteWhen;
@@ -1348,7 +1348,7 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.pickReferenceFromCanvas",
         key: "alt+enter",
         mac: "alt+enter",
-        when: "editorTextFocus && ("+sourcePaletteWhen+" || "+tsPickWhen+")"
+        when: "editorTextFocus && ("+sourcePaletteWhen+" || ("+tsPickWhen+" && !editorReadonly))"
       },
       {
         command: "nuinuiCAD.copyCanvasReference",
