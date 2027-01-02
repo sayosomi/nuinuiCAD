@@ -34,7 +34,13 @@ export async function executeNativeDragCohort<Result,Host>(mode:DragCohortMode,o
   return results;
 }
 export type DragTrialMetrics=Omit<NativeDragAnalysis,"raw"|"problems">;
-export type DragCohortResult=Readonly<{slot:DragCohortSlot;hostId:string;documentId:string;beforeVersion:number;afterVersion:number;evidenceSha256:string;valid:boolean;metrics?:DragTrialMetrics}>;
+export type DragBackendCounters=Readonly<{
+  // Trace counts cover observed actual motion-frame results, not unobserved
+  // baseline, proof, or ordinary publication. Distinct backend semantics.
+  motionPartEvaluations:number|null;motionPartReuses:number|null;retainedWorkerStarts:number|null;retainedWorkerRequests:number|null;retainedWorkerResponses:number|null;
+  legacyRustEvaluations:number|null;nativeConstructions:number|null;ipcBytes:number|null;
+}>;
+export type DragCohortResult=Readonly<{slot:DragCohortSlot;hostId:string;documentId:string;beforeVersion:number;afterVersion:number;evidenceSha256:string;valid:boolean;metrics?:DragTrialMetrics;backendCounters?:DragBackendCounters}>;
 export function validateNativeDragCohort(mode:DragCohortMode,results:readonly DragCohortResult[]){
   assert.deepEqual(results.map(r=>r.slot),dragCohortPlan(mode),"every predeclared attempt must complete in order");
   const previous=new Map<DragCohortSide,DragCohortResult>();const evidence=new Set<string>();
@@ -42,8 +48,10 @@ export function validateNativeDragCohort(mode:DragCohortMode,results:readonly Dr
     assert(result.valid&&result.hostId&&result.documentId&&/^[a-f0-9]{64}$/.test(result.evidenceSha256)&&!evidence.has(result.evidenceSha256));evidence.add(result.evidenceSha256);
     assert(Number.isSafeInteger(result.beforeVersion)&&result.beforeVersion>=1&&result.afterVersion===result.beforeVersion+(result.slot.operation==="release"?2:0));
     const prior=previous.get(result.slot.side);if(prior){assert.equal(result.hostId,prior.hostId);assert.equal(result.documentId,prior.documentId);assert.equal(result.beforeVersion,prior.afterVersion)}
-    if(result.slot.operation==="release")assert(result.metrics?.valid&&result.metrics.driverSentMoves===PAIRED_NATIVE_DRAG_PLAN.moves);
-    else assert.equal(result.metrics,undefined,"cancel control must not enter timing distribution");
+    if(result.slot.operation==="release"){
+      assert(result.metrics?.valid&&result.metrics.driverSentMoves===PAIRED_NATIVE_DRAG_PLAN.moves&&result.backendCounters);
+      for(const count of Object.values(result.backendCounters))assert(count===null||Number.isSafeInteger(count)&&count>=0);
+    }else {assert.equal(result.metrics,undefined,"cancel control must not enter timing distribution");assert.equal(result.backendCounters,undefined); }
     previous.set(result.slot.side,result);
   }
   if(previous.size===2){assert.notEqual(previous.get("legacy")!.hostId,previous.get("typescript")!.hostId);assert.notEqual(previous.get("legacy")!.documentId,previous.get("typescript")!.documentId)}
@@ -56,9 +64,11 @@ const countKeys=["deliveredMoves","driverSentMoves","advances","partialFrames","
 export function summarizeNativeDragMeasurement(mode:DragCohortMode,results:readonly DragCohortResult[]){
   assert.equal(mode,"measurement","smoke has no statistical distribution");validateNativeDragCohort(mode,results);
   return Object.fromEntries((["legacy","typescript"] as const).map(side=>{
-    const rows=results.filter(r=>r.slot.side===side&&r.slot.phase==="measured").map(r=>r.metrics!);assert.equal(rows.length,PAIRED_NATIVE_DRAG_PLAN.measured);
+    const measured=results.filter(r=>r.slot.side===side&&r.slot.phase==="measured"),rows=measured.map(r=>r.metrics!);assert.equal(rows.length,PAIRED_NATIVE_DRAG_PLAN.measured);
     const timing=Object.fromEntries(timingKeys.map(key=>{const available=rows.flatMap(r=>r[key]===null?[]:[r[key]!]);return [key,{attempts:rows.length,available:available.length,unavailable:rows.length-available.length,statistics:available.length?calculateBenchmarkStatistics(available):null}]}));
     const counts=Object.fromEntries(countKeys.map(key=>[key,calculateBenchmarkStatistics(rows.map(r=>r[key]))]));
-    return [side,{measuredAttempts:rows.length,timing,counts}];
+    const backendKeys=Object.keys(measured[0]!.backendCounters!) as (keyof DragBackendCounters)[];
+    const backend=Object.fromEntries(backendKeys.map(key=>{const values=measured.flatMap(r=>r.backendCounters![key]===null?[]:[r.backendCounters![key]!]);return [key,{attempts:measured.length,available:values.length,unavailable:measured.length-values.length,statistics:values.length?calculateBenchmarkStatistics(values):null}]}));
+    return [side,{measuredAttempts:rows.length,timing,counts,backend}];
   }));
 }

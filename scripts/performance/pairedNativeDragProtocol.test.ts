@@ -82,11 +82,11 @@ test("predeclared smoke/measurement order is alternating paired AB/BA with exact
 test("cancel and delayed-response negative require zero native writes and original current geometry; late projected geometry is refused",()=>{
   const base=frame(0,250,"formal",10),{inputSequence,...unbound}=base;assert.equal(inputSequence,0);
   const restored={...unbound,kind:"formal" as const};
-  const good={clock:"webview" as const,gesture,ordinary:true,admitted:true,trustedEscape:true,cancelAt:200,beforeVersion:10,afterVersion:10,beforeSourceSha256:initialHash,afterSourceSha256:initialHash,
-    sourceWrites:0,restoredFrame:restored,laterFrames:[{...restored,paintId:"after-cancel",at:350}],surface};
+  const input=rawFixture();const good={clock:"webview" as const,gesture,ordinary:true,admitted:true,trustedEscape:true,cancelAt:4050,beforeVersion:10,afterVersion:10,beforeSourceSha256:initialHash,afterSourceSha256:initialHash,
+    sourceWrites:0,targetPath:"Motion.A",snapOff:true,zoom:input.zoom,down:input.down,moves:input.moves,up:input.up,driverPageOrigin:input.driverPageOrigin,driver:{...input.driver,terminal:"native-cancel" as const,escapeSentAt:14001,escapeReturnedAt:14002,upSentAt:14003,upReturnedAt:14004},restoredFrame:{...restored,at:4060},laterFrames:[{...restored,paintId:"after-cancel",at:4300}],surface};
   assert(verifyCancelledNativeDrag(good,oracle));assert(!verifyCancelledNativeDrag({...good,sourceWrites:1},oracle));assert(!verifyCancelledNativeDrag({...good,afterVersion:11},oracle));
   assert(!verifyCancelledNativeDrag({...good,laterFrames:[frame(20,350,"preview",10)]},oracle));
-  assert(!verifyCancelledNativeDrag({...good,restoredFrame:frame(20,250,"formal",10)},oracle));
+  assert(!verifyCancelledNativeDrag({...good,restoredFrame:{...good.restoredFrame,geometry:oracle.geometryAt(deltaAt(20))}},oracle));
 });
 
 // At the predeclared native Reset View transform, both sides must see the

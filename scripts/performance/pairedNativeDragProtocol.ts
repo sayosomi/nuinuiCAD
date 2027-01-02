@@ -44,17 +44,13 @@ const validReceipt=(receipt:DragSourceReceipt,gesture:string,operation:DragSourc
   receipt.beforeVersion===before&&receipt.afterVersion===before+1&&receipt.writes===1&&receipt.beforeSourceSha256===oldHash&&receipt.afterSourceSha256===newHash&&
   finite(receipt.webviewReceivedAt)&&receipt.host.clock==="extension-host"&&finite(receipt.host.requestReceivedAt)&&finite(receipt.host.sourceWrittenAt)&&receipt.host.sourceWrittenAt>=receipt.host.requestReceivedAt;
 
-/** Pure evidence admission. Receipts must originate from the real native
- * gesture and production draw; Workers/queued responses are not frames. */
-export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):NativeDragAnalysis{
-  const problems:string[]=[];const fail=(reason:string)=>{if(!problems.includes(reason))problems.push(reason);};
-  const initial=oracle.geometryAt({x:0,y:0}),base=raw.down.sourceVersion;
-  const target=oracle.scenario==="cartesian"?"Motion.A":"Motion.Curve/start";
-  if(!Number.isSafeInteger(base)||base<1||raw.clock!=="webview"||!raw.ordinary||!raw.admitted||raw.targetPath!==target||!raw.snapOff||!Number.isFinite(raw.zoom)||raw.zoom<=0||!raw.gesture)fail("gesture-admission");
-  if(raw.writesBeforeRelease!==0)fail("pre-release-native-write");
+type NativeDragPointerRaw=Pick<NativeDragRaw,"gesture"|"zoom"|"down"|"moves"|"up"|"driver"|"driverPageOrigin">;
+/** Same native input custody for release and negative Escape controls. */
+export function inspectNativeDragPointerStream(raw:NativeDragPointerRaw,terminal:PointerStreamDriverReceipt["terminal"]){
+  const problems:string[]=[];const fail=(reason:string)=>{if(!problems.includes(reason))problems.push(reason)};const base=raw.down.sourceVersion;
   const sent=raw.driver.dispatches,driverSentMoves=sent.length;
   const localClient=(p:DragPoint):DragPoint=>({x:p.x-raw.driverPageOrigin.x,y:p.y-raw.driverPageOrigin.y});
-  if(raw.driver.clock!=="driver"||raw.driver.terminal!=="native-release"||raw.driver.escapeSentAt!==undefined||raw.driver.escapeReturnedAt!==undefined||driverSentMoves!==PAIRED_NATIVE_DRAG_PLAN.moves||raw.driver.plannedStartAt!==raw.driver.downReturnedAt)fail("driver-move-count");
+  if(raw.driver.clock!=="driver"||raw.driver.terminal!==terminal||driverSentMoves!==PAIRED_NATIVE_DRAG_PLAN.moves||raw.driver.plannedStartAt!==raw.driver.downReturnedAt)fail("driver-move-count");
   let previousTransport=raw.driver.plannedStartAt;
   for(const [i,d] of sent.entries()){
     if(d.sequence!==i+1||d.plannedAt!==raw.driver.plannedStartAt+(i+1)*PAIRED_NATIVE_DRAG_PLAN.intervalMs||!finite(d.sentAt)||!finite(d.transportReturnedAt)||
@@ -63,7 +59,13 @@ export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):Nat
     if(!Number.isFinite(local.x)||!Number.isFinite(local.y)||Math.hypot(local.x-raw.down.client.x-PAIRED_DRAG_DELTA.x*raw.zoom*t,local.y-raw.down.client.y+PAIRED_DRAG_DELTA.y*raw.zoom*t)>1)fail("driver-planned-position");
     previousTransport=d.transportReturnedAt;
   }
-  if(raw.driver.upSentAt<previousTransport+PAIRED_NATIVE_DRAG_PLAN.settleMs||raw.driver.upReturnedAt<raw.driver.upSentAt)fail("driver-release-hold");
+  if(terminal==="native-release"){
+    if(raw.driver.escapeSentAt!==undefined||raw.driver.escapeReturnedAt!==undefined||raw.driver.upSentAt<previousTransport+PAIRED_NATIVE_DRAG_PLAN.settleMs)fail("driver-release-hold");
+  }else{
+    const {escapeSentAt,escapeReturnedAt}=raw.driver;
+    if(escapeSentAt===undefined||escapeReturnedAt===undefined||!finite(escapeSentAt)||!finite(escapeReturnedAt)||escapeSentAt<previousTransport+PAIRED_NATIVE_DRAG_PLAN.settleMs||escapeReturnedAt<escapeSentAt||raw.driver.upSentAt<escapeReturnedAt)fail("driver-cancel-order");
+  }
+  if(!finite(raw.driver.upSentAt)||!finite(raw.driver.upReturnedAt)||raw.driver.upReturnedAt<raw.driver.upSentAt)fail("driver-release-hold");
   if(!raw.moves.length||raw.moves.length>driverSentMoves)fail("delivered-moves");
   const pointerMatches=(p:DeliveredPointer)=>p.trusted&&p.pointerId===raw.down.pointerId&&p.gesture===raw.gesture&&finite(p.at)&&Number.isFinite(p.client.x)&&Number.isFinite(p.client.y)&&p.sourceVersion===base;
   if(!pointerMatches(raw.down)||raw.down.sequence!==0||raw.down.buttons!==1||!pointerMatches(raw.up)||raw.up.buttons!==0)fail("pointer-identity-or-pre-release-write");
@@ -76,11 +78,24 @@ export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):Nat
     previous=move;
   }
   if(raw.up.sequence!==previous.sequence+1||raw.up.at<previous.at)fail("release-order");
-  const byMove=new Map(raw.moves.map(m=>[m.sequence,m])),lastMove=raw.moves.at(-1),firstMove=raw.moves[0];
+  const lastMove=raw.moves.at(-1);
   const lastDelta=lastMove?pointDelta(raw.down,lastMove,raw.zoom):{x:0,y:0};
   const lastSent=sent.at(-1);
   if(!lastMove||!lastSent||Math.hypot(lastMove.client.x-localClient(lastSent.client).x,lastMove.client.y-localClient(lastSent.client).y)>pointerToleranceCssPx||
     Math.hypot((lastDelta.x-PAIRED_DRAG_DELTA.x)*raw.zoom,(lastDelta.y-PAIRED_DRAG_DELTA.y)*raw.zoom)>pointerToleranceCssPx)fail("final-delivered-displacement");
+  return {problems,driverSentMoves,lastDelta};
+}
+
+/** Pure evidence admission. Receipts must originate from the real native
+ * gesture and production draw; Workers/queued responses are not frames. */
+export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):NativeDragAnalysis{
+  const problems:string[]=[];const fail=(reason:string)=>{if(!problems.includes(reason))problems.push(reason);};
+  const initial=oracle.geometryAt({x:0,y:0}),base=raw.down.sourceVersion;
+  const target=oracle.scenario==="cartesian"?"Motion.A":"Motion.Curve/start";
+  if(!Number.isSafeInteger(base)||base<1||raw.clock!=="webview"||!raw.ordinary||!raw.admitted||raw.targetPath!==target||!raw.snapOff||!Number.isFinite(raw.zoom)||raw.zoom<=0||!raw.gesture)fail("gesture-admission");
+  if(raw.writesBeforeRelease!==0)fail("pre-release-native-write");
+  const pointerProof=inspectNativeDragPointerStream(raw,"native-release");for(const problem of pointerProof.problems)fail(problem);
+  const {driverSentMoves,lastDelta}=pointerProof,byMove=new Map(raw.moves.map(m=>[m.sequence,m])),lastMove=raw.moves.at(-1),firstMove=raw.moves[0];
   const expectedAfter=oracle.geometryAt(lastDelta),expectedSource=oracle.verifyReleaseSource(lastDelta,raw.source.beforeRootText,raw.source.afterRootText);
   const seenPaint=new Set<string>();let lastPaintAt=raw.down.at,lastAdvanced=-1,lastAdvancedTarget=targetCoordinates(oracle.scenario,initial);
   let maxTargetProgress=0;
@@ -145,14 +160,14 @@ export function pairedNativeDragSchedule(purpose:"smoke"|"measurement"):readonly
   }).flat();
 }
 
-export type CancelledNativeDragRaw=Readonly<{clock:"webview";gesture:string;ordinary:boolean;admitted:boolean;trustedEscape:boolean;cancelAt:number;beforeVersion:number;afterVersion:number;
-  beforeSourceSha256:string;afterSourceSha256:string;sourceWrites:number;restoredFrame:UnboundFormalDragFrame;laterFrames:readonly (DragFrame|UnboundFormalDragFrame)[];surface:BenchmarkRenderSurface}>;
+export type CancelledNativeDragRaw=Readonly<NativeDragPointerRaw&{clock:"webview";gesture:string;ordinary:boolean;admitted:boolean;trustedEscape:boolean;cancelAt:number;beforeVersion:number;afterVersion:number;
+  beforeSourceSha256:string;afterSourceSha256:string;sourceWrites:number;targetPath:string;snapOff:boolean;restoredFrame:UnboundFormalDragFrame;laterFrames:readonly (DragFrame|UnboundFormalDragFrame)[];surface:BenchmarkRenderSurface}>;
 /** Cancellation/delayed-response negative control, never a timing sample. */
 export function verifyCancelledNativeDrag(raw:CancelledNativeDragRaw,oracle:NativeDragOracle):boolean{
   const initial=oracle.geometryAt({x:0,y:0});
   const restored=(frame:DragFrame|UnboundFormalDragFrame)=>!("inputSequence" in frame)&&frame.gesture===raw.gesture&&frame.current&&frame.kind==="formal"&&frame.sourceVersion===raw.beforeVersion&&
     sameSurface(frame.surface,raw.surface)&&verifyPairedDragRows(frame.geometry,initial)&&finite(frame.at);
-  return raw.clock==="webview"&&!!raw.gesture&&raw.ordinary&&raw.admitted&&raw.trustedEscape&&finite(raw.cancelAt)&&raw.sourceWrites===0&&raw.afterVersion===raw.beforeVersion&&
+  return inspectNativeDragPointerStream(raw,"native-cancel").problems.length===0&&raw.clock==="webview"&&!!raw.gesture&&raw.targetPath===(oracle.scenario==="cartesian"?"Motion.A":"Motion.Curve/start")&&raw.snapOff&&raw.ordinary&&raw.admitted&&raw.trustedEscape&&finite(raw.cancelAt)&&raw.cancelAt>=raw.moves.at(-1)!.at&&raw.up.at>=raw.cancelAt&&raw.beforeVersion===raw.down.sourceVersion&&raw.sourceWrites===0&&raw.afterVersion===raw.beforeVersion&&
     raw.beforeSourceSha256===oracle.initialSourceSha256&&raw.afterSourceSha256===oracle.initialSourceSha256&&restored(raw.restoredFrame)&&raw.restoredFrame.at>=raw.cancelAt&&
     raw.laterFrames.every(frame=>restored(frame)&&frame.at>=raw.restoredFrame.at);
 }
