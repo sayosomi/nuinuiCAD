@@ -427,5 +427,10 @@ export function inspectFormalLayerMembership(sources:ReadonlyMap<string,string>,
   }
   // Returned as static proof facts only; shared canonical Layer resolver
   // remains a separate consumer. No guessed runtime identity.
-  return {definition,ownerRange,declarations,references,applications:[...applications.values()],selectedHandle,leaves,...(origin?{origin}:{}),sourceSites:sites}
+  const drawingLeaves=drawn.map(leaf=>{
+    if(!leaf.trace)return invalid()
+    return {drawingPath:leaf.path,site:siteFor(leaf.call),kind:leaf.kind,drawingFieldSlots:leaf.trace.fields,
+      ...(leaf.trace.application?{application:leaf.trace.application}:{})}
+  })
+  return {definition,ownerRange,declarations,references,applications:[...applications.values()],selectedHandle,leaves,drawingLeaves,...(origin?{origin}:{}),sourceSites:sites}
 }

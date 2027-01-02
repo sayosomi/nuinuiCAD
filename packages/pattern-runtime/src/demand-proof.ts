@@ -21,10 +21,11 @@ function admit(condition:unknown,node:ts.Node):asserts condition{
 
 // Emit only from the checked original tree. No second parse of instrumented
 // text, invented call IDs, or type-based substitution for a runtime callee.
-export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,observeSource=false,motionRequest?:SelectiveMotionRequest,previousProgram?:ts.Program){
+export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,observeSource=false,motionRequest?:SelectiveMotionRequest,previousProgram?:ts.Program,researchLayerRoot?:import('./source-sites.ts').Definition){
+  if(researchLayerRoot&&(!observeSource||motionRequest))throw Error('Invalid private Layer-intent research mode')
   const program=createProgram(sources,sdk,identity.entry.file,previousProgram)
   const checker=program.getTypeChecker()
-  const sites=analyzeProgramSites(identity,program,true)
+  const sites=analyzeProgramSites(identity,program,true,false,!!researchLayerRoot)
   if(sites.hasAuthorDiagnostics||!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName))
     throw Error('Unsupported selective Canvas: expected a type-checked local preview')
   const motionSite=motionRequest&&sites.calls.find(call=>call.id===motionRequest.site&&(call.operation==='point'||call.operation==='offset'||call.operation==='polar'||call.operation==='between'))
@@ -72,7 +73,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const definitionKey=(definition:import('./source-sites.ts').Definition)=>JSON.stringify([definition.file,definition.range.start,definition.range.end])
   let sequentialReadCount=0
   const possibleEdges:PartEdge[]=[],geometryOwners=new Map<string,string>()
-  let staticRoot:string|undefined,activeOwner:string|undefined
+  let staticRoot:string|undefined,activeOwner:string|undefined,researchOwnerSeen=false
   let usesBuiltinLayer=false
   for(const file of program.getSourceFiles()){
     const path=authorPath(file.fileName)
@@ -113,6 +114,59 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     }
     function memo(node:ts.Node,body:string){
       return `${helper}.memo(${slotOf(node)},()=> (${body}))`
+    }
+    function inResearchLayerRoot(){
+      return !!researchLayerRoot&&researchLayerRoot.file===path&&activeOwner===path+':part:'+researchLayerRoot.range.start
+    }
+    // The only non-record leaf admitted by the experimental shell roster
+    // is one checked direct primitive or a prior local const alias to it.
+    // Its actual geometry is not evaluated by metadata inspection.
+    function researchGeometryProducer(value:ts.Expression){
+      let candidate=value,sourceCell:string|undefined
+      if(ts.isIdentifier(value)){
+        const target=declaration(value)
+        if(!target||!ts.isVariableDeclaration(target)||!target.initializer||!ts.isVariableDeclarationList(target.parent)||
+          !(target.parent.flags&ts.NodeFlags.Const)||!ts.isVariableStatement(target.parent.parent)||
+          target.end>=value.getStart(file))return
+        let scope:ts.Node=value
+        while(!ts.isFunctionLike(scope)&&!ts.isSourceFile(scope))scope=scope.parent
+        if(!ts.isArrowFunction(scope)||target.parent.parent.parent!==scope.body)return
+        candidate=target.initializer;sourceCell=value.getText(file)
+      }
+      if(!ts.isCallExpression(candidate)||candidate.questionDotToken)return
+      const site=calls.get(candidate.getStart(file))
+      if(site&&site.call.end===candidate.end&&(site.operation==='point'||site.operation==='segment'))return {site:site.id,sourceCell}
+    }
+    function researchGeometryCell(node:ts.Node,value:ts.Expression,owner:ts.VariableDeclaration|SequentialFieldNode){
+      const producer=researchGeometryProducer(value)
+      return producer?helper+'.researchGeometryCell('+slotOf(node)+','+JSON.stringify(producer.site)+','+(producer.sourceCell??'undefined')+',()=>('+expression(value,owner)+'))':memo(node,expression(value,owner))
+    }
+    function researchFieldCell(property:ts.PropertyAssignment|ts.ShorthandPropertyAssignment,value:ts.Expression,owner:ts.VariableDeclaration|SequentialFieldNode):string{
+      if(!inResearchLayerRoot())return memo(property,expression(value,owner))
+      if(ts.isObjectLiteralExpression(value))return helper+'.researchRecordCell('+slotOf(property)+',()=>('+expression(value,owner)+'))'
+      if(ts.isCallExpression(value)&&calls.get(value.getStart(file))?.operation==='inLayer'){
+        const site=calls.get(value.getStart(file))!,proof=site.presentation,handle=site.layerOperand
+        admit(proof&&site.call.end===value.end&&proof.mode==='inline'&&!proof.transformRecord&&
+          (proof.kind==='body'||proof.kind==='record')&&proof.part.start===researchLayerRoot!.range.start&&proof.part.end===researchLayerRoot!.range.end&&
+          handle&&('builtin' in handle||handle.scope==='local')&&value.arguments.length===2,value)
+        const [target,operand]=value.arguments as readonly ts.Expression[]
+        // First research cohort is direct structural literal only. A local
+        // traced record alias is not a shape-only callback.
+        admit(proof.kind!=='record'||ts.isObjectLiteralExpression(target!),value)
+        const targetCell=ts.isObjectLiteralExpression(target!)?helper+'.researchRecordCell('+slotOf(target!)+',()=>('+expression(target!,owner)+'))':researchGeometryCell(target!,target!,owner)
+        return helper+'.researchLayerField('+slotOf(property)+','+JSON.stringify(site.id)+','+value.expression.getText(file)+','+targetCell+','+memo(operand!,expression(operand!,owner))+','+
+          JSON.stringify({path:proof.path,kind:proof.kind,order:site.call.end,standalone:false})+')'
+      }
+      if(ts.isIdentifier(value)){
+        const target=declaration(value)
+        // Only direct authentic local named/default Layer handle cells.
+        // This tags a field at actual registration, not a published handle.
+        const call=target&&ts.isVariableDeclaration(target)&&target.initializer&&ts.isCallExpression(target.initializer)?calls.get(target.initializer.getStart(file)):undefined
+        if(target&&(isSdkDefaultLayer(checker,value)||call?.operation==='layer'&&call.layerDeclaration?.part?.start===researchLayerRoot!.range.start&&
+          call.layerDeclaration.part.end===researchLayerRoot!.range.end))
+          return helper+'.researchHandleCell('+slotOf(property)+',()=>('+expression(value,owner)+'))'
+      }
+      return researchGeometryCell(property,value,owner)
     }
     function factory(node:ts.VariableDeclaration,operation:string){
       const call=node.initializer
@@ -404,7 +458,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           const name=key(prop.name)
           admit(!keys.has(name),prop)
           keys.add(name)
-          return name+':'+memo(prop,emit(ts.isPropertyAssignment(prop)?prop.initializer:prop.name))
+          return name+':'+researchFieldCell(prop,ts.isPropertyAssignment(prop)?prop.initializer:prop.name,owner)
         })
         return helper+'.record({'+fields.join(',')+'})'
       }
@@ -490,6 +544,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         return helper+'.layer('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+node.arguments[0]!.getText(file)+')'
       }
       if(site.operation==='style'||site.operation==='inLayer'){
+        admit(!inResearchLayerRoot(),node)
         // For checked, properly nested or disjoint calls, end offsets are
         // JavaScript's argument-before-callee evaluation order. A nested
         // transparent application executes before its outer application.
@@ -682,6 +737,13 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         activeOwner=path+':'+(part?'part':'canvas')+':'+node.name.getStart(file)
         if(!part&&path===identity.entry.file&&node.name.text===identity.entry.exportName)staticRoot=activeOwner
       }
+      if(inResearchLayerRoot()){
+        admit(!researchOwnerSeen&&part&&top&&callback.parameters.length===0&&ts.isBlock(callback.body)&&
+          node.name.getStart(file)===researchLayerRoot!.range.start&&node.name.end===researchLayerRoot!.range.end,callback)
+        researchOwnerSeen=true
+        for(const call of sites.calls)if(call.file===path&&call.call.start>=callback.getStart(file)&&call.call.end<=callback.end)
+          admit(['point','segment','layer','inLayer'].includes(call.operation),callback)
+      }
       const body=callback.body,locals:string[]=[]
       let result:ts.Expression,hasSequential=false
       if(ts.isBlock(body)){
@@ -793,6 +855,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   }
   for(const node of graph.keys())visit(node)
   const hasLayer=usesBuiltinLayer||!!sites.layerPublications?.length||sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+  if(researchLayerRoot&&!researchOwnerSeen)throw Error('Missing private Layer-intent research owner')
   if(observeSource&&!staticRoot)throw Error('Missing static selective Canvas topology')
   // Sequential boxes earn read-only original Source occurrences here.
   // Existing edit/drag/cold-probe unique write topology is a later scope.

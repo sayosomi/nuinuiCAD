@@ -34,7 +34,7 @@ function safeRecord(node:ts.ObjectLiteralExpression){
 
 // Admit only direct named-data slots. A spread, computed property, arbitrary
 // function or sibling duplicate cannot manufacture a presentation occurrence.
-function resultPath(node:ts.Node,root:ts.Expression,isPresentation:ValuePredicate=()=>false):string[]|undefined{
+function resultPath(node:ts.Node,root:ts.Expression,isPresentation:ValuePredicate=()=>false,fieldSpans?:{start:number;end:number}[]):string[]|undefined{
   const path:string[]=[]
   while(node!==root){
     const parent:ts.Node=node.parent
@@ -44,7 +44,7 @@ function resultPath(node:ts.Node,root:ts.Expression,isPresentation:ValuePredicat
       &&ts.isObjectLiteralExpression(parent.parent)&&safeRecord(parent.parent)){
       const key=propertyName(parent.name)
       if(key===undefined)return
-      path.unshift(key);node=parent.parent;continue
+      path.unshift(key);fieldSpans?.unshift({start:parent.getStart(),end:parent.end});node=parent.parent;continue
     }
     return
   }
@@ -215,7 +215,7 @@ export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpre
 
 // A direct immutable Layer-valued return slot has no geometry body, but
 // its actual named publication is as mandatory as a drawable occurrence.
-function layerPublicationTarget(node:ts.Expression,isPart:ValuePredicate,isHandle:ValuePredicate){
+function layerPublicationTarget(node:ts.Expression,isPart:ValuePredicate,isHandle:ValuePredicate,includeFields=false){
   // Cheap structural prefilter: do not rescan a Part for identifiers in
   // calculations, import lists, or local variable declarations.
   let cursor:ts.Node=node
@@ -231,10 +231,11 @@ function layerPublicationTarget(node:ts.Expression,isPart:ValuePredicate,isHandl
   if(!isHandle(node))return
   const owner=enclosingPart(node,isPart)
   if(!owner)return
-  const path=resultPath(node,owner.root)
+  const fieldSpans=includeFields?[] as {start:number;end:number}[]:undefined
+  const path=resultPath(node,owner.root,undefined,fieldSpans)
   if(!path||!path.length||owner.explicit&&path[0]!=='drawing'&&path[0]!=='refs')return
   const part={start:owner.part.getStart(),end:owner.part.getEnd()}
-  return owner.explicit&&path[0]==='refs'?{kind:'refs' as const,part,path:path.slice(1)}:
+  return owner.explicit&&path[0]==='refs'?{kind:'refs' as const,part,path:path.slice(1),...(fieldSpans?{fieldSpans}:{})}:
     {kind:'drawing' as const,part,path:owner.explicit?path.slice(1):path}
 }
 export function layerPublicationPath(node:ts.Expression,isPart:ValuePredicate,isHandle:ValuePredicate){
@@ -244,8 +245,9 @@ export function layerPublicationPath(node:ts.Expression,isPart:ValuePredicate,is
 }
 // Private checked metadata only. Not a drawing publication or body path.
 export function layerReferencePublicationPath(node:ts.Expression,isPart:ValuePredicate,isHandle:ValuePredicate){
-  const publication=layerPublicationTarget(node,isPart,isHandle)
-  return publication?.kind==='refs'&&publication.path.length?publication:undefined
+  const publication=layerPublicationTarget(node,isPart,isHandle,true)
+  return publication?.kind==='refs'&&publication.path.length&&publication.fieldSpans?
+    {kind:publication.kind,part:publication.part,path:publication.path,fieldSpans:publication.fieldSpans}:undefined
 }
 
 export type LayerDeclarationProof=Readonly<{name:string;part?:Readonly<{start:number;end:number}>}>

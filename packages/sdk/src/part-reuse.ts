@@ -12,7 +12,7 @@ export function nonDrawableSelectedMember(path:readonly string[]):never{
 export const layerHandles=new WeakMap<object,Readonly<{name:string;builtin:boolean}>>()
 const DEFAULT_LAYER_ID='source-layer:builtin:default'
 type LayerDeclaration=Readonly<{id:string;name:string;site:string;instance:string;ordinal:number;frames:readonly SourceFrame[]}>
-type LayerRecording={declarations:Map<object,LayerDeclaration>;applications:PresentationRecording;publishedCensus:unknown[];operands:unknown[];publishedChars:number;operandChars:number;chars:number}
+type LayerRecording={declarations:Map<object,LayerDeclaration>;applications:PresentationRecording;publishedCensus:unknown[];operands:Readonly<{site:string;instance:string;id:string}>[];publishedChars:number;operandChars:number;chars:number}
 
 export const groups = new WeakMap<object, Readonly<{
   members: readonly (Point | Path | Group)[]
@@ -587,17 +587,37 @@ export function captureLayerPublication(value:object,path:readonly string[]){
 }
 // Separate capture at the actual argument boundary, before assigning the
 // target occurrence. Same-named handles are never interchangeable.
-export function captureLayerOperand(site:string,handle:object){
+function actualLayerOperand(site:string,handle:object){
   const source=transaction?.source
   if(!source?.bindingMode)return
   const owner=currentFrame()?.sourceFrame,info=layerHandles.get(handle)
   if(!owner||!info||source.disabled)throw Error('Layer operand is not certified')
   const layers=source.layer??=newLayerRecording(),id=info.builtin?DEFAULT_LAYER_ID:layers.declarations.get(handle)?.id
   if(!id)throw Error('Layer operand has no current declaration')
-  const row={site,instance:owner.instance,id}
+  return {layers,row:{site,instance:owner.instance,id}}
+}
+export function captureLayerOperand(site:string,handle:object){
+  const actual=actualLayerOperand(site,handle)
+  if(!actual)return
+  const {layers,row}=actual
   layers.operandChars+=JSON.stringify(row).length
   if(layers.operands.length>=10000||layers.operandChars>1024*1024)throw Error('Layer operand limit exceeded')
   layers.operands.push(row)
+}
+// Same actual Layer handle/owner authentication, separate from the ordinary
+// concrete ledger. No presentation occurrence is claimed here.
+export function researchDeferredLayerOperand(site:string,handle:object){
+  const actual=actualLayerOperand(site,handle)
+  if(!actual)throw Error('Missing research deferred Layer operand')
+  return actual.row
+}
+// Isolated research terminal only. Actual declaration and argument ledgers
+// are not ordinary concrete application receipts or drawing publications.
+export function researchDeferredLayerLedger(){
+  const source=transaction?.source,layers=source?.layer
+  if(!source?.bindingMode||source.disabled)throw Error('Missing research Layer ledger')
+  return {declarations:[...(layers?.declarations.values()??[])],concreteOperands:[...(layers?.operands??[])],
+    concreteApplications:layers?.applications.count??0,publications:layers?.publishedCensus.length??0}
 }
 export function recordLayerApplication(site:string,path:readonly string[],target:object,kind:PresentationKind,handle:object){
   const source=transaction?.source
@@ -607,6 +627,19 @@ export function recordLayerApplication(site:string,path:readonly string[],target
   const layers=source.layer??=newLayerRecording(),id=info.builtin?DEFAULT_LAYER_ID:layers.declarations.get(handle)?.id
   if(!id)throw Error('Layer handle has no current declaration')
   occurrenceApplication(layers.applications,site,owner,path,target,kind,Object.freeze({layer:id}))
+}
+// Actual recorded concrete application, observed without manufacturing a
+// returned Part or ordinary drawing receipt. The exact target object must be
+// the one just supplied to the canonical application owner.
+export function researchSelectedLayerApplication(site:string,target:object,leaf:object){
+  const source=transaction?.source,owner=currentFrame()?.sourceFrame
+  if(!source?.bindingMode||source.disabled||!owner)throw Error('Missing research selected Layer owner')
+  const rows=source.layer?.applications.byInstance.get(owner.instance)?.filter(row=>row.site===site)??[]
+  const origin=source.receipts.get(leaf)
+  if(rows.length!==1||rows[0]!.target!==target||!origin)throw Error('Missing actual selected Layer application')
+  const {target:_target,...row}=rows[0]!
+  void _target
+  return {application:row,origin,inputs:[...source.uses]}
 }
 export function rememberPresentationSnapshot(snapshot:object,original:object){
   const source=transaction?.source

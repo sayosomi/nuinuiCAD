@@ -1,4 +1,4 @@
-import {defaultEffectiveDrawableLayer,resolveOccurrenceLayer,type EffectiveDrawableLayer,type SourceLayerAssignment} from './effectiveDrawableLayer'
+import {defaultEffectiveDrawableLayer,resolveOccurrenceLayer,type EffectiveDrawableLayer,type SourceLayerAssignment} from './effectiveOccurrenceLayer'
 import {lastPresentationAttribute,orderPresentationContributions} from './presentationContributionOrder'
 
 export type OccurrenceLayerDefinition=Readonly<EffectiveDrawableLayer>
