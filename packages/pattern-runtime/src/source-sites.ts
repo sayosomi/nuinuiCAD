@@ -1533,7 +1533,7 @@ function syntacticPartCallee(source:ts.SourceFile,callback:ReturnGeometryTarget[
 // A native Source context click in the indentation or trailing horizontal
 // whitespace of the same return line still belongs to that statement. Do
 // not consume a neighboring statement, comment, or adjacent empty line.
-function returnStatementContextRange(source:ts.SourceFile,node:ts.ReturnStatement):Span{
+function returnStatementContextRange(source:ts.SourceFile,node:ts.Statement):Span{
   const span=range(node),line=source.getLineAndCharacterOfPosition(span.start).line
   const start=source.getLineStarts()[line]!
   let end=span.end
@@ -1601,11 +1601,17 @@ function geometryCandidateKind(checker:ts.TypeChecker,type:ts.Type,depth=0):Retu
 }
 type NamedObjectTarget=Readonly<{callback:ts.ArrowFunction|ts.FunctionExpression;object:ts.ObjectLiteralExpression;statement:ts.VariableStatement;declaration:ts.VariableDeclaration;annotation:ts.TypeReferenceNode;range:Span}>
 function namedObjectTargets(source:ts.SourceFile){
-  const targets:NamedObjectTarget[]=[]
+  const targets:NamedObjectTarget[]=[],namedTypes=new Set<string>()
+  for(const statement of source.statements){
+    if(!ts.isImportDeclaration(statement)||!ts.isStringLiteral(statement.moduleSpecifier)||statement.moduleSpecifier.text!=='@nuinuicad/sdk')continue
+    const bindings=statement.importClause?.namedBindings
+    if(bindings&&ts.isNamedImports(bindings))for(const element of bindings.elements)if((element.propertyName??element.name).text==='Named')namedTypes.add(element.name.text)
+  }
+  if(!namedTypes.size)return targets
   function visit(node:ts.Node){
     if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer&&ts.isSatisfiesExpression(node.initializer)&&
       ts.isObjectLiteralExpression(node.initializer.expression)&&ts.isTypeReferenceNode(node.initializer.type)&&ts.isIdentifier(node.initializer.type.typeName)&&
-      node.initializer.type.typeArguments?.length===1&&ts.isVariableDeclarationList(node.parent)&&node.parent.flags&ts.NodeFlags.Const&&
+      namedTypes.has(node.initializer.type.typeName.text)&&node.initializer.type.typeArguments?.length===1&&ts.isVariableDeclarationList(node.parent)&&node.parent.flags&ts.NodeFlags.Const&&
       ts.isVariableStatement(node.parent.parent)&&ts.isBlock(node.parent.parent.parent)){
       const block=node.parent.parent.parent,callback=block.parent
       if((ts.isArrowFunction(callback)||ts.isFunctionExpression(callback))&&returnPartCall(callback)?.explicit&&syntacticPartCallee(source,callback))
@@ -1615,15 +1621,18 @@ function namedObjectTargets(source:ts.SourceFile){
   }
   visit(source);return targets
 }
+function namedObjectContextRange(source:ts.SourceFile,target:NamedObjectTarget){
+  return target.statement.declarationList.declarations.length===1?returnStatementContextRange(source,target.statement):range(target.declaration)
+}
 export function namedObjectContextSpans(text:string):readonly Span[]{
   const source=ts.createSourceFile('named.ts',text,ts.ScriptTarget.Latest,true)
   const targets=namedObjectTargets(source),spans:Span[]=[]
   for(const target of targets){
-    spans.push(target.range)
+    spans.push(namedObjectContextRange(source,target))
     if(!ts.isBlock(target.callback.body))continue
     for(const statement of target.callback.body.statements){
       if(statement===target.statement)break
-      if(ts.isVariableStatement(statement)&&statement.declarationList.flags&ts.NodeFlags.Const)spans.push(range(statement))
+      if(ts.isVariableStatement(statement)&&statement.declarationList.flags&ts.NodeFlags.Const)spans.push(returnStatementContextRange(source,statement))
     }
   }
   return spans
@@ -1888,7 +1897,7 @@ function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:Read
   const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file),checker=program.getTypeChecker()
   if(!source||program.getSyntacticDiagnostics(source).length||selections.some(s=>!Number.isSafeInteger(s.start)||!Number.isSafeInteger(s.end)||s.start<0||s.end<s.start||s.end>source.end))return
   const targets=namedObjectTargets(source)
-  const objectHits=targets.filter(t=>selections.length===1&&selections[0]!.start>=t.range.start&&selections[0]!.end<=t.range.end)
+  const objectHits=targets.filter(t=>{const context=namedObjectContextRange(source,t);return selections.length===1&&selections[0]!.start>=context.start&&selections[0]!.end<=context.end})
   if(objectHits.length>1||targets.length>64)return
   const route=objectHits.length?'object':'source'
   const results:NamedObjectAdditionAnalysis['targets'][number][]=[]
@@ -1913,7 +1922,10 @@ function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:Read
       let valid=true
       for(const selection of selections){
         const cursor=selection.start===selection.end
-        const hits=declarations.filter(decl=>cursor?decl.getStart(source)<=selection.start&&selection.start<=decl.end:decl.getStart(source)<selection.end&&decl.end>selection.start)
+        const hits=declarations.filter(decl=>{
+          const statement=decl.parent.parent,context=ts.isVariableStatement(statement)&&statement.declarationList.declarations.length===1?returnStatementContextRange(source,statement):range(decl)
+          return cursor?context.start<=selection.start&&selection.start<=context.end:decl.getStart(source)<selection.end&&decl.end>selection.start
+        })
         if(!hits.length||cursor&&hits.length!==1){valid=false;break}
         if(!cursor&&statements.some(statement=>statement.getStart(source)<selection.end&&statement.end>selection.start&&
           (!ts.isVariableStatement(statement)||!(statement.declarationList.flags&ts.NodeFlags.Const)||statement===target.statement||statement.getStart(source)>target.statement.getStart(source)))){valid=false;break}
