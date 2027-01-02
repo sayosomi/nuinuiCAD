@@ -29,7 +29,7 @@ export type FormalComputationAuthority=Readonly<{
 const discoveries=new WeakMap<FormalDiscovery,{declaration:FormalOutputDeclaration;identity:ExecutionIdentity}>()
 const preparations=new WeakMap<PreparedFormalComputation,{identity:ExecutionIdentity;declaration:FormalOutputDeclaration;execution:PreparedPattern;seal:string}>()
 
-function declarationCopy(declaration:FormalOutputDeclaration):FormalOutputDeclaration{
+export function declarationCopy(declaration:FormalOutputDeclaration):FormalOutputDeclaration{
   declaration=captureFormalPreparation(declaration).owned
   if(declaration.kind!=='formal-output'||typeof declaration.id!=='string'||!declaration.id||declaration.id.length>1024||
     !/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(declaration.root.exportName)||!declaration.root.file.endsWith('.ts'))
@@ -37,7 +37,7 @@ function declarationCopy(declaration:FormalOutputDeclaration):FormalOutputDeclar
   return Object.freeze({kind:'formal-output',id:declaration.id,root:Object.freeze({...declaration.root}),
     ...(declaration.layout===undefined?{}:{layout:normalizeFormalLayout(declaration.layout)})})
 }
-function savedSnapshot(declaration:FormalOutputDeclaration,state:FormalHostState):PatternSnapshot{
+export function savedSnapshot(declaration:FormalOutputDeclaration,state:FormalHostState):PatternSnapshot{
   if(!state.trusted||!state.permitted||!state.projectId||!state.revision)throw Error('Formal output authority unavailable')
   const files=collectCanvasSources(declaration.root.file,file=>{
     const source=state.read(file)
@@ -46,7 +46,7 @@ function savedSnapshot(declaration:FormalOutputDeclaration,state:FormalHostState
   })
   return {projectId:state.projectId,revision:state.revision,files,dependencies:[]}
 }
-function requireCurrent(declaration:FormalOutputDeclaration,identity:ExecutionIdentity,state:FormalHostState):PatternSnapshot{
+export function requireCurrent(declaration:FormalOutputDeclaration,identity:ExecutionIdentity,state:FormalHostState):PatternSnapshot{
   const selected=state.selectedOutput
   if(!selected||selected.kind!=='formal-output'||selected.id!==declaration.id||
     selected.root.file!==declaration.root.file||selected.root.exportName!==declaration.root.exportName||!sameFormalLayout(selected.layout,declaration.layout))

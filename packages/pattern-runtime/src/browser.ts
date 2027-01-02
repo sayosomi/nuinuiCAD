@@ -7,6 +7,7 @@ import { snapshotWasm, sameWasm } from './artifact.ts'
 import { validSourceInspections, validBindingInspections, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
 import type { PartTrace, SourceOutput, SourceUse, DemandReceipt } from '@nuinuicad/sdk/development'
 import {decodeDemandReceipt} from '@nuinuicad/sdk/development'
+import {SAVED_LAYER_RESEARCH_TERMINAL, takeSavedLayerResearchRequest, captureSavedLayerResearchReply, type SavedLayerResearchRequest,type SavedLayerResearchReply,type DetachedRequest,type TerminalError} from './saved-layer-research-terminal.ts'
 
 const MAX_RESULT_CHARS = 2 * 1024 * 1024
 const MAX_INPUT_CHARS = 512 * 1024
@@ -194,7 +195,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
   private port: MessagePort | undefined
   private pendingPort: MessagePort | undefined
   private settle: ((reply: WorkerReply) => void) | undefined
-  private coldSettle:((reply:ColdProbeReply)=>void)|undefined
+  private detachedCancel:(()=>void)|undefined
   private started = false
   private persistent = false
   private transientCanvas=false
@@ -214,40 +215,54 @@ export class BrowserWorkerTransport implements ExecutionTransport {
 
   runColdProbe(request:ColdProbeRequest):Promise<ColdProbeReply>{
     const expected=coldRequests.get(request);coldRequests.delete(request)
-    if(this.started||!expected||!request.id||!expected.bundle||expected.bundle.length>MAX_BUNDLE_CHARS)return Promise.resolve({status:'error',diagnostic:'Invalid cold probe transport request'})
+    return this.runDetached(request.id,expected,'cold probe',raw=>{
+      if(raw.status!=='cold-probe'||Object.keys(raw).length!==3||typeof raw.coldProbeWire!=='string'||raw.coldProbeWire.length>MAX_RESULT_CHARS)return
+      const reply=Object.freeze({status:'cold-probe' as const,requestId:request.id,coldProbeWire:raw.coldProbeWire})
+      coldReplies.set(reply,request);return reply
+    })
+  }
+
+  [SAVED_LAYER_RESEARCH_TERMINAL](request:SavedLayerResearchRequest):Promise<SavedLayerResearchReply>{
+    return this.runDetached(request.id,takeSavedLayerResearchRequest(request),'saved Layer research',raw=>captureSavedLayerResearchReply(raw,request,MAX_RESULT_CHARS))
+  }
+
+  // Common one-shot opaque-frame lifecycle. The caller chooses the terminal
+  // decoder before dispatch; no received status grants a different lane.
+  private runDetached<T>(id:string,expected:DetachedRequest|undefined,label:string,accept:(raw:Record<string,unknown>)=>T|undefined):Promise<T|TerminalError>{
+    const error=(diagnostic:string):TerminalError=>({status:'error',diagnostic})
+    if(this.started||!expected||!id||!expected.bundle||expected.bundle.length>MAX_BUNDLE_CHARS)return Promise.resolve(error('Invalid '+label+' transport request'))
     this.started=true
     return new Promise(resolve=>{
-      this.coldSettle=resolve
+      const finish=(reply:T|TerminalError)=>{
+        if(!this.detachedCancel)return
+        this.detachedCancel=undefined
+        this.finish(error(label==='cold probe'?'Cold probe terminal retired':label+' terminal retired'))
+        resolve(reply)
+      }
+      this.detachedCancel=()=>finish(error(label==='cold probe'?'Cold probe cancelled':label+' cancelled'))
       const frame=this.owner.createElement('iframe');this.frame=frame;frame.hidden=true
       frame.setAttribute('sandbox','allow-scripts');frame.referrerPolicy='no-referrer'
       const channel=new MessageChannel();this.port=channel.port1;this.pendingPort=channel.port2
       channel.port1.onmessage=event=>{
         this.responses++
-        if(!this.coldSettle)return
+        if(!this.detachedCancel)return
         const raw=event.data
-        if(!raw||typeof raw!=='object'||raw.requestId!==request.id)return
-        if(raw.status==='cold-probe'&&Object.keys(raw).length===3&&typeof raw.coldProbeWire==='string'&&raw.coldProbeWire.length<=MAX_RESULT_CHARS){
-          const reply=Object.freeze({status:'cold-probe' as const,requestId:request.id,coldProbeWire:raw.coldProbeWire})
-          coldReplies.set(reply,request);this.finishCold(reply)
-        }else this.finishCold({status:'error',diagnostic:'Invalid isolated cold probe response'})
+        if(!raw||typeof raw!=='object'||raw.requestId!==id)return
+        let reply:T|undefined
+        try{reply=accept(raw)}catch{/* invalid detached response */}
+        finish(reply??error('Invalid isolated '+label+' response'))
       }
       frame.onload=()=>{
         if(this.frame!==frame)return;frame.onload=null
         try{
           if(!frame.contentWindow)throw Error('Sandbox frame did not initialize')
           this.requests++
-          frame.contentWindow.postMessage({bundle:expected.bundle,wasm:expected.wasm,exportName:expected.entry,publication:request.id,requestId:request.id,persistent:false},'*',[channel.port2])
+          frame.contentWindow.postMessage({bundle:expected.bundle,wasm:expected.wasm,exportName:expected.entry,publication:id,requestId:id,persistent:false},'*',[channel.port2])
           this.pendingPort=undefined
-        }catch(error){this.finishCold({status:'error',diagnostic:String(error instanceof Error?error.message:error)})}
+        }catch(cause){finish(error(String(cause instanceof Error?cause.message:cause)))}
       }
-      try{frame.srcdoc=frameDocument(this.parentNonce);if(!this.owner.body)throw Error('Cold probe host has no body');this.owner.body.appendChild(frame)}catch(error){this.finishCold({status:'error',diagnostic:String(error instanceof Error?error.message:error)})}
+      try{frame.srcdoc=frameDocument(this.parentNonce);if(!this.owner.body)throw Error(label==='cold probe'?'Cold probe host has no body':label+' host has no body');this.owner.body.appendChild(frame)}catch(cause){finish(error(String(cause instanceof Error?cause.message:cause)))}
     })
-  }
-
-  private finishCold(reply:ColdProbeReply){
-    const settle=this.coldSettle;this.coldSettle=undefined
-    this.finish({status:'error',diagnostic:'Cold probe terminal retired'})
-    settle?.(reply)
   }
 
   run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false,transientCanvas=false,publication?:PartPublication,freshSelectiveMotion?:true): Promise<WorkerReply> {
@@ -474,7 +489,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
   }
 
   dispose(): void {
-    if(this.coldSettle){this.finishCold({status:'error',diagnostic:'Cold probe cancelled'});return}
+    if(this.detachedCancel){this.detachedCancel();return}
     // Removing the isolated frame tears down its Worker. No execution falls
     // back to a less-restricted host on timeout, cancellation or startup error.
     this.finish({ status: 'error', diagnostic: 'Isolation session disposed' })
