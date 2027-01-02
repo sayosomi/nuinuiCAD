@@ -1371,6 +1371,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       let pointCreation:CreationRun|undefined
       type CreationCommit={run:number;request:number;generation:number;sites:SourceSites;readPlan?:SelectivePlan;plan:CoordinatePointPlan;document:vscode.TextDocument;version:number;edits:readonly ArgumentEdit[];fingerprint:string;path:readonly string[];authoring?:{id:number;offset:number};nativeDone?:true;observed?:true;candidate?:Extract<PreviewViewMessage,{type:'candidate'}>}
       let expectedPointCommit:CreationCommit|undefined
+      // All outgoing renderer messages, including acknowledged requests,
+      // carry the same renderer incarnation. A retired native tab renderer
+      // must never receive a Step or draggable roster from its successor.
+      const postMessage=(m:PreviewHostMessage)=>panel.webview.postMessage(previewInstance?{...m,previewInstance}:m)
       const post=(m:PreviewHostMessage)=>{
         if(disposed||!ready)return
         if(m.type==='invalidate'&&m.diagnostic){
@@ -1379,7 +1383,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(retired||!vscode.workspace.isTrusted){rootDiscovery=undefined;previewArtifacts.retire();m={...m,retireArtifact:true}}
           else previewArtifacts.invalidate()
         }
-        void panel.webview.postMessage(previewInstance?{...m,previewInstance}:m)
+        void postMessage(m)
       }
       const retireColdNavigation=(owner=coldNavigation,notify=true,failed=false,close=false)=>{
         if(!owner||coldNavigation!==owner)return
@@ -2137,7 +2141,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const message={type:'draggableRoster' as const,generation,request:request.raw.request,paths:request.paths}
           request.sending=true
           const onFailure=()=>{if(pendingDraggableRoster===request){request.sending=false;if(request.retryOnVisible){request.retryOnVisible=false;flushDraggableRoster()}}}
-          void panel.webview.postMessage(message).then(delivered=>{
+          void postMessage(message).then(delivered=>{
             if(pendingDraggableRoster!==request)return
             request.sending=false
             if(delivered){
@@ -2404,7 +2408,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       const postStep=(step:StepRequest,message:PreviewHostMessage)=>{
         if(disposed||!ready){recoverStep(step);return}
-        try{void Promise.resolve(panel.webview.postMessage(message)).then(delivered=>{
+        try{void Promise.resolve(postMessage(message)).then(delivered=>{
           if(!delivered)recoverStep(step)
         },()=>recoverStep(step))}catch{recoverStep(step)}
       }
