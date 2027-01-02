@@ -1318,7 +1318,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       // reconstructed from text alone. An unwritten Pick owns no ledger.
       const retireFresh=(ledger=freshLedger??expectedFreshWrite?.ledger)=>{
         if(ledger)blockedDraftPredecessor=ledger.predecessor
-        freshLedger=undefined;expectedFreshWrite=undefined
+        freshLedger=undefined;expectedFreshWrite=undefined;refreshPending()
       }
       const ledgerCurrent=(ledger:FreshLedger)=>{
         if(ledger.document.isClosed||ledger.document.version!==ledger.version||lastAccepted?.generation!==ledger.predecessor)return false
