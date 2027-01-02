@@ -480,6 +480,22 @@ it('binds Step to its initiating epoch and keeps a claimed display until exact c
   host({type:'startNumericStep',epoch,request:35,site:first.join('.'),role:'dx',delta:1})
   expect(messages.filter(m=>m.type==='numericDragStart').at(-1)).toMatchObject({generation,epoch,stepRequest:35})
 })
+it('reports stable selected Source identity during drag retirement without offering commands',()=>{
+  canvas.focus()
+  click();key('ArrowDown');key('Enter')
+  const reports=()=>messages.filter(m=>m.type==='selectionAvailability')
+  const exact={path:first,site:first.join('.')}
+  expect(reports().at(-1)).toMatchObject({available:true,targets:[exact]})
+  pointer('pointerdown');pointer('pointermove',406)
+  const started=messages.find(m=>m.type==='numericDragStart')!
+  expect(started.selected).toMatchObject(exact)
+  expect(reports().at(-1)).toMatchObject({available:false,targets:[exact]})
+  host({type:'finishNumericDrag',epoch:started.epoch,request:started.request})
+  pointer('pointerup',406)
+  expect(reports().at(-1)).toMatchObject({available:true,targets:[exact]})
+  command('clearCanvasSelection')
+  expect(reports().at(-1)).toMatchObject({available:false,targets:[]})
+})
 it('admits drag only for the committed editable owner, never the provisional front',()=>{
   click();key('ArrowDown');key('Enter')
   click()

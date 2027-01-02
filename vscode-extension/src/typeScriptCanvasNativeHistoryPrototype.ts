@@ -1,0 +1,58 @@
+// Test-only #3852 prototype: VS Code owns the history of one exact TextDocument.
+// This module does not register commands, dispatch Undo, or persist an entry.
+import * as vscode from 'vscode'
+import {createCanvasCustomEditorLifecycle,revealExistingCanvas} from './canvasCustomEditorLifecycle'
+
+type Lease=Readonly<{document:vscode.TextDocument;panel:vscode.WebviewPanel;current:()=>boolean}>
+type OpenConfig=Readonly<{current:()=>boolean;resources:readonly vscode.Uri[];title:string;holdForeignResolve?:()=>Promise<void>}>
+export function createTypeScriptCanvasNativeHistoryPrototype(context:vscode.ExtensionContext,viewType:string){
+  if(process.env.NUI_TS_CUSTOM_HISTORY_PROTOTYPE!=='1'||context.extensionMode===undefined||context.extensionMode!==vscode.ExtensionMode.Test)return
+  const leases=new Map<string,Lease>()
+  const heldForeign=new Map<vscode.TextDocument,()=>Promise<void>>()
+  const key=(doc:vscode.TextDocument)=>doc.uri.toString()
+  const live=(doc:vscode.TextDocument)=>!doc.isClosed&&doc.uri.scheme==='file'&&vscode.workspace.isTrusted&&vscode.window.state.focused&&vscode.workspace.textDocuments.includes(doc)
+  const lifecycle=createCanvasCustomEditorLifecycle<vscode.TextDocument,vscode.WebviewPanel,Lease,OpenConfig>({
+    key,isLiveDocument:live,currentSession:key=>leases.get(key),documentForSession:lease=>lease.document,
+    openNative:(document,preserveFocus)=>vscode.commands.executeCommand('vscode.openWith',document.uri,viewType,{viewColumn:vscode.ViewColumn.Beside,preserveFocus,preview:false}),
+    reveal:(lease,preserveFocus)=>revealExistingCanvas(lease.panel,preserveFocus),
+    initialize:(document,panel,config)=>{
+      // An optional/restored tab without this exact pending entry has no authority.
+      if(!config||!config.current())return
+      panel.title=config.title
+      panel.webview.options={enableScripts:true,localResourceRoots:[...config.resources]}
+      const lease={document,panel,current:config.current}
+      leases.set(key(document),lease)
+      panel.onDidDispose(()=>{if(leases.get(key(document))===lease)leases.delete(key(document))})
+      return lease
+    },disposePanel:panel=>panel.dispose()
+  })
+  const provider=vscode.window.registerCustomEditorProvider(viewType,{async resolveCustomTextEditor(document,panel,token){
+    const hold=heldForeign.get(document)
+    if(hold){heldForeign.delete(document);try{await hold()}catch{panel.dispose();return}}
+    lifecycle.resolve(document,panel,token.isCancellationRequested)
+  }},{webviewOptions:{retainContextWhenHidden:true},supportsMultipleEditorsPerDocument:false})
+  const closed=vscode.workspace.onDidCloseTextDocument(document=>{
+    lifecycle.retireDocument(document)
+    const lease=leases.get(key(document));if(lease?.document===document)lease.panel.dispose()
+  })
+  const dispose=()=>{closed.dispose();provider.dispose();heldForeign.clear();for(const lease of [...leases.values()])lease.panel.dispose();leases.clear()}
+  context.subscriptions.push({dispose})
+  return {
+    // A provider shape may originate anywhere; the actual native edit
+    // destination must be this exact live root TextDocument incarnation.
+    allowsEdit(root:vscode.TextDocument,destination:vscode.TextDocument){return root===destination&&live(root)&&leases.get(key(root))?.document===root},
+    async open(document:vscode.TextDocument,config:OpenConfig){
+      // Opening beside the exact source preserves focus until the pending
+      // entry has been validated and the existing renderer is attached.
+      if(config.holdForeignResolve){if(heldForeign.has(document))return;heldForeign.set(document,config.holdForeignResolve)}
+      let lease:Lease|undefined
+      try{lease=await lifecycle.open(document,true,config)}finally{if(heldForeign.get(document)===config.holdForeignResolve)heldForeign.delete(document)}
+      if(!lease){const orphan=leases.get(key(document));if(orphan?.document===document&&orphan.current===config.current)orphan.panel.dispose();return}
+      if(!live(document)||!lease.current()||leases.get(key(document))!==lease){lease.panel.dispose();return}
+      return lease.panel
+    },
+    owns(tab:unknown,document:vscode.TextDocument){
+      return tab instanceof vscode.TabInputCustom&&tab.viewType===viewType&&tab.uri.toString()===key(document)&&leases.get(key(document))?.document===document
+    }
+  }
+}

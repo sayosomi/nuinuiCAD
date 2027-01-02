@@ -2368,7 +2368,11 @@ function publishCurrentContext(){
   if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.selected!==selected||lastSelectionAvailability.available!==available||lastSelectionAvailability.instanceAvailable!==instanceAvailable||lastSelectionAvailability.rangeAvailable!==rangeAvailable){
     const selectionChanged=lastSelectionAvailability?.selected!==selected
     lastSelectionAvailability={selected,generation,available,instanceAvailable,rangeAvailable}
-    const sites=selected.paths.length?new Map(navigationData?.outputs.map(o=>[JSON.stringify(o.path),o.site])):undefined
+    // A drag temporarily hides the navigation roster, but the selected
+    // occurrence does not change when that roster is restored. Keep its
+    // already admitted identity for selection reporting only. Commands
+    // remain unavailable throughout the drag (canClearSelection above).
+    const sites=selected.paths.length?new Map((navigationData??activeDrag?.normal)?.outputs.map(o=>[JSON.stringify(o.path),o.site])):undefined
     const targets=selected.paths.map(path=>({path,site:sites?.get(JSON.stringify(path))}))
     send({type:'selectionAvailability',generation,selectionChanged,targets,available,instanceAvailable,rangeAvailable})
   }
