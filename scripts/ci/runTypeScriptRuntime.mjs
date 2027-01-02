@@ -18,7 +18,7 @@ const largeReuseCase = 'real same-revision Worker reuses independent instances, 
 // expensive source-worker and retained-reuse files by actual registered
 // names, not line ranges. Each especially expensive case gets its own lane.
 export const lanes = {
-  native: ['rust-evaluator/tests/direct-geometry-wasm.mjs', sdk + 'hand.test.ts', sdk + 'native-tangent-motion.ts'],
+  native: ['rust-evaluator/tests/direct-geometry-wasm.mjs', sdk + 'hand.test.ts', sdk + 'native-tangent-motion.ts', runtime + 'physical-output.node.mjs'],
   worker: ['worker.test.ts', 'source-sites.test.ts', 'external-project.node.ts'].map(name => runtime + name),
   'reuse-large': [reuseFile],
   'reuse-a': [reuseFile],
