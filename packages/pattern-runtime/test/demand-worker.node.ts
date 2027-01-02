@@ -10,7 +10,8 @@ import { PatternSession } from '../src/session.ts'
 import { beginSourceEvaluation, demand, endSourceEvaluation, encodeDemandReceipt, decodeDemandReceipt, DEMAND_WIRE_BYTES, DEMAND_WIRE_MAX_UNIQUE_NODES } from '@nuinuicad/sdk/development'
 import type { CanvasGeometry, DemandReceipt } from '@nuinuicad/sdk/development'
 import type { WorkerReply } from '../src/contracts.ts'
-import { allowanceModules, fixture, fixtureHeader, modules, stationModules, scaleDemandModules, scaleIndependentDemandModules } from './demand-fixture.ts'
+import { inspectPatternIdentity,preparePattern } from '../src/compiler.ts'
+import { multifileNames,multifileSnapshot,allowanceModules, fixture, fixtureHeader, modules, stationModules, scaleDemandModules, scaleIndependentDemandModules } from './demand-fixture.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
 async function run(pattern:Awaited<ReturnType<typeof fixture>>,stationProbe=false,pathDataProbe=false){
@@ -2394,4 +2395,45 @@ export const view=canvas({draw:()=>Hand({})})`
   assert.equal(privateRun.calls.length+1,ordinary.calls.length)
   const failure=await run(await fixture('Hand.ts',false,files))
   assert.equal(failure.status,'error')
+})
+
+
+test('multifile private previews demand the precise imported constructions and match independent whole geometry',async()=>{
+  const snapshot=multifileSnapshot()
+  const expected={
+    'Face.ts':{'Face.ts':3},
+    'BodyFront.ts':{'BodyFront.ts':4,'Face.ts':1},
+    'Hand.ts':{'BodyFront.ts':2,'Face.ts':1,'Hand.ts':2},
+    'Assembly.ts':{'Assembly.ts':2,'Face.ts':4,'BodyFront.ts':8,'Hand.ts':2},
+  }
+  for(const file of multifileNames){
+    const entry={file,exportName:'view'},authority={...inspectPatternIdentity(snapshot,entry),trusted:true}
+    const privatePattern=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
+    const ordinaryPattern=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+    const selected=await run(privatePattern),ordinary=await run(ordinaryPattern)
+    assert.equal(selected.status,'success',selected.diagnostic)
+    assert.equal(ordinary.status,'success',ordinary.diagnostic)
+    assert.deepEqual(selected.canvasGeometry,ordinary.canvasGeometry)
+    assert.equal(selected.json,ordinary.json)
+    assert.ok(privatePattern.selective&&selected.demand?.sourceObservation)
+    assert.equal(privatePattern.sourceSites,undefined)
+    assert.ok(validDemand(privatePattern.selective,selected.demand,'test',selected.canvasGeometry))
+    const calls=selected.calls.reduce<Record<string,number>>((counts,call)=>{
+      const source=call.site.split(':')[0]!
+      assert.equal(call.native.length,1)
+      counts[source]=(counts[source]??0)+1
+      return counts
+    },{})
+    assert.deepEqual(calls,expected[file],file)
+    assert.equal(selected.demand.counts.constructions,selected.calls.length)
+    assert.equal(selected.demand.counts.dispatches,selected.calls.length)
+    assert.deepEqual(selected.outside,[])
+    const coldSource=snapshot.files.find(f=>f.path==='Face.ts')!.text
+    assert.ok(!selected.calls.some(c=>c.site==='Face.ts:'+coldSource.indexOf('point(97,98)')))
+    if(file==='Hand.ts'){
+      assert.equal(selected.canvasGeometry.length,4)
+      assert.ok(!selected.demand.sourceObservation.bindings.some(row=>row.binding.members.includes('eye')||row.binding.members.includes('allowance')||row.binding.members.includes('outline')))
+    }
+    console.log('multifile trace',file,JSON.stringify(calls),'eager',ordinary.calls.length,'rows',selected.canvasGeometry.length)
+  }
 })

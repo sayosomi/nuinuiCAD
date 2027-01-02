@@ -30,6 +30,41 @@ function reset(next: ExecutionAuthority, timeoutMs: number) {
   }, timeoutMs)
 }
 const host = {
+  selectivePolarTarget:async(pattern:PreparedPattern,wasm:FixtureArtifact,path:readonly string[])=>{
+    const actual=await session.run(pattern,decodeFixtureArtifact(wasm),{})
+    const evidence=session.selectivePolarEvidence(actual,path)
+    const roster=session.selectivePolarRoster(actual)
+    const wrongPath=session.selectivePolarEvidence(actual,['not-present'])
+    const clone=session.selectivePolarEvidence(structuredClone(actual),path)
+    const signedZero=evidence&&Object.is(evidence.original.angle,-0)
+    authority={...authority,trusted:false}
+    const revoked=session.selectivePolarEvidence(actual,path)
+    return {actual,evidence,roster,wrongPath,clone,signedZero,revoked}
+  },
+  selectivePolarFrames:async(before:PreparedPattern,motion:PreparedPattern,after:PreparedPattern,ordinary:readonly PreparedPattern[],wasm:FixtureArtifact,edits:readonly ArgumentEdit[],vectors:readonly (readonly (number|'-0')[])[])=>{
+    const make=(pattern:PreparedPattern)=>new PatternSession(()=>({...pattern.selective?.identity??pattern,trusted:true}),()=>new BrowserWorkerTransport(document),5000)
+    const base=make(before),transient=make(motion),candidate=make(after),oracle=ordinary.map(make),artifact=decodeFixtureArtifact(wasm)
+    try{
+      const initial=await base.run(before,artifact,{})
+      const absent=await transient.run(motion,artifact,{values:vectors[0]})
+      const frames=[]
+      for(let i=0;i<vectors.length;i++){
+        const result=await transient.run(motion,artifact,{values:vectors[i]},{motionPredecessor:{session:base,result:initial}})
+        const independent=await oracle[i]!.run(ordinary[i]!,artifact,{})
+        frames.push({result,independent,read:transient.selectiveReadContext(result),target:transient.selectivePolarEvidence(result,motion.selective!.motion!.path)})
+      }
+      const final=await candidate.run(after,artifact,{})
+      const last=frames.at(-1)!.result
+      const verified=base.verifySelectivePolarEdit(initial,transient,last,candidate,final,edits)
+      const wrongValue=base.verifySelectivePolarEdit(initial,transient,last,candidate,final,edits.map((edit,i)=>i?edit:{...edit,newText:'999'}))
+      const missing=base.verifySelectivePolarEdit(initial,transient,last,candidate,final,edits.slice(1))
+      const earlier=base.verifySelectivePolarEdit(initial,transient,frames[0]!.result,candidate,final,edits)
+      base.stop()
+      const retired=base.verifySelectivePolarEdit(initial,transient,last,candidate,final,edits)
+      const stale=await transient.run(motion,artifact,{values:vectors[0]},{motionPredecessor:{session:base,result:initial}})
+      return {initial,absent,frames,final,verified,wrongValue,missing,earlier,retired,stale}
+    }finally{base.stop();transient.stop();candidate.stop();oracle.forEach(s=>s.stop())}
+  },
   fixtureArtifactProof: async (encoded:string)=>{
     const first=decodeFixtureArtifact(encoded),second=decodeFixtureArtifact(encoded)
     const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',second))].map(byte=>byte.toString(16).padStart(2,'0')).join('')

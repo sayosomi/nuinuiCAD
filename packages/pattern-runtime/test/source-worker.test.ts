@@ -1,3 +1,4 @@
+import {privatePolarEvidence} from '../src/polar-motion-evidence.ts'
 import {validCanvasGeometry} from '../src/canvas-geometry.ts'
 import {validDemand,sameDemandPathInspection} from '../src/demand-receipt.ts'
 import {observedSourceOutputs,observedCenterPaths} from '../src/demand-source-observation.ts'
@@ -13,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, selectiveCartesianRoster, selectiveCartesianTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, consumePrivatePolarFinalPreparation, selectiveCartesianRoster, selectiveCartesianTarget, selectivePolarRoster, selectivePolarTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -7850,4 +7851,242 @@ export const view=canvas({draw:()=>Root({})})`
   const styled={...snapshot,files:[{path:'entry.ts',text:text.replace('point,offset,segment','point,offset,segment,style').replace('drawing:{base,tip,edge}','drawing:{base,tip,edge:style(edge,{widthPx:3})}')} ]}
   const styledPattern=await preparePattern(styled,entry,auth(styled),{canvasPreview:true,selective:true,selectiveObserveSource:true})
   assert.equal(planSelectiveCoordinatePointCreation(styledPattern.selective!,styled,entry,auth(styled),evidence,1,2,undefined,'2'),undefined)
+}))
+
+
+test('private direct polar target observes exact actual fixed origin and numeric roles without granting edit authority',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polar,segment} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const first=point(3,4),same=point(3,4),cold=point(1/0,0)
+  const tip=polar({from:first,angle:-0,distance:-8})
+  return {drawing:{tip,edge:segment(same,tip)}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'polar-private-target',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const authority=auth(snapshot)
+  const plan=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  const witness=await page.evaluate(({plan,wasm})=>window.patternTest.selectivePolarTarget(plan,wasm,['tip']),{plan,wasm:wasmBase64})
+  assert.equal(witness.actual.status,'success')
+  if(witness.actual.status!=='success')return
+  const e=witness.evidence
+  assert.ok(e)
+  assert.equal(witness.signedZero,true)
+  assert.deepEqual(witness.roster,[['tip']])
+  assert.equal(e.original.distance,-8)
+  assert.deepEqual(e.from,{x:3,y:4})
+  assert.deepEqual(e.result,{x:-5,y:4})
+  assert.deepEqual(e.operands.map(o=>[o.role,text.slice(o.range.start,o.range.end)]),[['angle','-0'],['distance','-8']])
+  assert.equal(witness.wrongPath,undefined);assert.equal(witness.clone,undefined);assert.equal(witness.revoked,undefined)
+  assert.equal(witness.actual.demand!.counts.constructions,4)
+  const sites=plan.selective!.sourceObservationSites!
+  const actualOrigin=sites.calls.find(c=>c.id===e.origin.site)!
+  assert.equal(actualOrigin.call.start,text.indexOf('point(3,4)'))
+  // Equal coordinates from another actual occurrence are not the fixed operand.
+  const wrong=sites.calls.find(c=>c.operation==='point'&&c.call.start!==actualOrigin.call.start&&text.slice(c.call.start,c.call.end)==='point(3,4)')!
+  const receipt=structuredClone(witness.actual.demand!)
+  const use=receipt.inputs.find(u=>u.target.site===e.selected.site)!
+  // Changing just the consumed origin never produces motion evidence. Raw
+  // receipt validators additionally reconcile the native operand key.
+  const altered=structuredClone(receipt)
+  const originWork=altered.work.find(w=>w.site===wrong.id)!
+  altered.inputs=altered.inputs.map(u=>u.target.site===e.selected.site?{...u,input:{...originWork.origin,projection:'result' as const}}:u)
+  assert.equal(validDemand(plan.selective!,altered,receipt.id,witness.actual.canvasGeometry!,witness.actual.value),false)
+  assert.equal(use.input?.site,e.origin.site)
+  const missing=structuredClone(receipt)
+  missing.sourceObservation={...missing.sourceObservation!,inspections:missing.sourceObservation!.inspections.filter(i=>i.target.site!==e.selected.site||i.role!=='distance')}
+  assert.equal(privatePolarEvidence(plan.selective!,missing,witness.actual.canvasGeometry!,['tip']),undefined)
+  const ambiguous={...plan.selective!,sourceUniquePaths:plan.selective!.sourceUniquePaths!.filter(row=>row.site!==e.selected.site)}
+  assert.equal(privatePolarEvidence(ambiguous,receipt,witness.actual.canvasGeometry!,['tip']),undefined)
+}))
+
+
+test('private polar transient frames and final proposal require exact live fixed-origin predecessor and independent fresh geometry',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polar,segment} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const origin=point(3,4),cold=point(1/0,0)
+  const tip=polar({from:origin,distance:-8,angle:-0})
+  return {drawing:{tip,edge:segment(origin,tip)}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'private-polar-motion',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const options={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  const before=await preparePattern(snapshot,entry,auth(snapshot),options)
+  const call=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='polar')!
+  const request={site:call.id,path:['tip'],roles:['angle','distance'] as const}
+  const motion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),request)
+  assert.equal(motion.selective?.motion?.polar,true);assert.equal(motion.sourceSites,undefined)
+  await assert.rejects(prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),{...request,roles:['distance','angle']}),/Unproven selective numeric motion literal/)
+  const vectors=[['-0',-8],[45,9],[90,-3]] as const
+  const edits=request.roles.map((role,i)=>{const arg=call.arguments.find(a=>a.role===role)!;return {file:call.file,range:arg.value,oldText:text.slice(arg.value.start,arg.value.end),newText:String(vectors.at(-1)![i])}})
+  const revise=(source:string,revision:string):PatternSnapshot=>({...snapshot,revision,files:[{path:'entry.ts',text:source}]})
+  const replace=(v:readonly (number|'-0')[],cold=true)=>{const out=text.replace('distance:-8','distance:'+v[1]).replace('angle:-0','angle:'+v[0]);return cold?out:out.replace('point(1/0,0)','point(91,99)')}
+  const final=revise(replace(vectors.at(-1)!), '2')
+  const wrongFinal=revise(replace(vectors.at(-1)!,false),'3')
+  // Use a separate compiler motion owner for the rejected extra-source edit.
+  const wrongMotion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),request)
+  await assert.rejects(prepareSelectiveMotionFinal(wrongMotion,wrongFinal,entry,auth(wrongFinal),edits),/Unproven private polar final source edit/)
+  const after=await prepareSelectiveMotionFinal(motion,final,entry,auth(final),edits)
+  await assert.rejects(prepareSelectiveMotionFinal(motion,final,entry,auth(final),edits),/Unproven private polar final source edit/)
+  // Ordinary eager oracle cannot retain the intentionally invalid cold point;
+  // use a distinct valid cold fixture, never a second required computation in the private lane.
+  const ordinary=await Promise.all(vectors.map(async (v,i)=>{const own=revise(replace(v,false),'oracle'+i);return preparePattern(own,entry,auth(own),{canvasPreview:true,forceFresh:true})}))
+  const witness=await page.evaluate(({before,motion,after,ordinary,wasm,edits,vectors})=>window.patternTest.selectivePolarFrames(before,motion,after,ordinary,wasm,edits,vectors),{before,motion,after,ordinary,wasm:wasmBase64,edits,vectors})
+  assert.equal(witness.initial.status,'success');assert.equal(witness.absent.status,'error');assert.equal(witness.stale.status,'error')
+  assert.equal(witness.final.status,'success')
+  for(const frame of witness.frames){assert.equal(frame.result.status,'success');assert.equal(frame.independent.status,'success');if(frame.result.status!=='success'||frame.independent.status!=='success')continue;assert.deepEqual(frame.result.canvasGeometry,frame.independent.canvasGeometry);assert.equal(frame.result.demand?.counts.constructions,3);assert.equal(frame.read,undefined);assert.equal(frame.target,undefined)}
+  assert.equal(witness.verified,true);assert.equal(witness.wrongValue,false);assert.equal(witness.missing,false);assert.equal(witness.earlier,false);assert.equal(witness.retired,false)
+  assert.equal(consumePrivatePolarFinalPreparation(motion,structuredClone(after),edits),false)
+  assert.equal(consumePrivatePolarFinalPreparation(structuredClone(motion),after,edits),false)
+  assert.equal(consumePrivatePolarFinalPreparation(motion,after,edits.slice(1)),false)
+  assert.equal(consumePrivatePolarFinalPreparation(motion,after,edits),true)
+  assert.equal(consumePrivatePolarFinalPreparation(motion,after,edits),false)
+}))
+
+
+test('private polar fixed angle and distance slots retain exact consumed values; alias, unread repeated instance and zero-radius angle refuse',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polar} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const origin=point(3,4),cold=point(1/0,0)
+  const tip=polar({from:origin,angle:90+0,distance:-8})
+  const circle=polar(origin,45,-3*2)
+  const collapsed=polar(origin,15,0*2)
+  return {drawing:{tip,circle,collapsed}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'private-polar-fixed',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  const before=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  const site=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='polar')!
+  const request={site:site.id,path:['tip'],roles:['distance'] as const}
+  const pattern=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),request)
+  await assert.rejects(prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),{...request,roles:['angle']}),/Unproven selective numeric motion literal/)
+  const arg=site.arguments.find(a=>a.role==='distance')!,edits=[{file:site.file,range:arg.value,oldText:'-8',newText:'7'}]
+  const vectors=[[-8],[0],[7]] as const
+  const revise=(source:string,revision:string):PatternSnapshot=>({...snapshot,revision,files:[{path:'entry.ts',text:source}]})
+  const next=revise(text.replace('distance:-8','distance:7'),'2')
+  const after=await prepareSelectiveMotionFinal(pattern,next,entry,auth(next),edits)
+  const ordinary=await Promise.all(vectors.map(async(v,i)=>{const own=revise(text.replace('distance:-8','distance:'+v[0]).replace('point(1/0,0)','point(99,99)'),'fresh'+i);return preparePattern(own,entry,auth(own),{canvasPreview:true,forceFresh:true})}))
+  const result=await page.evaluate(({before,pattern,after,ordinary,wasm,edits,vectors})=>window.patternTest.selectivePolarFrames(before,pattern,after,ordinary,wasm,edits,vectors),{before,pattern,after,ordinary,wasm:wasmBase64,edits,vectors})
+  assert.equal(result.verified,true)
+  for(const frame of result.frames){assert.equal(frame.result.status,'success');assert.equal(frame.independent.status,'success');if(frame.result.status!=='success'||frame.independent.status!=='success')continue;assert.deepEqual(frame.result.canvasGeometry,frame.independent.canvasGeometry);assert.equal(frame.result.demand?.counts.constructions,4)}
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const witness=await page.evaluate(({before,wasm})=>window.patternTest.selectivePolarTarget(before,wasm,['tip']),{before,wasm:wasmBase64})
+  assert.deepEqual(witness.roster,[['tip'],['circle']])
+  assert.ok(witness.evidence&&witness.actual.status==='success')
+  if(witness.actual.status!=='success')return
+  const receipt=witness.actual.demand!,outputs=observedSourceOutputs(receipt)!,inspections=receipt.sourceObservation!.inspections
+  const target=selectivePolarTarget(before.selective!,snapshot,entry,auth(snapshot),outputs.find(o=>o.path.join('.')==='tip')!,inspections)
+  assert.deepEqual(target?.target.writable,['distance']);assert.equal(target?.target.original.angle,90)
+  assert.deepEqual(selectivePolarRoster(before.selective!,snapshot,entry,auth(snapshot),outputs,inspections),[['tip'],['circle']])
+  const alias=revise(text.replace('tip,circle,collapsed','tip,alias:tip,circle,collapsed'),'alias')
+  const aliased=await preparePattern(alias,entry,auth(alias),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(alias))
+  const aliasWitness=await page.evaluate(({aliased,wasm})=>window.patternTest.selectivePolarTarget(aliased,wasm,['tip']),{aliased,wasm:wasmBase64})
+  assert.equal(aliasWitness.actual.status,'success');assert.equal(aliasWitness.evidence,undefined)
+  const repeated=revise(text.replace('export const view=canvas({draw:()=>Draw({})})',`const Outer=definePart({draw:()=>{const live=Draw({}),unread=Draw({});return {drawing:{live}}}})
+export const view=canvas({draw:()=>Outer({})})`),'repeated')
+  const repeatedPlan=await preparePattern(repeated,entry,auth(repeated),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(repeated))
+  const repeatedWitness=await page.evaluate(({repeatedPlan,wasm})=>window.patternTest.selectivePolarTarget(repeatedPlan,wasm,['live','tip']),{repeatedPlan,wasm:wasmBase64})
+  assert.equal(repeatedWitness.actual.status,'success');assert.equal(repeatedWitness.evidence,undefined)
+}))
+
+test('actual isolated multifile previews retire partial authority and distinguish coincident Parts across whole and partial entries',()=>withSourceWorker(async page=>{
+  const {multifileSnapshot}=await import('./demand-fixture.ts')
+  const initial=multifileSnapshot()
+  type MultiFile='Face.ts'|'BodyFront.ts'|'Hand.ts'|'Assembly.ts'
+  const authFor=(snapshot:PatternSnapshot,file:MultiFile)=>({...inspectPatternIdentity(snapshot,{file,exportName:'view'}),trusted:true})
+  const run=async(snapshot:PatternSnapshot,file:MultiFile,previous?:readonly string[])=>{
+    const selectedEntry={file,exportName:'view'},authority=authFor(snapshot,file)
+    if(previous){
+      await page.evaluate(authority=>window.patternTest.notifyAuthority(authority),authority)
+      assert.equal(await page.evaluate(path=>window.patternTest.selectiveNavigation({path}),[...previous]),undefined,'old publication retired before next entry')
+    }else await page.evaluate(authority=>window.patternTest.reset(authority,5000),authority)
+    const privatePattern=await preparePattern(snapshot,selectedEntry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
+    const ordinaryPattern=await preparePattern(snapshot,selectedEntry,authority,{canvasPreview:true})
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:privatePattern,wasm:wasmBase64})
+    const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:ordinaryPattern,wasm:wasmBase64})
+    if(result.status!=='success'||eager.status!=='success')assert.fail(JSON.stringify({result,eager}))
+    assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
+    assert.deepEqual(result.value,eager.value)
+    assert.equal(result.sourceOutputs,undefined)
+    const receipt=result.demand,plan=privatePattern.selective
+    assert.ok(receipt?.sourceObservation&&plan?.sourceObservationSites)
+    return {result,receipt,plan,sites:plan.sourceObservationSites,authority,entry:selectedEntry,outputs:observedSourceOutputs(receipt)!}
+  }
+  const face=await run(initial,'Face.ts')
+  assert.equal(face.receipt.counts.constructions,3)
+  assert.deepEqual(face.outputs.map(o=>o.path.join('.')).sort(),['eye','neck'])
+  const body=await run(initial,'BodyFront.ts',['eye'])
+  assert.equal(body.receipt.counts.constructions,5)
+  assert.ok(body.outputs.every(o=>!o.path.includes('eye')))
+  const first=await run(initial,'Hand.ts',['outline'])
+  assert.equal(first.receipt.counts.constructions,5)
+  assert.deepEqual(first.outputs.map(o=>o.path.join('.')).sort(),['line','line.end','line.start','tip'])
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['seam','joint']})),undefined)
+  const whole=await run(initial,'Assembly.ts',['tip'])
+  assert.equal(whole.receipt.counts.constructions,16)
+  const left=whole.outputs.find(o=>o.path.join('.')==='left.joint')!,right=whole.outputs.find(o=>o.path.join('.')==='right.joint')!
+  assert.ok(left&&right)
+  assert.equal(left.site,right.site)
+  assert.notEqual(left.instance,right.instance)
+  const geometry=(path:string)=>whole.result.canvasGeometry!.find(row=>row.path.join('.')===path)!
+  const lg=geometry('left.joint'),rg=geometry('right.joint')
+  assert.equal(lg.kind,'point');assert.equal(rg.kind,'point')
+  if(lg.kind==='point'&&rg.kind==='point')assert.deepEqual(lg.point,rg.point)
+  for(const side of ['left','right']){
+    const nav=await page.evaluate(path=>window.patternTest.selectiveNavigation({path}),[side,'joint'])
+    assert.equal(nav?.location?.file,'BodyFront.ts')
+    assert.deepEqual(nav?.selection.paths,[[side,'joint']])
+    assert.ok(nav?.location)
+    const inverse=await page.evaluate(({file,offset,previous})=>window.patternTest.selectiveNavigation({file,offset,previous}),
+      {file:nav.location.file,offset:nav.location.range.start+1,previous:{evaluation:nav.evaluation,selection:nav.selection}})
+    assert.deepEqual(inverse?.selection.paths,[[side,'joint']],'Reveal must return exact prior coincident instance')
+  }
+  const consumer=whole.sites.calls.find(c=>c.file==='Assembly.ts'&&c.operation==='segment')!
+  const reference=(selected:SourceOutput)=>referenceCopyExpressions(whole.sites,initial,whole.entry,whole.authority,'Assembly.ts',consumer.call.start,selected,whole.receipt.inputs).map(choice=>choice.expression)
+  assert.deepEqual(reference(left),['left.seam.joint'])
+  assert.deepEqual(reference(right),['right.seam.joint'])
+  for(const path of ['left.allowance','right.outline','face.eye']){
+    const hidden=whole.outputs.find(o=>o.path.join('.')===path)!
+    assert.ok(hidden)
+    assert.deepEqual(reference(hidden),[],path+' is private')
+  }
+  const proposal=await prepareReferencePick(whole.sites,initial,whole.entry,whole.authority,consumer.id,'start','left.seam.joint','pick',whole.plan)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(authority=>window.patternTest.notifyAuthority(authority),proposal.authority)
+  const candidate=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(candidate.status!=='success')assert.fail(JSON.stringify(candidate))
+  assert.ok(candidate.demand)
+  assert.deepEqual(candidate.canvasGeometry,whole.result.canvasGeometry,'coincident candidate has exactly same geometry')
+  assert.equal(verifySelectiveReferenceProposal(whole.plan,proposal.pattern.selective,whole.receipt,candidate.demand,proposal.edit,consumer,'start',left),true)
+  assert.equal(verifySelectiveReferenceProposal(whole.plan,proposal.pattern.selective,whole.receipt,candidate.demand,proposal.edit,consumer,'start',right),false,'same-coordinate wrong instance must not certify')
+  const again=await run(initial,'Hand.ts',['left','joint'])
+  assert.equal(again.receipt.counts.constructions,5)
+  assert.deepEqual(again.result.canvasGeometry,first.result.canvasGeometry)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['left','joint']})),undefined)
+  const changed={...initial,revision:'2',files:initial.files.map(file=>file.path==='BodyFront.ts'?{...file,text:file.text.replace('offset(face.neck,3,0)','offset(face.neck,5,0)')}:file)}
+  const updated=await run(changed,'Hand.ts',['tip'])
+  assert.equal(updated.receipt.counts.constructions,5)
+  const tip=updated.result.canvasGeometry!.find(row=>row.path.join('.')==='tip')!
+  assert.equal(tip.kind,'point')
+  if(tip.kind==='point')assert.deepEqual(tip.point,{x:12,y:0})
+  const updatedWhole=await run(changed,'Assembly.ts',['tip'])
+  assert.equal(updatedWhole.receipt.counts.constructions,16)
+  const updatedRight=updatedWhole.result.canvasGeometry!.find(row=>row.path.join('.')==='right.joint')!
+  assert.equal(updatedRight.kind,'point')
+  if(updatedRight.kind==='point')assert.deepEqual(updatedRight.point,{x:8,y:0})
+  const final=await run(changed,'Hand.ts',['right','joint'])
+  assert.equal(final.receipt.counts.constructions,5)
+  assert.deepEqual(final.result.canvasGeometry,updated.result.canvasGeometry)
+  // This valid dynamic export is in an unrelated file, not Hand's reachable
+  // import closure. It must not force ordinary execution or poison Hand.
+  const unrelated={...changed,revision:'3',files:changed.files.map(file=>file.path==='Assembly.ts'?{...file,text:file.text+`
+const Dynamic=definePart({draw:()=>{const marks=[];for(let i=0;i<2;i++)marks.push(point(i,9));return {drawing:{marks}}}})
+export const unsupported=canvas({draw:()=>Dynamic({})})
+`}:file)}
+  const isolated=await run(unrelated,'Hand.ts',['tip'])
+  assert.equal(isolated.receipt.counts.constructions,5)
+  assert.deepEqual(isolated.result.canvasGeometry,final.result.canvasGeometry)
 }))

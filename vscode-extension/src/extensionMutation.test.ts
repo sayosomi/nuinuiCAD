@@ -10287,10 +10287,85 @@ it.each(["current","module-multiple","example-only","cold","stale-saved","stale-
       expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(errors);
     }
     if(mode==="stale-output"){
+      const {fingerprintFor}=await import("./scalarInspectionSavedFiles");
+      const changedLibrary=library.replace("(50,0)","(60,0)");
+      const fingerprint=(text:string)=>fingerprintFor(new TextEncoder().encode(text));
+      const publicationFor=(text:string)=>outputMessages().findLast(message=>
+        message.type==="multiDocumentGraphPublication"&&message.status==="current"&&!!message.outputPreview?.sourceEditing&&
+        message.graph.dependencyFingerprints.some(row=>row.documentId==="file://"+dependency&&row.savedSourceFingerprint===fingerprint(text))&&
+        message.graph.nodes.some(row=>row.documentId==="file://"+dependency&&row.source.kind==="dependency-saved"&&row.source.normalizedSource===text));
+      const old=await vi.waitFor(()=>{
+        const value=publicationFor(library);
+        if(!value||value.type!=="multiDocumentGraphPublication"||value.status!=="current")throw Error("Missing exact initial saved output publication");
+        return value;
+      });
+      const authority=(publication:typeof old)=>({
+        hostDocumentUri:publication.hostDocumentUri,documentVersion:publication.documentVersion,
+        graphRevision:publication.graph.revision,rootSourceRevision:publication.graph.rootSource.sourceRevision
+      });
+      const {outputPreviewCandidatesFor}=await import("../../src/vscode/outputPreviewSelection");
+      const currentOutputKey=()=>{
+        const current=host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+        if(current.status!=="current"||current.owner!=="multi-document")throw Error("Missing current output source");
+        const snapshot=current.snapshot.formalOutput??current.snapshot;
+        const candidates=snapshot.compiled&&outputPreviewCandidatesFor(source,snapshot.compiled);
+        if(!candidates||candidates.length!==1||candidates[0]?.kind!=="print")throw Error("Missing unique print S owner");
+        const candidate=candidates[0];
+        return candidate.key;
+      };
+      const oldKey=currentOutputKey();
+      const plan=async(publication:typeof old,requestId:number,expected:number)=>{
+        await receiveOutput({type:"outputPreviewPlanRequest",requestId,graphAuthority:authority(publication),outputKey:currentOutputKey()});
+        const reply=outputMessages().findLast(message=>message.type==="outputPreviewPlanResult"&&message.requestId===requestId);
+        if(reply?.type!=="outputPreviewPlanResult"||!("plan" in reply))throw Error("Missing exact native printed plan: "+JSON.stringify(reply));
+        expect(reply.graphAuthority).toEqual(authority(publication));
+        const line=reply.plan.drawables.find(drawable=>drawable.kind==="line"&&drawable.name==="L");
+        if(!line||line.kind!=="line")throw Error("Missing imported line L in actual physical plan");
+        expect(Math.hypot(line.end.x-line.start.x,line.end.y-line.start.y)).toBeCloseTo(expected);
+      };
+      await plan(old,30840,50);
       focus("Dot");const before=outputMessages().length;
-      await writeFile(dependency,library.replace("(50,0)","(60,0)"));
-      await commandHandlerFor("nuinuiCAD.revealInOutputPreview")!();
+      // The command owns the old, materialized graph before the dependency
+      // edit. Gate its saved-byte check rather than racing background graph
+      // publication: a fresh rebuilt graph is allowed to Reveal later.
+      const read=vscode.workspace.fs.readFile.bind(vscode.workspace.fs);
+      let release!:()=>void,entered=false;
+      const gate=new Promise<void>(resolve=>{release=resolve});
+      const readSpy=vi.spyOn(vscode.workspace.fs,"readFile").mockImplementation(async uri=>{
+        if(uri.fsPath===dependency){entered=true;await gate;}
+        return read(uri);
+      });
+      let pending:Promise<unknown>|undefined;
+      try{
+        pending=Promise.resolve(commandHandlerFor("nuinuiCAD.revealInOutputPreview")!());
+        await vi.waitFor(()=>expect(entered).toBe(true));
+        expect(outputMessages().slice(before).filter(m=>m.type==="outputPreviewReveal")).toEqual([]);
+        await writeFile(dependency,changedLibrary);
+        release();await pending;
+      }finally{release();try{await pending;}finally{readSpy.mockRestore();}}
       expect(outputMessages().slice(before).filter(m=>m.type==="outputPreviewReveal")).toEqual([]);
+      const fresh=await vi.waitFor(()=>{
+        const value=publicationFor(changedLibrary);
+        if(!value||value.type!=="multiDocumentGraphPublication"||value.status!=="current")throw Error("Missing exact rebuilt saved output publication");
+        return value;
+      });
+      expect(fresh.graph.revision).toBeGreaterThan(old.graph.revision);
+      await receiveOutput({type:"outputPreviewPlanRequest",requestId:30841,graphAuthority:authority(old),outputKey:oldKey});
+      expect(outputMessages().findLast(m=>m.type==="outputPreviewPlanResult"&&m.requestId===30841)).toMatchObject({error:expect.any(String)});
+      await plan(fresh,30842,60);
+      focus("Dot");const freshBefore=outputMessages().length;
+      await commandHandlerFor("nuinuiCAD.revealInOutputPreview")!();
+      const reveal=await vi.waitFor(()=>{
+        const value=outputMessages().slice(freshBefore).find(m=>m.type==="outputPreviewReveal");
+        if(!value)throw Error("Missing Reveal of exact rebuilt output");
+        return value;
+      });
+      const rebuilt=host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+      if(rebuilt.status!=="current"||rebuilt.owner!=="multi-document")throw Error("Missing rebuilt source graph");
+      const rebuiltElements=(rebuilt.snapshot.formalOutput??rebuilt.snapshot).compiled!.document!.elements;
+      const rebuiltDotIds=rebuiltElements.filter(element=>element.name==="Dot").map(element=>element.id);
+      expect(rebuiltDotIds).toHaveLength(1);
+      expect(reveal).toMatchObject({graphAuthority:authority(fresh),runtimeTarget:{kind:"geometry",runtimeElementIds:rebuiltDotIds}});
       expect(doc.getText()).toBe(source);return;
     }
     if(mode==="cold"){

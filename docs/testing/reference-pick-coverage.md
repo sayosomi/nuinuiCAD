@@ -626,3 +626,34 @@ complete Pick, Undo/Redo and refusal of held stale authority after source edit.
 The separate `splitCenter` scenario in both themes selects a generated center
 from another split result and verifies the actual Source write, changed
 measured point, private two-session verification and native Undo/Redo.
+
+## Multi-file explicit-part integration (#3766)
+
+The synthetic files in `test/fixtures/selective-multifile/` retain
+independent Face, BodyFront, Hand and Assembly Canvas entries. Face exposes
+only its neck; BodyFront imports that reference and exposes only
+`seam.joint`; Hand uses the joint without computing BodyFront's private
+outline/allowance or Face's eye. The assembly depicts two coincident Body
+instances, so geometry equality alone cannot certify a reference.
+
+The direct real Worker/native trace compares each private preview against
+a fresh ordinary preview: 3/5/5/16 demanded constructions for Face/BodyFront/
+Hand/Assembly respectively, versus 4/7/9/21 eager calls, with identical
+geometry and independently checked actual work. The actual isolated browser
+session checks partial→whole→partial authority retirement, exact occurrence
+and inverse navigation, private member rejection, coincident candidate
+verification (wrong instance refused despite equal geometry), imported source
+revision changes, and an unrelated dynamic export outside Hand's import
+closure. This does not establish per-export admission in the same source file.
+
+The separate `--selective-multifile` actual Extension Host scenario uses
+the same unmodified fixture files in an isolated workspace subdirectory.
+Ordinary and test-only private views for every entry must agree. Native
+mouse overlap selection and Copy distinguish the coincident instances;
+F12 and Reveal resolve the exact imported producer and prior instance, and
+Alt+Enter/Enter writes only the selected reference. The test saves and
+undoes that source edit, updates and saves the imported joint while Hand's
+Canvas is active, reopens the whole and partial previews, then restores the
+original import. Run both themes. This is a bounded integration witness,
+not default activation, all-topology capability admission, or a complete
+#3766 workflow/performance acceptance.
