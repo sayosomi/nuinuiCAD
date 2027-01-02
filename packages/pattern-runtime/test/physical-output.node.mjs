@@ -66,7 +66,7 @@ function legacyFixture() {
   const evaluation=evaluationPayloadToResult(frame.payload)
   assert.deepEqual(evaluation.errors,[])
   const plan=output=>buildOutputPlan({compiledDocument:doc,output,evaluation})
-  return {svg:plan(doc.document.svgOutputs[0]),print:plan(doc.document.printOutputs[0]),empty:plan(doc.document.svgOutputs[1])}
+  return {doc,evaluation,svg:plan(doc.document.svgOutputs[0]),print:plan(doc.document.printOutputs[0]),empty:plan(doc.document.svgOutputs[1])}
 }
 
 function sdkFixture() {
@@ -177,6 +177,23 @@ test('native SDK path recipes and independent native legacy document share physi
   assert.equal(resolvePhysicalOutput(printSettings,[]).print.pages.length,0)
   assert.throws(()=>resolvePhysicalOutput({...svgSettings,marginMm:-1},[]),/margin/)
   assert.throws(()=>resolvePhysicalOutput({...printSettings,overlapMm:105},[]),/usable width/)
+
+  // Malformed legacy evaluation data, not an authored native polyline:
+  // preserve the old adapter's suppression even beside valid geometry.
+  const openGeometry=[...legacy.evaluation.computedGeometry.values()].find(g=>g.name==='Open'&&g.kind==='polyline')
+  assert.ok(openGeometry)
+  const computedGeometry=new Map(legacy.evaluation.computedGeometry)
+  computedGeometry.set(openGeometry.elementId,{...openGeometry,segments:[]})
+  const malformed={...legacy.evaluation,computedGeometry}
+  for(const [output,original] of [[legacy.doc.document.svgOutputs[0],legacy.svg],[legacy.doc.document.printOutputs[0],legacy.print]]){
+    const actual=buildOutputPlan({compiledDocument:legacy.doc,output,evaluation:malformed})
+    const expected=original.drawables.filter(d=>d.elementId!==openGeometry.elementId)
+    assert.equal(original.drawables.length-expected.length,3)
+    assert.deepEqual(actual.drawables,expected)
+    assert.deepEqual(actual.rustPayload.drawables,expected)
+    assert.equal(actual.empty,false)
+    assert.ok(Object.values(actual.renderedBounds).every(Number.isFinite))
+  }
 })
 
 test('resolved geometry and rendered stroke bounds retain distinct physical edge and valid-empty rules',()=>{
@@ -196,6 +213,13 @@ test('resolved geometry and rendered stroke bounds retain distinct physical edge
   const empty=resolvePhysicalOutput(svgSettings,[])
   assert.equal(empty.empty,true)
   assert.deepEqual(empty.svg,{widthMm:0,heightMm:0,viewBox:{x:0,y:0,width:0,height:0}})
+  // New selected recipes cannot masquerade as a valid empty selection.
+  for(const recipe of [
+    {kind:'paths',segments:[]},{kind:'offsetLine',segments:[]},
+    {kind:'joinedPath',segments:[]},{kind:'polyline',segments:[],closed:false},
+    {kind:'polyline',segments:[],closed:true}
+  ])assert.throws(()=>placeResolvedPathRecipe(recipe,'missing','missing',stroke,undefined,
+    {origin:{x:0,y:0},at:{x:0,y:0},scale:1,angleDeg:0,mirror:false}),/no resolved segments/)
   // No false valid-empty result when a selected recipe has invalid geometry.
   assert.throws(()=>resolvePhysicalOutput(svgSettings,line(Number.NaN)),/invalid rendered bounds/)
 })

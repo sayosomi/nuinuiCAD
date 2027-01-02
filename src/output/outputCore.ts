@@ -676,6 +676,9 @@ export function placeResolvedPathRecipe(
   fill: OutputFill | undefined,
   transform: PlacementTransform
 ): OutputDrawable[] {
+  // A selected resolved path must have actual drawable segments. A valid
+  // empty selection is represented by no recipes, never an empty placeholder.
+  if (!recipe.segments.length) throw new OutputPlanError(`Selected path ${name} has no resolved segments.`);
   const finalStroke = { ...stroke };
   const presentation = fill ? { fill } : {};
   const segments = recipe.segments.map((segment) => transformSegment(segment,
@@ -686,7 +689,7 @@ export function placeResolvedPathRecipe(
   if (recipe.kind === "polyline") {
     return [{ kind: "polyline", elementId, name, segments, closed: recipe.closed, stroke: finalStroke, ...presentation }];
   }
-  return segments.length ? [{ kind: recipe.kind, elementId, name, segments, stroke: finalStroke, ...presentation }] : [];
+  return [{ kind: recipe.kind, elementId, name, segments, stroke: finalStroke, ...presentation }];
 }
 
 /** Both sides retain authored order; text is omitted only on the reflected
@@ -722,7 +725,11 @@ const outputGeometryFor = (
   labelPresentation?: LabelPresentation
 ): OutputDrawable[] => {
   const recipe = resolvedGeometryRecipe(geometry);
-  if (recipe) return placeResolvedPathRecipe(recipe, elementId, name, stroke, fill, transform);
+  // Preserve the legacy evaluator adapter's empty-path suppression.
+  // It does not establish the stronger selected-recipe completeness proof.
+  if (recipe) return recipe.segments.length
+    ? placeResolvedPathRecipe(recipe, elementId, name, stroke, fill, transform)
+    : [];
   const finalStroke = { ...stroke };
   if (geometry.kind === "text" && geometry.anchor) {
     const authoredFontSizeMm = finitePositive(geometry.fontSize, `font size for ${elementId}`);
