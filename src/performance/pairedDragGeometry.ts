@@ -21,11 +21,8 @@ export type LegacyDragPaintPrimitives=Readonly<{
   otherVisiblePrimitives:number;
 }>;
 
-// Only the fixed paired drag fixture. Resolve identities from the actual
-// materialized owners, then normalize the exact primitive arrays submitted to
-// the painter (including projected geometry), never the older model result.
-export function legacyPairedDragPaintGeometry(elements:readonly CadElement[],materialization:CanvasModuleMaterialization,paint:LegacyDragPaintPrimitives):PairedCanvasGeometry|undefined{
-  if(paint.otherVisiblePrimitives!==0||elements.length!==1288)return;
+function legacyDragPaths(elements:readonly CadElement[],materialization:CanvasModuleMaterialization){
+  if(elements.length!==1288)return;
   const roots=new Map<string,string>(),paths=new Map<string,{path:string;kind:Kind}>();
   const originKey=(origin:{runtimeInstancePath?:readonly string[];instancePath:readonly string[]})=>JSON.stringify(origin.runtimeInstancePath??origin.instancePath);
   for(const element of elements){
@@ -43,6 +40,18 @@ export function legacyPairedDragPaintGeometry(elements:readonly CadElement[],mat
     if(!host||!kind||paths.has(element.id))return;
     paths.set(element.id,{path:host+"."+element.name,kind});
   }
+  return paths;
+}
+export function legacyPairedDragPathForRuntimeElement(elements:readonly CadElement[],materialization:CanvasModuleMaterialization,id:string):string|undefined{
+  return legacyDragPaths(elements,materialization)?.get(id)?.path;
+}
+export type LegacyPairedDragPaintObservation=Readonly<{primitives:LegacyDragPaintPrimitives;surface:{cssWidthPx:number;cssHeightPx:number;backingWidthPx:number;backingHeightPx:number;devicePixelRatio:number};viewport:{panX:number;panY:number;zoom:number};kind:"projected"|"preview"|"formal"|"unavailable";action?:{elementId:string;dx:number;dy:number}}>;
+export type LegacyPairedDragInputObservation=Readonly<{pointerId:number;elementId:string;dx:number;dy:number}>;
+// Only the fixed paired drag fixture. Resolve actual materialized owners and
+// normalize the exact painter primitives, never the older model result.
+export function legacyPairedDragPaintGeometry(elements:readonly CadElement[],materialization:CanvasModuleMaterialization,paint:LegacyDragPaintPrimitives):PairedCanvasGeometry|undefined{
+  if(paint.otherVisiblePrimitives!==0)return;
+  const paths=legacyDragPaths(elements,materialization);if(!paths)return;
   const rows:PairedNamedGeometry[]=[];const seen=new Set<string>();
   const push=(id:string,kind:Kind,coordinates:readonly number[])=>{
     if(!paint.visibleElementIds.has(id))return true; // hidden authored rows fail roster below

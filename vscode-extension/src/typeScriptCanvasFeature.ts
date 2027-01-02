@@ -123,7 +123,7 @@ function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel,d
   const displayAttribute=display?` ${canvasDisplayDefaultsDataAttribute}="${encodeCanvasDisplayDefaults(display)}"`:''
   // New TS surface only. The opaque child srcdoc inherits this nonce and its
   // own stricter policy. Author code exists only in its bounded Blob Worker.
-  return `<!doctype html><html${displayAttribute} data-preview-nonce="${nonce}" data-preview-observation="${context.extensionMode===vscode.ExtensionMode.Test}" data-preview-paired-capture="${context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_CAPTURE==='1'}"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}' blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><link rel="stylesheet" href="${css}"></head><body class="vscode-canvas-webview"><header><span role="status">Loading Canvas…</span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-display-root></div><div data-ribbon-root></div></div><script nonce="${nonce}" src="${js}"></script></body></html>`
+  return `<!doctype html><html${displayAttribute} data-preview-nonce="${nonce}" data-preview-observation="${context.extensionMode===vscode.ExtensionMode.Test}" data-preview-paired-capture="${context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_CAPTURE==='1'}" data-paired-native-drag-capture="${context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_DRAG_CAPTURE==='1'}"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}' blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><link rel="stylesheet" href="${css}"></head><body class="vscode-canvas-webview"><header><span role="status">Loading Canvas…</span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-display-root></div><div data-ribbon-root></div></div><script nonce="${nonce}" src="${js}"></script></body></html>`
 }
 
 type RibbonPresentation = {positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
@@ -857,6 +857,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const creationAnchorSession={}
       const entry={file:entryFile,exportName:selected}
       const pairedCapture=context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_CAPTURE==='1'
+      const pairedDragCapture=context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_DRAG_CAPTURE==='1'
       const pairedPanelOpenedAt=pairedCapture?performance.now():undefined
       let pairedSourceChange:{version:number;firstResponseAt?:number}|undefined
       let pairedReadyAt:number|undefined,pairedDocumentId:string|undefined,pairedAccepted:{generation:number;fingerprint:string;version:number;buffers:Map<string,{doc:vscode.TextDocument;version:number}>}|undefined
@@ -2712,6 +2713,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(!previewArtifacts.ready(raw.documentId))return
           retireColdNavigation(coldNavigation,false,false,true)
           if(pairedCapture){pairedDocumentId=raw.documentId;pairedReadyAt=performance.now();pairedAccepted=undefined}
+          if(pairedDragCapture)post({type:'pairedDragSource',generation,version:document.version,text:document.getText()})
           pendingPreview=undefined
           const recreated=ready,priorGeneration=generation
           ready=true
@@ -3122,6 +3124,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       subscriptions.push(vscode.workspace.onDidChangeTextDocument(event=>{
         if(!relevant(event.document.uri))return
         if(pairedCapture&&event.document===document&&event.contentChanges.length)pairedSourceChange={version:document.version}
+        if(pairedDragCapture&&event.document===document&&event.contentChanges.length)post({type:'pairedDragSource',generation,version:document.version,text:document.getText()})
         if(event.contentChanges.length){queuedMarker=undefined;retirePaintSourceIntent()}
         // A verified frame is private until the exact native change, native
         // success and the normal candidate admission have all been observed.

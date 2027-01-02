@@ -569,7 +569,7 @@ const webviewHtml = (
     ? ` ${canvasDisplayDefaultsDataAttribute}="${encodeCanvasDisplayDefaults(initialCanvasDisplay)}"`
     : "";
   return `<!doctype html>
-<html lang="${presentation.locale}" ${vscodeWebviewSurfaceDataAttribute}="${surfaceKind}">
+<html lang="${presentation.locale}" ${vscodeWebviewSurfaceDataAttribute}="${surfaceKind}" data-paired-native-drag-capture="${surfaceKind==='canvas'&&context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_DRAG_CAPTURE==='1'}">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />

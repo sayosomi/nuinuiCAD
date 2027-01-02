@@ -1,3 +1,5 @@
+import { installPairedDragBrowserObserver, type PairedDragBrowserObserver } from "../performance/pairedDragBrowserObserver";
+import { legacyPairedDragPaintGeometry, legacyPairedDragPathForRuntimeElement, type LegacyPairedDragInputObservation, type LegacyPairedDragPaintObservation } from "../performance/pairedDragGeometry";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import { projectLogicalContainerReveal,type LogicalContainerRevealPresentation } from "./logicalContainerReveal";
 import { belongingRangeChoiceItems, createBelongingRangeSelectionIndexFromTemplates, prepareBelongingRangeTemplateInventory, type BelongingRangeSelection, type BelongingRangeSubject } from "../model/belongingRangeSelection";
@@ -465,6 +467,16 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     setCanvasDragReleaseHostStatus(current => current?.operationId === operationId ? null : current);
   }, []);
   const canvasFocusRef = useRef<HTMLDivElement>(null);
+  const pairedDragCapture=typeof document!=="undefined"&&document.documentElement.dataset.pairedNativeDragCapture==="true";
+  const pairedDragObserverRef=useRef<PairedDragBrowserObserver|undefined>(undefined);
+  const pairedDragFormalPaint=useRef<{observation:LegacyPairedDragPaintObservation;geometry:NonNullable<ReturnType<typeof legacyPairedDragPaintGeometry>>}|undefined>(undefined);
+  useLayoutEffect(()=>{
+    if(!pairedDragCapture||pairedDragObserverRef.current||!canvasFocusRef.current)return;
+    const observer=installPairedDragBrowserObserver(canvasFocusRef.current);
+    pairedDragObserverRef.current=observer;
+    const source=lastAuthoritativeHostSourceSnapshotRef.current;
+    if(source)observer?.source(source.documentVersion,source.normalizedSource);
+  });
   const latestRevealStartRef = useRef(0);
   const cancelledRevealRequestRef=useRef(0);
   const revealPresentationGenerationRef=useRef(0);
@@ -4358,6 +4370,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           graphRevision: null
         });
         setImageResources(imageResourcesForSourceMessage(message, hostDocumentUri));
+        pairedDragObserverRef.current?.source(message.documentVersion,message.sourceText);
         if (hostDocumentUri) nativeReleaseCaptureRef.current?.observeSource(
           { rootUri: hostDocumentUri, documentVersion: message.documentVersion }, message.sourceText
         );
@@ -4467,6 +4480,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           setSurfaceCompilerFailure(null);
         }
         setImageResources(imageResourcesForSourceMessage(message, hostDocumentUri));
+        pairedDragObserverRef.current?.source(message.documentVersion,message.sourceText);
         if (hostDocumentUri) nativeReleaseCaptureRef.current?.observeSource(
           { rootUri: hostDocumentUri, documentVersion: message.documentVersion }, message.sourceText
         );
@@ -4728,9 +4742,34 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const observeNativeReleasePointer = useCallback((observation: NativeReleaseCanvasPointerObservation) => {
     nativeReleaseCaptureRef.current?.observeCanvasPointer(observation);
+    const observer=pairedDragObserverRef.current,runtime=multiDocumentRuntimePresentationRef.current;
+    if(observer&&runtime&&observation.stage==="admitted"&&observation.targetElementId){
+      const path=legacyPairedDragPathForRuntimeElement(runtime.elements,runtime.moduleMaterialization,observation.targetElementId);
+      if(path)observer.admit({pointerId:observation.pointerId,targetPath:path,producer:observation.targetElementId,ordinary:observation.dragKind==="point"});
+    }
   }, []);
+  const observePairedDragInput=useCallback((input:LegacyPairedDragInputObservation)=>{
+    pairedDragObserverRef.current?.input(input.elementId,JSON.stringify([input.dx,input.dy]));
+  },[]);
+  const observePairedDragPaint=useCallback((observation:LegacyPairedDragPaintObservation)=>{
+    const observer=pairedDragObserverRef.current,runtime=multiDocumentRuntimePresentationRef.current;
+    if(!observer)return;
+    observer.paintOccurred();pairedDragFormalPaint.current=undefined;
+    if(!runtime||observation.kind==="unavailable")return;
+    const geometry=legacyPairedDragPaintGeometry(runtime.elements,runtime.moduleMaterialization,observation.primitives);
+    if(!geometry)return;
+    if(observation.kind==="formal")pairedDragFormalPaint.current={observation,geometry};
+    else if(observation.action)observer.motionPaint({producer:observation.action.elementId,key:JSON.stringify([observation.action.dx,observation.action.dy]),kind:observation.kind,geometry,surface:observation.surface,
+      stillCurrent:()=>multiDocumentRuntimePresentationRef.current===runtime&&document.visibilityState==="visible"});
+  },[]);
 
   const observeNativeReleaseFormalDraw = useCallback((frame: VscodeCanvasFrameIdentity, evaluation: EvaluationResult) => {
+    const observer=pairedDragObserverRef.current,paint=pairedDragFormalPaint.current,runtime=multiDocumentRuntimePresentationRef.current;
+    if(observer&&paint&&runtime&&frame.graphIdentity&&frame.documentVersion===latestHostDocumentVersionRef.current&&
+      frame.graphIdentity.graphRevision===runtime.graphRevision&&frame.graphIdentity.sourceRevision===runtime.rootSourceRevision){
+      observer.formalPaint({geometry:paint.geometry,surface:paint.observation.surface,zoom:paint.observation.viewport.zoom,viewport:paint.observation.viewport,
+        stillCurrent:()=>pairedDragFormalPaint.current===paint&&multiDocumentRuntimePresentationRef.current===runtime&&latestHostDocumentVersionRef.current===frame.documentVersion&&document.visibilityState==="visible"});
+    }
     const capture = nativeReleaseCaptureRef.current;
     const graph = frame.graphIdentity;
     if (capture && graph) {
@@ -4911,8 +4950,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         postLayerDeclarationDefinition={postLayerDeclarationDefinition}
         onProductionDrawCompleted={canvasOpenCaptureConfig ? notifyCanvasOpenDraw : undefined}
         onNativeProjectedReleaseDraw={benchmarkConfig?.nativeRelease ? observeNativeProjectedDraw : undefined}
-        onNativeReleaseFormalDraw={benchmarkConfig?.nativeRelease ? observeNativeReleaseFormalDraw : undefined}
-        onNativeReleasePointerObservation={benchmarkConfig?.nativeRelease?.smoke ? observeNativeReleasePointer : undefined}
+        onNativeReleaseFormalDraw={benchmarkConfig?.nativeRelease||pairedDragCapture ? observeNativeReleaseFormalDraw : undefined}
+        onNativeReleasePointerObservation={benchmarkConfig?.nativeRelease?.smoke||pairedDragCapture ? observeNativeReleasePointer : undefined}
+        onPairedDragPaint={pairedDragCapture?observePairedDragPaint:undefined}
+        onPairedDragInput={pairedDragCapture?observePairedDragInput:undefined}
         imageResources={imageResources}
         evaluation={staleCanvasRuntimeReady
           ? staleMultiDocumentRuntimeEvaluationState.evaluation

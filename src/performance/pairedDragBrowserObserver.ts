@@ -1,0 +1,84 @@
+import type { PairedCanvasGeometry } from "./pairedCanvasGeometryContract";
+import type { BenchmarkRenderSurface } from "./benchmarkResultSchema";
+
+export type BrowserPairedDragPointer=Readonly<{sequence:number;at:number;pointerId:number;trusted:boolean;buttons:number;client:{x:number;y:number};sourceVersion:number;gesture:string;type:"pointerdown"|"pointermove"|"pointerup"|"pointercancel"}>;
+export type BrowserPairedDragPaint=Readonly<{paintId:string;at:number;gesture:string;inputSequence:number;kind:"projected"|"preview"|"formal";sourceVersion:number;geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;current:true;producer:string}>;
+export type BrowserPairedDragAdmission=Readonly<{pointerId:number;targetPath:string;producer:string;ordinary:boolean}>;
+export type BrowserPairedDragSource=Readonly<{version:number;text:string;receivedAt:number}>;
+export type BrowserPairedDragSnapshot=Readonly<{gesture:string;admission?:BrowserPairedDragAdmission;pointers:readonly BrowserPairedDragPointer[];inputs:readonly {producer:string;key:string;sequence:number}[];paints:readonly BrowserPairedDragPaint[];discardedPaints:number;source:readonly BrowserPairedDragSource[];unmatchedPaints:number}>;
+export type BrowserPairedDragArm=Readonly<{gesture:string;targetPath:string;sourceVersion:number}>;
+
+/** Test-only passive observer. Actual native producer values bind each paint
+ * to an observed move. No geometry equality is used to infer input identity,
+ * and a later pointer event cannot retag an earlier in-flight result. */
+export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:()=>void)=>void){
+  type State={arm:BrowserPairedDragArm;version:number;admission?:BrowserPairedDragAdmission;pointers:BrowserPairedDragPointer[];inputs:{producer:string;key:string;sequence:number}[];paints:BrowserPairedDragPaint[];discardedPaints:number;source:BrowserPairedDragSource[];unmatchedPaints:number;paintSequence:number;keys:Map<string,number>};
+  let state:State|undefined;
+  let latestSource:BrowserPairedDragSource|undefined;
+  let latestFormal:Readonly<{geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;sourceVersion:number;zoom:number;viewport:{panX:number;panY:number};at:number}>|undefined;
+  const binding=(producer:string,key:string)=>JSON.stringify([producer,key]);
+  const snapshot=():BrowserPairedDragSnapshot|undefined=>state&&({gesture:state.arm.gesture,admission:state.admission,
+    pointers:[...state.pointers],inputs:[...state.inputs],paints:[...state.paints],discardedPaints:state.discardedPaints,source:[...state.source],unmatchedPaints:state.unmatchedPaints});
+  return {
+    arm(arm:BrowserPairedDragArm){
+      if(!arm.gesture||!arm.targetPath||latestFormal?.sourceVersion!==arm.sourceVersion||latestSource?.version!==arm.sourceVersion)return false;
+      state={arm:{...arm},version:arm.sourceVersion,pointers:[],inputs:[],paints:[],discardedPaints:0,source:[],unmatchedPaints:0,paintSequence:0,keys:new Map()};return true;
+    },
+    snapshot,
+    settled:()=>latestFormal,
+    disarm(){state=undefined},
+    source(version:number,text:string){
+      const receipt={version,text,receivedAt:clock()};latestSource=receipt;
+      if(state){state.version=version;state.source.push(receipt)}
+    },
+    pointer(event:Pick<PointerEvent,"type"|"pointerId"|"isTrusted"|"buttons"|"clientX"|"clientY">){
+      const s=state;if(!s||!(event.type==="pointerdown"||event.type==="pointermove"||event.type==="pointerup"||event.type==="pointercancel"))return;
+      if(!s.pointers.length&&event.type!=="pointerdown"||["pointerup","pointercancel"].includes(s.pointers.at(-1)?.type??""))return;
+      s.pointers.push({sequence:s.pointers.length,at:clock(),pointerId:event.pointerId,trusted:event.isTrusted,buttons:event.buttons,client:{x:event.clientX,y:event.clientY},sourceVersion:s.version,gesture:s.arm.gesture,type:event.type});
+    },
+    admit(admission:BrowserPairedDragAdmission){
+      const s=state,down=s?.pointers[0];
+      if(!s||!down||down.type!=="pointerdown"||s.admission||down.pointerId!==admission.pointerId)return;
+      s.admission={...admission,ordinary:admission.ordinary&&admission.targetPath===s.arm.targetPath&&down.trusted};
+    },
+    refuseOrdinary(producer:string){if(state?.admission?.producer===producer)state.admission={...state.admission,ordinary:false}},
+    input(producer:string,key:string){
+      const s=state;if(!s?.admission||s.admission.producer!==producer)return;
+      // The current native move is recorded before its production input
+      // handler. A repeated key keeps its original dispatch association.
+      const move=[...s.pointers].reverse().find(p=>p.type==="pointermove"&&p.pointerId===s.admission!.pointerId);
+      if(!move)return;
+      const id=binding(producer,key);if(!s.keys.has(id)){s.keys.set(id,move.sequence);s.inputs.push({producer,key,sequence:move.sequence});}
+    },
+    paintOccurred(){if(state)state.paintSequence++},
+    motionPaint(paint:{producer:string;key:string;kind:"projected"|"preview";geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;stillCurrent:()=>boolean}){
+      const s=state;if(!s?.admission||s.admission.producer!==paint.producer)return;
+      const sequence=s.keys.get(binding(paint.producer,paint.key));
+      if(sequence===undefined){s.unmatchedPaints++;return;}
+      const drawn=s.paintSequence,version=s.version;
+      raf(()=>{
+        if(state!==s||s.paintSequence!==drawn||s.version!==version||!paint.stillCurrent()){s.discardedPaints++;return;}
+        s.paints.push({paintId:`${s.arm.gesture}:${drawn}`,at:clock(),gesture:s.arm.gesture,inputSequence:sequence,kind:paint.kind,sourceVersion:version,geometry:paint.geometry,surface:paint.surface,current:true,producer:paint.producer});
+      });
+    },
+    formalPaint(paint:{geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;zoom:number;viewport:{panX:number;panY:number};stillCurrent:()=>boolean}){
+      const accepted=latestSource,s=state,drawn=s?.paintSequence;
+      if(!accepted)return;
+      raf(()=>{
+        if(latestSource!==accepted||state!==s||s&&s.paintSequence!==drawn||!paint.stillCurrent()){if(s)s.discardedPaints++;return;}
+        const at=clock();latestFormal={geometry:paint.geometry,surface:paint.surface,sourceVersion:accepted.version,zoom:paint.zoom,viewport:paint.viewport,at};
+        if(s?.admission){const last=[...s.pointers].reverse().find(p=>p.type==="pointermove");
+          s.paints.push({paintId:`${s.arm.gesture}:${drawn}`,at,gesture:s.arm.gesture,inputSequence:last?.sequence??0,kind:"formal",sourceVersion:accepted.version,geometry:paint.geometry,surface:paint.surface,current:true,producer:s.admission.producer});}
+      });
+    }
+  };
+}
+export type PairedDragBrowserObserver=ReturnType<typeof createPairedDragBrowserObserver>;
+// Only renderers with the explicitly Test-only bootstrap flag call this.
+export function installPairedDragBrowserObserver(root:HTMLElement):PairedDragBrowserObserver|undefined{
+  if(document.documentElement.dataset.pairedNativeDragCapture!=="true")return;
+  const observer=createPairedDragBrowserObserver(()=>performance.now(),callback=>requestAnimationFrame(callback));
+  for(const kind of ["pointerdown","pointermove","pointerup","pointercancel"] as const)root.addEventListener(kind,event=>observer.pointer(event),{capture:true});
+  (window as Window&{__nuiPairedNativeDrag?:PairedDragBrowserObserver}).__nuiPairedNativeDrag=observer;
+  return observer;
+}
