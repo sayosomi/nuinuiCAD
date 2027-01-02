@@ -119,7 +119,7 @@ function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel,d
   const displayAttribute=display?` ${canvasDisplayDefaultsDataAttribute}="${encodeCanvasDisplayDefaults(display)}"`:''
   // New TS surface only. The opaque child srcdoc inherits this nonce and its
   // own stricter policy. Author code exists only in its bounded Blob Worker.
-  return `<!doctype html><html${displayAttribute} data-preview-nonce="${nonce}" data-preview-observation="${context.extensionMode===vscode.ExtensionMode.Test}"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}' blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><link rel="stylesheet" href="${css}"></head><body class="vscode-canvas-webview"><header><span role="status">Loading Canvas…</span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-display-root></div><div data-ribbon-root></div></div><script nonce="${nonce}" src="${js}"></script></body></html>`
+  return `<!doctype html><html${displayAttribute} data-preview-nonce="${nonce}" data-preview-observation="${context.extensionMode===vscode.ExtensionMode.Test}" data-preview-paired-capture="${context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_CAPTURE==='1'}"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}' blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><link rel="stylesheet" href="${css}"></head><body class="vscode-canvas-webview"><header><span role="status">Loading Canvas…</span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-display-root></div><div data-ribbon-root></div></div><script nonce="${nonce}" src="${js}"></script></body></html>`
 }
 
 type RibbonPresentation = {positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
@@ -850,6 +850,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const sourcePositions=sourceAuthoringPositions??=registerVscodeSourceAuthoringPositionFeature({supportsDocument:isTypeScriptCanvasSource})
       const creationAnchorSession={}
       const entry={file:entryFile,exportName:selected}
+      const pairedCapture=context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_CAPTURE==='1'
+      const pairedPanelOpenedAt=pairedCapture?performance.now():undefined
+      let pairedReadyAt:number|undefined,pairedDocumentId:string|undefined,pairedAccepted:{generation:number;fingerprint:string;version:number;buffers:Map<string,{doc:vscode.TextDocument;version:number}>}|undefined
       const panel=vscode.window.createWebviewPanel(viewType,`Canvas: ${selected}`,vscode.ViewColumn.Beside,{enableScripts:true,retainContextWhenHidden:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'dist','pattern-webview')]})
       const subscriptions:vscode.Disposable[]=[]
       let disposed=false,ready=false,retired=false,timer:ReturnType<typeof setTimeout>|undefined
@@ -2573,6 +2576,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
         if(!disposed&&raw?.type==='ready'){
           if(!previewArtifacts.ready(raw.documentId))return
+          if(pairedCapture){pairedDocumentId=raw.documentId;pairedReadyAt=performance.now();pairedAccepted=undefined}
           pendingPreview=undefined
           const recreated=ready,priorGeneration=generation
           ready=true
@@ -2636,7 +2640,17 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           void planPointCreation(raw)
         }else if(!disposed&&raw?.type==='pointCreationVerified'){
           void verifyPointCreation(raw)
-        }        else if(!disposed&&raw?.type==='candidate'){
+        }else if(!disposed&&raw?.type==='pairedCurrentFrame'){
+          const receivedAt=performance.now(),accepted=pairedAccepted
+          if(pairedCapture&&accepted&&raw.documentId===pairedDocumentId&&raw.generation===generation&&accepted.generation===generation&&
+            raw.sourceFingerprint===accepted.fingerprint&&published===lastAccepted&&published?.sites&&accepted.version===document.version&&current(false)){
+            const buffers=privateBufferPaths(published)
+            if(buffers.size===accepted.buffers.size&&[...accepted.buffers].every(([file,b])=>buffers.get(file)===b.doc&&!b.doc.isClosed&&b.doc.version===b.version)){
+              latestObservation={...raw,hostReceivedAt:receivedAt,hostPanelOpenedAt:pairedPanelOpenedAt,hostReadyAt:pairedReadyAt,sourceVersion:accepted.version}
+              pickHistory.push(latestObservation)
+            }
+          }
+        }else if(!disposed&&raw?.type==='candidate'){
           if(context.extensionMode===vscode.ExtensionMode.Test&&holdCandidate){
             heldCandidates.push(()=>admitCandidate(raw));latestObservation=raw
           }else admitCandidate(raw)
@@ -2649,6 +2663,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               pendingPreview=undefined
             }
             lastAccepted=published;privateDraft=undefined
+            if(pairedCapture&&published.sites&&!published.readPlan)pairedAccepted={generation:published.generation,fingerprint:published.sourceFingerprint,version:document.version,
+              buffers:new Map([...privateBufferPaths(published)].map(([file,doc])=>[file,{doc,version:doc.version}]))}
             acceptedPrivateBuffers=published.readPlan?{prior:published,buffers:new Map([...privateBufferPaths(published)].flatMap(([file,doc])=>
               published!.snapshot.files.some(source=>source.path===file&&source.text===doc.getText())?[[file,{doc,version:doc.version}] as const]:[]))}:undefined
             retainedDragDisplay=undefined;flushDraggableRoster();refreshContext()

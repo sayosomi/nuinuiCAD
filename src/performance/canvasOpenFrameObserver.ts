@@ -7,6 +7,7 @@ import {
   type CanvasOpenPanelConfig,
   type CanvasOpenPhaseEvidence
 } from "./canvasOpenCapture";
+import type { PairedCanvasGeometry } from "./pairedCanvasGeometryContract";
 import type { BenchmarkRenderSurface } from "./benchmarkResultSchema";
 
 export type CanvasOpenFrameAcknowledgement = {
@@ -28,6 +29,7 @@ export type CanvasOpenFrameAcknowledgement = {
   webviewUserAgent: string;
   renderSurface: BenchmarkRenderSurface;
   phaseEvidence: CanvasOpenPhaseEvidence;
+  pairedGeometry?: PairedCanvasGeometry;
 };
 
 export type CanvasOpenFrameObserver = {
@@ -41,6 +43,7 @@ export type CanvasOpenFrameObserverDependencies = {
   requestAnimationFrame: (callback: (timestamp: number) => void) => number;
   now: () => number;
   postAcknowledgement: (message: CanvasOpenFrameAcknowledgement) => void;
+  pairedGeometryAtAcknowledgement?: () => PairedCanvasGeometry | undefined;
   phaseEvidenceAtAcknowledgement?: (identity: CanvasOpenFrameIdentity, atMs: number) => CanvasOpenPhaseEvidence;
   postStatus: (input: {
     runId: string;
@@ -136,9 +139,13 @@ export const createCanvasOpenFrameObserver = (
         postRejected("render-surface-unavailable", latest);
         return;
       }
+      const acknowledgementAt = dependencies.now();
+      const pairedGeometry = currentConfig.capturePairedGeometry ? dependencies.pairedGeometryAtAcknowledgement?.() : undefined;
+      if(currentConfig.capturePairedGeometry&&!pairedGeometry){
+        pendingIdentity=null;postRejected("paired-geometry-unavailable",latest);return;
+      }
       accepted = true;
       pendingIdentity = null;
-      const acknowledgementAt = dependencies.now();
       let phaseEvidence: CanvasOpenPhaseEvidence = { clockOrigin: "webview", events: [] };
       try {
         phaseEvidence = dependencies.phaseEvidenceAtAcknowledgement?.(latestCheck.identity, acknowledgementAt) ?? phaseEvidence;
@@ -165,7 +172,8 @@ export const createCanvasOpenFrameObserver = (
           : null,
         webviewUserAgent: latest.webviewUserAgent,
         renderSurface,
-        phaseEvidence
+        phaseEvidence,
+        ...(pairedGeometry?{pairedGeometry}:{})
       });
     });
   };

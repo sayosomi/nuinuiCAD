@@ -44,6 +44,7 @@ import {
   CANVAS_OPEN_CAPTURE_SCHEMA_VERSION,
   type CanvasOpenFrameRejectReason,
   type CanvasOpenHostConfig,
+  type CanvasOpenPairedSample,
   type CanvasOpenHostRunResult,
   type CanvasOpenPanelConfig,
   type CanvasOpenPhase,
@@ -425,7 +426,8 @@ const canvasOpenCaptureConfigFromEnvironment = (): CanvasOpenHostConfig | null =
     !Number.isSafeInteger(value.fixture.expectedDependencyCount) || value.fixture.expectedDependencyCount! < 0 ||
     !Number.isSafeInteger(value.fixture.minimumRuntimeElementCount) || value.fixture.minimumRuntimeElementCount! < 1 ||
     !Number.isSafeInteger(value.fixture.minimumComputedGeometryCount) || value.fixture.minimumComputedGeometryCount! < 1 ||
-    !Number.isSafeInteger(value.fixture.minimumDrawablePrimitiveCount) || value.fixture.minimumDrawablePrimitiveCount! < 1
+    !Number.isSafeInteger(value.fixture.minimumDrawablePrimitiveCount) || value.fixture.minimumDrawablePrimitiveCount! < 1 ||
+    (value.capturePairedGeometry!==undefined&&(value.capturePairedGeometry!==true||value.fixture.id!=="imported"))
   ) throw new Error("Invalid VS Code Canvas-open capture configuration");
   return value as CanvasOpenHostConfig;
 };
@@ -949,6 +951,7 @@ export const activate = (
     documentToken: string;
     completedWarmups: number;
     measuredSamples: CanvasOpenRawSample[];
+    pairedSamples: CanvasOpenPairedSample[];
     latestStatus: {
       reason: CanvasOpenFrameRejectReason | string;
       documentVersion: number | null;
@@ -962,6 +965,7 @@ export const activate = (
     documentToken: nonce(),
     completedWarmups: 0,
     measuredSamples: [],
+    pairedSamples: [],
     latestStatus: null
   } : null;
   let canvasOpenStarted = false;
@@ -6132,7 +6136,8 @@ export const activate = (
       fixtureHash: run.config.fixture.hash,
       warmupCount: run.config.warmupCount,
       measuredSampleCount: run.config.measuredSampleCount,
-      samples: run.measuredSamples
+      samples: run.measuredSamples,
+      ...(run.config.capturePairedGeometry?{pairedSamples:run.pairedSamples}:{})
     };
     writeFileSync(run.config.resultPath, `${JSON.stringify(result, null, 2)}\n`, "utf8");
     writeCanvasOpenStatus({ status: "complete", mode: run.config.mode, measuredSamples: run.measuredSamples.length });
@@ -6151,6 +6156,7 @@ export const activate = (
       phase,
       sampleIndex,
       expectedDocumentVersion: document.version,
+      ...(run.config.capturePairedGeometry?{capturePairedGeometry:true as const}:{}),
       fixture: run.config.fixture
     };
     void createCanvasPanel(document, false, panelConfig).then(session => {
@@ -6313,12 +6319,15 @@ export const activate = (
       return;
     }
 
+    if(config.capturePairedGeometry&&(!acknowledgement.pairedGeometry||acknowledgement.pairedGeometry.rows.length!==1024)){
+      failCanvasOpenRun("paired-geometry-unavailable",{phase:config.phase,sampleIndex:config.sampleIndex});return;
+    }
     recordCanvasOpenHostPhase(session, "validatedCurrentFrameAcknowledgementReceived", acceptedIdentity, acknowledgementReceivedAt);
     if (capture.timeout) {
       clearTimeout(capture.timeout);
       capture.timeout = null;
     }
-    if (config.phase === "measured") {
+    if (config.phase === "measured" || config.capturePairedGeometry) {
       const hostElapsedMs = Math.max(0, performance.now() - capture.startedAt);
       const hostPhaseEvidence = capture.phaseRecorder.evidence();
       const webviewPhaseEvidence = acknowledgement.phaseEvidence?.clockOrigin === "webview" && Array.isArray(acknowledgement.phaseEvidence.events)
@@ -6357,10 +6366,11 @@ export const activate = (
           completeness: { ...hostPhaseAnalysis.completeness, ...webviewPhaseAnalysis.completeness }
         }
       };
-      run.measuredSamples.push(sample);
-    } else if (config.phase === "warmup") {
-      run.completedWarmups += 1;
+      if(config.phase==="measured")run.measuredSamples.push(sample);
+      if(config.capturePairedGeometry&&acknowledgement.pairedGeometry)
+        run.pairedSamples.push({...sample,phase:config.phase,openId:config.openId,pairedGeometry:acknowledgement.pairedGeometry});
     }
+    if (config.phase === "warmup") run.completedWarmups += 1;
 
     if (run.config.mode === "cold") {
       completeCanvasOpenRun();

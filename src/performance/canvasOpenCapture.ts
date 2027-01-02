@@ -1,3 +1,4 @@
+import type { PairedCanvasGeometry } from "./pairedCanvasGeometryContract";
 import type { BenchmarkMachine, BenchmarkRenderSurface } from "./benchmarkResultSchema";
 
 export const CANVAS_OPEN_CAPTURE_SCHEMA_VERSION = 2 as const;
@@ -29,6 +30,7 @@ export type CanvasOpenPanelConfig = {
   phase: CanvasOpenPhase;
   sampleIndex: number;
   expectedDocumentVersion: number;
+  capturePairedGeometry?: true;
   fixture: CanvasOpenFixtureContract;
 };
 
@@ -42,6 +44,7 @@ export type CanvasOpenHostConfig = {
   measuredSampleCount: number;
   panelTimeoutMs: number;
   hostTimeoutMs: number;
+  capturePairedGeometry?: true;
   fixture: CanvasOpenFixtureContract;
 };
 
@@ -117,7 +120,8 @@ export type CanvasOpenFrameRejectReason =
   | "placeholder-paint"
   | "blank-frame"
   | "render-surface-unavailable"
-  | "stale-after-animation-frame";
+  | "stale-after-animation-frame"
+  | "paired-geometry-unavailable";
 
 export type CanvasOpenFrameCheck =
   | { accepted: true; identity: CanvasOpenFrameIdentity }
@@ -232,6 +236,13 @@ export type CanvasOpenRawSample = {
   phaseEvidence: CanvasOpenProcessPhaseEvidence;
 };
 
+// Optional paired capture evidence is additional to the existing measured
+// tracker. Retain prime/warmups and exact current geometries, not only timings.
+export type CanvasOpenPairedSample = CanvasOpenRawSample & {
+  phase: CanvasOpenPhase;
+  openId: string;
+  pairedGeometry: PairedCanvasGeometry;
+};
 export type CanvasOpenHostRunResult = {
   schemaVersion: typeof CANVAS_OPEN_CAPTURE_SCHEMA_VERSION;
   runId: string;
@@ -243,6 +254,7 @@ export type CanvasOpenHostRunResult = {
   warmupCount: number;
   measuredSampleCount: number;
   samples: CanvasOpenRawSample[];
+  pairedSamples?: CanvasOpenPairedSample[];
 };
 
 export type CanvasOpenCaptureResult = {

@@ -299,7 +299,7 @@ const copyFixtureWorkspace = (
 
 const validHostRunResult = (
   value: unknown,
-  expected: { runId: string; mode: CanvasOpenMode; fixture: CanvasOpenFixtureContract; measuredSampleCount: number }
+  expected: { runId: string; mode: CanvasOpenMode; fixture: CanvasOpenFixtureContract; measuredSampleCount: number; warmupCount?: number; capturePairedGeometry?: true }
 ): value is CanvasOpenHostRunResult => {
   if (typeof value !== "object" || value === null) return false;
   const result = value as Partial<CanvasOpenHostRunResult>;
@@ -311,6 +311,16 @@ const validHostRunResult = (
     result.fixtureHash === expected.fixture.hash &&
     Number.isSafeInteger(result.hostPid) && result.hostPid! > 0 &&
     Array.isArray(result.samples) && result.samples.length === expected.measuredSampleCount &&
+    (!expected.capturePairedGeometry || (Array.isArray(result.pairedSamples) &&
+      result.pairedSamples.length === expected.measuredSampleCount + (expected.warmupCount ?? 0) + (expected.mode === "warm" ? 1 : 0) &&
+      new Set(result.pairedSamples.map(sample=>sample.openId)).size===result.pairedSamples.length &&
+      result.pairedSamples.every((sample,index)=>{
+        const prime=expected.mode==="warm"?1:0,warmups=expected.warmupCount??0;
+        const phase=index<prime?"prime":index<prime+warmups?"warmup":"measured";
+        const sampleIndex=phase==="prime"?-1:phase==="warmup"?index-prime:index-prime-warmups;
+        return sample.phase===phase&&sample.sampleIndex===sampleIndex&&sample.hostPid===result.hostPid&&sample.fixtureHash===expected.fixture.hash&&
+          Number.isFinite(sample.hostElapsedMs)&&sample.hostElapsedMs>=0&&sample.pairedGeometry?.rows?.length===1024;
+      }))) &&
     result.samples.every((sample) => sample.mode === expected.mode && sample.fixtureId === expected.fixture.id &&
       sample.fixtureHash === expected.fixture.hash && Number.isFinite(sample.hostElapsedMs) && sample.hostElapsedMs >= 0 &&
       sample.phaseEvidence?.host?.clockOrigin === "extension-host" && sample.phaseEvidence?.webview?.clockOrigin === "webview" &&
@@ -426,7 +436,9 @@ export const runCanvasOpenHost = async (
       runId: input.config.runId,
       mode: input.config.mode,
       fixture: input.config.fixture,
-      measuredSampleCount: input.config.measuredSampleCount
+      measuredSampleCount: input.config.measuredSampleCount,
+      warmupCount:input.config.warmupCount,
+      capturePairedGeometry:input.config.capturePairedGeometry
     })) throw new Error("VS Code Canvas-open host returned an invalid result identity or sample count");
 
     const exitDeadline = dependencyOverrides.now() + CAPTURE_SHUTDOWN_TIMEOUT_MS;
