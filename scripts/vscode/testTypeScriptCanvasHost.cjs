@@ -4763,6 +4763,45 @@ const testSharedRelative=async(parameter=false)=>{
   await cmd('workbench.action.closeAllEditors')
 }
 
+const testNativeEntryHistory=async()=>{
+  const doc=await open('history-entries.ts'),initial=doc.getText(),version=doc.version
+  const nativeTab=()=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).find(t=>t.input instanceof vscode.TabInputCustom&&t.input.uri.toString()===doc.uri.toString()&&t.input.viewType==='nuinuiCAD.tsCanvas')
+  const own=()=>vscode.window.tabGroups.activeTabGroup.activeTab===nativeTab()&&!!nativeTab()
+  const nativeEvents=[],changes=[]
+  const listener=vscode.workspace.onDidChangeTextDocument(e=>{if(e.contentChanges.length)changes.push({uri:e.document.uri.toString(),version:e.document.version,reason:e.reason})})
+  const tabListener=vscode.window.tabGroups.onDidChangeTabs(e=>{for(const type of ['opened','closed'])for(const tab of e[type])if(tab.input instanceof vscode.TabInputCustom&&tab.input.uri.toString()===doc.uri.toString())nativeEvents.push(type)})
+  const geom=(x,y,beta=false)=>[...foreignHistoryGeometry(x,y),...(beta?[{kind:'point',path:['marker'],point:{x:-20,y:14}}]:[])]
+  const activateSource=async()=>{await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false});assert.equal(vscode.window.activeTextEditor.document,doc)}
+  try{
+    write({step:'entry choose alpha'});await cmd('nuinuiCAD.openCanvas')
+    let view=await sameDocumentRenderedAfter(doc,0);assert.equal(view.viewName,'alpha');assert.deepEqual(view.geometry,geom(12,10));assert.ok(own())
+    const native=nativeTab(),point=view.geometry.find(g=>g.path.join('.')==='tip').point
+    fs.writeFileSync(path.join(root,'entry-target.json'),JSON.stringify({point,size:view.size,viewport:view.viewport}))
+    write({step:'entry alpha ready'})
+    await until(()=>fs.existsSync(path.join(root,'entry-drag-released'))&&doc.version===version+1,'actual native entry drag')
+    const changed=doc.getText(),match=changed.match(/const tip=point\(([-+\d.eE]+),\s*([-+\d.eE]+)\)/);assert.ok(match);assert.equal(changed.replace(match[0],'const tip=point(12,10)'),initial)
+    const xy=[Number(match[1]),Number(match[2])]
+    view=await sameDocumentRenderedAfter(doc,view.generation);assert.deepEqual(view.geometry,geom(...xy))
+    const beforeScope=(await sameDocumentNativeFrame(doc)).scope
+    assert.ok(doc.isDirty);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+    await activateSource();write({step:'entry choose cancel'});await cmd('nuinuiCAD.openCanvas')
+    assert.equal(nativeTab(),native);assert.equal(doc.version,version+1);assert.equal(doc.getText(),changed);assert.ok(doc.isDirty);assert.deepEqual(nativeEvents,['opened'])
+    write({step:'entry cancel preserved'})
+    await until(()=>fs.existsSync(path.join(root,'entry-cancel-refocused'))&&own(),'actual old native panel refocused')
+    const retained=await until(()=>sameDocumentNativeFrame(doc),'old exact accepted preview')
+    assert.equal(retained.scope.session,beforeScope.session);assert.deepEqual(retained.render.geometry,geom(...xy))
+    await activateSource();write({step:'entry choose beta'});await cmd('nuinuiCAD.openCanvas')
+    view=await sameDocumentRenderedAfter(doc,0);assert.equal(view.viewName,'beta');assert.deepEqual(view.geometry,geom(...xy,true));assert.ok(own())
+    const betaScope=(await sameDocumentNativeFrame(doc)).scope
+    assert.notEqual(betaScope.session,beforeScope.session);assert.equal(nativeTab(),native);assert.deepEqual(nativeEvents,['opened']);assert.equal(doc.version,version+1);assert.equal(doc.getText(),changed);assert.ok(doc.isDirty);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+    write({step:'entry beta ready'})
+    view=await sourceVisibleUndoOrRedo(doc,'undo',()=>doc.getText()===initial,'entry-switch',view,'guide',{beforeText:changed,afterText:initial,beforeGeometry:geom(...xy,true),afterGeometry:geom(12,10,true)},true)
+    view=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===changed,'entry-switch',view,'guide',{beforeText:initial,afterText:changed,beforeGeometry:geom(12,10,true),afterGeometry:geom(...xy,true)},true)
+    assert.equal((await sameDocumentNativeFrame(doc)).scope.session,betaScope.session);assert.equal(nativeTab(),native);assert.deepEqual(nativeEvents,['opened']);assert.deepEqual(changes.map(x=>x.uri),[doc.uri.toString(),doc.uri.toString(),doc.uri.toString()])
+    write({step:'native entry replacement kept exact dirty document and native history',nativeEvents,changes})
+    await doc.save();await cmd('workbench.action.closeAllEditors')
+  }finally{listener.dispose();tabListener.dispose()}
+}
 const testForeignHistory=async()=>{
   assert.ok(customHistoryPrototype&&process.env.NUI_TS_FOREIGN_HISTORY_PROTOTYPE==='1')
   const rootDoc=await open('history-root.ts'),child=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'history-child.ts')))
@@ -7973,6 +8012,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='qualifiedAbsolute'){await testQualifiedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedAbsolute'){await testSharedAbsolute();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sharedRelative'){await testSharedRelative();await testSharedRelative(true);write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='nativeEntryHistory'){await testNativeEntryHistory();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='foreignHistory'){await testForeignHistory();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='importedConvert'){await testImportedConvert();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceResidual'){await testSourceResidual();write({pass:true});return}

@@ -165,7 +165,7 @@ function canvasSourceReader(document:vscode.TextDocument,compiler:Compiler) {
   return {root,canonicalPath,entryFile,snapshot,snapshotKnown,openDocument,get tracked(){return tracked}}
 }
 
-function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel,display?:CanvasDisplayDefaults):string {
+function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel,display?:CanvasDisplayDefaults,previewInstance?:string):string {
   const root=vscode.Uri.joinPath(context.extensionUri,'dist','pattern-webview')
   const js=panel.webview.asWebviewUri(vscode.Uri.joinPath(root,'webview.js'))
   const css=panel.webview.asWebviewUri(vscode.Uri.joinPath(root,'webview.css'))
@@ -175,7 +175,7 @@ function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel,d
   const pairedDragAttributes=pairedDragCapture?' data-paired-native-drag-capture="true"'+(process.env.NUINUICAD_VSCODE_PAIRED_DRAG_LEAN_CAPTURE==='1'?' data-paired-native-drag-lean="true"':''):''
   // New TS surface only. The opaque child srcdoc inherits this nonce and its
   // own stricter policy. Author code exists only in its bounded Blob Worker.
-  return `<!doctype html><html${displayAttribute} data-preview-nonce="${nonce}" data-preview-observation="${context.extensionMode===vscode.ExtensionMode.Test}" data-preview-paired-capture="${context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_CAPTURE==='1'}"${pairedDragAttributes}><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}' blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><link rel="stylesheet" href="${css}"></head><body class="vscode-canvas-webview"><header><span role="status">Loading Canvas…</span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-display-root></div><div data-ribbon-root></div></div><script nonce="${nonce}" src="${js}"></script></body></html>`
+  return `<!doctype html><html${displayAttribute} data-preview-nonce="${nonce}"${previewInstance?' data-preview-instance="'+previewInstance+'"':''} data-preview-observation="${context.extensionMode===vscode.ExtensionMode.Test}" data-preview-paired-capture="${context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_CAPTURE==='1'}"${pairedDragAttributes}><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}' blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><link rel="stylesheet" href="${css}"></head><body class="vscode-canvas-webview"><header><span role="status">Loading Canvas…</span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-display-root></div><div data-ribbon-root></div></div><script nonce="${nonce}" src="${js}"></script></body></html>`
 }
 
 type RibbonPresentation = {positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
@@ -419,6 +419,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     containsDocument:(doc:vscode.TextDocument)=>boolean
     resumeVisual:(intent:VisualIntent,expectedFingerprint?:string)=>void
     nativeEditPending:()=>boolean
+    retireForReplacement?:()=>void
     pairedDragStatus?:()=>PairedNativeDragHostInteractionStatus
     testNativeHistoryFrame?:()=>{render:Extract<PreviewViewMessage,{type:'rendered'}>;scope:NumericCanvasScope}|undefined
     discoveryFor:(document:vscode.TextDocument,source:PatternSnapshot,file:string)=>RootDiscoveryReceipt|undefined
@@ -1155,7 +1156,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const open=async(document:vscode.TextDocument,visual?:VisualIntent,foreign?:ForeignOpenCustody):Promise<void>=>{
     if(!visual)cancelVisualIntent()
     const rejectVisual=()=>visual?.retire()
-    let visualAttached=false,nativePanel:vscode.WebviewPanel|undefined
+    let visualAttached=false,nativePanel:vscode.WebviewPanel|undefined,reusingNative=false,cleanupReusedNative:(()=>void)|undefined
     noteCommand('open:feature')
     const token=++opening
     if(foreign&&!foreign.begin(document,token))return
@@ -1195,7 +1196,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         compiler.inspectPatternIdentity(initial,{file:entryFile,exportName:selected}).sourceFingerprint!==
           compiler.inspectPatternIdentity(confirmationSnapshot,{file:entryFile,exportName:selected}).sourceFingerprint)return
       noteCommand('open:creating-panel')
-      existing?.dispose()
+      if(nativeHistoryPrototype&&existing&&(sessions.get(key)!==existing||existing.rootDocument!==document||existing.nativeEditPending()||!existing.retireForReplacement))return
+      if(!nativeHistoryPrototype)existing?.dispose()
       latestObservation=undefined
       const sourcePositions=sourceAuthoringPositions??=registerVscodeSourceAuthoringPositionFeature({supportsDocument:isTypeScriptCanvasSource})
       const creationAnchorSession={}
@@ -1208,8 +1210,18 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const resources=[vscode.Uri.joinPath(context.extensionUri,'dist','pattern-webview')]
       const nativeOpenCurrent=()=>{try{return currentTarget()&&vscode.workspace.isTrusted&&vscode.window.state.focused&&document.version===initialVersion&&
         compiler.inspectPatternIdentity(reader.snapshot('native-history-confirmation'),entry).sourceFingerprint===compiler.inspectPatternIdentity(confirmationSnapshot,entry).sourceFingerprint}catch{return false}}
-      const panel=nativeHistoryPrototype?await nativeHistoryPrototype.open(document,{current:nativeOpenCurrent,resources,title:`Canvas: ${selected}`,...(foreign?.holdForeignResolve?{holdForeignResolve:foreign.holdForeignResolve}:{})}):
-        vscode.window.createWebviewPanel(viewType,`Canvas: ${selected}`,visual?{viewColumn:vscode.ViewColumn.Beside,preserveFocus:true}:vscode.ViewColumn.Beside,{enableScripts:true,retainContextWhenHidden:true,localResourceRoots:resources})
+      const nativeConfig={current:nativeOpenCurrent,resources,title:`Canvas: ${selected}`,...(foreign?.holdForeignResolve?{holdForeignResolve:foreign.holdForeignResolve}:{})}
+      const previewInstance=nativeHistoryPrototype?randomBytes(16).toString('hex'):undefined
+      const reused=nativeHistoryPrototype?.reconfigure(document,nativeConfig)
+      if(nativeHistoryPrototype&&existing&&!reused)return
+      if(reused){
+        reusingNative=true
+        cleanupReusedNative=()=>{nativeHistoryPrototype!.inert(document,reused);reused.webview.html='<!doctype html><html><body>Canvas unavailable. Open Canvas from Source again.</body></html>'}
+        existing?.retireForReplacement?.()
+        reused.webview.html='<!doctype html><html><body>Updating Canvas…</body></html>'
+      }
+      const panel=reused??(nativeHistoryPrototype?await nativeHistoryPrototype.open(document,nativeConfig):
+        vscode.window.createWebviewPanel(viewType,`Canvas: ${selected}`,visual?{viewColumn:vscode.ViewColumn.Beside,preserveFocus:true}:vscode.ViewColumn.Beside,{enableScripts:true,retainContextWhenHidden:true,localResourceRoots:resources}))
       if(!panel)return
       if(nativeHistoryPrototype)nativePanel=panel
       const subscriptions:vscode.Disposable[]=[]
@@ -1307,7 +1319,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         step?:StepRequest;selectiveMotion?:SelectiveMotionRequest;motionPattern?:import('../../packages/pattern-runtime/src/contracts').PreparedPattern;target?:CertifiedDragTarget|CertifiedPolarDragTarget|CertifiedBezierDragTarget|CertifiedStationDragTarget|CertifiedTangentDragTarget|CertifiedCurveSideStepTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
         proposal?:{pattern:import('../../packages/pattern-runtime/src/contracts').PreparedPattern;consumed?:number;stepOperands?:readonly number[];sites:SourceSites;readPlan?:SelectivePlan;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
       let pendingDrag:DragRequest|undefined
-      const editable=focus?.attach(panel.webview)
+      const editable=focus?.attach(previewInstance?{onDidReceiveMessage:listener=>panel.webview.onDidReceiveMessage(message=>{if(message?.previewInstance===previewInstance)listener(message)})}:panel.webview)
       // Panel activation is not editable focus. The shared attachment is
       // driven by the actual webview input focus messages.
       if(editable)subscriptions.push(editable)
@@ -1367,7 +1379,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(retired||!vscode.workspace.isTrusted){rootDiscovery=undefined;previewArtifacts.retire();m={...m,retireArtifact:true}}
           else previewArtifacts.invalidate()
         }
-        void panel.webview.postMessage(m)
+        void panel.webview.postMessage(previewInstance?{...m,previewInstance}:m)
       }
       const retireColdNavigation=(owner=coldNavigation,notify=true,failed=false,close=false)=>{
         if(!owner||coldNavigation!==owner)return
@@ -3161,7 +3173,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           resumeAwaitingVisual()
         }catch{retireAwaitingVisual();intent.retire()}
       }
-      const sessionDispose=()=>{if(disposed)return;retireAwaitingVisual();retireColdNavigation(coldNavigation,false,false,true);retirePaintSourceIntent();paintSourceRefresh=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);finishPointConversion();disposed=true;numericPublication=undefined;numericCanvasState=undefined;rootDiscovery=undefined;if(barrier?.owner.dispose===sessionDispose)setHoldNativeResult(false);finishPointCreation();expectedPointCommit=undefined;sourcePositions.disposeSession(creationAnchorSession,document);generation++;clearTimeout(timer);clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);retireStepContinuation();if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose();refreshPickSources();refreshContext()}
+      const sessionDispose=(keepNativePanel=false)=>{if(disposed)return;retireAwaitingVisual();retireColdNavigation(coldNavigation,false,false,true);retirePaintSourceIntent();paintSourceRefresh=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);finishPointConversion();disposed=true;numericPublication=undefined;numericCanvasState=undefined;rootDiscovery=undefined;if(barrier?.owner.dispose===sessionDispose)setHoldNativeResult(false);finishPointCreation();expectedPointCommit=undefined;sourcePositions.disposeSession(creationAnchorSession,document);generation++;clearTimeout(timer);clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);retireStepContinuation();if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();if(!keepNativePanel)panel.dispose();refreshPickSources();refreshContext()}
+      if(reusingNative){const inert=cleanupReusedNative!;cleanupReusedNative=()=>{sessionDispose(true);inert()}}
       let gridPending=false
       const grid=(settings:CanvasGridSettings)=>{
         gridPending=!ready||!panel.visible
@@ -3178,6 +3191,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       sessions.set(key,{rootDocument:document,containsDocument:doc=>!disposed&&!retired&&!document.isClosed&&!doc.isClosed&&doc.uri.scheme==='file'&&reader.tracked.has(canonicalPath(doc.uri)),
         resumeVisual:armVisual,nativeEditPending,discoveryFor,
+        ...(nativeHistoryPrototype?{retireForReplacement:()=>sessionDispose(true)}:{}),
         ...(context.extensionMode===vscode.ExtensionMode.Test&&nativeHistoryPrototype?{testNativeHistoryFrame:()=>{
           const current=numericCanvasScope(),frame=testNativeHistoryFrame
           return frame&&current&&sameNumericCanvasScope(frame.scope,current)&&panel.active&&numericCanvasState?.active&&numericCanvasState.enabled?frame:undefined
@@ -3299,7 +3313,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }else post(message)
       }
       subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc=>{refreshPickSources();if(privateDraft&&relevant(doc.uri)&&!privateDraftBuffersCurrent(privateDraft)){privateDraft=undefined;schedule()}}),
-        panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{
+        panel.onDidDispose(()=>sessionDispose()),panel.onDidChangeViewState(()=>{
         const viewStateAt=context.extensionMode===vscode.ExtensionMode.Test?performance.timeOrigin+performance.now():undefined
         if(coldNavigation&&!panel.visible)retireColdNavigation()
         if(paintSourceIntent&&(!panel.visible||!paintSourceIntent.editor&&!panel.active))retirePaintSourceIntent()
@@ -3323,7 +3337,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         else if(pendingPick?.draft?.privateScope&&!panel.active)finishPick(pendingPick)
         if(pendingCopy&&!panel.active)finishCopy(pendingCopy)
         if(pendingDrag&&pendingDrag.state!=='claimed'&&(pendingDrag.step?!stepCurrent(pendingDrag.step):!panel.active))finishDrag(pendingDrag)
-      }),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
+      }),panel.webview.onDidReceiveMessage((incoming:PreviewViewMessage&{previewInstance?:string})=>{
+        if(!incoming||typeof incoming!=='object')return
+        const {previewInstance:receivedInstance,...rest}=incoming,raw=rest as PreviewViewMessage
+        if(previewInstance&&receivedInstance!==previewInstance)return
         if(!disposed&&raw?.type==='ready'){
           if(!previewArtifacts.ready(raw.documentId))return
           retireColdNavigation(coldNavigation,false,false,true)
@@ -3868,14 +3885,15 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         armVisual(visual,compiler.inspectPatternIdentity(confirmationSnapshot,entry).sourceFingerprint)
         visualAttached=awaitingVisual?.intent===visual
       }
-      panel.webview.html=previewHtml(context,panel,ribbonHost?.get().display)
+      if(nativeHistoryPrototype&&!nativeHistoryPrototype.attached(document,panel)){if(reusingNative)cleanupReusedNative?.();else panel.dispose();return}
+      panel.webview.html=previewHtml(context,panel,ribbonHost?.get().display,previewInstance)
       if(nativeHistoryPrototype&&!visual){
-        if(foreign&&(!nativeOpenCurrent()||!foreign.beforeReveal())){panel.dispose();return}
+        if(foreign&&(!nativeOpenCurrent()||!foreign.beforeReveal())){if(reusingNative)cleanupReusedNative?.();else panel.dispose();return}
         if(nativeOpenCurrent())revealExistingCanvas(panel,false)
       }
       await publishingPickSources
-      if(foreign&&!await foreign.awaitActivation(panel))panel.dispose()
-    }catch(error){nativePanel?.dispose();if(token===opening)void vscode.window.showErrorMessage('Canvas preview: '+message(error))}
+      if(foreign&&!await foreign.awaitActivation(panel)){if(reusingNative)cleanupReusedNative?.();else panel.dispose()}
+    }catch(error){if(reusingNative)cleanupReusedNative?.();else nativePanel?.dispose();if(token===opening)void vscode.window.showErrorMessage('Canvas preview: '+message(error))}
     finally{if(!visualAttached)rejectVisual()}
   }
   // Test mode only: read-only evidence from the actual trusted renderer.

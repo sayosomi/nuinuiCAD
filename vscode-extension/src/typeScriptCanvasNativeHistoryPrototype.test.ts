@@ -48,6 +48,8 @@ describe('#3852 optional isolated native history owner',()=>{
     expect(f.prototype.owns(tab,f.doc as unknown as vscode.TextDocument)).toBe(true)
     expect(f.prototype.owns(tab,document() as unknown as vscode.TextDocument)).toBe(false)
     const root=f.doc as unknown as vscode.TextDocument
+    expect(f.prototype.allowsEdit(root,root)).toBe(false)
+    expect(f.prototype.attached(root,f.native as unknown as vscode.WebviewPanel)).toBe(true)
     expect(f.prototype.allowsEdit(root,root)).toBe(true)
     expect(f.prototype.allowsEdit(root,document() as unknown as vscode.TextDocument)).toBe(false)
     expect(f.prototype.allowsEdit(root,document('file:///provider.ts') as unknown as vscode.TextDocument)).toBe(false)
@@ -58,6 +60,8 @@ describe('#3852 optional isolated native history owner',()=>{
   it('reconfigures an exact live native panel without closing or reopening its document',async()=>{
     const f=fixture(),pending=f.open();f.resolve();f.complete();expect(await pending).toBe(f.native)
     const doc=f.doc as unknown as vscode.TextDocument
+    expect(f.prototype.reconfigure(doc,{current:()=>true,resources:[],title:'too soon'})).toBeUndefined()
+    expect(f.prototype.attached(doc,f.native as unknown as vscode.WebviewPanel)).toBe(true)
     f.doc.version++
     expect(f.prototype.reconfigure(doc,{current:()=>false,resources:[],title:'bad'})).toBeUndefined()
     expect(f.native.title).toBe('Canvas: view')
@@ -65,6 +69,9 @@ describe('#3852 optional isolated native history owner',()=>{
     expect(f.native.title).toBe('Canvas: another')
     expect(fake.commands.executeCommand).toHaveBeenCalledTimes(1)
     expect(f.native.dispose).not.toHaveBeenCalled()
+    expect(f.prototype.attached(doc,f.native as unknown as vscode.WebviewPanel)).toBe(true)
+    f.prototype.inert(doc,f.native as unknown as vscode.WebviewPanel)
+    expect(f.prototype.reconfigure(doc,{current:()=>true,resources:[],title:'Canvas: recovered'})).toBe(f.native)
     expect(f.prototype.reconfigure(document() as unknown as vscode.TextDocument,{current:()=>true,resources:[],title:'bad'})).toBeUndefined()
     f.native.dispose()
     expect(f.prototype.reconfigure(doc,{current:()=>true,resources:[],title:'bad'})).toBeUndefined()

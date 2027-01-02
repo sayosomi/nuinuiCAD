@@ -3,7 +3,7 @@
 import * as vscode from 'vscode'
 import {createCanvasCustomEditorLifecycle,revealExistingCanvas} from './canvasCustomEditorLifecycle'
 
-type Lease={readonly document:vscode.TextDocument;readonly panel:vscode.WebviewPanel;current:()=>boolean}
+type Lease={readonly document:vscode.TextDocument;readonly panel:vscode.WebviewPanel;current:()=>boolean;phase:'opening'|'attached'|'inert'}
 type OpenConfig=Readonly<{current:()=>boolean;resources:readonly vscode.Uri[];title:string;holdForeignResolve?:()=>Promise<void>}>
 export function createTypeScriptCanvasNativeHistoryPrototype(context:vscode.ExtensionContext,viewType:string){
   if(process.env.NUI_TS_CUSTOM_HISTORY_PROTOTYPE!=='1'||context.extensionMode===undefined||context.extensionMode!==vscode.ExtensionMode.Test)return
@@ -20,7 +20,7 @@ export function createTypeScriptCanvasNativeHistoryPrototype(context:vscode.Exte
       if(!config||!config.current())return
       panel.title=config.title
       panel.webview.options={enableScripts:true,localResourceRoots:[...config.resources]}
-      const lease={document,panel,current:config.current}
+      const lease:Lease={document,panel,current:config.current,phase:'opening'}
       leases.set(key(document),lease)
       panel.onDidDispose(()=>{if(leases.get(key(document))===lease)leases.delete(key(document))})
       return lease
@@ -40,16 +40,27 @@ export function createTypeScriptCanvasNativeHistoryPrototype(context:vscode.Exte
   return {
     // A provider shape may originate anywhere; the actual native edit
     // destination must be this exact live root TextDocument incarnation.
-    allowsEdit(root:vscode.TextDocument,destination:vscode.TextDocument){return root===destination&&live(root)&&leases.get(key(root))?.document===root},
+    allowsEdit(root:vscode.TextDocument,destination:vscode.TextDocument){const lease=leases.get(key(root));return root===destination&&live(root)&&lease?.document===root&&lease.phase==='attached'},
     // Replace the preview session without reopening or closing the native
     // TextDocument's tab. No existing lease is changed on invalid selection.
     reconfigure(document:vscode.TextDocument,config:OpenConfig){
       const lease=leases.get(key(document))
-      if(!lease||lease.document!==document||!live(document)||!config.current())return
+      if(!lease||lease.document!==document||lease.phase==='opening'||!live(document)||!config.current())return
       lease.panel.title=config.title
       lease.panel.webview.options={enableScripts:true,localResourceRoots:[...config.resources]}
-      lease.current=config.current
+      lease.current=config.current;lease.phase='opening'
       return lease.panel
+    },
+    // The feature owns renderer lifetime. Only that exact panel may finish
+    // attachment or remain inert after an interrupted replacement.
+    attached(document:vscode.TextDocument,panel:vscode.WebviewPanel){
+      const lease=leases.get(key(document))
+      if(lease?.document!==document||lease.panel!==panel||lease.phase!=='opening')return false
+      lease.phase='attached';return true
+    },
+    inert(document:vscode.TextDocument,panel:vscode.WebviewPanel){
+      const lease=leases.get(key(document))
+      if(lease?.document===document&&lease.panel===panel)lease.phase='inert'
     },
     async open(document:vscode.TextDocument,config:OpenConfig){
       // Opening beside the exact source preserves focus until the pending
