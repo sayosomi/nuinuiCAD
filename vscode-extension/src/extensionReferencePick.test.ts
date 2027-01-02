@@ -6505,21 +6505,72 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       }
       expect(rig.doc.getText()).toBe(textProbe(scope, []));
       const native = rig.doc as unknown as vscode.TextDocument;
-      const completed = await vi.waitFor(async () => {
-        const snapshot = await rig.host.languageSemanticSnapshotFor(native);
-        if (!snapshot?.compiled.document || !isLastGoodDslDocument(snapshot.compiled)) throw Error("Missing completed Text");
-        return snapshot.compiled;
-      });
-      const output = evaluationPayloadToResult(await rig.rust.evaluate(completed.document.elements,
-        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
-      expect(output.errors).toEqual([]);
-      expect([...output.computedGeometry.values()].find(shape => shape.name === "Measured"))
-        .toMatchObject({ kind: "text", text: "literal <?> | 40", anchor: { x: 0, y: 2 } });
-      rig.doc.setSourceText(undoSource);
-      rig.doc.version++;
-      emitDocumentChange(rig.doc, 1);
-      await vi.waitFor(async () => expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(
-        native, textSlotStart(undoSource, roles[1]) + "<?>".length))?.compiled.unassignedReferenceDraft).toBeDefined());
+      const completeSource = rig.doc.getText();
+      const completed = await rig.currentCompleted(completeSource);
+      const completedVersion = rig.doc.version;
+      const evaluateText = async (current: LastGoodDslDocument) => {
+        const output = evaluationPayloadToResult(await rig.rust.evaluate(current.document.elements,
+          buildEvaluationOptions({ compiledDocument: current, evaluationLimitIndex: undefined })));
+        expect(output.errors).toEqual([]);
+        expect([...output.computedGeometry.values()].find(shape => shape.name === "Measured"))
+          .toMatchObject({ kind: "text", text: "literal <?> | 40", anchor: { x: 0, y: 2 } });
+      };
+      await evaluateText(completed);
+      const offset = textSlotStart(undoSource, roles[1]) + "<?>".length;
+      const readOwner = rig.host as unknown as { readSavedSnapshot(uri: vscode.Uri): Promise<DependencySavedSourceSnapshot> };
+      const realRead = readOwner.readSavedSnapshot.bind(readOwner);
+      let acquired!: () => void;
+      const readEntered = new Promise<void>(resolve => { acquired = resolve; });
+      let release!: () => void;
+      const heldRead = new Promise<void>(resolve => { release = resolve; });
+      // Exercise the previously timed-out Group length-first Undo with the
+      // real saved dependency read deliberately held, not a timing deadline.
+      const holdUndo = scope === "Group" && first === "length";
+      const observer = holdUndo ? trackMock(vi.spyOn(readOwner, "readSavedSnapshot")).mockImplementationOnce(async uri => {
+        expect(uri.fsPath).toBe(rig.savedPath);
+        const result = await realRead(uri);
+        acquired();
+        await heldRead;
+        return result;
+      }) : undefined;
+      onTestFinished(release);
+      try {
+        await rig.undo();
+        expect(rig.doc.getText()).toBe(undoSource);
+        expect(rig.doc.version).toBe(completedVersion + 1);
+        expect(rig.patches).toHaveLength(2);
+        let settled = false;
+        const pending = rig.currentDraftAt(offset).finally(() => { settled = true; });
+        void pending.catch(() => {});
+        if (holdUndo) {
+          await readEntered;
+          expect(rig.host.diagnosticsStateFor(native)).toMatchObject({ status: "building", documentVersion: rig.doc.version });
+          expect(settled).toBe(false);
+          release();
+        }
+        const restored = await pending;
+        expect(restored.sourceText).toBe(undoSource);
+        expect(restored.documentVersion).toBe(completedVersion + 1);
+        expect(restored.compiled.unassignedReferenceDraft).toBeDefined();
+        const targets = [...restored.compiled.graphUnassignedReferenceTargets!.values()].flat();
+        expect(targets).toHaveLength(1);
+        expect(targets[0]).toMatchObject({
+          role: "geometry",
+          ...(roles[1] === "anchor" ? { label: "anchor", geometryInterface: "point", textLabelAnchor: true }
+            : { label: "text", geometryInterface: "path", structuredSlot: { field: "lengthReceiver" } }),
+          range: { from: offset - "<?>".length, to: offset }
+        });
+        const literal = undoSource.indexOf("literal <?>") + "literal <?>".length;
+        expect(await rig.host.unassignedReferencePickSemanticSnapshotFor(native, literal)).toBeNull();
+      } finally {
+        release();
+        observer?.mockRestore();
+      }
+      await rig.redo();
+      expect(rig.doc.getText()).toBe(completeSource);
+      expect(rig.doc.version).toBe(completedVersion + 2);
+      await evaluateText(await rig.currentCompleted(completeSource));
+      expect(rig.patches).toHaveLength(2);
     });
   });
 

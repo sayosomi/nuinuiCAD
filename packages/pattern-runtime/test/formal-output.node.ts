@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
-import {readFileSync,existsSync} from 'node:fs'
+import fs,{readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync,symlinkSync,linkSync} from 'node:fs'
+import {syncBuiltinESMExports} from 'node:module'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import * as compiler from '../src/compiler.ts'
+import {formalSavedInputState,prepareSavedFormalSelection} from '../../../vscode-extension/src/typeScriptFormalSavedInputs.ts'
 import {createServer} from 'node:http'
 import {fileURLToPath} from 'node:url'
 import test from 'node:test'
@@ -225,3 +230,149 @@ test('formal required drawing runs only selected native closure, rejects require
   assert.equal(currentFormalComputation(prepared,h.state()),false)
   assert.equal(formalComputationAuthority(prepared,h.state()),undefined)
 }))
+
+test('formal saved Host bridge uses real disk, refuses editor overlays and stale saved dependencies before actual Worker dispatch',()=>actualBrowser(async run=>{
+  const projectRoot=mkdtempSync(join(tmpdir(),'nui-formal-saved-host-'))
+  const rootFile=join(projectRoot,'entry.ts'),dependency=join(projectRoot,'body.ts')
+  try{
+    writeFileSync(rootFile,files['entry.ts']);writeFileSync(dependency,files['body.ts'])
+    let revision='saved-1',permitted=true,selectedOutput:FormalOutputDeclaration|undefined=declaration
+    const buffer={uri:{scheme:'file',fsPath:dependency},isClosed:false,isDirty:false,getText:()=>files['body.ts']}
+    const workspace={isTrusted:true,textDocuments:[buffer]}
+    const owner={projectRoot,workspace,selection:()=>({revision,permitted,selectedOutput})}
+    const first=await prepareSavedFormalSelection(owner,compiler)
+    assert.equal(first.exportEligible,false)
+    assert.equal(first.discovered.declaration.id,declaration.id)
+    const result=await run(first.prepared,first.authority())
+    assert.equal(result.status,'drawing-computed')
+    if(result.status!=='drawing-computed')throw Error('Expected actual saved drawing')
+    assert.equal(result.drawing.demand?.counts.dispatches,3)
+    const line=result.drawing.canvasGeometry?.find(row=>row.kind==='segment')
+    assert.ok(line&&line.kind==='segment')
+    assert.deepEqual([line.start,line.end],[{x:2,y:5},{x:6,y:5}])
+
+    // Even a dirty same-text alias cannot be hidden by a clean buffer.
+    const alias=join(projectRoot,'alias.ts')
+    symlinkSync(dependency,alias)
+    const dirty={...buffer,uri:{scheme:'file',fsPath:alias},isDirty:true}
+    workspace.textDocuments.push(dirty)
+    assert.equal(first.authority(),undefined)
+    await assert.rejects(prepareSavedFormalSelection(owner,compiler),/saved source/)
+    assert.equal((await run(first.prepared,first.authority(),'no-dispatch')).status,'cancelled')
+    workspace.textDocuments.pop()
+    const hardAlias=join(projectRoot,'hard-alias.ts')
+    linkSync(dependency,hardAlias)
+    assert.equal(fs.statSync(dependency).ino,fs.statSync(hardAlias).ino)
+    const hard={...buffer,uri:{scheme:'file',fsPath:hardAlias},isDirty:false}
+    workspace.textDocuments.push(hard)
+    const cleanAlias=await prepareSavedFormalSelection(owner,compiler)
+    assert.ok(cleanAlias.authority())
+    hard.isDirty=true
+    assert.equal(cleanAlias.authority(),undefined,'dirty same-inode alias, same text')
+    await assert.rejects(prepareSavedFormalSelection(owner,compiler),/saved source/)
+    assert.equal((await run(cleanAlias.prepared,cleanAlias.authority(),'no-dispatch')).status,'cancelled')
+    hard.isDirty=false;hard.getText=()=>files['body.ts']+'\n// stale alias bytes'
+    await assert.rejects(prepareSavedFormalSelection(owner,compiler),/saved source/)
+    workspace.textDocuments.pop()
+    assert.equal(first.authority(),undefined,'observed revocation cannot revive at the same revision')
+    const clean=await prepareSavedFormalSelection(owner,compiler)
+    assert.ok(clean.authority())
+    assert.throws(()=>formalSavedInputState(owner).read('alias.ts'),/symlink/)
+    assert.throws(()=>formalSavedInputState(owner).read('../entry.ts'),/escapes/)
+    buffer.getText=()=>files['body.ts']+'\n// stale unsaved bytes'
+    assert.equal(clean.authority(),undefined)
+    buffer.getText=()=>files['body.ts']
+    const trusted=await prepareSavedFormalSelection(owner,compiler)
+    workspace.isTrusted=false
+    assert.equal(trusted.authority(),undefined)
+    await assert.rejects(prepareSavedFormalSelection(owner,compiler),/authority/)
+    workspace.isTrusted=true
+    const allowed=await prepareSavedFormalSelection(owner,compiler)
+    permitted=false
+    assert.equal(allowed.authority(),undefined)
+    permitted=true;selectedOutput=undefined
+    await assert.rejects(prepareSavedFormalSelection(owner,compiler),/No explicit/)
+    selectedOutput=declaration
+    const previous=await prepareSavedFormalSelection(owner,compiler)
+    revision='saved-2'
+    assert.equal(previous.authority(),undefined)
+
+    // A changed saved dependency under the same revision is independently
+    // checked from actual disk, regardless of any open clean buffer.
+    workspace.textDocuments=[]
+    const second=await prepareSavedFormalSelection(owner,compiler)
+    const next=files['body.ts'].replace('point(2,5)','point(3,5)')
+    writeFileSync(dependency,next)
+    assert.equal(second.authority(),undefined)
+    assert.equal((await run(second.prepared,second.authority(),'no-dispatch')).status,'cancelled')
+    const fresh=await prepareSavedFormalSelection(owner,compiler)
+    const changed=await run(fresh.prepared,fresh.authority())
+    assert.equal(changed.status,'drawing-computed')
+    if(changed.status!=='drawing-computed')throw Error('Expected fresh saved drawing')
+    assert.equal(changed.exportEligible,false)
+    assert.equal(changed.drawing.demand?.counts.dispatches,3)
+    const updated=changed.drawing.canvasGeometry?.find(row=>row.kind==='segment')
+    assert.ok(updated&&updated.kind==='segment')
+    assert.deepEqual([updated.start,updated.end],[{x:3,y:5},{x:7,y:5}])
+    const cancelled=await prepareSavedFormalSelection(owner,compiler)
+    cancelled.retire()
+    assert.equal((await run(cancelled.prepared,cancelled.authority(),'no-dispatch')).status,'cancelled')
+    rmSync(dependency)
+    assert.equal(fresh.authority(),undefined)
+  }finally{rmSync(projectRoot,{recursive:true,force:true})}
+}))
+
+
+test('formal saved-source bytes belong to one opened inode under deterministic task-local pathname substitution',()=>{
+  const task=mkdtempSync(join(tmpdir(),'nui-formal-inode-')),projectRoot=join(task,'project'),foreign=join(task,'foreign'),held=join(task,'held')
+  fs.mkdirSync(projectRoot);fs.mkdirSync(foreign)
+  const authored=join(projectRoot,'entry.ts'),other=join(foreign,'entry.ts')
+  const text=files['entry.ts']
+  writeFileSync(authored,text);writeFileSync(other,'// different task-local contents')
+  const owner={projectRoot,workspace:{isTrusted:true,textDocuments:[]},selection:()=>({revision:'1',permitted:true,selectedOutput:declaration})}
+  const state=formalSavedInputState(owner),actual=fs.realpathSync(authored)
+  const originalOpen=fs.openSync,originalRead=fs.readSync
+  const substitute=<T>(operation:()=>T):T=>{
+    fs.renameSync(projectRoot,held);fs.symlinkSync(foreign,projectRoot,'dir')
+    try{return operation()}finally{fs.unlinkSync(projectRoot);fs.renameSync(held,projectRoot)}
+  }
+  let opened:number|undefined,swapOpen=false,swapRead=false
+  try{
+    // Deterministic fault at open: even if the inspected pathname is restored
+    // before fstat, the foreign descriptor may not be used and must close.
+    fs.openSync=((path,...args)=>{
+      if(path!==actual||swapOpen)return (originalOpen as (...values:unknown[])=>number)(path,...args)
+      swapOpen=true
+      opened=substitute(()=>(originalOpen as (...values:unknown[])=>number)(path,...args))
+      return opened
+    }) as typeof fs.openSync
+    syncBuiltinESMExports()
+    assert.throws(()=>state.read('entry.ts'),/changed while opening/)
+    assert.equal(swapOpen,true);assert.notEqual(opened,undefined)
+    assert.throws(()=>fs.fstatSync(opened!),/EBADF/)
+    fs.openSync=originalOpen;syncBuiltinESMExports()
+
+    // Deterministic fault at read: path is temporarily redirected, but
+    // a descriptor read still receives the original task-owned source.
+    const identity=fs.statSync(authored,{bigint:true})
+    fs.readSync=((fd,...args)=>{
+      const current=fs.fstatSync(fd,{bigint:true})
+      const read=()=> (originalRead as (...values:unknown[])=>number)(fd,...args)
+      if(swapRead||current.dev!==identity.dev||current.ino!==identity.ino)return read()
+      swapRead=true
+      return substitute(read)
+    }) as typeof fs.readSync
+    syncBuiltinESMExports()
+    assert.deepEqual(state.read('entry.ts'),{saved:true,text})
+    assert.equal(swapRead,true)
+    assert.equal(readFileSync(authored,'utf8'),text)
+    // A replacement root with identical path and source text is a different
+    // project identity, and an earlier captured state's reader refuses it.
+    fs.renameSync(projectRoot,held);fs.mkdirSync(projectRoot);writeFileSync(authored,text)
+    assert.notEqual(formalSavedInputState(owner).projectId,state.projectId)
+    assert.throws(()=>state.read('entry.ts'),/escapes/)
+  }finally{
+    fs.openSync=originalOpen;fs.readSync=originalRead;syncBuiltinESMExports()
+    rmSync(task,{recursive:true,force:true})
+  }
+})

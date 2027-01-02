@@ -1198,3 +1198,11 @@ test('Pick markers cannot create geometry outside the Canvas preview',()=>{
   assert.throws(()=>pick.point(),/Unassigned point/)
   assert.throws(()=>pick.path(),/Unassigned path/)
 })
+
+test('existing geometry annotations compare independent authored legacy native and ordinary TS WASM',()=>{
+  const result=spawnSync(process.execPath,['--import','tsx',resolve(sdk,'../../scripts/vscode/verifyGeometryAnnotations.ts')],{
+    cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,
+  })
+  assert.equal(result.status,0,result.stdout+'\n'+result.stderr)
+  assert.match(result.stdout,/PASS existing SDK geometry-only annotations/)
+})

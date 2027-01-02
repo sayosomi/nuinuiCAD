@@ -1103,3 +1103,9 @@ export function pointConversionBaseCandidates(table:SourceSites,snapshot:Pattern
 // Menu availability is a cheap projection of an already accepted source table;
 // executing a conversion still requires its complete native evidence receipt.
 export { selectedCall as pointConversionSourceSite } from './point-conversion.ts'
+
+// Host-private saved formal drawing computation. Exposed by the packaged
+// compiler so the eventual output-plan owner can keep author analysis and
+// opaque preparation receipts in the same compiler instance as Canvas.
+// Nothing in this API grants physical output permission.
+export {discoverFormalOutput,prepareFormalComputation,currentFormalComputation,formalComputationAuthority} from './formal-output.ts'
