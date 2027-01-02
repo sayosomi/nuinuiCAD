@@ -13,7 +13,7 @@ import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts
 import {selectedNumericDragLiteral,selectedPolarDragLiteral,selectedStationDragLiteral,cartesianDragLiterals} from './drag-target.ts'
 import {finiteLiteral} from './finite-source-choice.ts'
 import {selectiveMotionRoles,motionNumber} from './contracts.ts'
-import type { ExecutionIdentity, SelectiveSourcePublicPath,SelectiveSourceAlias,SelectiveSourceRecordPath, SelectiveArrayLength, SelectiveMotionRequest, SelectiveMotionPlan, SelectiveMotionOperand,SelectiveContourTransform,SelectiveContourPoint } from './contracts.ts'
+import type { ExecutionIdentity, SelectiveSourcePublicPath,SelectiveSourceAlias,SelectiveSourceRecordPath, SelectiveArrayLength, SelectiveMotionRequest, SelectiveMotionPlan, SelectiveMotionOperand,SelectiveContourTransform,SelectiveContourPoint,SelectiveContourGrounding } from './contracts.ts'
 
 function admit(condition:unknown,node:ts.Node):asserts condition{
   if(!condition)throw Error('Unsupported selective Canvas expression at '+node.getSourceFile().fileName+':'+node.getStart())
@@ -58,6 +58,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
   const aggregateTransforms=new Map<string,readonly AggregateSourceLeaf[]>()
   const contourTransforms=new Map<string,SelectiveContourTransform>()
+  const contourGroundings=new Map<string,SelectiveContourGrounding>()
   const publicSourcePaths:SelectiveSourcePublicPath[]=[],sourceAliases:SelectiveSourceAlias[]=[],sourceRecordPaths:SelectiveSourceRecordPath[]=[]
   const sourceArrayLengths:SelectiveArrayLength[]=[]
   const groupProofs:SelectiveGroupProof[]=[]
@@ -160,7 +161,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     }
     // Same lexical immutable authored values only. No evaluation of user
     // expressions, no coordinate inference from a runtime summary.
-    function contourTransformProof(root:ts.CallExpression,site:import('./source-sites.ts').CallSite):SelectiveContourTransform|undefined{
+    function contourProof(root:ts.CallExpression,site:import('./source-sites.ts').CallSite):SelectiveContourTransform|SelectiveContourGrounding|undefined{
       const lexical=(node:ts.Node)=>{while(!ts.isArrowFunction(node)&&!ts.isSourceFile(node))node=node.parent;return node}
       function resolved(value:ts.Expression|undefined){
         const seen=new Set<ts.Node>()
@@ -178,8 +179,8 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       }
       const has=(role:string)=>site.arguments.some(a=>a.role===role)
       const argument=(role:string)=>{const row=site.arguments.find(a=>a.role===role);return row&&argumentExpression(root,row.value)}
-      function point(role:string):SelectiveContourPoint|undefined{
-        const value=resolved(argument(role))
+      function authoredPoint(expression:ts.Expression|undefined):SelectiveContourPoint|undefined{
+        const value=resolved(expression)
         if(!value||!ts.isCallExpression(value))return
         const owner=calls.get(value.getStart(file))
         if(owner?.operation!=='point'||owner.call.end!==value.end)return
@@ -190,8 +191,28 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         if(!values[0]||!values[1])return
         return {site:owner.id,x:motionNumber(values[0].value),y:motionNumber(values[1].value)}
       }
-      const operand=site.arguments.find(a=>a.role==='source'),sourceSite=operand&&directLocalProducer(root,operand.value)
+      const point=(role:string)=>authoredPoint(argument(role))
+      if(site.operation==='polyline'){
+        const members=site.arguments.filter(row=>row.role!=='closed'),closed=resolved(argument('closed')),choice=closed&&finiteLiteral(closed)
+        if(members.length<2||members.length>arrayLimit||has('closed')&&choice?.value!==false)return
+        const points:SelectiveContourPoint[]=[]
+        // source-sites already owns the expanded dense literal member
+        // roster. Require each actual argument in exact authored order.
+        for(const [i,item] of members.entries()){
+          if(item.role!=='points['+i+']')return
+          const proof=authoredPoint(argumentExpression(root,item.value));if(!proof)return
+          points.push(proof)
+        }
+        return {kind:'polyline',points}
+      }
+      const operand=site.arguments.find(a=>a.role===(site.operation==='reverse'?'path':'source')),sourceSite=operand&&directLocalProducer(root,operand.value)
       if(!sourceSite)return
+      if(site.operation==='reverse')return {kind:'reverse',sourceSite}
+      if(site.operation==='extendTrim'){
+        const target=point('target'),value=resolved(argument('endpoint')),endpoint=value&&finiteLiteral(value)
+        if(target&&(endpoint?.value==='start'||endpoint?.value==='end'))return {kind:'endpoint',sourceSite,target,endpoint:endpoint.value}
+        return
+      }
       if(site.operation==='mirrorMove'){
         const axisPoint1=point('axisPoint1'),axisPoint2=point('axisPoint2')
         if(axisPoint1&&axisPoint2)return {kind:'reflect',sourceSite,axisPoint1,axisPoint2}
@@ -497,10 +518,14 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           if(producer)local[role]=producer
         }
         transformLocalSources.set(site.id,local)
-        const contour=observeSource&&!motionRequest&&!aggregate&&demandTransformRoles(site)?.[0]?.[1]==='path'&&contourTransformProof(node,site)
-        if(contour)contourTransforms.set(site.id,contour)
       }
-      return helper+(aggregate?'.aggregateCall(':'.call(')+prefix+node.arguments.map(emit).join(',')+']'+(aggregate?','+JSON.stringify(aggregate):contourTransforms.has(site.id)?',true':'')+')'
+      const contour=observeSource&&!motionRequest&&!aggregate&&
+        (['polyline','reverse','extendTrim'].includes(site.operation)||isTransform(site.operation)&&demandTransformRoles(site)?.[0]?.[1]==='path')&&contourProof(node,site)
+      if(contour){
+        if(contour.kind==='move'||contour.kind==='reflect')contourTransforms.set(site.id,contour)
+        else contourGroundings.set(site.id,contour)
+      }
+      return helper+(aggregate?'.aggregateCall(':'.call(')+prefix+node.arguments.map(emit).join(',')+']'+(aggregate?','+JSON.stringify(aggregate):contourTransforms.has(site.id)||contourGroundings.has(site.id)?',true':'')+')'
     }
     // Only an immutable same-lexical-scope alias of an actual supported
     // geometry constructor/member can inherit the exact Work projection. No
@@ -781,5 +806,5 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands,...(operands.some(o=>o.wrapper)?{wrapped:true as const}:{}),...(motionSite.operation==='polar'?{polar:true as const}:motionSite.operation==='between'?{between:true as const}:{}),...(motionPresentation?{presentation:true as const}:{})
   }:undefined
   if(sequentialMembers.length&&(groupProofs.length||hasLayer||motion||sequentialMembers.length>10000))throw Error('Unsupported sequential named member presentation or motion')
-  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,sourceArrayLengths,sequentialMembers,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,contourTransforms,hasLayer,groupProofs,motion,styleRevision:motion||groupProofs.length||sequentialMembers.length?undefined:styleRevision}
+  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,sourceArrayLengths,sequentialMembers,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,contourTransforms,contourGroundings,hasLayer,groupProofs,motion,styleRevision:motion||groupProofs.length||sequentialMembers.length?undefined:styleRevision}
 }

@@ -90,9 +90,13 @@ export type SelectiveContourTransform=Readonly<{
   sourceSite:string
 }&({kind:'move';from:SelectiveContourPoint;to?:SelectiveContourPoint;angle?:MotionNumber;scale?:MotionNumber;mirrorX?:boolean}|
     {kind:'reflect';axisPoint1:SelectiveContourPoint;axisPoint2:SelectiveContourPoint})>
+export type SelectiveContourGrounding=Readonly<
+  {kind:'polyline';points:readonly SelectiveContourPoint[]}|
+  {kind:'reverse';sourceSite:string}|
+  {kind:'endpoint';sourceSite:string;target:SelectiveContourPoint;endpoint:'start'|'end'}>
 export type SelectivePlan = Readonly<{
   identity:ExecutionIdentity
-  calls:readonly (Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>&{transformRoles?:import('./demand-operands.ts').DemandRoles;aggregateSource?:readonly import('@nuinuicad/sdk/development').AggregateSourceLeaf[];aggregateOptions?:import('./demand-operands.ts').DemandRoles;transformLocalSources?:Readonly<Record<string,string>>;contourTransform?:SelectiveContourTransform})[]
+  calls:readonly (Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>&{transformRoles?:import('./demand-operands.ts').DemandRoles;aggregateSource?:readonly import('@nuinuicad/sdk/development').AggregateSourceLeaf[];aggregateOptions?:import('./demand-operands.ts').DemandRoles;transformLocalSources?:Readonly<Record<string,string>>;contourTransform?:SelectiveContourTransform;contourGrounding?:SelectiveContourGrounding})[]
   slots:readonly string[]
   presentationSites?:import('./returned-parts.ts').ReturnedPartSites
   // Independent normal private plain-Part membership, never presentation or motion authority.

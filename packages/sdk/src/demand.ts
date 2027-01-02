@@ -81,7 +81,7 @@ export function createDemand(context:{
     work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[];probe?:ProbeState
     next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number;observeSource:boolean
     attempts:number;dispatches:number;disposals:number;native:string[]|undefined;motion?:MotionLiteral;motionReads:Set<string>
-    presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>;openPolylineContours:WeakSet<object>;contourTransformAllowed?:true
+    presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>;openPolylineContours:WeakSet<object>;groundedOpenPolylines:WeakSet<object>;transformedOpenPolylines:WeakSet<object>;contourCallAllowed?:true
   }|undefined
   // Charge repeated strings before serialization. Deep frames and repeated
   // reads can exceed the wire limit long before the operation limit.
@@ -307,7 +307,7 @@ export function createDemand(context:{
     begin(observeSource=false,motion?:MotionLiteral,probeTarget?:ColdProbeTarget){
       if(probeTarget&&(!observeSource||motion||!probeTarget.slots.includes(probeTarget.slot)||!probeTarget.producers.includes(probeTarget.site)))throw Error('Invalid cold probe target')
       if(state||!sourceRecordingActive()||motion&&(!observeSource||motion.operands.length<1||motion.operands.length>2||new Set(motion.operands.map(o=>o.role)).size!==motion.operands.length||motion.operands.some(o=>!Number.isFinite(o.original)||!Number.isFinite(o.value))))throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),openPolylineContours:new WeakSet(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set(),...(probeTarget?{probe:{target:probeTarget,phase:'registration' as const}}:{})}
+      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),openPolylineContours:new WeakSet(),groundedOpenPolylines:new WeakSet(),transformedOpenPolylines:new WeakSet(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set(),...(probeTarget?{probe:{target:probeTarget,phase:'registration' as const}}:{})}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
@@ -329,7 +329,17 @@ export function createDemand(context:{
     // contour roster. Ordinary execution has no private capability.
     rememberOpenPolylineContour(path:object){if(state?.observeSource&&sourceRecordingActive())state.openPolylineContours.add(path)},
     hasOpenPolylineContour(path:object){return !!state?.observeSource&&sourceRecordingActive()&&state.openPolylineContours.has(path)},
-    privateContourTransformAllowed(){return state?.contourTransformAllowed===true},
+    privateContourCallAllowed(){return state?.contourCallAllowed===true},
+    // Stronger proof applies only to new transform-derived contour authority.
+    // The previously supported direct endpoint path keeps its old roster.
+    rememberGroundedOpenPolyline(path:object,transformed=false){
+      if(state?.observeSource&&sourceRecordingActive()){
+        state.groundedOpenPolylines.add(path)
+        if(transformed)state.transformedOpenPolylines.add(path)
+      }
+    },
+    hasGroundedOpenPolyline(path:object){return !!state?.observeSource&&sourceRecordingActive()&&state.groundedOpenPolylines.has(path)},
+    hasTransformedOpenPolyline(path:object){return !!state?.observeSource&&sourceRecordingActive()&&state.transformedOpenPolylines.has(path)},
     motionLiteral(site:string,role:string,original:number){
       const owner=current(),motion=owner.motion
       const operand=motion?.operands.find(o=>o.role===role)
@@ -398,7 +408,7 @@ export function createDemand(context:{
     style(site:string,fn:(...args:never[])=>unknown,target:Cell,properties:Cell,proof:PresentationProof){
       return schedulePresentation(site,fn,target,properties,proof)
     },
-    call(site:string,fn:(...args:never[])=>unknown,args:unknown[],contourTransform?:true){
+    call(site:string,fn:(...args:never[])=>unknown,args:unknown[],contourCall?:true){
       const probe=state?.probe
       if(probe&&(probe.phase!=='read'||selectiveInstance()!==probe.instance||!probe.target.producers.includes(site)))throw Error('Unapproved cold probe construction')
       const values=args.map(arg=>materialize(arg,false))
@@ -412,7 +422,7 @@ export function createDemand(context:{
       })
       owner.attempts++
       owner.native=native
-      if(contourTransform===true)owner.contourTransformAllowed=true
+      if(contourCall===true)owner.contourCallAllowed=true
       try{
         const value=context.trace(site,fn,values as never[])
         const objects=value&&typeof value==='object'?context.pair(value,fn):undefined
@@ -454,7 +464,7 @@ export function createDemand(context:{
         if(constructionInputs)current(constructionInputs.numbers.reduce((n,row)=>n+row.role.length+32,0)+(constructionInputs.choices?.reduce((n,row)=>n+row.role.length+(typeof row.value==='string'?row.value.length:5)+32,0)??0))
         owner.work.push({site,instance,native,operands,origin,...(endpointPolylineContours?{endpointPolylineContours}:{}),...(transformPolylineTerminal?{transformPolylineTerminal}:{}),...(reversePolylineSeam?{reversePolylineSeam}:{}),...(extractionStations?{extractionStations}:{}),...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
-      }finally{owner.native=undefined;delete owner.contourTransformAllowed}
+      }finally{owner.native=undefined;delete owner.contourCallAllowed}
     },
     aggregateCall(site:string,fn:(...args:never[])=>unknown,args:unknown[],proof:readonly AggregateSourceLeaf[]){
       if(state?.probe)throw Error('Cold probe cannot aggregate')

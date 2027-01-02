@@ -606,7 +606,10 @@ export function polyline(input:unknown,...rest:unknown[]):Polyline{
   const args={points,closed:closed??false}
   if(inputs&&sourceInspectionActive())inputs.push({role:'closed',value:args.closed})
   const result=recordDirectOrdinaryOrigin(polylineResult(construct('polyline',args)),{kind:'primitive',construction:{op:'polyline',...args}})
-  if(!result.closed)demand.rememberOpenPolylineContour(result)
+  if(!result.closed){
+    demand.rememberOpenPolylineContour(result)
+    if(demand.privateContourCallAllowed())demand.rememberGroundedOpenPolyline(result)
+  }
   return retainInputs(result,inputs)
 }
 
@@ -1030,6 +1033,19 @@ function discardEndpointResult(value:unknown,source:Path):void{
     else discardUnownedOrdinaryCertificate((value as Record<string,unknown>).certificate)
   }catch{/* Original verification failure remains authoritative; never revoke a live owner. */}
 }
+// Only an actual retained source vertex interval can promote an endpoint
+// result into an exact prerequisite without a separate native station
+// witness. Do not infer an exact new projected/extended endpoint.
+function exactRetainedPolyline(source:Polyline,result:Polyline,endpoint:PathEndpoint){
+  const input=polylineEvidence.get(source),output=polylineEvidence.get(result)
+  if(!input||!output||output.length>input.length)return false
+  const shift=endpoint==='start'?input.length-output.length:0
+  return output.every((edge,i)=>{
+    const prior=input[i+shift]!
+    return Object.is(edge.start.x,prior.start.x)&&Object.is(edge.start.y,prior.start.y)&&
+      Object.is(edge.end.x,prior.end.x)&&Object.is(edge.end.y,prior.end.y)
+  })
+}
 function requirePrivateEndpointContour(path:Path){
   if(path.kind==='polyline'&&!path.closed&&demand.privateDemandActive()&&sourceInspectionActive()&&!demand.hasOpenPolylineContour(path))
     throw Error('Unsupported private polyline endpoint: complete input contour proof unavailable')
@@ -1046,6 +1062,8 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
   const source=consumePath(o.source,inputs,'source'),endpoint=checkedEndpoint(o.endpoint),target=tuple(o.target,inputs,'target')
   if(inputs&&sourceInspectionActive())inputs.push({role:'endpoint',value:endpoint})
   requirePrivateEndpointContour(source)
+  if(demand.hasTransformedOpenPolyline(source)&&!demand.privateContourCallAllowed())
+    throw Error('Unsupported private polyline endpoint: complete input contour proof unavailable')
   const operand=endpointOperand(source,true)
   let raw:unknown
   try{
@@ -1077,7 +1095,10 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
     bindOrdinaryPathCertificate(result,objectRecord(raw,['path','certificate']).certificate)
     if(source.kind==='polyline'&&demand.privateDemandActive()&&sourceInspectionActive()){
       endpointPolylineInputs.set(result,[source])
-      demand.rememberOpenPolylineContour(result)
+      const transformed=demand.hasTransformedOpenPolyline(source)
+      const grounded=result.kind==='polyline'&&demand.privateContourCallAllowed()&&demand.hasGroundedOpenPolyline(source)&&exactRetainedPolyline(source,result,endpoint)
+      if(!transformed||grounded)demand.rememberOpenPolylineContour(result)
+      if(grounded)demand.rememberGroundedOpenPolyline(result,transformed)
     }
     return retainInputs(result,inputs)
   }catch(error){discardEndpointResult(raw,source);throw error}
@@ -1099,6 +1120,8 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
   if(!Number.isSafeInteger(intersectionIndex)||intersectionIndex<0)throw new TypeError('Expected a non-negative intersection index')
   if(inputs&&sourceInspectionActive())inputs.push({role:'endpoint1',value:endpoint1},{role:'endpoint2',value:endpoint2})
   requirePrivateEndpointContour(line1);requirePrivateEndpointContour(line2)
+  if(demand.hasTransformedOpenPolyline(line1)||demand.hasTransformedOpenPolyline(line2))
+    throw Error('Unsupported private polyline endpoint: complete input contour proof unavailable')
   const operation={sources:[endpointOperand(line1),endpointOperand(line2)],endpoints:[endpoint1,endpoint2],intersectionIndex}
   let raw:unknown
   const source=[line1,line2] as const
@@ -1765,7 +1788,10 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
 function applyTransform(source:unknown,transform:object,inputs:ConsumedInput[]|undefined):TransformTarget{
   if(source&&typeof source==='object'&&!points.has(source)&&!paths.has(source))return transformCollection(source,transform,inputs)
   const result=withTransformCustody(transform,prepare=>prepare(source))
-  if(demand.privateContourTransformAllowed()&&paths.has(result)&&(result as Path).kind==='polyline'&&!(result as Polyline).closed&&source&&typeof source==='object'&&demand.hasOpenPolylineContour(source))demand.rememberOpenPolylineContour(result)
+  if(demand.privateContourCallAllowed()&&paths.has(result)&&(result as Path).kind==='polyline'&&!(result as Polyline).closed&&source&&typeof source==='object'&&demand.hasGroundedOpenPolyline(source)){
+    demand.rememberOpenPolylineContour(result)
+    demand.rememberGroundedOpenPolyline(result,true)
+  }
   // Successful native construction has checked the exact branded source.
   inputs?.unshift({role:'source',value:source as TransformSource})
   return retainInputs(result,inputs)
@@ -1838,6 +1864,14 @@ export function mirrorMove(input:unknown,...rest:unknown[]):unknown{
   return applyTransform(args.source,{kind:'reflect',axisPoint1:tuple(args.axisPoint1,inputs,'axisPoint1'),axisPoint2:tuple(args.axisPoint2,inputs,'axisPoint2')},inputs)
 }
 
+function rememberReversedPolylineContour(source:Path,result:Path){
+  if(result.kind!=='polyline'||result.closed||!demand.hasOpenPolylineContour(source))return
+  const transformed=demand.hasTransformedOpenPolyline(source),grounded=demand.privateContourCallAllowed()&&demand.hasGroundedOpenPolyline(source)
+  if(transformed&&!grounded)return
+  demand.rememberOpenPolylineContour(result)
+  if(grounded)demand.rememberGroundedOpenPolyline(result,transformed)
+}
+
 export type ReverseInput = Readonly<{path:Path}>
 /** Reverse traversal direction without recreating the original geometry. */
 export function reverse(path:Segment):Segment
@@ -1871,7 +1905,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
       objectRecord(construct(derived.verify,{operation:derived.operation,...receipt}),[])
       const result=decodeOrdinaryDerived(raw,path,true)
       bindOrdinaryPathCertificate(result,receipt.certificate)
-      if(result.kind==='polyline'&&!result.closed&&demand.hasOpenPolylineContour(path))demand.rememberOpenPolylineContour(result)
+      rememberReversedPolylineContour(path,result)
       return retainInputs(result,inputs)
     }catch(error){discardOrdinaryPeer(raw);throw error}
   }
@@ -1900,7 +1934,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
       break
   }
   if(!isRetainedPath(path))recordDirectOrdinaryOrigin(result,{kind:'reverse',source:path})
-  if(result.kind==='polyline'&&!result.closed&&demand.hasOpenPolylineContour(path))demand.rememberOpenPolylineContour(result)
+  rememberReversedPolylineContour(path,result)
   return retainInputs(result,inputs)
 }
 

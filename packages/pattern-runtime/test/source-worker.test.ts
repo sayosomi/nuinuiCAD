@@ -7,7 +7,7 @@ import {observedSourceOutputs,observedCenterPaths} from '../src/demand-source-ob
 import { checkReturnedParts } from './returned-parts.ts'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {demandPathDataDigest,createPolylineContourWitness,type SourceOutput, type DemandReceipt } from '@nuinuicad/sdk/development'
+import {demandPathDataDigest,createPolylineContourWitness,type PolylineContourTransform,type SourceOutput, type DemandReceipt } from '@nuinuicad/sdk/development'
 import { createServer } from 'node:http'
 import { Worker } from 'node:worker_threads'
 import { existsSync, readFileSync } from 'node:fs'
@@ -8803,20 +8803,24 @@ export const view=canvas({draw:()=>Drawing({})})`
 }))
 
 test('private polyline transform endpoint custody uses one independent native contour witness per actual producer',()=>withSourceWorker(async page=>{
-  const fixtures=[
-    {name:'move',call:(subject:string)=>`transform(${subject},{from:a,to:destination,angle,scale,mirrorX})`},
-    {name:'axis',call:(subject:string)=>`mirrorMove(${subject},point(2,3),point(7,11))`},
-    {name:'zero',call:(subject:string)=>`transform(${subject},{from:a,angle:-0})`},
+  const fixtures:readonly {name:string;call:(subject:string)=>string;spec:PolylineContourTransform}[]=[
+    {name:'move',call:subject=>`transform(${subject},{from:a,to:destination,angle,scale,mirrorX})`,spec:{kind:'move',from:[-0,-0],to:[3,-4],angle:37,scale:1.25,mirrorX:true}},
+    {name:'axis',call:subject=>`mirrorMove(${subject},point(2,3),point(7,11))`,spec:{kind:'reflect',axisPoint1:[2,3],axisPoint2:[7,11]}},
+    {name:'zero',call:subject=>`transform(${subject},{from:a,angle:-0})`,spec:{kind:'move',from:[-0,-0],to:[-0,-0],angle:-0,scale:1,mirrorX:false}},
   ]
   const module=new WebAssembly.Module(Uint8Array.from(wasm))
   for(const fixture of fixtures)for(const visible of [false,true]){
+    // Use the actual native coordinates as authored literal targets rather
+    // than granting a new proof to a computed Point expression.
+    const targets=createPolylineContourWitness(()=>module)([{x:5,y:0},{x:6,y:0}],fixture.spec)
+    const literal=(index:number)=>'point('+[targets[index]!.x,targets[index]!.y].map(v=>Object.is(v,-0)?'-0':String(v)).join(',')+')'
     const source=(other:boolean)=>`import {canvas,definePart,point,polyline,extendTrim,transform,mirrorMove} from '@nuinuicad/sdk'
 const Drawing=definePart({draw:()=>{
  const a=point(-0,-0),original=polyline([a,a,point(10,0),point(15,${other?-5:5}),point(20,0),point(30,0),point(30,0)])
  ${fixture.name==='move'?'const destination=point(3,-4),angle=37,scale=1.25,mirrorX=true':''}
  const moved=${fixture.call('original')}
- const first=extendTrim(moved,'end',${fixture.call('point(5,0)')})
- const second=extendTrim(moved,'end',${fixture.call('point(6,0)')})
+ const first=extendTrim(moved,'end',${literal(0)})
+ const second=extendTrim(moved,'end',${literal(1)})
  // eslint-disable-next-line @typescript-eslint/no-unused-vars
  const cold=polyline([point(100,100),point(101,101)])
  return {drawing:{${visible||other?'moved,':''}first,alias:first,second}}
@@ -9008,6 +9012,25 @@ export const view=canvas({draw:()=>Drawing({})})`
       assert.deepEqual(verify(forged),{ok:false,calls:0},role)
     }
     if(expected.kind==='move'){
+      // The transform option proof alone is not enough: independently
+      // ground the original ordered Point constructor values as well.
+      const alteredSource=structuredClone(receipt)
+      const poly=plan.calls.find(call=>call.contourGrounding?.kind==='polyline')!
+      const proof=poly.contourGrounding!
+      if(proof.kind!=='polyline')assert.fail('missing polyline proof')
+      const changedPoints=new Set(proof.points.filter(point=>point.x===10).map(point=>point.site))
+      const changedRoles=new Set(proof.points.flatMap((point,i)=>changedPoints.has(point.site)?['points['+i+']']:[]))
+      assert.equal(changedPoints.size,2)
+      alteredSource.sourceObservation={...alteredSource.sourceObservation!,inspections:alteredSource.sourceObservation!.inspections.map(i=>{
+        if(changedPoints.has(i.target.site)&&i.role==='x')return {...i,value:{kind:'number',value:-10}}
+        if(changedPoints.has(i.target.site)&&i.role==='result'&&i.value.kind==='point')return {...i,value:{kind:'point',point:{...i.value.point,x:-10}}}
+        if(i.target.site===poly.id&&changedRoles.has(i.role)&&i.value.kind==='point')return {...i,value:{kind:'point',point:{...i.value.point,x:-10}}}
+        return i
+      })}
+      const endpoint=alteredSource.work.find(row=>row.endpointPolylineContours?.length)!,contour=endpoint.endpointPolylineContours![0]!
+      endpoint.endpointPolylineContours=[{...contour,source:contour.source.map(p=>({x:p.x===0?p.x:-p.x,y:p.y}))}]
+      alteredSource.sourceObservation={...alteredSource.sourceObservation,pathDataDigest:demandPathDataDigest(alteredSource,result.canvasGeometry!)}
+      assert.deepEqual(verify(alteredSource),{ok:false,calls:0},'coordinated changed original hidden Point roles')
       const forged=structuredClone(receipt),row=forged.work.find(work=>work.site===transformed.site)!
       const input=forged.inputs.find(use=>use.target.site===row.site&&use.role==='from')!,other=forged.inputs.find(use=>use.target.site===row.site&&use.role==='to')!
       assert.ok(input.input&&other.input&&!Object.is(input.input.site,other.input.site))
@@ -9034,5 +9057,67 @@ export const view=canvas({draw:()=>Drawing({})})`
     // A display-only transform keeps the existing private drawing contract.
     const display=(await run(program(expression,true),true)).result
     assert.equal(display.status,'success')
+  }
+}))
+
+test('private transformed contour chains promote only independently grounded exact retained vertex runs',()=>withSourceWorker(async page=>{
+  const common=`const a=point(0,0),b=point(10,0),c=point(10,10)
+ const initial=polyline([a,b,b,c])`
+  const cases=[
+    {name:'vertex-prerequisite',body:`${common}
+ const trimmed=extendTrim(initial,'end',b)
+ const moved=transform(trimmed,{from:a,to:point(2,2)})
+ const final=extendTrim(moved,'end',point(7,2))`,accept:true},
+    {name:'prior-interior',body:`${common}
+ const trimmed=extendTrim(initial,'end',point(10,5))
+ const moved=transform(trimmed,{from:a,to:point(2,2)})
+ const final=extendTrim(moved,'end',point(12,4))`,accept:false},
+    {name:'transformed-vertex-then-trim',body:`${common}
+ const moved=transform(initial,{from:a,to:point(2,2)})
+ const trimmed=extendTrim(moved,'end',point(12,2))
+ const final=extendTrim(trimmed,'end',point(7,2))`,accept:true},
+    {name:'transformed-interior-then-trim',body:`${common}
+ const moved=transform(initial,{from:a,to:point(2,2)})
+ const trimmed=extendTrim(moved,'end',point(12,7))
+ const final=extendTrim(trimmed,'end',point(12,4))`,accept:false},
+    {name:'transformed-extension-then-trim',body:`${common}
+ const moved=transform(initial,{from:a,to:point(2,2)})
+ const extended=extendTrim(moved,'end',point(12,15))
+ const final=extendTrim(extended,'end',point(12,14))`,accept:false},
+    {name:'computed-target',body:`${common}
+ const moved=transform(initial,{from:a,to:point(2,2)})
+ const final=extendTrim(moved,'end',offset(point(12,2),0,5))`,accept:false},
+    {name:'computed-input',body:`const a=point(0,0),b=point(5+5,0),c=point(10,10)
+ const initial=polyline([a,b,c])
+ const moved=transform(initial,{from:a,to:point(2,2)})
+ const final=extendTrim(moved,'end',point(12,7))`,accept:false},
+    {name:'transformed-edge',body:`${common}
+ const moved=transform(initial,{from:a,to:point(2,2)})
+ const final=edge(moved,'end',segment(point(9,7),point(15,7)),'start').first`,accept:false},
+  ]
+  const run=async(body:string,name:string,selective:boolean)=>{
+    const text=`import {canvas,definePart,point,offset,polyline,segment,transform,extendTrim,edge} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ ${body}
+ return {drawing:{final}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+    const snapshot:PatternSnapshot={projectId:'grounded-chain-'+name,revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,...(selective?{selective:true,selectiveObserveSource:true}:{})})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    return {pattern,result:await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  }
+  for(const item of cases){
+    const ordinary=(await run(item.body,item.name,false)).result,{pattern,result}=await run(item.body,item.name,true)
+    if(ordinary.status!=='success')assert.fail(item.name+' '+JSON.stringify(ordinary))
+    if(item.accept){
+      if(result.status!=='success')assert.fail(item.name+' '+JSON.stringify(result))
+      assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry,item.name)
+      const receipt=result.demand!,native=createPolylineContourWitness(()=>new WebAssembly.Module(Uint8Array.from(wasm)))
+      assert.ok(validDemand(pattern.selective!,receipt,receipt.id,result.canvasGeometry!,result.value,undefined,undefined,undefined,native),item.name)
+    }else{
+      assert.equal(result.status,'error',item.name)
+      if(result.status==='error')assert.match(result.diagnostic,/Unsupported private polyline endpoint: complete input contour proof unavailable/,item.name)
+    }
   }
 }))

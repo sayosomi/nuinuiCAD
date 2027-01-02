@@ -1,7 +1,7 @@
 import {acceptComputedReveals} from './computed-reveal.ts'
 import type {ColdComputedTopology} from './cold-computed-topology.ts'
 import {canvasValueAtPath,polylineClosureLower,polylineClosureUpper} from './canvas-geometry.ts'
-import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence,PolylineContourWitness,PolylineContourTransform } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence,SourceInvocation,PolylineContourWitness,PolylineContourTransform } from '@nuinuicad/sdk/development'
 import {observedMotionNumber,type SelectivePlan,type SelectiveContourPoint} from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import { arrayLimit, demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
@@ -782,35 +782,39 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const polylines=new Map<string,{points:readonly {x:number;y:number}[];closed:boolean}>()
     const beziers=new Map<string,readonly {x:number;y:number}[]>()
     const reverseSources=new Map<string,SourceOccurrence>(),transformSources=new Map<string,SourceOccurrence>()
-    const endpointSources=new Map<string,SourceOccurrence>(),transformOptions=new Map<string,Map<string,SourceOccurrence>>()
+    const endpointSources=new Map<string,SourceOccurrence>(),contourInputs=new Map<string,Map<string,SourceOccurrence>>()
+    const groundedPolylines=new Set<string>(),transformedContours=new Set<string>()
     for(const use of receipt.inputs)if(use.input){
       const operation=calls.get(use.target.site)?.operation
       if((operation==='extendTrim'&&use.role==='source')||(operation==='edge'&&['line1','line2'].includes(use.role)))endpointSources.set(originKey(use.target),use.input)
       if(operation==='reverse'&&use.role==='path')reverseSources.set(originKey(use.target),use.input)
-      if(operation&&isTransform(operation)){
-        const id=originKey(use.target)
-        if(use.role==='source')transformSources.set(id,use.input)
-        else {const options=transformOptions.get(id)??new Map<string,SourceOccurrence>();options.set(use.role,use.input);transformOptions.set(id,options)}
+      if(operation&&isTransform(operation)&&use.role==='source')transformSources.set(originKey(use.target),use.input)
+      const planned=calls.get(use.target.site)
+      if(planned?.contourGrounding||planned?.contourTransform){
+        const id=originKey(use.target),inputs=contourInputs.get(id)??new Map<string,SourceOccurrence>()
+        inputs.set(use.role,use.input);contourInputs.set(id,inputs)
       }
     }
     const transformedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>>()
     const reversedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['reversePolylineSeam']>>()
     const transformLineage=new Map<string,{source:SourceOccurrence;spec:PolylineContourTransform}>()
     const transformMemo=new Map<string,readonly {x:number;y:number}[]>()
+    function exactLocalContourSource(origin:SourceInvocation,source:SourceOccurrence|undefined,site:string){
+      return !!source&&source.site===site&&source.instance===origin.instance&&source.projection==='result'&&source.member===undefined&&source.splitId===undefined
+    }
+    function groundedPoint(origin:SourceInvocation,roles:ReadonlyMap<string,InspectionValue>,role:string,expected:SelectiveContourPoint){
+      const input=contourInputs.get(originKey(origin))?.get(role),actual=roles.get(role),producer=input&&resultFor(input)
+      const planned={x:observedMotionNumber(expected.x),y:observedMotionNumber(expected.y)}
+      if(!input||!exactLocalContourSource(origin,input,expected.site)||calls.get(input.site)?.operation!=='point'||
+        actual?.kind!=='point'||producer?.kind!=='point'||!samePoint(actual.point,planned)||!samePoint(producer.point,planned))return
+      return [planned.x,planned.y] as const
+    }
     function contourSpec(origin:SourceOccurrence,operation:string,roles:ReadonlyMap<string,InspectionValue>):PolylineContourTransform|undefined{
-      const proof=calls.get(origin.site)?.contourTransform,id=originKey(origin),source=transformSources.get(id),options=transformOptions.get(id)
-      // A contour witness is an authority boundary: every input value and
-      // occurrence below comes from the checked authored plan, not a
-      // self-consistent pair of Worker inspection/choice fields.
-      if(!proof||!source||source.site!==proof.sourceSite||source.instance!==origin.instance||source.projection!=='result'||source.member!==undefined||source.splitId!==undefined)return
-      function point(role:string,expected:SelectiveContourPoint){
-        const input=options?.get(role),actual=roles.get(role),producer=input&&resultFor(input)
-        const planned={x:observedMotionNumber(expected.x),y:observedMotionNumber(expected.y)}
-        if(!input||input.site!==expected.site||input.instance!==origin.instance||input.projection!=='result'||input.member!==undefined||input.splitId!==undefined||
-          calls.get(input.site)?.operation!=='point'||actual?.kind!=='point'||producer?.kind!=='point'||
-          !samePoint(actual.point,planned)||!samePoint(producer.point,planned))return
-        return [planned.x,planned.y] as const
-      }
+      const proof=calls.get(origin.site)?.contourTransform,source=transformSources.get(originKey(origin))
+      // Every option value and Point occurrence comes from the checked
+      // authored plan, not self-consistent Worker inspection/choice fields.
+      if(!proof||!exactLocalContourSource(origin,source,proof.sourceSite))return
+      const point=(role:string,expected:SelectiveContourPoint)=>groundedPoint(origin,roles,role,expected)
       if(operation==='mirrorMove'&&proof.kind==='reflect'){
         const axisPoint1=point('axisPoint1',proof.axisPoint1),axisPoint2=point('axisPoint2',proof.axisPoint2)
         return axisPoint1&&axisPoint2?{kind:'reflect',axisPoint1,axisPoint2}:undefined
@@ -831,14 +835,14 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     // Full contour evidence is demanded only by a consuming endpoint.
     // Follow the already-validated producer occurrences, memoize within
     // this publication, and never trust a Worker-supplied transformed tail.
-    function resolveOpenContour(origin:SourceOccurrence,depth=0):readonly {x:number;y:number}[]|undefined{
+    function resolveOpenContour(origin:SourceOccurrence,depth=0,groundedOnly=false):readonly {x:number;y:number}[]|undefined{
       if(depth>128)return
       const id=originKey(origin),known=polylines.get(id)
-      if(known)return known.closed?undefined:known.points
+      if(known)return known.closed||(groundedOnly||transformedContours.has(id))&&!groundedPolylines.has(id)?undefined:known.points
       const transformed=transformLineage.get(id),reverse=reversedPolylines.get(id)
       let result:readonly {x:number;y:number}[]|undefined
       if(transformed&&contourWitness){
-        const source=resolveOpenContour(transformed.source,depth+1)
+        const source=resolveOpenContour(transformed.source,depth+1,true)
         if(!source)return
         // Identical operation inputs at the same proven source occurrence
         // may share one numeric witness. Never merge equal coordinates from
@@ -851,12 +855,16 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           transformMemo.set(key,result)
         }
       }else if(reverse&&!reverse.closed){
-        const sourceOrigin=reverseSources.get(id),source=sourceOrigin&&resolveOpenContour(sourceOrigin,depth+1)
+        const sourceOrigin=reverseSources.get(id),proof=calls.get(origin.site)?.contourGrounding
+        if(proof?.kind!=='reverse'||!sourceOrigin||!exactLocalContourSource(origin,sourceOrigin,proof.sourceSite))return
+        const source=resolveOpenContour(sourceOrigin,depth+1,true)
         if(source)result=[...source].reverse()
       }
       const summary=resultFor(origin)
       if(!result?.length||summary?.kind!=='path'||summary.pathKind!=='polyline'||!samePoint(summary.start,result[0]!)||!samePoint(summary.end,result.at(-1)!))return
       polylines.set(id,{points:result,closed:false})
+      groundedPolylines.add(id)
+      if(transformed||reverseSources.get(id)&&transformedContours.has(originKey(reverseSources.get(id)!)))transformedContours.add(id)
       return result
     }
     function checkEndpointPolyline(row:DemandReceipt['work'][number],origin:SourceOccurrence,source:InspectionValue|undefined,result:InspectionValue|undefined,endpoint:InspectionValue|undefined,target:InspectionValue|undefined){
@@ -868,7 +876,20 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       // witness or summary. Split and unknown derived inputs fail closed.
       const known=resolveOpenContour(sourceOrigin)
       if(!known||!samePolylineVertices(witness.source,known))return false
-      polylines.set(originKey(origin),{points:witness.result,closed:false})
+      const proof=calls.get(origin.site)?.contourGrounding,sourceId=originKey(sourceOrigin),id=originKey(origin),roles=inspected.get(id)
+      const grounded=proof?.kind==='endpoint'&&!!roles&&groundedPolylines.has(sourceId)&&exactLocalContourSource(origin,sourceOrigin,proof.sourceSite)&&
+        endpoint?.kind==='choice'&&endpoint.value===proof.endpoint&&!!groundedPoint(origin,roles,'target',proof.target)
+      // Only the new transformed lineage requires the stronger proof at
+      // every subsequent endpoint. Existing direct routes are unchanged.
+      if(transformedContours.has(sourceId)&&!grounded)return false
+      polylines.set(id,{points:witness.result,closed:false})
+      if(transformedContours.has(sourceId))transformedContours.add(id)
+      // Existing endpoint projection tolerance is not an exact new source
+      // vertex proof. Promote only an exact retained prefix/suffix (the
+      // above canonical ordinal proof also requires the full equal run).
+      const start=endpoint?.kind==='choice'&&endpoint.value==='start'?known.length-witness.result.length:0
+      const retained=start>=0&&samePolylineVertices(witness.result,known.slice(start,start+witness.result.length))
+      if(grounded&&retained)groundedPolylines.add(id)
       return true
     }
     function checkTransformedTerminal(origin:SourceOccurrence,terminal:NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>|undefined,result:InspectionValue,spec:PolylineContourTransform|undefined){
@@ -1014,7 +1035,17 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           // Open reverse preserves the complete ordered native vertex
           // sequence. Propagate only independently known contours (including
           // previous endpoint results), not an unproved terminal summary.
-          if(direct&&!direct.closed)polylines.set(originKey(row.origin),{points:[...direct.points].reverse(),closed:false})
+          if(direct&&!direct.closed){
+            const id=originKey(row.origin),sourceId=originKey(source),proof=calls.get(row.site)?.contourGrounding
+            const grounded=proof?.kind==='reverse'&&groundedPolylines.has(sourceId)&&exactLocalContourSource(row.origin,source,proof.sourceSite)
+            if(!transformedContours.has(sourceId)||grounded){
+              polylines.set(id,{points:[...direct.points].reverse(),closed:false})
+              if(grounded){
+                groundedPolylines.add(id)
+                if(transformedContours.has(sourceId))transformedContours.add(id)
+              }
+            }
+          }
         }else if(!samePoint(input.start,result.end)||!samePoint(input.end,result.start))return false
       }else if(operation==='extendTrim'){
         const source=roles.get('source'),target=roles.get('target'),endpoint=roles.get('endpoint')
@@ -1041,7 +1072,10 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           points.push(value.point)
         }
         if(!samePoint(result.start,points[0]!)||!samePoint(result.end,closed.value?points[0]!:points.at(-1)!))return false
-        polylines.set(originKey(row.origin),{points,closed:closed.value})
+        const id=originKey(row.origin),proof=calls.get(row.site)?.contourGrounding
+        polylines.set(id,{points,closed:closed.value})
+        if(!closed.value&&proof?.kind==='polyline'&&proof.points.length===points.length&&
+          proof.points.every((point,i)=>!!groundedPoint(row.origin,roles,'points['+i+']',point)))groundedPolylines.add(id)
       }else if(operation==='bezier'){
         if(!vertices||result?.kind!=='path'||result.pathKind!=='bezier'||handles.some(role=>roles.get(role)?.kind!=='number'))return false
         // SDK consumes knots first, then endpoints. Curve segments are
