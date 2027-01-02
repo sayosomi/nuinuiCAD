@@ -10305,7 +10305,7 @@ it.each(["current","module-multiple","example-only","cold","stale-saved","stale-
       });
       const {outputPreviewCandidatesFor}=await import("../../src/vscode/outputPreviewSelection");
       const currentOutputKey=()=>{
-        const current=host.diagnosticsStateFor(doc);
+        const current=host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
         if(current.status!=="current"||current.owner!=="multi-document")throw Error("Missing current output source");
         const snapshot=current.snapshot.formalOutput??current.snapshot;
         const candidates=snapshot.compiled&&outputPreviewCandidatesFor(source,snapshot.compiled);
@@ -10337,7 +10337,7 @@ it.each(["current","module-multiple","example-only","cold","stale-saved","stale-
       });
       let pending:Promise<unknown>|undefined;
       try{
-        pending=commandHandlerFor("nuinuiCAD.revealInOutputPreview")!();
+        pending=Promise.resolve(commandHandlerFor("nuinuiCAD.revealInOutputPreview")!());
         await vi.waitFor(()=>expect(entered).toBe(true));
         expect(outputMessages().slice(before).filter(m=>m.type==="outputPreviewReveal")).toEqual([]);
         await writeFile(dependency,changedLibrary);
@@ -10360,7 +10360,7 @@ it.each(["current","module-multiple","example-only","cold","stale-saved","stale-
         if(!value)throw Error("Missing Reveal of exact rebuilt output");
         return value;
       });
-      const rebuilt=host.diagnosticsStateFor(doc);
+      const rebuilt=host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
       if(rebuilt.status!=="current"||rebuilt.owner!=="multi-document")throw Error("Missing rebuilt source graph");
       const rebuiltElements=(rebuilt.snapshot.formalOutput??rebuilt.snapshot).compiled!.document!.elements;
       const rebuiltDotIds=rebuiltElements.filter(element=>element.name==="Dot").map(element=>element.id);
