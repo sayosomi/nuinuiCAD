@@ -813,7 +813,12 @@ const testSelectiveMotion=async()=>{
     write({step:'styled motion hide point layer',x:view.size.width/2+view.viewport.panX+base.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-base.y*view.viewport.zoom})
     await until(()=>fs.existsSync(path.join(root,'styled-motion-hidden')),'actual hidden point layer pointer attempt')
     assert.deepEqual(await traffic(),before);assert.equal(doc.getText(),original);assert.equal(doc.version,version)
-    write({step:'styled motion hidden refused'})
+    // The ordinary hidden-target pointer can pan rather than edit. Latest
+    // view coordinates, not stale initial render coordinates, locate the
+    // later deliberate positive motion against the same native geometry.
+    const interaction=await until(async()=>{const o=await observation();return o?.type==='interaction'&&o.generation===view.generation?o:undefined},'current native viewport after hidden-target pointer')
+    view={...view,viewport:interaction.viewport,size:interaction.size}
+    write({step:'styled motion hidden refused',viewport:view.viewport})
     await until(()=>fs.existsSync(path.join(root,'styled-motion-shown')),'actual point Layer restored')
     assert.deepEqual(await traffic(),before)
     write({step:'styled motion view-only zero Worker/native and hidden pointer refused PASS',traffic:before})
