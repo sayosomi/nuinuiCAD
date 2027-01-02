@@ -14,8 +14,9 @@ export type BrowserPairedDragArm=Readonly<{gesture:string;targetPath:string;sour
  * to an observed move. No geometry equality is used to infer input identity,
  * and a later pointer event cannot retag an earlier in-flight result. */
 export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:()=>void)=>void){
-  type State={arm:BrowserPairedDragArm;version:number;admission?:BrowserPairedDragAdmission;releases:BrowserPairedDragRelease[];pointers:BrowserPairedDragPointer[];inputs:{producer:string;key:string;sequence:number}[];paints:BrowserPairedDragPaint[];unboundFormalPaints:BrowserPairedDragUnboundFormalPaint[];discardedPaints:number;source:BrowserPairedDragSource[];unmatchedPaints:number;paintSequence:number;keys:Map<string,number>};
+  type State={arm:BrowserPairedDragArm;version:number;admission?:BrowserPairedDragAdmission;releases:BrowserPairedDragRelease[];pointers:BrowserPairedDragPointer[];inputs:{producer:string;key:string;sequence:number}[];paints:BrowserPairedDragPaint[];unboundFormalPaints:BrowserPairedDragUnboundFormalPaint[];discardedPaints:number;source:BrowserPairedDragSource[];unmatchedPaints:number;keys:Map<string,number>};
   let state:State|undefined;
+  let paintSequence=0,formalAttempts=0,formalSourceRefusals=0,formalDiscarded=0,formalAccepted=0,formalNormalizationRefusals=0;
   let latestSource:BrowserPairedDragSource|undefined;
   let contradictoryVersion:number|undefined;
   let latestFormal:Readonly<{geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;sourceVersion:number;zoom:number;viewport:{panX:number;panY:number};at:number}>|undefined;
@@ -25,9 +26,11 @@ export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:(
   return {
     arm(arm:BrowserPairedDragArm){
       if(!arm.gesture||!arm.targetPath||latestFormal?.sourceVersion!==arm.sourceVersion||latestSource?.version!==arm.sourceVersion||contradictoryVersion===arm.sourceVersion)return false;
-      state={arm:{...arm},version:arm.sourceVersion,releases:[],pointers:[],inputs:[],paints:[],unboundFormalPaints:[],discardedPaints:0,source:[],unmatchedPaints:0,paintSequence:0,keys:new Map()};return true;
+      state={arm:{...arm},version:arm.sourceVersion,releases:[],pointers:[],inputs:[],paints:[],unboundFormalPaints:[],discardedPaints:0,source:[],unmatchedPaints:0,keys:new Map()};return true;
     },
     snapshot,
+    diagnostics:()=>({paintSequence,formalAttempts,formalSourceRefusals,formalDiscarded,formalAccepted,formalNormalizationRefusals,latestSourceVersion:latestSource?.version,latestFormalSourceVersion:latestFormal?.sourceVersion}),
+    noteFormalNormalizationRefusal(){formalNormalizationRefusals++},
     settled:()=>latestFormal&&latestSource?.version===latestFormal.sourceVersion&&contradictoryVersion!==latestFormal.sourceVersion?latestFormal:undefined,
     disarm(){state=undefined},
     source(version:number,text:string){
@@ -62,23 +65,23 @@ export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:(
       const s=state;if(!s?.admission?.ordinary||s.admission.producer!==producer||s.pointers.at(-1)?.type!=="pointerup"||!Number.isSafeInteger(operationId))return;
       s.releases.push({producer,operationId,sourceVersion:s.version,at:clock()});
     },
-    paintOccurred(){if(state)state.paintSequence++},
+    paintOccurred(){paintSequence++},
     motionPaint(paint:{producer:string;key:string;kind:"projected"|"preview";geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;stillCurrent:()=>boolean}){
       const s=state;if(!s?.admission||s.admission.producer!==paint.producer)return;
       const sequence=s.keys.get(binding(paint.producer,paint.key));
       if(sequence===undefined){s.unmatchedPaints++;return;}
-      const drawn=s.paintSequence,version=s.version;
+      const drawn=paintSequence,version=s.version;
       raf(()=>{
-        if(state!==s||s.paintSequence!==drawn||s.version!==version||!paint.stillCurrent()){s.discardedPaints++;return;}
+        if(state!==s||paintSequence!==drawn||s.version!==version||!paint.stillCurrent()){s.discardedPaints++;return;}
         s.paints.push({paintId:`${s.arm.gesture}:${drawn}`,at:clock(),gesture:s.arm.gesture,inputSequence:sequence,kind:paint.kind,sourceVersion:version,geometry:paint.geometry,surface:paint.surface,current:true,producer:paint.producer});
       });
     },
     formalPaint(paint:{sourceVersion:number;geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;zoom:number;viewport:{panX:number;panY:number};stillCurrent:()=>boolean}){
-      const accepted=latestSource,s=state,drawn=s?.paintSequence;
-      if(!accepted||paint.sourceVersion!==accepted.version||contradictoryVersion===accepted.version)return;
+      const accepted=latestSource,s=state,drawn=paintSequence;formalAttempts++;
+      if(!accepted||paint.sourceVersion!==accepted.version||contradictoryVersion===accepted.version){formalSourceRefusals++;return;}
       raf(()=>{
-        if(latestSource!==accepted||contradictoryVersion===accepted.version||state!==s||s&&s.paintSequence!==drawn||!paint.stillCurrent()){if(s)s.discardedPaints++;return;}
-        const at=clock();latestFormal={geometry:paint.geometry,surface:paint.surface,sourceVersion:accepted.version,zoom:paint.zoom,viewport:paint.viewport,at};
+        if(latestSource!==accepted||contradictoryVersion===accepted.version||state!==s||paintSequence!==drawn||!paint.stillCurrent()){formalDiscarded++;if(s)s.discardedPaints++;return;}
+        const at=clock();formalAccepted++;latestFormal={geometry:paint.geometry,surface:paint.surface,sourceVersion:accepted.version,zoom:paint.zoom,viewport:paint.viewport,at};
         if(s?.admission){
           const formal={paintId:`${s.arm.gesture}:${drawn}`,at,gesture:s.arm.gesture,kind:"formal" as const,sourceVersion:accepted.version,geometry:paint.geometry,surface:paint.surface,current:true as const};
           // Same-source formal redraws have no native motion producer. Never
@@ -92,4 +95,4 @@ export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:(
   };
 }
 export type PairedDragBrowserObserver=ReturnType<typeof createPairedDragBrowserObserver>;
-export type PairedDragBrowserCaptureReader=Pick<PairedDragBrowserObserver,"arm"|"snapshot"|"settled"|"disarm">;
+export type PairedDragBrowserCaptureReader=Pick<PairedDragBrowserObserver,"arm"|"snapshot"|"settled"|"disarm"|"diagnostics">;

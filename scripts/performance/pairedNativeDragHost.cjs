@@ -42,6 +42,9 @@ exports.run=async()=>{
         undos.push({requestReceivedAt,beforeVersion,commandReturnedAt:now()});
       }else if(next.action==='finish'){
         assert.equal(document.getText(),initial);write(config.responsePath,{sequence,...await snapshot()});return;
+      }else if(next.action==='diagnostics'){
+        const current=await snapshot();const observations=config.side==='typescript'?{latest:await cmd('nuinuiCAD.testTsCanvasObservation'),rendered:(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').at(-1)}:undefined;
+        write(config.responsePath,{sequence,...current,observations});continue;
       }else assert.equal(next.action,'snapshot');
       write(config.responsePath,{sequence,...await snapshot()});
     }

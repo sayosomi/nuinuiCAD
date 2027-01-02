@@ -51,6 +51,7 @@ async function main(){
     const hostConfig=join(scratch,"host.json");save(hostConfig,config);
     let app:Awaited<ReturnType<typeof _electron.launch>>|undefined;
     let readBrowser:(()=>Promise<BrowserPairedDragSnapshot|undefined>)|undefined;
+    let readDiagnostics:(()=>Promise<unknown>)|undefined;let diagnoseHost:(()=>Promise<unknown>)|undefined;
     const dispatches:PointerDispatchReceipt[]=[],partial:Record<string,unknown>={};let abort:PointerStreamAbortReceipt|undefined;
     const wait=async<T>(probe:()=>Promise<T|undefined>,label:string,timeout=60000):Promise<T>=>{
       const deadline=performance.now()+timeout;while(performance.now()<deadline){if(existsSync(config.failurePath))throw Error(JSON.stringify(json(config.failurePath)));const value=await probe();if(value!==undefined)return value;await delay(50);}throw Error(label);
@@ -66,6 +67,12 @@ async function main(){
       readBrowser=()=>canvas.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.snapshot());
       const settled=()=>canvas.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.settled());
       const current=async(version:number)=>wait(async()=>{const accepted=await settled();return accepted?.sourceVersion===version?accepted:undefined},"exact current formal next-rAF");
+      readDiagnostics=()=>canvas.evaluate(el=>({capture:(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.diagnostics(),status:el.ownerDocument.querySelector('[role="status"]')?.textContent,alert:el.ownerDocument.querySelector('[role="alert"]')?.textContent,visibility:el.ownerDocument.visibilityState}));
+      let sequence=0;
+      const command=async(action:"snapshot"|"undo"|"finish"|"diagnostics",payload:Record<string,unknown>={})=>{
+        const id=++sequence;atomic(config.requestPath,{sequence:id,action,...payload});return wait(async()=>{if(!existsSync(config.responsePath))return;const result=json<DragHostSnapshot&{sequence:number}>(config.responsePath);return result.sequence===id?result:undefined},`native Host ${action}`,action==="diagnostics"?5000:60000);
+      };
+      diagnoseHost=()=>command("diagnostics");
       const initialBeforeCalibration:Settled=await current(opened.version);partial.initialBeforeCalibration=initialBeforeCalibration;
       assert.deepEqual(initialBeforeCalibration.surface,prescribedSurface);assert(verifyPairedDragRows(initialBeforeCalibration.geometry.rows,fixture.initial),"initial complete geometry oracle");
       const calibrated=(frame:Settled)=>frame.zoom===prescribedViewport.zoom&&frame.viewport.panX===prescribedViewport.panX&&frame.viewport.panY===prescribedViewport.panY;
@@ -75,10 +82,6 @@ async function main(){
       }
       const initial=calibrated(initialBeforeCalibration)?initialBeforeCalibration:await wait(async()=>{const frame=await settled();return frame?.sourceVersion===opened.version&&frame.at>initialBeforeCalibration.at&&calibrated(frame)?frame:undefined},"actual native Reset View formal repaint");
       partial.initial=initial;assert.deepEqual(initial.surface,prescribedSurface);assert(verifyPairedDragRows(initial.geometry.rows,fixture.initial));assert(calibrated(initial));
-      let sequence=0;
-      const command=async(action:"snapshot"|"undo"|"finish",payload:Record<string,unknown>={})=>{
-        const id=++sequence;atomic(config.requestPath,{sequence:id,action,...payload});return wait(async()=>{if(!existsSync(config.responsePath))return;const result=json<DragHostSnapshot&{sequence:number}>(config.responsePath);return result.sequence===id?result:undefined},`native Host ${action}`);
-      };
       const before=await command("snapshot");partial.before=before;assert.equal(before.version,opened.version);assert.equal(before.text,opened.text);assert.equal(before.changes.length,0);
       const canvasBox=await canvas.boundingBox();const localBox=await canvas.evaluate(el=>{const b=el.getBoundingClientRect();return {x:b.x,y:b.y,width:b.width,height:b.height}});assert(canvasBox);assert.equal(canvasBox.width,initial.surface.cssWidthPx);assert.equal(canvasBox.height,initial.surface.cssHeightPx);
       const driverPageOrigin={x:canvasBox.x-localBox.x,y:canvasBox.y-localBox.y};
@@ -106,12 +109,21 @@ async function main(){
       const raw:NativeDragRaw={clock:"webview",gesture,targetPath:browser.admission!.targetPath,admitted:true,ordinary:browser.admission!.ordinary,zoom:initial.zoom,surface:initial.surface,snapOff:true,down,moves,up,driver,driverPageOrigin,writesBeforeRelease:receipt.writesBeforeRelease,
         frames:browser.paints.filter(p=>p.at<=up.at).map(browserPaintFrame),unboundFormalFrames:browser.unboundFormalPaints.filter(p=>p.at<=up.at).map(p=>({...p,geometry:p.geometry.rows})),source:receipt.source,finalFrame:browserPaintFrame(finalFrame),reset:receipt.reset,resetFrame:browserPaintFrame(resetFrame)};
       const analysis=analyzeNativeDrag(raw,{scenario:"cartesian",initialSourceSha256:fixture.sourceSha256[side],geometryAt:delta=>fixture.geometryAt("cartesian",delta),verifyReleaseSource:(delta,before,after)=>verifyPairedDragReleaseSource(side,"cartesian",delta,before,after)});
+      // Persist exact full raw history before finishing a Host (which can
+      // destroy its Webview immediately), irrespective of later admission.
+      save(join(evidence,"browser-raw.json"),browser);
+      save(join(evidence,"host-receipts.json"),{before,after,resetSnapshot});
+      save(join(evidence,"setup.json"),{initialBeforeCalibration,initial,pointerCalibration:partial.pointerCalibration});
       save(join(evidence,"raw-analysis.json"),analysis);assert(analysis.valid,analysis.problems.join(", "));
       assert(!resetSnapshot.dirty);for(const [name,text] of files)assert.equal(readFileSync(join(workspace,name),"utf8"),text,"no disk mutation");
       await command("finish");assert.deepEqual(build(),pinned);assert.equal(git("status","--porcelain"),"");entry.status="complete";
-    }catch(error){entry.status="failed";save(join(evidence,"driver-failure.json"),{error:String(error),dispatches,abort,partial});throw error;}
+    }catch(error){entry.status="failed";save(join(evidence,"driver-failure.json"),{error:String(error),dispatches,abort,partial});
+      if(readDiagnostics)try{save(join(evidence,"browser-diagnostics.json"),await readDiagnostics())}catch{/* actual failure retained */}
+      if(diagnoseHost)try{save(join(evidence,"host-diagnostics.json"),await diagnoseHost())}catch{/* actual failure retained */}
+      throw error;
+    }
     finally{
-      if(readBrowser)try{save(join(evidence,"browser-last.json"),await readBrowser()??null)}catch{/* retain previous available evidence */}
+      if(entry.status!=="complete"&&readBrowser)try{save(join(evidence,"browser-last.json"),await readBrowser()??null)}catch{/* retain previous available evidence */}
       await app?.close().catch(()=>undefined);for(const path of [hostConfig,config.openedPath,config.requestPath,config.responsePath,config.failurePath])if(existsSync(path))copyFileSync(path,join(evidence,basename(path)));
       save(join(evidence,"disk-after.json"),files.map(([name])=>[name,readFileSync(join(workspace,name),"utf8")]));rmSync(scratch,{recursive:true,force:true});save(journalPath,journal);
     }

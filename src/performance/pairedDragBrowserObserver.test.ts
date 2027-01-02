@@ -60,3 +60,9 @@ test("same-source formal redraw retains no fabricated pointer association, new S
   pointer("pointerup",5,0);observer.source(2,"B");formal(2);flush();formal(2);flush();
   expect(observer.snapshot()?.paints.map(p=>({sourceVersion:p.sourceVersion,inputSequence:p.inputSequence}))).toEqual([{sourceVersion:2,inputSequence:1},{sourceVersion:2,inputSequence:1}]);
 });
+
+test("before arming, an ordinary replacement paint invalidates an earlier queued formal witness",()=>{
+  const {observer,formal,flush}=harness();observer.source(1,"A");formal(1);observer.paintOccurred();flush();
+  expect(observer.settled()).toBeUndefined();expect(observer.diagnostics().formalDiscarded).toBe(1);
+  formal(1);flush();expect(observer.settled()?.sourceVersion).toBe(1);expect(observer.diagnostics().formalAccepted).toBe(1);
+});

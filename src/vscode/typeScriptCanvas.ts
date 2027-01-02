@@ -997,15 +997,19 @@ function paint(){
   if(activePick)renderReferencePick(activePick)
   if(observePaired)pairedPaintSequence++
   pairedDragObserver?.paintOccurred()
+  if(pairedDragObserver)observePairedOrdinaryFormalPaint()
   return phases
 }
 // Capture-only current ordinary repaint, including the real Reset View
 // command used to calibrate pointer input. No publication or Source authority.
+let pairedDragNormalized:{visible:readonly CanvasGeometry[];normalized:ReturnType<typeof typescriptPairedDragPaintGeometry>}|undefined
 function observePairedOrdinaryFormalPaint(){
   const accepted=pairedDragAcceptedVersion;
-  if(!pairedDragObserver||accepted?.generation!==generation||lastDisplay?.generation!==generation||!navigationData||lastDisplay.privateResult||provisionalDisplay||commitDisplay||activeDrag||activePick)return;
-  const captured=lastDisplay,capturedGeometry=geometry,capturedViewport=viewport,capturedGeneration=generation,capturedSurface=pairedDragSurface(),normalized=typescriptPairedDragPaintGeometry(visibleGeometry());
-  if(normalized)pairedDragObserver.formalPaint({sourceVersion:accepted.version,geometry:normalized,surface:capturedSurface,zoom:viewport.zoom,viewport:{panX:viewport.panX,panY:viewport.panY},stillCurrent:()=>pairedDragAcceptedVersion===accepted&&lastDisplay===captured&&geometry===capturedGeometry&&viewport===capturedViewport&&generation===capturedGeneration&&JSON.stringify(pairedDragSurface())===JSON.stringify(capturedSurface)&&!provisionalDisplay&&!commitDisplay&&!activeDrag&&!activePick&&document.visibilityState==='visible'})
+  if(!pairedDragObserver||accepted?.generation!==generation||lastDisplay?.generation!==generation||lastDisplay.geometry!==geometry||lastDisplay.data!==navigationData||!navigationData||lastDisplay.privateResult||provisionalDisplay||commitDisplay||activeDrag||activePick)return;
+  const captured=lastDisplay,capturedGeometry=geometry,capturedViewport=viewport,capturedGeneration=generation,capturedSurface=pairedDragSurface(),visible=visibleGeometry();
+  if(pairedDragNormalized?.visible!==visible)pairedDragNormalized={visible,normalized:typescriptPairedDragPaintGeometry(visible)};
+  const normalized=pairedDragNormalized.normalized;if(!normalized){pairedDragObserver.noteFormalNormalizationRefusal();return;}
+  pairedDragObserver.formalPaint({sourceVersion:accepted.version,geometry:normalized,surface:capturedSurface,zoom:viewport.zoom,viewport:{panX:viewport.panX,panY:viewport.panY},stillCurrent:()=>pairedDragAcceptedVersion===accepted&&lastDisplay===captured&&geometry===capturedGeometry&&viewport===capturedViewport&&generation===capturedGeneration&&JSON.stringify(pairedDragSurface())===JSON.stringify(capturedSurface)&&!provisionalDisplay&&!commitDisplay&&!activeDrag&&!activePick&&document.visibilityState==='visible'})
 }
 const refreshActiveDragFeedback=()=>{
   if(activeDrag?.mixedGuideShown&&!activeDrag.released){
@@ -1932,7 +1936,6 @@ function runViewportCommand(command:PreviewViewportCommand,anchor?:CanvasPositio
       {width,height,...(anchor??{x:width/2,y:height/2})},normalizeCanvasZoom)
   }else return
   paintViewport()
-  if(command==='resetCanvasView')observePairedOrdinaryFormalPaint()
   if(!anchor)reportInteraction()
 }
 viewportElement.addEventListener('wheel',event=>{
