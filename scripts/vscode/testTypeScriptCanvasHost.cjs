@@ -4452,6 +4452,9 @@ const testPointCreateAnchor=async()=>{
   write({step:'TS native Source insertion boundary, rapid advance, Undo/Redo anchor restoration and one edit per click, staged native success and external-change retirement PASS'})
   if(privateRead){
     for(const stage of ['cancel','revision']){
+      // Reopen an actual fresh current private publication. A retained tab
+      // may have an interaction observation rather than a new rendered one.
+      for(const group of vscode.window.tabGroups.all)for(const tab of [...group.tabs])if(tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))assert.ok(await vscode.window.tabGroups.close(tab))
       await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
       view=await start()
       const text=doc.getText(),version=doc.version,oldGeometry=view.geometry
