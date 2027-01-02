@@ -395,3 +395,70 @@ failed, wrong-version, wrong-geometry or reused-frame resets invalidate the
 forward result even when the forward writes alone appear correct. This does
 not measure native keyboard repeat, drag, Pick, part switches or the remaining
 practical comparison.
+
+### Paired native Cartesian drag cohort
+
+This is a separate ordinary Canvas operation, not the private selective
+motion route or a synthetic DOM drag. It uses the same imported 256-Panel
+background plus a root-authored Cartesian point, dependent line/Bezier,
+curve station and distant dependent shapes (1,031 named geometry rows).
+Both sides use the same independent coordinate/curve oracle and actual
+canonical Source document. The setup verifies the exact same rendered
+surface and viewport, the real per-renderer focus owner and its workbench
+and Webview focus chain. Fractional DOM layout bounds are retained separately
+from the renderer's logical client size. No focus is restored while a
+native pointer is held.
+
+```text
+./node_modules/.bin/tsx scripts/performance/capturePairedVscodeNativeDrag.ts \
+  <new-output-directory> <VSCode executable> <verified release evaluation_stdio> \
+  --smoke-cycles
+```
+
+The candidate cycle smoke uses one persistent isolated Host per engine,
+one actual Escape control each, then one warm-up and two measured-role
+correctness cycles per engine; it emits no statistics. The no-flag smoke
+runs only one native release/Undo per engine; `--diagnose-typescript` is a
+one-side correctness diagnostic, not a paired result. The previous
+`capturePairedNativeDragSmoke.ts` entry point calls the same owner.
+
+For representative measurement, use `--measure-cartesian` on the exact
+current protected `main` with the verified release artifacts and otherwise
+idle Mac requirements above. The predeclared schedule is two independent
+native Escape controls (legacy then TS) followed by 3 warm-up and 21
+measured release/Undo cycles per side, alternating AB/BA order. Both
+persistent Hosts retain the same actual Webview and canonical native Source
+document throughout. Each gesture delivers 60 native Mouse moves on a
+fixed 50ms driver cadence and a fixed 1s hold; actual delivered moves and
+transport delays are retained, with no wait on each geometry evaluation,
+no discarded planned input and no performance threshold. Release requires
+one exact native Source write, current formal next-rAF and exact native
+Undo restoration before the next slot. Escape is a separate zero-write
+control with actual current restored geometry and a 1s post-restoration
+observation window, never a measured latency sample.
+
+The raw evidence distinguishes a complete dependent advancing paint from
+partial projections, duplicates and unbound stationary redraws. No later
+pointer may relabel an earlier Worker result. A genuine release-phase
+projection is not the final current source frame; stale or regressing
+publication refuses the cohort. First advance, longest movement gap,
+last-move-to-matching-motion-frame, release-to-Source notification and
+release-to-current formal frame use the Webview clock; Host request-to-write
+uses only the Host clock. No cross-clock subtraction or physical scanout
+claim is made. Zero complete advances is an observed outcome, not a zero
+latency; unavailable first/last-match metrics stay null with separate
+availability counts. TS motion-frame Part trace and retained Worker
+request/response counts are actual observations; unobserved legacy Rust,
+native construction and IPC-byte counters stay unavailable. In persistent
+capture, redundant test-only full-frame IPC is suppressed (the ordinary
+product does not send it), while actual painter and Worker receipts remain.
+
+`manifest.json`, `journal.json`, per-slot Host/Source/browser/focus evidence
+and `completed-results.json` are retained. Geometry is stored as lossless
+ordered content-addressed chunks, retaining every observed distinct byte
+sequence and verifying reconstruction before any distribution. A failed,
+refused or unattempted slot, wrong panel/version/geometry, failed Undo,
+changed build or evidence digest prevents statistics. Only complete
+protected measurement emits `statistics.json`; candidate smoke does not.
+This cohort is Cartesian drag only, not the separate locked-angle Bezier,
+part switch, Pick or practical-pattern comparisons.
