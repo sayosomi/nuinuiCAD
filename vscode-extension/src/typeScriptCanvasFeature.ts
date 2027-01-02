@@ -1011,13 +1011,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       const privateDraftCurrent=(record:PrivateDraftRecord|undefined=privateDraft)=>{
         if(!record||record!==privateDraft||record.scope.generation!==generation||lastAccepted!==record.prior||
-          disposed||retired||!vscode.workspace.isTrusted||!panel.visible||!vscode.window.visibleTextEditors.includes(record.editor)||!privateDraftBuffersCurrent(record))return false
+          disposed||retired||!vscode.workspace.isTrusted||!panel.visible||record.editor.selections.length!==1||!vscode.window.visibleTextEditors.includes(record.editor)||!privateDraftBuffersCurrent(record))return false
         try{return compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===record.scope.draft.sourceFingerprint}catch{return false}
       }
       const privateDraftRemoval=(event:vscode.TextDocumentChangeEvent|undefined):PrivateDraftRecord|undefined=>{
         const prior=lastAccepted,captured=acceptedPrivateBuffers
         if(!selectiveRead||!event||event.contentChanges.length!==1||!prior?.readPlan||!prior.readSites||prior!==published||
-          prior.generation!==generation||captured?.prior!==prior||sourceEditor?.document!==event.document||!vscode.workspace.isTrusted||
+          prior.generation!==generation||captured?.prior!==prior||sourceEditor?.document!==event.document||sourceEditor.selections.length!==1||!vscode.workspace.isTrusted||
           !panel.visible||pendingPick||pendingDrag||pendingStep||pointCreation||freshLedger)return
         const doc=event.document,file=relative(root,canonicalPath(doc.uri)).split(sep).join('/')
         const old=captured.buffers.get(file),change=event.contentChanges[0]!
@@ -1555,7 +1555,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           ||request.editor.document.offsetAt(request.editor.selection.start)!==request.selectionStart
           ||request.editor.document.offsetAt(request.editor.selection.end)!==request.selectionEnd)return false
         if(!request.draft)return current(true,!!request.readPlan)
-        if(request.draft.privateScope)return privateDraft?.scope===request.draft.privateScope&&privateDraftCurrent()&&vscode.window.state.focused
+        if(request.draft.privateScope)return request.editor.selections.length===1&&privateDraft?.scope===request.draft.privateScope&&privateDraftCurrent()&&vscode.window.state.focused
         if(disposed||retired||!panel.visible||!vscode.workspace.isTrusted||lastAccepted?.generation!==request.draft.predecessor)return false
         try{return compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===request.draft.fingerprint}catch{return false}
       }
@@ -2113,6 +2113,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           else{
             if(selectiveRead){
               const retained=privateDraft
+              if(retained&&editor.selections.length!==1){
+                noteCommand('pick:private-draft-multiselection-refused')
+                void vscode.window.showInformationMessage('Select a single reference argument to Pick.');return
+              }
               const prior=retained?.prior
               const hole=retained&&prior?.readSites&&privateDraftCurrent(retained)&&retained.editor===editor&&retained.document===editor.document&&
                 selectionStart===selectionEnd?compiler.inspectReferenceDraftHole(prior.readSites,prior.snapshot,fresh,entry,{...identity,trusted:true},file,selectionStart):undefined

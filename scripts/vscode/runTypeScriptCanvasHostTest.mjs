@@ -1624,6 +1624,10 @@ try{
       await window.keyboard.press('Escape')
       await sourceKey('private draft stale delete','Backspace')
       await pick('private draft stale')
+      await sourceKey('private draft multicaret delete','Backspace')
+      await pick('private draft multicaret')
+      await sourceKey('private draft initial multicaret delete','Backspace')
+      await sourceKey('private draft initial multicaret pick','Alt+Enter')
     }else if(process.env.NUI_TS_SELECTIVE_COPY==='1'){
       const select=async(step,name)=>{
         await mouse(step)

@@ -318,7 +318,52 @@ const testPrivateDraft=async()=>{
     await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
     assert.equal(doc.getText(),blank);assert.equal(doc.version,staleVersion)
   }finally{await cmd('nuinuiCAD.testTsCanvasHoldPick',false)}
-  write({step:'actual private draft native deletion, retained display, Pick exact insertion, Undo/Redo, cancel and held dependency refusal PASS'})
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===edited)
+  const multi=await beginAgain('private draft multicaret')
+  const multiVersion=doc.version
+  const multiSource=vscode.window.activeTextEditor
+  const primary=new vscode.Selection(doc.positionAt(at),doc.positionAt(at))
+  const extra=new vscode.Selection(doc.positionAt(0),doc.positionAt(0))
+  assert.equal(multiSource.document,doc)
+  assert.ok(multiSource.selection.isEqual(primary))
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+  try{
+    write({step:'private draft multicaret pick'})
+    const multiReady=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'&&o.generation===multi.generation?o:undefined},'actual multicaret held draft ready')
+    await until(canvasActive,'multicaret held draft Canvas active')
+    const point=multi.geometry.find(g=>g.path.join('.')==='origin').point
+    write({step:'private draft multicaret target',x:multiReady.size.width/2+multiReady.viewport.panX+point.x*multiReady.viewport.zoom,y:multiReady.size.height/2+multiReady.viewport.panY-point.y*multiReady.viewport.zoom})
+    await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===multiReady.request&&o.status==='staged'},'actual multicaret held selection')
+    write({step:'private draft multicaret confirm'})
+    const held=await until(async()=>{const o=await observation();return o?.type==='referencePickVerified'&&o.request===multiReady.request?o:undefined},'actual multicaret held candidate proof')
+    assert.equal(held.selectiveVerified,true)
+    const afterHeldHistory=(await history()).length
+    let observed=false
+    const selectionListener=vscode.window.onDidChangeTextEditorSelection(event=>{
+      if(event.textEditor===multiSource&&event.selections.length===2&&event.selections[0].isEqual(primary))observed=true
+    })
+    try{
+      multiSource.selections=[primary,extra]
+      await until(()=>observed,'actual VS Code selection change retaining the original primary and adding second caret')
+      assert.ok(await canvasActive(),'adding second caret did not change Canvas focus')
+      assert.equal(multiSource.selections.length,2);assert.ok(multiSource.selection.isEqual(primary))
+      assert.ok((await history()).slice(afterHeldHistory).some(o=>o.type==='referencePickStatus'&&o.request===multiReady.request&&o.status==='finished'),'same primary plus second caret must retire held private proof before release')
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+      assert.equal(doc.getText(),blank);assert.equal(doc.version,multiVersion)
+    }finally{selectionListener.dispose()}
+  }finally{await cmd('nuinuiCAD.testTsCanvasHoldPick',false)}
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===edited)
+  const initialMulti=await beginAgain('private draft initial multicaret')
+  const initialSource=vscode.window.activeTextEditor,initialVersion=doc.version
+  initialSource.selections=[primary,extra]
+  await until(()=>initialSource.selections.length===2&&initialSource.selection.isEqual(primary),'actual initial multiple carets')
+  const initialHistory=(await history()).length
+  const priorEvents=(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents.filter(e=>e==='pick:private-draft-multiselection-refused').length
+  write({step:'private draft initial multicaret pick'})
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).commandEvents.filter(e=>e==='pick:private-draft-multiselection-refused').length>priorEvents,'actual native key must refuse initial draft multicaret')
+  assert.equal(vscode.window.activeTextEditor,initialSource);assert.equal(doc.getText(),blank);assert.equal(doc.version,initialVersion)
+  assert.ok(!(await history()).slice(initialHistory).some(o=>o.type==='referencePickStatus'&&o.status==='ready'&&o.generation===initialMulti.generation),'no initial multicaret draft Pick request')
+  write({step:'actual private draft native deletion, retained display, Pick exact insertion, Undo/Redo, cancel, held dependency and multicaret refusal PASS'})
   await cmd('workbench.action.closeAllEditors')
   await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
