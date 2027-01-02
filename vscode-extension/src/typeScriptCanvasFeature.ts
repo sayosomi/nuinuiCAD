@@ -2853,7 +2853,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           }
           retireColdNavigation();pendingNavigation=undefined;pendingCopy=undefined;pendingPick=request
           markers.select(editor,request.argument)
-          panel.reveal()
+          if(nativeHistory)revealExistingCanvas(panel,false);else panel.reveal()
           post({type:'startReferencePick',generation,request:request.id,kind:request.argument.referenceKind!,site:request.target?.id??'',role:request.argument.role,operation:request.fresh?.operation??request.target!.operation,
             ...(request.draft?{provisionalGeneration:request.draft.predecessor}:{})})
         }catch(error){void vscode.window.showErrorMessage('Canvas Pick: '+message(error))}
@@ -3692,7 +3692,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(request?.kind==='reveal'&&raw.generation===generation&&raw.request===request.id&&requestCurrent(request)){
             if(coldNavigation?.request===request)coldNavigation.displayed=true
             if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)
-            pendingNavigation=undefined;panel.reveal()
+            pendingNavigation=undefined;if(nativeHistory)revealExistingCanvas(panel,false);else panel.reveal()
           }
           if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
         }else if(!disposed&&context.extensionMode===vscode.ExtensionMode.Test&&(raw?.type==='rendered'||raw?.type==='referenceDraftDisplay'||raw?.type==='selection'||raw?.type==='interaction'||raw?.type==='rangeSelection'||raw?.type==='instanceSelection')&&raw.generation===generation){

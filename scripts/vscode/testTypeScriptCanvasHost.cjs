@@ -7181,6 +7181,11 @@ const testPathPick=async()=>{
   }
   const ready=async()=>{
     await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'Path pick Canvas focus')
+    const current=vscode.window.tabGroups.activeTabGroup.activeTab?.input
+    if(current instanceof vscode.TabInputCustom){
+      const owners=vscode.window.tabGroups.all.flatMap(group=>group.tabs).filter(tab=>tab.input instanceof vscode.TabInputCustom&&tab.input.viewType==='nuinuiCAD.tsCanvas'&&tab.input.uri.toString()===doc.uri.toString())
+      assert.equal(owners.length,1,'native Pick focuses the existing exact Canvas tab, not a second Source-group tab')
+    }
     return until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'typed reference slot ready')
   }
   const click=async(r,x=5,y=5)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:r.size.width/2+r.viewport.panX+x*r.viewport.zoom,y:r.size.height/2+r.viewport.panY-y*r.viewport.zoom})
