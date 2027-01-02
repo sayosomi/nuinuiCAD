@@ -4343,6 +4343,13 @@ const testIndexedRelative=async()=>{
 
 const testProjectionNames=async()=>{
   const doc=await open('projection-names.ts'),original=doc.getText(),version=doc.version
+  // Copy must be issued from an actual editor scope in which sweep is public.
+  // Match the existing native arc Copy contract; the top-level file caret has
+  // no accessible reference to a local Part binding.
+  const editor=vscode.window.activeTextEditor,returnAt=original.indexOf('return {')+8
+  assert.ok(returnAt>=8)
+  editor.selection=new vscode.Selection(doc.positionAt(returnAt),doc.positionAt(returnAt))
+  await until(()=>vscode.window.activeTextEditor===editor&&doc.offsetAt(editor.selection.active)===returnAt,'actual editable Copy source scope')
   await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0)
   assert.ok(!view.diagnostic,view.diagnostic);await until(canvasActive,'actual projection names Canvas')
   const paths=['edge','curve','sweep','outline','joined','allowance']
@@ -4359,7 +4366,11 @@ const testProjectionNames=async()=>{
   write({step:'projection names ready'})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='sweep.center'},'generated center explicit native selection')
   await cmd('nuinuiCAD.copyCanvasReference')
-  await until(async()=> (await history()).some(o=>o.type==='referenceCopyResult'&&o.expression==='sweep.center'),'generated center Copy identity unchanged')
+  await until(async()=>{
+    const rows=await history(),failed=rows.find(o=>o.type==='referenceCopyStatus'&&o.diagnostic)
+    if(failed)throw Error(failed.diagnostic)
+    return rows.some(o=>o.type==='referenceCopyResult'&&o.expression==='sweep.center')
+  },'generated center Copy identity unchanged')
   write({step:'projection names center copy'})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='edge'},'named segment selected')
   await until(canvasActive,'actual Canvas F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
