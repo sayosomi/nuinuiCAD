@@ -1617,21 +1617,22 @@ const labelLayout = ({
 const roundingToleranceMm = (...coordinatesMm: number[]) =>
   64 * Number.EPSILON * Math.max(1, ...coordinatesMm.map(Math.abs));
 
-const printPages = ({
-  bounds,
-  paperWidthMm,
-  paperHeightMm,
-  overlapMm,
-  empty,
-  nativeFixedCell
-}: {
+type PrintGridInput = {
   bounds: OutputBounds;
   nativeFixedCell?: boolean;
   paperWidthMm: number;
   paperHeightMm: number;
   overlapMm: number;
   empty: boolean;
-}) => {
+};
+
+const printGridDimensions = ({
+  bounds,
+  paperWidthMm,
+  paperHeightMm,
+  overlapMm,
+  empty
+}: PrintGridInput) => {
   finiteNonNegative(overlapMm, "print overlap");
   const usableWidthMm = paperWidthMm - 2 * overlapMm;
   const usableHeightMm = paperHeightMm - 2 * overlapMm;
@@ -1639,17 +1640,25 @@ const printPages = ({
   finitePositive(usableHeightMm, "print usable height");
   const strideXmm = usableWidthMm;
   const strideYmm = usableHeightMm;
-  if (empty) return { strideXmm, strideYmm, columns: 0, rows: 0, pages: [] as OutputPrintPage[] };
+  if (empty) return { strideXmm, strideYmm, columns: 0, rows: 0 };
   const columns = Math.max(1, Math.ceil(
     (bounds.maxX - roundingToleranceMm(bounds.maxX, strideXmm)) / strideXmm
   ));
   const rows = Math.max(1, Math.ceil(
     (bounds.maxY - roundingToleranceMm(bounds.maxY, strideYmm)) / strideYmm
   ));
-  const pages: OutputPrintPage[] = [];
+  return { strideXmm, strideYmm, columns, rows };
+};
+
+type PrintGridDimensions = ReturnType<typeof printGridDimensions>;
+
+const printPageBuilder = (
+  { paperWidthMm, paperHeightMm, overlapMm, nativeFixedCell }: PrintGridInput,
+  { columns, rows, strideXmm, strideYmm }: PrintGridDimensions,
+  horizontalLabelFor: (index: number) => string
+) => {
   const verticalBoundaryCount = Math.max(0, columns - 1);
   const verticalLabelFor = (row: number, boundary: number) => String(row * verticalBoundaryCount + boundary + 1);
-  const horizontalLabels = Array.from({ length: Math.max(0, columns * Math.max(0, rows - 1)) }, (_, index) => labelForIndex(index));
   const guideFor = ({
     axis,
     positionMm,
@@ -1665,44 +1674,125 @@ const printPages = ({
     positionMm,
     ...(label === undefined ? {} : { label: { text: label, ...labelLayout({ text: label, axis, center, overlapMm, paperWidthMm, paperHeightMm, nativeFixedCell }) } })
   });
+  return (index: number, row: number, column: number): OutputPrintPage => {
+    const guides: OutputGuide[] = overlapMm > 0 ? [
+      guideFor({
+        axis: "vertical",
+        positionMm: overlapMm,
+        label: column > 0 ? verticalLabelFor(row, column - 1) : undefined,
+        center: { x: overlapMm / 2, y: paperHeightMm / 2 }
+      }),
+      guideFor({
+        axis: "vertical",
+        positionMm: paperWidthMm - overlapMm,
+        label: column < columns - 1 ? verticalLabelFor(row, column) : undefined,
+        center: { x: paperWidthMm - overlapMm / 2, y: paperHeightMm / 2 }
+      }),
+      guideFor({
+        axis: "horizontal",
+        positionMm: overlapMm,
+        label: row > 0 ? horizontalLabelFor((row - 1) * columns + column) : undefined,
+        center: { x: paperWidthMm / 2, y: overlapMm / 2 }
+      }),
+      guideFor({
+        axis: "horizontal",
+        positionMm: paperHeightMm - overlapMm,
+        label: row < rows - 1 ? horizontalLabelFor(row * columns + column) : undefined,
+        center: { x: paperWidthMm / 2, y: paperHeightMm - overlapMm / 2 }
+      })
+    ] : [];
+    return {
+      index,
+      column,
+      row,
+      origin: { x: column * strideXmm - overlapMm, y: row * strideYmm - overlapMm },
+      guides
+    };
+  };
+};
+
+const printPages = (input: PrintGridInput) => {
+  const dimensions = printGridDimensions(input);
+  const { columns, rows } = dimensions;
+  if (input.empty) return { ...dimensions, pages: [] as OutputPrintPage[] };
+  const pages: OutputPrintPage[] = [];
+  // Preserve the legacy eager materialization boundary. The private grid
+  // never constructs this array or enumerates the entire page roster.
+  const horizontalLabels = Array.from({ length: Math.max(0, columns * Math.max(0, rows - 1)) }, (_, index) => labelForIndex(index));
+  const pageFor = printPageBuilder(input, dimensions, index => horizontalLabels[index]);
   for (let row = 0; row < rows; row += 1) {
     for (let column = 0; column < columns; column += 1) {
-      const guides: OutputGuide[] = overlapMm > 0 ? [
-        guideFor({
-          axis: "vertical",
-          positionMm: overlapMm,
-          label: column > 0 ? verticalLabelFor(row, column - 1) : undefined,
-          center: { x: overlapMm / 2, y: paperHeightMm / 2 }
-        }),
-        guideFor({
-          axis: "vertical",
-          positionMm: paperWidthMm - overlapMm,
-          label: column < columns - 1 ? verticalLabelFor(row, column) : undefined,
-          center: { x: paperWidthMm - overlapMm / 2, y: paperHeightMm / 2 }
-        }),
-        guideFor({
-          axis: "horizontal",
-          positionMm: overlapMm,
-          label: row > 0 ? horizontalLabels[(row - 1) * columns + column] : undefined,
-          center: { x: paperWidthMm / 2, y: overlapMm / 2 }
-        }),
-        guideFor({
-          axis: "horizontal",
-          positionMm: paperHeightMm - overlapMm,
-          label: row < rows - 1 ? horizontalLabels[row * columns + column] : undefined,
-          center: { x: paperWidthMm / 2, y: paperHeightMm - overlapMm / 2 }
-        })
-      ] : [];
-      pages.push({
-        index: pages.length,
-        column,
-        row,
-        origin: { x: column * strideXmm - overlapMm, y: row * strideYmm - overlapMm },
-        guides
-      });
+      pages.push(pageFor(pages.length, row, column));
     }
   }
-  return { strideXmm, strideYmm, columns, rows, pages };
+  return { ...dimensions, pages };
+};
+
+/** Internal physical calculation only. No selected geometry, font licensing,
+ * plan identity, materialized payload, or formal output authority. */
+export const resolvePrivatePrintGrid = (input: PrintGridInput) => {
+  // Copy the numerical settings; a lazy page must not see later mutation.
+  const owned = { ...input, bounds: { ...input.bounds } };
+  const { bounds, paperWidthMm, paperHeightMm, overlapMm, empty } = owned;
+  finitePositive(paperWidthMm, "private print paper width");
+  finitePositive(paperHeightMm, "private print paper height");
+  if (![bounds.minX, bounds.minY, bounds.maxX, bounds.maxY, bounds.width, bounds.height].every(Number.isFinite) ||
+      bounds.minX > bounds.maxX || bounds.minY > bounds.maxY ||
+      bounds.width !== bounds.maxX - bounds.minX || bounds.height !== bounds.maxY - bounds.minY ||
+      (empty && [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].some(value => value !== 0))) {
+    throw new OutputPlanError("Invalid private print geometry bounds.");
+  }
+  const dimensions = printGridDimensions(owned);
+  const { columns, rows, strideXmm, strideYmm } = dimensions;
+  const pageCount = columns * rows;
+  if (![columns, rows, pageCount].every(Number.isSafeInteger)) {
+    throw new OutputPlanError("Unrepresentable private print page indices.");
+  }
+  // The existing edge tolerance must not consume an entire stride, and the
+  // farthest physical edge and its distinct guide/inset coordinates must
+  // remain representable. No policy page-count or millimeter cap.
+  if (!empty) {
+    for (const [count, stride, extent, paper] of [
+      [columns, strideXmm, bounds.maxX, paperWidthMm],
+      [rows, strideYmm, bounds.maxY, paperHeightMm]
+    ]) {
+      const origin = (count - 1) * stride - overlapMm;
+      const edge = count * stride + overlapMm;
+      const pageEdge = origin + paper;
+      const upperGuide = origin + (paper - overlapMm);
+      const lowerGuide = origin + overlapMm;
+      if (![origin, edge, pageEdge, upperGuide, lowerGuide].every(Number.isFinite) ||
+          (extent > stride && roundingToleranceMm(extent, stride) >= stride) ||
+          !(edge > origin && upperGuide > lowerGuide) ||
+          (count > 1 && !(origin > (count - 2) * stride - overlapMm)) ||
+          (overlapMm > 0 && !(lowerGuide > origin && pageEdge > upperGuide && overlapMm / 2 > 0 &&
+            overlapMm > Number.EPSILON * Math.max(Math.abs(origin), Math.abs(edge), paper)))) {
+        throw new OutputPlanError("Unrepresentable private print physical grid.");
+      }
+    }
+  }
+  const pageFor = printPageBuilder(owned, dimensions, labelForIndex);
+  return Object.freeze({
+    ...dimensions, pageCount,
+    pageAt(index: number): OutputPrintPage {
+      if (!Number.isSafeInteger(index) || index < 0 || index >= pageCount) {
+        throw new OutputPlanError("Invalid private print page index.");
+      }
+      // Safe integer indices, exact quotient and remainder even near 2^53.
+      const column = Number(BigInt(index) % BigInt(columns));
+      const row = Number(BigInt(index) / BigInt(columns));
+      const page = pageFor(index, row, column);
+      for (const guide of page.guides) {
+        const label = guide.label;
+        if (label && (!(label.fontSizeMm > 0 && label.widthMm > 0) ||
+            ![label.fontSizeMm, label.widthMm, label.center.x, label.center.y, ...label.advancesMm].every(Number.isFinite) ||
+            label.advancesMm.some(advance => advance <= 0))) {
+          throw new OutputPlanError("Unrepresentable private print joining label.");
+        }
+      }
+      return page;
+    }
+  });
 };
 
 const outputLayout = (compiledDocument: LastGoodDslDocument, layoutId: string) => {
