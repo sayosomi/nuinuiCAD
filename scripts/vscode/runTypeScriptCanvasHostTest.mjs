@@ -157,7 +157,7 @@ if(testScenario==='geometryAnnotations'||testScenario==='numericWrapperDrag'||te
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':process.env.NUI_TS_MOTION_VECTOR_GRID==='1',
@@ -2251,7 +2251,7 @@ try{
   }
   const activeBlurMode=process.env.NUI_TS_ACTIVATION_CASE
   if(testScenario==='numericActivation'&&activeBlurMode?.startsWith('active-')){
-    assert.ok(['active-terminal','active-notification','active-control','active-terminal-early-up','active-terminal-revision','active-terminal-newer'].includes(activeBlurMode))
+    assert.ok(['active-terminal','active-notification','active-control','active-terminal-early-up','active-terminal-revision','active-terminal-newer','active-terminal-space','active-terminal-context'].includes(activeBlurMode))
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
     const trace=async phase=>{
       const owner=locator=>locator.evaluate(el=>({focused:el.ownerDocument.hasFocus(),active:el.ownerDocument.activeElement===el,activeTag:el.ownerDocument.activeElement?.tagName,activeClass:typeof el.ownerDocument.activeElement?.className==='string'?el.ownerDocument.activeElement.className:undefined,captured:typeof el.hasPointerCapture==='function'?el.hasPointerCapture(1):undefined,visible:el.ownerDocument.visibilityState,at:performance.timeOrigin+performance.now()}))
@@ -2281,6 +2281,23 @@ try{
     if(controlled){
       await waitCommandStep('local blur owner held')
       if(activeBlurMode==='active-terminal-revision')await waitCommandStep('local blur owner retired')
+      if(['active-terminal-space','active-terminal-context'].includes(activeBlurMode)){
+        // Keep the original physical left pointer held until the exact
+        // mode entry retires it AND the preserved old receipt is delivered.
+        await canvas.evaluate(el=>{
+          const trace=[]
+          for(const type of ['keydown','keyup','contextmenu'])el.addEventListener(type,event=>trace.push({type,trusted:event.isTrusted,key:event.key,button:event.button,buttons:event.buttons}),{capture:true})
+          el.__nuiActivationModeEvents=trace
+        })
+        if(activeBlurMode==='active-terminal-space')await window.keyboard.press('Space')
+        else {await window.mouse.down({button:'right'});await window.mouse.up({button:'right'})}
+        const events=await canvas.evaluate(el=>el.__nuiActivationModeEvents)
+        writeFileSync(join(scratch,'activation-mode-entry.json'),JSON.stringify(events))
+        if(activeBlurMode==='active-terminal-space')assert.ok(events.some(e=>e.type==='keydown'&&e.trusted&&e.key===' ')&&events.some(e=>e.type==='keyup'&&e.trusted&&e.key===' '))
+        else assert.ok(events.some(e=>e.type==='contextmenu'&&e.trusted&&e.button===2),'actual native context menu while left remains held')
+        writeFileSync(join(workspace,'local-blur-mode-entered'),'ok')
+        await waitCommandStep('local blur mode receipt ignored')
+      }
       await window.mouse.up({button:'left'})
       await trace('actual released predecessor')
       writeFileSync(join(workspace,'local-blur-released'),'ok')
@@ -2289,12 +2306,22 @@ try{
         // One passive read after exact Host sends its preserved old reply.
         await trace('late old owner reply after physical up')
         writeFileSync(join(workspace,'local-blur-receipt-observed'),'ok')
-      }else if(activeBlurMode==='active-terminal-newer'){
+      }else if(['active-terminal-newer','active-terminal-space','active-terminal-context'].includes(activeBlurMode)){
+        if(activeBlurMode==='active-terminal-context'){
+          // Same supported workbench menu profile as the other real native
+          // context-menu tests. Avoid hanging the isolated macOS native popup
+          // after the functional Extension Host already exits successfully.
+          const menu=window.locator('.monaco-menu:visible').first()
+          const visible=await menu.isVisible()
+          await window.keyboard.press('Escape')
+          if(visible)await menu.waitFor({state:'hidden',timeout:5000})
+          writeFileSync(join(scratch,'activation-context-dismissed.json'),JSON.stringify({visible,dismissed:!await menu.isVisible()}))
+        }
         await waitCommandStep('local blur newer ready')
         await begin()
       }
     }
-    if(!controlled||activeBlurMode==='active-terminal-newer'){
+    if(!controlled||['active-terminal-newer','active-terminal-space','active-terminal-context'].includes(activeBlurMode)){
       await waitCommandStep('local blur first move')
       await window.mouse.up({button:'left'})
       await trace('actual released current')

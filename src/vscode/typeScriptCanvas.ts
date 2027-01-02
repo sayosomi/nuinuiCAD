@@ -2235,7 +2235,7 @@ function publishBlankContext(event:MouseEvent){
   clearContextLane=!canClearSelection()?undefined:!hit?'selection-blank':selection.single?undefined:'selection-element'
   publishCurrentContext()
 }
-canvas.addEventListener('contextmenu',event=>{hover.clear();overlap.cancel();publishBlankContext(event)},{capture:true})
+canvas.addEventListener('contextmenu',event=>{if(drag?.activationIntent)clearPendingPointer();hover.clear();overlap.cancel();publishBlankContext(event)},{capture:true})
 canvas.addEventListener('pointerleave',()=>{hover.clear();updateReferenceHover()})
 canvas.addEventListener('pointercancel',()=>{hover.clear();updateReferenceHover()})
 canvas.addEventListener('pointerdown',event=>{
@@ -2243,7 +2243,11 @@ canvas.addEventListener('pointerdown',event=>{
   const confirmed=confirmedBezier;confirmedBezier=undefined
   const dismissedOverlap=!!overlap.preview
   overlap.cancel()
-  if(event.button===2){publishBlankContext(event);return}
+  // A genuinely new pointer supersedes a tentative admission even when its
+  // button does not enter the ordinary pointer route. A continuing pointer
+  // is not a new gesture; its context-menu entry retires the intent separately.
+  if(drag?.activationIntent&&event.isTrusted&&event.pointerId!==drag.id)clearPendingPointer()
+  if(event.button===2){if(drag?.activationIntent&&event.isTrusted)clearPendingPointer();publishBlankContext(event);return}
   if(event.button!==0&&event.button!==1)return
   blankContextEligible=false;clearContextLane=undefined;publishCurrentContext()
   if(activeDrag?.step)resetNumericDrag(true,true)
@@ -2577,6 +2581,7 @@ canvas.addEventListener('keydown',event=>{
   if(isCanvasSpaceKey(event)&&document.activeElement===canvas){
     event.preventDefault();event.stopPropagation()
     hover.hideNames()
+    if(!spaceInput.held&&drag?.activationIntent)clearPendingPointer()
     spaceInput.press(event.repeat,!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey,pick&&!pick.claimed?{pick,menu}:null)
     return
   }

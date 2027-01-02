@@ -2293,6 +2293,7 @@ const testActiveLocalBlur=async(mode)=>{
   const doc=await open('drag-positional.ts'),initial=doc.getText(),version=doc.version
   const history=()=>cmd('nuinuiCAD.testTsCanvasHistory'),gate=(action,state)=>cmd('nuinuiCAD.testTsCanvasNumericStart',action,state)
   const controlled=mode.startsWith('active-terminal-')
+  const modeEntry=['active-terminal-space','active-terminal-context'].includes(mode)
   await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0);await until(canvasActive,'current active Canvas')
   write({step:'local blur seed focus'})
   await until(()=>fs.existsSync(path.join(root,'local-blur-seed-focused')),'actual initial native Canvas focus')
@@ -2333,6 +2334,16 @@ const testActiveLocalBlur=async(mode)=>{
         write({step:'active owner stale revision refused',mode,before,trace:(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount),version:doc.version})
         return
       }
+      if(modeEntry){
+        await until(async()=>fs.existsSync(path.join(root,'local-blur-mode-entered'))&&(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount).some(t=>t.stage==='retired'),'actual mode entry permanently retires held intent before physical up')
+        assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+        assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts)
+        assert.equal(await gate('release-owner-receipt'),1)
+        await until(async()=>(await history()).some(o=>o.type==='numericActivationOwnerIgnored'&&o.epoch===before.epoch),'actual old owner receipt ignored while original pointer remains held')
+        assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,starts)
+        assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
+        write({step:'local blur mode receipt ignored',mode,trace:(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount),version:doc.version})
+      }
       await until(async()=>fs.existsSync(path.join(root,'local-blur-released'))&&(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount).some(t=>t.stage==='retired'),'actual early physical release retires probe')
       assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
       if(mode==='active-terminal-early-up'){
@@ -2345,7 +2356,7 @@ const testActiveLocalBlur=async(mode)=>{
         write({step:'active owner early release refused',mode,before,trace:(await history()).filter(o=>o.type==='numericActivationTrace').slice(traceCount),version:doc.version})
         return
       }
-      assert.equal(mode,'active-terminal-newer')
+      assert.ok(mode==='active-terminal-newer'||modeEntry)
       write({step:'local blur newer ready'})
     }
     const observed=await until(async()=>{
@@ -2355,7 +2366,12 @@ const testActiveLocalBlur=async(mode)=>{
     assert.equal(observed.drag.epoch,before.epoch);assert.equal(observed.drag.generation,view.generation)
     assert.equal(observed.drag.selected.path.join('.'),'hand.tip')
     if(mode==='active-control'){assert.deepEqual(observed.trace,[]);assert.deepEqual(observed.probes,[])}
-    else if(mode==='active-terminal-newer'){
+    else if(modeEntry){
+      assert.equal(observed.probes.length,2);assert.notEqual(observed.probes[0].intent,observed.probes[1].intent)
+      assert.ok(observed.probes.every(p=>p.granted))
+      assert.equal(observed.trace.filter(t=>t.stage==='consumed').length,1)
+      assert.equal(observed.trace.filter(t=>t.stage==='retired').length,1)
+    }else if(mode==='active-terminal-newer'){
       assert.equal(observed.probes.length,2);assert.notEqual(observed.probes[0].intent,observed.probes[1].intent)
       assert.ok(observed.probes.every(p=>p.granted));assert.equal(await gate('release-owner-receipt'),1)
       await until(async()=>(await history()).some(o=>o.type==='numericActivationOwnerIgnored'&&o.intent===observed.probes[0].intent),'old owner reply ignored while newer drag held')
