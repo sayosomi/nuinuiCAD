@@ -13,9 +13,9 @@ import { completeConstructionUseRosters } from './split-invocation.ts'
 import { matchingConstructionLedgers } from './construction-ledger.ts'
 import { matchingOffsetLedgers } from './offset-invocation.ts'
 import { matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
-import { isEndpointOperation, isTransform, resultProjection, endpointProjection, isResultProjection, sourcePathKind, sourceProducesScalar, scalarMeasurementOperands, scalarInspectionChoices, sourceReferenceKind, validResultKind, privateDemandSourceOperation, privateDemandPathMembers } from './source-operation.ts'
+import { isEndpointOperation, isTransform, resultProjection, endpointProjection, isResultProjection, sourcePathKind, sourceProducesScalar, scalarMeasurementOperands, scalarInspectionChoices, sourceReferenceKind, validResultKind, privateDemandSourceOperation, privateDemandPresentationOperation, privateDemandPathMembers } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame, exactOccurrenceKey } from './source-occurrence.ts'
-import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, exactSelectiveLayerPublications, type DrawingStyleProjection, type DrawingLayerProjection } from './returned-parts.ts'
+import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, drawingLayerOwners, exactSelectiveLayerPublications, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
 
 const halves=['near','near.start','near.end','far','far.start','far.end']
 const trims=['first','first.start','first.end','second','second.start','second.end']
@@ -43,7 +43,7 @@ export function sameDemandPathInspection(actual:InspectionValue|undefined,value:
 
 // This proves work in one admitted generation only. It grants neither
 // ordinary source authority nor permission to retain a deferred result.
-export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection)=>void){
+export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection,owners:DrawingLayerOwners)=>void){
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
@@ -68,7 +68,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     parents.set(frame.instance,parent)
   }
   if(!frames.has(receipt.root))return false
-  let validatedPresentation:DrawingStyleProjection|undefined,validatedLayers:DrawingLayerProjection|undefined
+  let validatedPresentation:DrawingStyleProjection|undefined,validatedLayers:DrawingLayerProjection|undefined,validatedLayerOwners:DrawingLayerOwners|undefined
   if(plan.presentationSites){
     const presentation=receipt.presentation
     if(!presentation||!Array.isArray(presentation.parts)||!value)return false
@@ -102,7 +102,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       return !emitted.has(row.owner.instance)||!exact||!sameSourceFrame(exact,row.owner)
     }))return false
     validatedPresentation=drawingStyleProjection(tree)
-    if(tree.layers)validatedLayers=drawingLayerProjection(tree)
+    if(tree.layers||plan.sourceObservationSites){validatedLayers=drawingLayerProjection(tree);validatedLayerOwners=drawingLayerOwners(tree)}
   }else if(receipt.presentation!==undefined||counts.layerDeclarations!==undefined)return false
   const slots=new Set(plan.slots),cells=new Map<number,string>()
   const validConsumer=(cell:number)=>cell===0||cells.has(cell)
@@ -382,6 +382,18 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       ||sites.calls.some(site=>!privateDemandSourceOperation(site.operation)||calls.get(site.id)?.operation!==site.operation)
       ||!Array.isArray(packet.bindings)||packet.bindings.length>10000)return false
     const observedCalls=new Map(sites.calls.map(call=>[call.id,call]))
+    const metadata=sites.calls.filter(call=>privateDemandPresentationOperation(call.operation))
+    if(metadata.length||plan.presentationSites){
+      const presented=plan.presentationSites
+      if(!presented||JSON.stringify(presented.identity)!==JSON.stringify(sites.identity)||presented.calls.length!==sites.calls.length||
+        JSON.stringify(presented.layerPublications??[])!==JSON.stringify(sites.layerPublications??[]))return false
+      const presentationCalls=new Map(presented.calls.map(call=>[call.id,call]))
+      if(presentationCalls.size!==sites.calls.length||sites.calls.some(call=>{
+        const actual=presentationCalls.get(call.id)
+        return !actual||JSON.stringify([actual.operation,actual.file,actual.call,actual.definition,actual.presentation,actual.layerDeclaration,actual.layerOperand])!==JSON.stringify([call.operation,call.file,call.call,call.definition,call.presentation,call.layerDeclaration,call.layerOperand])
+      }))return false
+      if(metadata.some(call=>(call.operation==='style'||call.operation==='inLayer')&&(!call.presentation||call.presentation.kind==='group'||call.presentation.transformRecord)))return false
+    }
     // Single or exactly compiler-proved aggregate role roster; never a synthetic geometry root.
     for(const site of sites.calls)if(isTransform(site.operation)){
       const expected=demandTransformRoles(site),planned=calls.get(site.id)
@@ -392,7 +404,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const workBySite=new Map<string,DemandReceipt['work'][number][]>()
     for(const row of receipt.work){const group=workBySite.get(row.site)??[];group.push(row);workBySite.set(row.site,group)}
     for(const row of plan.sourceUniquePaths??[]){
-      if(!row||!calls.has(row.site)||uniqueSites.has(row.site)||!Array.isArray(row.frames)||row.frames.length>128
+      if(!row||!calls.has(row.site)||privateDemandPresentationOperation(calls.get(row.site)!.operation)||uniqueSites.has(row.site)||!Array.isArray(row.frames)||row.frames.length>128
         ||row.frames.some(site=>calls.get(site)?.operation!=='part'))return false
       uniqueSites.add(row.site)
       const actual=workBySite.get(row.site)??[]
@@ -474,7 +486,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       return projected
     }
     const aliases=new Map((plan.sourceAliases??[]).map(alias=>[alias.binding,alias]))
-    if(aliases.size!==(plan.sourceAliases??[]).length||[...aliases.values()].some(alias=>!declared.has(alias.binding)||!calls.has(alias.site)||!privateDemandSourceOperation(calls.get(alias.site)!.operation)||calls.get(alias.site)!.operation==='part'||sourceProducesScalar(calls.get(alias.site)!.operation)))return false
+    if(aliases.size!==(plan.sourceAliases??[]).length||[...aliases.values()].some(alias=>!declared.has(alias.binding)||!calls.has(alias.site)||!privateDemandSourceOperation(calls.get(alias.site)!.operation)||calls.get(alias.site)!.operation==='part'||privateDemandPresentationOperation(calls.get(alias.site)!.operation)||sourceProducesScalar(calls.get(alias.site)!.operation)))return false
     const relativeByWork=new Map<DemandReceipt['work'][number],Map<string,ReadonlyMap<string,SourceOccurrence>>>()
     function aliasProjections(producer:DemandReceipt['work'][number],projection:string,aggregatePath?:readonly string[]){
       const projected=workProjections(producer)
@@ -491,6 +503,15 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       group.set(prefixKey,relative);relativeByWork.set(producer,group)
       return relative
     }
+    const recordPaths=new Map<string,import('./contracts.ts').SelectiveSourceRecordPath[]>()
+    for(const path of plan.sourceRecordPaths??[]){
+      if(!path||!declared.get(path.binding)?.recordLiteral||aliases.has(path.binding)||!calls.has(path.site)||privateDemandPresentationOperation(calls.get(path.site)!.operation)||!Array.isArray(path.members)||!path.members.length||path.members.length>15||
+        !Array.isArray(path.fieldSlots)||path.fieldSlots.length!==path.members.length||path.fieldSlots.some(slot=>!slots.has(slot)))return false
+      const rows=recordPaths.get(path.binding)??[]
+      if(rows.some(row=>JSON.stringify(row.members)===JSON.stringify(path.members)))return false
+      rows.push(path);recordPaths.set(path.binding,rows)
+    }
+    const recordExpected=new Map<string,SourceOccurrence>()
     const expectedKeys=new Set<string>()
     // Require the complete applicable *demanded* set for this narrow proof;
     // do not interpret counts over this set as all static invocation owners.
@@ -498,9 +519,22 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const call=definitions.get(span(binding.file,binding.initializer.start,binding.initializer.end))
       const readGroup=readSlots.get(binding.file+':'+binding.initializer.start+'-'+binding.initializer.end)
       const alias=aliases.get(binding.id)
-      if(!readGroup||!call&&!alias)continue
+      const record=recordPaths.get(binding.id)
+      if(!readGroup||!call&&!alias&&!record)continue
       for(const instance of readGroup.instances.keys()){
-        if(alias){
+        if(record){
+          for(const path of record){
+            if(!path.fieldSlots.every(slot=>readSlots.get(slot)?.instances.has(instance)))continue
+            const producer=work.get(JSON.stringify([instance,path.site])),relative=producer&&aliasProjections(producer,path.projection,path.aggregatePath)
+            if(!relative?.size)return false
+            for(const [projection,origin] of relative){
+              if(expectedKeys.size>=10000)return false
+              const key=rowKey(binding.id,instance,[...path.members,...JSON.parse(projection) as string[]])
+              if(expectedKeys.has(key))return false
+              expectedKeys.add(key);recordExpected.set(key,origin)
+            }
+          }
+        }else if(alias){
           const producer=work.get(JSON.stringify([instance,alias.site]))
           if(!producer)return false
           const relative=aliasProjections(producer,alias.projection,alias.aggregatePath)
@@ -523,7 +557,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
             if(expectedKeys.size>=10000)return false
             expectedKeys.add(rowKey(binding.id,instance,path.members))
           }
-        }else if(call&&!sourceProducesScalar(call.operation)){
+        }else if(call&&!sourceProducesScalar(call.operation)&&!privateDemandPresentationOperation(call.operation)){
           const producer=work.get(JSON.stringify([instance,call.id]))
           if(!producer)return false
           for(const projection of workProjections(producer).keys()){
@@ -545,9 +579,13 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       if(!reads?.instances.has(binding.instance)||reads.cells.size!==binding.totalCount)return false
       const definition=definitions.get(span(site.file,site.initializer.start,site.initializer.end))
       const alias=aliases.get(binding.binding)
-      if(!definition&&!alias)return false
+      const record=recordPaths.get(binding.binding)
+      if(!definition&&!alias&&!record)return false
       const origin=row.origin
-      if(alias){
+      if(record){
+        const expected=recordExpected.get(rowKey(binding.binding,binding.instance,binding.members))
+        if(!expected||!sameReferenceOccurrence(expected,origin))return false
+      }else if(alias){
         const producer=work.get(JSON.stringify([binding.instance,alias.site])),expected=producer&&aliasProjections(producer,alias.projection,alias.aggregatePath).get(JSON.stringify(binding.members))
         if(!expected||!sameReferenceOccurrence(expected,origin))return false
       }else if(definition?.operation==='part'){
@@ -957,6 +995,6 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   }
   const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length&&validObservationStructure()&&matchesDemandPathData(receipt,geometry)
   if(complete&&validatedPresentation)onPresentation?.(validatedPresentation)
-  if(complete&&validatedLayers)onLayers?.(validatedLayers)
+  if(complete&&validatedLayers&&validatedLayerOwners)onLayers?.(validatedLayers,validatedLayerOwners)
   return complete
 }

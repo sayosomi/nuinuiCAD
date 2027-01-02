@@ -30,11 +30,11 @@ import { inspectSourceEvaluation, type InspectionQuery } from '../../packages/pa
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern, SelectiveMotionTiming, PrivateDraftScope } from '../../packages/pattern-runtime/src/contracts'
 import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceUse, SourceInspection, BindingInspection, NumericDragValues, PolarDragValues, BezierDragValues, CurveSideStepValues, StationDragValues, BezierHandle, PartTrace } from '@nuinuicad/sdk/development'
 import { renderCanvasGeometry } from '../components/canvasRenderer'
-import {projectTypeScriptPresentation,type TypeScriptDrawingPresentation} from '../geometry/typeScriptPresentation'
+import {projectTypeScriptPresentation,projectTypeScriptStyleProjection,type TypeScriptDrawingPresentation} from '../geometry/typeScriptPresentation'
 import {styleVisibleGeometry,typeScriptRevealShape} from './typeScriptStyleVisibility'
 import {CanvasLayerPanel} from '../components/CanvasLayerPanel'
 import {typeScriptLayerPanelProps} from './typeScriptLayerPanel'
-import {acceptTypeScriptLayerView,changeTypeScriptLayerView,type TypeScriptLayerViewFrame} from './typeScriptLayerView'
+import {acceptTypeScriptLayerView,acceptTypeScriptLayerProjectionView,changeTypeScriptLayerView,type TypeScriptLayerViewFrame} from './typeScriptLayerView'
 import {ImmutableGeometryRevealOverlay} from './ImmutableGeometryRevealOverlay'
 import type {TemporaryRevealPresentation} from './canvasTemporaryRevealGeometry'
 import {canvasFillInteriorHitTest,projectResolvedCanvasFills,type CanvasFillPresentation} from '../components/canvasFillPresentation'
@@ -252,7 +252,7 @@ let initialEntry:string|undefined
 // the result. They cannot be reconstructed from public source outputs.
 function displayCandidate(owner:PatternSession,result:ExecutionResult,pattern:PreparedPattern,artifact:Uint8Array){
   return {result,artifact,entry:pattern.entry.file+':'+pattern.entry.exportName,name:pattern.entry.exportName,
-    sites:pattern.sourceSites,readOnly:pattern.selective?.sourceObservationSites?owner.selectiveReadContext(result):undefined,tree:owner.returnedParts(result),computed:owner.computedReveals(result)}
+    sites:pattern.sourceSites,readOnly:pattern.selective?.sourceObservationSites?owner.selectiveReadContext(result):undefined,tree:owner.returnedParts(result),styleProjection:owner.selectivePresentation(result),layerProjection:owner.selectiveLayerPresentation(result),layerOwners:owner.selectiveLayerOwners(result),computed:owner.computedReveals(result)}
 }
 let pending:ReturnType<typeof displayCandidate>|undefined
 let stagedPreviewArtifact:{display:ReturnType<typeof displayCandidate>;artifact:ResolvedPreviewArtifact}|undefined
@@ -286,7 +286,7 @@ function paintLayerPanel(){
       if(lastDisplay?.generation===generation)lastDisplay={...lastDisplay,layer:next}
       const shown=visiblePathKeys()
       if(selection.paths.some(path=>!shown.has(JSON.stringify(path))))selection=canvasSelection(selection.paths.filter(path=>shown.has(JSON.stringify(path))))
-      ranges=createCanvasRanges(next.tree,geometry,site=>next.sites?.calls.some(call=>call.id===site&&call.operation==='part')??false,shown)
+      ranges=next.tree?createCanvasRanges(next.tree,geometry,site=>next.sites?.calls.some(call=>call.id===site&&call.operation==='part')??false,shown):undefined
       // Drop outdated gesture/context witnesses before publishing the new view.
       // Model/geometry/Worker stay unchanged.
       blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined
@@ -1537,7 +1537,7 @@ window.addEventListener('message',async event=>{
     }
     const {tree,sites}=current
     computedReveals=navigationData?current.computed:undefined
-    try{presentation=tree&&projectTypeScriptPresentation(tree,geometry);fillProjection=undefined;layerFrame=tree?acceptTypeScriptLayerView(lastAcceptedLayerFrame,current.entry,generation,tree,sites):undefined;lastAcceptedLayerFrame=layerFrame}
+    try{presentation=tree?projectTypeScriptPresentation(tree,geometry):current.readOnly&&current.styleProjection?projectTypeScriptStyleProjection(current.styleProjection,geometry):undefined;fillProjection=undefined;layerFrame=tree?acceptTypeScriptLayerView(lastAcceptedLayerFrame,current.entry,generation,tree,sites):current.readOnly&&current.layerProjection&&current.layerOwners?acceptTypeScriptLayerProjectionView(lastAcceptedLayerFrame,current.entry,generation,current.layerProjection,current.layerOwners,current.readOnly.sites):undefined;lastAcceptedLayerFrame=layerFrame}
     catch(error){geometry=[];presentation=undefined;fillProjection=undefined;layerFrame=undefined;navigationData=undefined;navigation=undefined;ranges=undefined;paint();report(error instanceof Error?error.message:String(error));return}
     const shown=visibleGeometry()===geometry?undefined:visiblePathKeys()
     if(shown&&selection.paths.some(path=>!shown.has(JSON.stringify(path))))selection=canvasSelection(selection.paths.filter(path=>shown.has(JSON.stringify(path))))

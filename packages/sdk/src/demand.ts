@@ -1,6 +1,6 @@
 import { finite, observeNativeDispatch } from './binding.ts'
 import type {ExtractionStations} from './geometry.ts'
-import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive } from './part-reuse.ts'
+import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive, recordSourceBinding } from './part-reuse.ts'
 import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SourceBindingObservation, SourceInspection, BindingInspection, SpreadAngleInvocation } from './part-reuse.ts'
 
 const MAX_EVIDENCE=2*1024*1024
@@ -58,6 +58,7 @@ export function createDemand(context:{
   drawing:(value:object)=>object
   trace:(site:string,fn:(...args:never[])=>unknown,args:never[])=>unknown
 }){
+  const observedRecords=new WeakSet<object>()
   const pairs=new WeakSet<object>()
   const aggregateRecords=new WeakSet<object>()
   const arrays=new WeakMap<object,readonly Cell[]>()
@@ -188,7 +189,7 @@ export function createDemand(context:{
   function resolvedBindingLeaves(value:object,visit:(object:object,members:readonly string[])=>void):boolean{
     // The first private observation scope is an actual branded Part. Plain
     // record bindings need their own compiler shape proof before admission.
-    if(!parts.has(value)&&!context.pairBindingParts(value))return false
+    if(!parts.has(value)&&!context.pairBindingParts(value)&&!observedRecords.has(value))return false
     if(!state?.observeSource||!sourceRecordingActive())throw Error('Selective binding observation outside current evaluation')
     const seen=new Set<object>()
     let count=0
@@ -229,6 +230,12 @@ export function createDemand(context:{
   }
   return {
     memo,record,field,resolvedBindingLeaves,
+    observeRecord(binding:string,value:object){
+      if(!current().observeSource||!records.has(value))throw Error('Invalid selective record binding')
+      observedRecords.add(value)
+      recordSourceBinding(binding,value)
+      return value
+    },
     index(value:object,index:number){
       current()
       if(!Number.isSafeInteger(index)||index<0||index>=256)throw Error('Invalid selective array index')

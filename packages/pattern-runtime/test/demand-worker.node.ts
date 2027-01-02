@@ -2316,3 +2316,48 @@ export const view=canvas({draw:()=>Hand({})})`)
   assert.equal(coldObserved.status,'success');assert.ok(!coldObserved.demand?.work.some(row=>row.aggregate))
   assert.ok((await fixture('Hand.ts',true,coldAggregate)).selective)
 })
+
+test('private Source and Style/Layer share actual selective native occurrences without presentation Work',async()=>{
+  const files=hand(`
+import {layer,inLayer,style,defaultLayer} from '@nuinuicad/sdk'
+const Piece=definePart({draw:({base}:{base:Point})=>{
+ const cut=layer("cut"),empty=layer("empty")
+ const tip=offset(base,5,3),edge=segment(base,tip)
+ const outline={edge}
+ style(outline,{widthPx:2})
+ const guide=style(segment(tip,offset(tip,0,5)),{color:'#123456'})
+ return {drawing:{outline:inLayer(outline,cut),guide:inLayer(guide,defaultLayer)},refs:{tip,edge}}
+}})
+const Drawing=definePart({draw:()=>{
+ const base=point(0,0),cold=Piece({base}),left=Piece({base:offset(base,10,0)}),right=Piece({base:offset(base,20,0)})
+ const outside=layer("outside"),connector=segment(left.edge.start,cold.tip)
+ return {drawing:{left,right:inLayer(right,outside),connector}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`)
+  const prepared=await fixture('Hand.ts',true,files,true),result=await run(prepared)
+  assert.equal(result.status,'success',result.diagnostic)
+  const ordinary=await run(await fixture('Hand.ts',false,files)),selected=await run(await fixture('Hand.ts',true,files))
+  assert.equal(ordinary.status,'success',ordinary.diagnostic);assert.equal(selected.status,'success',selected.diagnostic)
+  assert.deepEqual(result.calls,selected.calls);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  assert.equal(result.json,ordinary.json)
+  const plan=prepared.selective!,receipt=result.demand!,packet=receipt.sourceObservation!
+  assert.ok(receipt.presentation&&packet)
+  assert.ok(validDemand(plan,receipt,'test',result.canvasGeometry,JSON.parse(result.json)))
+  assert.equal(plan.styleRevision,undefined)
+  assert.ok(!receipt.work.some(row=>['style','layer','inLayer'].includes(plan.calls.find(c=>c.id===row.site)!.operation)))
+  const outputs=observedSourceOutputs(receipt)!,left=outputs.find(o=>o.path.join('.')==='left.outline.edge')!,right=outputs.find(o=>o.path.join('.')==='right.outline.edge')!
+  assert.equal(left.site,right.site);assert.notEqual(left.instance,right.instance)
+  assert.ok(left.bindings?.some(binding=>binding.members.join('.')==='edge'))
+  const recordPath=plan.sourceRecordPaths?.find(row=>row.members.join('.')==='edge')
+  assert.ok(recordPath,JSON.stringify(plan.sourceRecordPaths))
+  assert.ok(left.bindings?.some(binding=>binding.binding===recordPath.binding&&binding.members.join('.')==='edge'))
+  const guide=outputs.find(o=>o.path.join('.')==='left.guide')!
+  assert.ok(guide.bindings?.some(binding=>!binding.members.length&&plan.sourceAliases?.some(alias=>alias.binding===binding.binding&&alias.site===guide.site)))
+  assert.equal(receipt.counts.layerDeclarations,5)
+  assert.equal(result.calls.filter(c=>c.op==='segment').length,5)
+  assert.equal(ordinary.calls.filter(c=>c.op==='segment').length,7)
+  const altered=structuredClone(receipt)
+  const alias=altered.sourceObservation!.bindings.find(b=>b.origin.site===left.site&&b.origin.instance===left.instance)!
+  altered.sourceObservation={...altered.sourceObservation!,bindings:altered.sourceObservation!.bindings.filter(b=>b!==alias)}
+  assert.equal(validDemand(plan,altered,'test',result.canvasGeometry,JSON.parse(result.json)),false)
+})

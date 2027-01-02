@@ -2353,9 +2353,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const receiveLayerNavigation=async(raw:Extract<PreviewViewMessage,{type:'layerNavigation'}>)=>{
         const captured=published,request=++layerNavigationSequence
         const isCurrent=()=>request===layerNavigationSequence&&published===captured&&lastAccepted===captured&&raw.generation===generation
-          &&raw.sourceFingerprint===captured?.sourceFingerprint&&panel.active&&!pendingPick&&!pendingCopy&&!pendingDrag&&!pendingStep&&!pointCreation&&!expectedDragCommit&&current(false)
-        if(!captured?.sites||!isCurrent())return
-        const locations=typeScriptLayerNavigationLocations(captured.sites,raw.kind,raw.targets)
+          &&raw.sourceFingerprint===captured?.sourceFingerprint&&panel.active&&!pendingPick&&!pendingCopy&&!pendingDrag&&!pendingStep&&!pointCreation&&!expectedDragCommit&&current(false,selectiveRead)
+        const sites=captured?.sites??(selectiveRead?captured?.readSites:undefined)
+        if(!captured||!sites||!isCurrent())return
+        const locations=typeScriptLayerNavigationLocations(sites,raw.kind,raw.targets)
         if(!locations)return
         try{
           // Same named Layer can denote distinct declarations or assignments.

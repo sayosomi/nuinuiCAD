@@ -7181,3 +7181,86 @@ export const view=canvas({draw:()=>Drawing({})})`
   mutate(r=>{const row=r.work.find(w=>w.aggregate)!;row.constructionNumbers=[{role:'angle',value:99}]})
   mutate(r=>{const packet=r.sourceObservation!;const binding=packet.bindings.find(b=>b.origin.instance===second.instance&&b.origin.member===second.member)!;r.sourceObservation={...packet,bindings:packet.bindings.map(b=>b===binding?{...b,origin:{...b.origin,member:123}}:b)}})
 }))
+
+test('joint private Source presentation shares exact cold/visible native ownership, current Copy and Pick',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,offset,segment,layer,style,inLayer,defaultLayer,type Point} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:({base,hidden}:{base:Point;hidden:boolean})=>{
+ const cut=layer("cut"),empty=layer("empty"),tip=offset(base,5,3)
+ const edge=segment(base,tip),outline={top:edge}
+ style(outline,{widthPx:2})
+ const guide=style(segment(tip,offset(tip,0,5)),{color:'#123456',visible:!hidden})
+ return {drawing:{outline:inLayer(outline,cut),guide:inLayer(guide,defaultLayer)},refs:{tip,edge}}
+}})`
+  const text=`import {canvas,definePart,point,segment,layer,inLayer} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const root=layer('outer')
+const Drawing=definePart({draw:()=>{
+ const a=point(0,0),b=point(0,0)
+ const cold=Piece({base:a,hidden:true}),first=Piece({base:a,hidden:false}),second=Piece({base:b,hidden:true})
+ const consumer=segment(first.edge.start,cold.tip),other=segment(b,second.edge.end)
+ return {drawing:{first,second:inLayer(second,root),consumer,other}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'joint-private-style-layer',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const plan=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  assert.ok(plan.selective?.sourceObservationSites&&plan.selective.presentationSites)
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await run(plan)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,selected=plan.selective!,sites=selected.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  const at=(key:string)=>outputs.find(row=>row.path.join('.')===key)!
+  const first=at('first.outline.top.end'),second=at('second.outline.top.end')
+  assert.ok(first&&second);assert.equal(first.site,second.site);assert.notEqual(first.instance,second.instance)
+  const current=await page.evaluate(()=>({style:window.patternTest.selectivePresentation(),layer:window.patternTest.selectiveLayerPresentation(),ordinary:window.patternTest.membership()}))
+  assert.ok(current.style&&current.layer?.layers);assert.equal(current.ordinary,undefined)
+  assert.equal(current.layer.layers.definitions.filter(row=>row.name==='cut').length,2)
+  assert.equal(current.layer.layers.definitions.filter(row=>row.name==='empty').length,2)
+  assert.equal(current.style.styles.filter(row=>row.properties.visible===false).length,1)
+  assert.equal(receipt.work.filter(row=>selected.calls.find(c=>c.id===row.site)?.operation==='segment').length,6)
+  assert.ok(!receipt.work.some(row=>['style','layer','inLayer'].includes(selected.calls.find(c=>c.id===row.site)!.operation)))
+  const location={file:'piece.ts',range:sites.calls.find(call=>call.id===second.site)!.call}
+  const nav=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','outline','top','end']}))
+  assert.deepEqual(nav?.location,location);assert.ok(nav)
+  const inverse=await page.evaluate(({file,offset,previous})=>window.patternTest.selectiveNavigation({file,offset,previous}),
+    {file:location.file,offset:location.range.start+1,previous:{evaluation:nav.evaluation,selection:nav.selection}})
+  assert.ok(inverse?.selection.paths.some(path=>path[0]==='second'));assert.ok(!inverse?.selection.paths.some(path=>path[0]==='first'))
+  const target=sites.calls.find(call=>call.id===at('consumer').site)!
+  const copy=referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',target.call.start,second,receipt.inputs)
+  assert.ok(copy.some(choice=>choice.expression==='second.edge.end'),JSON.stringify(copy))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'end','second.edge.end','2',selected)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(selected,proposal.pattern.selective,receipt,next.demand!,proposal.edit,target,'end',second))
+  assert.equal(verifySelectiveReferenceProposal(selected,proposal.pattern.selective,receipt,next.demand!,proposal.edit,target,'end',first),false)
+  const stale=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','outline','top','end']}))
+  assert.ok(stale)
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),proposal.authority)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','outline','top','end']})),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveLayerPresentation()),undefined)
+  const eager=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const ordinary=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:eager,wasm:wasmBase64})
+  if(ordinary.result.status!=='success')assert.fail(JSON.stringify(ordinary.result))
+  const {drawingLayerProjection,drawingStyleProjection}=await import('../src/returned-parts.ts')
+  assert.deepEqual(result.canvasGeometry,ordinary.result.canvasGeometry);assert.deepEqual(result.value,ordinary.result.value)
+  assert.deepEqual(current.style,drawingStyleProjection(ordinary.tree!))
+  const eagerLayers=drawingLayerProjection(ordinary.tree!)
+  assert.deepEqual(current.layer.bodies,eagerLayers.bodies)
+  assert.deepEqual(current.layer.layers.applications,eagerLayers.layers!.applications)
+  for(const definition of current.layer.layers.definitions)assert.deepEqual(definition,eagerLayers.layers!.definitions.find(row=>row.id===definition.id))
+  const mutate=(change:(altered:typeof receipt)=>void)=>{const altered=structuredClone(receipt);change(altered);assert.equal(validDemand(selected,altered,altered.id,result.canvasGeometry!,result.value),false)}
+  mutate(r=>{const packet=r.sourceObservation!,record=selected.sourceRecordPaths!.find(row=>row.members.join('.')==='top')!;assert.ok(record);r.sourceObservation={...packet,bindings:packet.bindings.filter(b=>b.binding.binding!==record.binding)}})
+  mutate(r=>{const returned=r.presentation!.returned as {style:{census:{owner:{instance:string}}[]}};returned.style.census[0]!.owner.instance='forged'})
+  mutate(r=>{r.counts.layerDeclarations!++})
+  const changed:PatternSnapshot={...snapshot,revision:'3',files:snapshot.files.map(file=>file.path==='piece.ts'?{...file,text:file.text.replace('widthPx:2','widthPx:25')}:file)}
+  const changedPlan=await preparePattern(changed,entry,auth(changed),opts)
+  assert.equal(changedPlan.selective?.styleRevision,undefined)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(changed))
+  const changedResult=await run(changedPlan)
+  if(changedResult.status!=='success')assert.fail(JSON.stringify(changedResult))
+  assert.ok(changedResult.demand?.sourceObservation);assert.equal(changedResult.presentationReuse,undefined)
+}))

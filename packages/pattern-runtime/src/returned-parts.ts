@@ -20,6 +20,17 @@ export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:reado
 // Presentation consumers need only named drawing body membership and
 // concrete owner paths, never author-edit/returned-Part authority.
 export type DrawingBodyMembership=readonly Readonly<{path:Path;instancePath:Path}>[]
+export type DrawingLayerOwners=readonly Readonly<{instance:string;path:Path}>[]
+// Earliest actual emitted occurrence of a Part owns its Layer label. This
+// projection deliberately carries no Part range, object or write authority.
+export function drawingLayerOwners(tree:ReturnedParts):DrawingLayerOwners{
+  const seen=new Set<string>(),owners:{instance:string;path:Path}[]=[]
+  for(const part of tree.parts){
+    const frame=part.frames.at(-1)
+    if(frame&&!seen.has(frame.instance)){seen.add(frame.instance);owners.push(Object.freeze({instance:frame.instance,path:Object.freeze([...part.path])}))}
+  }
+  return Object.freeze(owners)
+}
 export type DrawingLayerProjection=Readonly<{bodies:DrawingBodyMembership;layers?:ReturnedLayers}>
 export function drawingLayerProjection(tree:ReturnedParts):DrawingLayerProjection{
   return Object.freeze({bodies:Object.freeze(tree.bodies.map(body=>{
