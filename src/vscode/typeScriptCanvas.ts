@@ -1792,7 +1792,12 @@ function clearPendingPointer(publish=true){
   drag=undefined
   viewportElement.classList.remove('is-panning')
   if(pointer&&canvas.hasPointerCapture(pointer.id))canvas.releasePointerCapture(pointer.id)
-  if(pointer&&publish)publishCurrentContext()
+  if(pointer&&publish){
+    publishCurrentContext()
+    // Native pointer retirement may not repaint geometry (for example,
+    // cancel/focus loss). Reconcile the Layer controls' operation gate.
+    paintLayerPanel()
+  }
 }
 
 // The same geometry and paint-order hit test serves clicks and the actual
@@ -2155,6 +2160,9 @@ canvas.addEventListener('pointerup',event=>{
   clearDragCursor()
   dragFeedbackRoot.render(null)
   drag=undefined
+  // Ordinary moved/declined pointer-up has no geometry paint below.
+  // The memoized panel gate must nevertheless follow released ownership.
+  paintLayerPanel()
   if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick){publishCurrentContext();return}
   const anchor=screen(event)
   // A selected standalone control is not a blank Canvas body. On a genuine
