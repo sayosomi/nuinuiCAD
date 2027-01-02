@@ -1682,7 +1682,13 @@ try{
       await canvas.click({position:{x:row.x,y:row.y}})
       const menu=frame.locator(pick?'.reference-pick-candidate-menu':'.canvas-overlap-candidate-menu--ordinary')
       await menu.waitFor({state:'visible'})
-      if(hidden)assert.equal(await menu.getByText(/^left\./).count(),0,'hidden occurrence is absent from actual candidate menu')
+      if(hidden){
+        const labels=await menu.locator('button').allTextContents()
+        console.log('Actual annotation overlap candidates',JSON.stringify({step,labels}))
+        assert.equal(await menu.getByText(/^left\.MarksDrawing\./).count(),0,'hidden marker bodies are absent from actual candidate menu')
+        if(pick)assert.equal(await menu.getByText(/^left\.(StartMark|EndMark)$/).count(),0,'hidden public marker references are absent')
+        else assert.equal(await menu.getByText('left.Base',{exact:true}).count(),1,'the left default-layer baseline remains a valid visible candidate')
+      }
       await menu.getByText(name,{exact:true}).first().click()
     }
     const canvasKey=async(step,key)=>{
