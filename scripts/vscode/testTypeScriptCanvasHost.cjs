@@ -820,7 +820,7 @@ const testSelectiveMotion=async()=>{
       await until(async()=>vscode.window.activeTextEditor===editor&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step,'actual hidden Layer direct literal Source Step ready')
       const start=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
       await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
-      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(start).some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'actual hidden Layer Step retires without writing')
+      await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(start).some(o=>o.type==='numericStepStatus'&&o.state==='unavailable'),'actual hidden Layer Step explicitly refuses without writing')
       assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(start).some(o=>o.type==='numericDragPrepared'))
       assert.equal(doc.getText(),original);assert.equal(doc.version,version)
       assert.deepEqual(await traffic(),before)

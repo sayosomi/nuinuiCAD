@@ -2777,7 +2777,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           void receiveNavigation(raw)
         }
         else if(!disposed&&raw?.type==='numericStepUnavailable'){
-          if(matchesNumericDrag(raw,pendingStep)){clearStepTimer(pendingStep);pendingStep=undefined;void vscode.window.showInformationMessage('No unique current geometry for this numeric literal.')}
+          if(matchesNumericDrag(raw,pendingStep)){stepObservation(pendingStep.id,'unavailable');clearStepTimer(pendingStep);pendingStep=undefined;void vscode.window.showInformationMessage('No unique current geometry for this numeric literal.')}
         }
         else if(!disposed&&raw?.type==='numericDragBusy'){
           if(pendingDrag&&!pendingDrag.step&&matchesNumericDrag(raw,pendingDrag)&&
