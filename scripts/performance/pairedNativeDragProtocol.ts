@@ -85,6 +85,13 @@ export function inspectNativeDragPointerStream(raw:NativeDragPointerRaw,terminal
   const lastSent=sent.at(-1);
   if(!lastMove||!lastSent||Math.hypot(lastMove.client.x-localClient(lastSent.client).x,lastMove.client.y-localClient(lastSent.client).y)>pointerToleranceCssPx||
     Math.hypot((lastDelta.x-PAIRED_DRAG_DELTA.x)*raw.zoom,(lastDelta.y-PAIRED_DRAG_DELTA.y)*raw.zoom)>pointerToleranceCssPx)fail("final-delivered-displacement");
+  // A physical release is part of the input recipe too. Coalesced moves
+  // need not have byte-identical positions, but the actual up must agree
+  // with the delivered endpoint and the independently planned displacement.
+  const upDelta=pointDelta(raw.down,raw.up,raw.zoom);
+  if(!lastMove||!lastSent||Math.hypot(raw.up.client.x-localClient(lastSent.client).x,raw.up.client.y-localClient(lastSent.client).y)>pointerToleranceCssPx||
+    Math.hypot(raw.up.client.x-lastMove.client.x,raw.up.client.y-lastMove.client.y)>pointerToleranceCssPx||
+    Math.hypot((upDelta.x-PAIRED_DRAG_DELTA.x)*raw.zoom,(upDelta.y-PAIRED_DRAG_DELTA.y)*raw.zoom)>pointerToleranceCssPx)fail("release-endpoint");
   return {problems,driverSentMoves,lastDelta};
 }
 

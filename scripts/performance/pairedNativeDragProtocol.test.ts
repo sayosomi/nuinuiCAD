@@ -41,6 +41,17 @@ test("duplicates and coalesced delivered events are accounted without manufactur
   const r=analyzeNativeDrag(raw,oracle);assert.equal(r.valid,true,JSON.stringify(r.problems));assert.equal(r.deliveredMoves,30);assert.equal(r.driverSentMoves,60);assert.equal(r.advances,2);assert.equal(r.duplicateFrames,1);
 });
 
+test("actual physical up endpoint must agree with the planned and delivered end within existing pointer tolerance",()=>{
+  const raw=rawFixture();
+  raw.up={...raw.up,client:{x:raw.up.client.x+0.5,y:raw.up.client.y}};
+  assert(analyzeNativeDrag(raw,oracle).valid,"subpixel up need not exactly equal the last delivered move");
+  raw.up={...raw.up,client:{x:raw.up.client.x+2,y:raw.up.client.y}};
+  assert(analyzeNativeDrag(raw,oracle).problems.includes("release-endpoint"),"unchanged correct Source and final frame cannot admit wrong physical up");
+  const altered=rawFixture();
+  altered.up={...altered.up,client:altered.down.client};
+  assert(analyzeNativeDrag(altered,oracle).problems.includes("release-endpoint"));
+});
+
 test("reject wrong/ambiguous target, synthetic/other gesture, private route, missing planned input, altered background, stale frame, pre-release write and unverified reset",()=>{
   const changes:((r:NativeDragRaw)=>void)[]=[
     r=>{r.targetPath="Motion.B"},r=>{r.admitted=false},r=>{r.ordinary=false},r=>{r.down.trusted=false},r=>{r.writesBeforeRelease=1},
@@ -84,7 +95,7 @@ test("cancel and delayed-response negative require zero native writes and origin
   const restored={...unbound,kind:"formal" as const};
   const input=rawFixture();const good={clock:"webview" as const,gesture,ordinary:true,admitted:true,trustedEscape:true,cancelAt:4050,beforeVersion:10,afterVersion:10,beforeSourceSha256:initialHash,afterSourceSha256:initialHash,
     sourceWrites:0,targetPath:"Motion.A",snapOff:true,zoom:input.zoom,down:input.down,moves:input.moves,up:input.up,driverPageOrigin:input.driverPageOrigin,driver:{...input.driver,terminal:"native-cancel" as const,escapeSentAt:14001,escapeReturnedAt:14002,upSentAt:14003,upReturnedAt:14004},restoredFrame:{...restored,at:4060},laterFrames:[{...restored,paintId:"after-cancel",at:4300}],surface};
-  assert(verifyCancelledNativeDrag(good,oracle));assert(!verifyCancelledNativeDrag({...good,sourceWrites:1},oracle));assert(!verifyCancelledNativeDrag({...good,afterVersion:11},oracle));
+  assert(verifyCancelledNativeDrag(good,oracle));assert(!verifyCancelledNativeDrag({...good,up:{...good.up,client:good.down.client}},oracle));assert(!verifyCancelledNativeDrag({...good,sourceWrites:1},oracle));assert(!verifyCancelledNativeDrag({...good,afterVersion:11},oracle));
   assert(!verifyCancelledNativeDrag({...good,laterFrames:[frame(20,350,"preview",10)]},oracle));
   assert(!verifyCancelledNativeDrag({...good,restoredFrame:{...good.restoredFrame,geometry:oracle.geometryAt(deltaAt(20))}},oracle));
 });
