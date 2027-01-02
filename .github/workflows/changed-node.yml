@@ -1,0 +1,203 @@
+name: Changed Node plan and verified shards
+
+on:
+  workflow_call:
+    inputs:
+      source_base:
+        required: true
+        type: string
+      source_head:
+        required: true
+        type: string
+      source_tested:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Changed Node plan
+    runs-on: ubuntu-24.04
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Checkout exact tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_tested }}
+          path: cohort
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require current workflow tested checkout
+        working-directory: cohort
+        env:
+          TESTED: ${{ inputs.source_tested }}
+        run: test "$TESTED" = "$GITHUB_SHA" && test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cohort/package-lock.json
+      - name: Install locked dependencies
+        working-directory: cohort
+        run: npm ci
+      - name: Prebuild exact MCP test input
+        working-directory: cohort
+        run: |
+          npm run build:mcp
+          test -s mcp-server/dist/server.js
+      - name: Discover and freeze changed plan
+        id: plan
+        working-directory: cohort
+        env:
+          BASE: ${{ inputs.source_base }}
+          HEAD: ${{ inputs.source_head }}
+          TESTED: ${{ inputs.source_tested }}
+          DRIVER: ${{ github.sha }}
+          DRIVER_ROOT: ${{ github.workspace }}/cohort
+        run: >-
+          node --import tsx "$DRIVER_ROOT/scripts/ci/runChangedNode.mjs"
+          plan "$DRIVER_ROOT" "$BASE" "$HEAD" "$TESTED" "$DRIVER" "$RUNNER_TEMP/changed-plan"
+      - name: Upload immutable plan and MCP input
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: changed-node-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/changed-plan/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Execute sole assigned lane without another runner
+        if: ${{ steps.plan.outputs.count == '1' }}
+        working-directory: cohort
+        env:
+          BASE: ${{ inputs.source_base }}
+          HEAD: ${{ inputs.source_head }}
+          TESTED: ${{ inputs.source_tested }}
+          DRIVER: ${{ github.sha }}
+          DRIVER_ROOT: ${{ github.workspace }}/cohort
+        run: >-
+          node --import tsx "$DRIVER_ROOT/scripts/ci/runChangedNode.mjs"
+          lane "$DRIVER_ROOT" "$BASE" "$HEAD" "$TESTED" "$DRIVER" "$RUNNER_TEMP/changed-plan"
+          1 "$RUNNER_TEMP/changed-lane"
+      - name: Upload sole lane execution evidence
+        if: ${{ always() && steps.plan.outputs.count == '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: changed-node-lane-${{ github.run_id }}-${{ github.run_attempt }}-1
+          path: ${{ runner.temp }}/changed-lane/
+          if-no-files-found: error
+          retention-days: 3
+
+  lanes:
+    name: Changed Node lane ${{ matrix.lane }}
+    needs: plan
+    if: ${{ needs.plan.result == 'success' && fromJSON(needs.plan.outputs.count || '0') > 1 }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix || '{"lane":[]}') }}
+    steps:
+      - name: Checkout exact tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_tested }}
+          path: cohort
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require current workflow tested checkout
+        working-directory: cohort
+        env:
+          TESTED: ${{ inputs.source_tested }}
+        run: test "$TESTED" = "$GITHUB_SHA" && test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cohort/package-lock.json
+      - name: Install locked dependencies
+        working-directory: cohort
+        run: npm ci
+      - name: Download same-attempt immutable plan
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: changed-node-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/changed-plan
+      - name: Execute actual checked changed shard
+        working-directory: cohort
+        env:
+          BASE: ${{ inputs.source_base }}
+          HEAD: ${{ inputs.source_head }}
+          TESTED: ${{ inputs.source_tested }}
+          DRIVER: ${{ github.sha }}
+          DRIVER_ROOT: ${{ github.workspace }}/cohort
+          LANE: ${{ matrix.lane }}
+        run: >-
+          node --import tsx "$DRIVER_ROOT/scripts/ci/runChangedNode.mjs"
+          lane "$DRIVER_ROOT" "$BASE" "$HEAD" "$TESTED" "$DRIVER" "$RUNNER_TEMP/changed-plan"
+          "$LANE" "$RUNNER_TEMP/changed-lane"
+      - name: Upload actual lane execution evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: changed-node-lane-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
+          path: ${{ runner.temp }}/changed-lane/
+          if-no-files-found: error
+          retention-days: 3
+
+  verify:
+    name: Verify changed Node coverage
+    needs: [plan, lanes]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail closed on plan or assigned lane failure
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          LANES_RESULT: ${{ needs.lanes.result }}
+          COUNT: ${{ needs.plan.outputs.count }}
+        run: |
+          set -euo pipefail
+          test "$PLAN_RESULT" = success
+          case "$COUNT" in
+            0|1) test "$LANES_RESULT" = skipped ;;
+            2|3|4) test "$LANES_RESULT" = success ;;
+            *) exit 1 ;;
+          esac
+      - name: Checkout exact workflow driver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download same-attempt immutable plan
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: changed-node-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/changed-plan
+      - name: Download actual lane evidence
+        if: ${{ needs.plan.outputs.count != '0' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: changed-node-lane-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/changed-lanes
+      - name: Verify immutable selection and actual testcase multiset
+        env:
+          BASE: ${{ inputs.source_base }}
+          HEAD: ${{ inputs.source_head }}
+          TESTED: ${{ inputs.source_tested }}
+          DRIVER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$DRIVER"
+          python3 scripts/ci/verifyChangedNode.py lanes "$RUNNER_TEMP/changed-plan/manifest.json" "$RUNNER_TEMP/changed-lanes" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$BASE" "$HEAD" "$TESTED" "$DRIVER" | tee "$RUNNER_TEMP/changed-verified.json"
+      - name: Upload aggregate verification
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: changed-node-verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/changed-verified.json
+          if-no-files-found: error
+          retention-days: 3

@@ -42,6 +42,7 @@ const actual = (expr, vars) => expr.split(/\s*&&\s*/).map(s => {
 const shards = ["full_one", "full_two", "full_three", "full_four", "full_five", "full_six"];
 const selection = flags => ({
   node: flags.node === "true",
+  changed_node: flags.node === "true" && flags.full_node === "false",
   rust: flags.rust === "true",
   ...Object.fromEntries(shards.map(shard => [shard, flags.full_node === "true"])),
   lifecycle: flags.full_node === "true",
@@ -65,7 +66,13 @@ test("real job and step selectors preserve original coverage over all 128 flag s
   for (const lane of lanes) {
     const job = getJob(lane);
     assert.match(job,/^    needs: classification$/m);
-    assert.match(job,/^    runs-on: ubuntu-24\.04$/m);
+    if (lane === "changed_node") {
+      assert.match(job,/^    uses: \.\/\.github\/workflows\/changed-node\.yml$/m);
+      assert.match(job,/^      source_base: \$\{\{ needs\.classification\.outputs\.base_sha \}\}$/m);
+      assert.match(job,/^      source_head: \$\{\{ github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}$/m);
+      assert.match(job,/^      source_tested: \$\{\{ github\.sha \}\}$/m);
+      assert.doesNotMatch(job,/^    (?:runs-on|steps|continue-on-error):/m);
+    } else assert.match(job,/^    runs-on: ubuntu-24\.04$/m);
     assert.doesNotMatch(job.split("\n    steps:")[0], /\brunner\./);
   }
   for (let n=0; n<128; n++) {
@@ -79,7 +86,7 @@ test("real job and step selectors preserve original coverage over all 128 flag s
     const dsl = actual(condition(step("parity","Check English DSL reference for Rust parity changes")),context(flags));
     assert.equal(Number(want.node) + Number(want.parity && dsl),
       Number(want.node || (want.rust && want.parity)), "DSL coverage "+n);
-    for (const stepName of ["Changed Node tests","Filesystem-backed binding resolution invariant"])
+    for (const stepName of ["Filesystem-backed binding resolution invariant", "Verify filesystem-backed binding evidence"])
       assert.equal(actual(condition(step("node",stepName)),context(flags)),!want.full_one);
     assert.equal(actual(condition(step("node","Build VS Code extension")),context(flags)),flags.vscode==="true");
   }
@@ -108,7 +115,7 @@ function runActualAggregate(flags, results, classification = "success") {
   return proc.status === 0;
 }
 
-test("the single always-on CI aggregate directly needs and binds all twelve actual lane results", () => {
+test("the single always-on CI aggregate directly needs and binds all thirteen actual lane results", () => {
   const job = getJob("ci");
   assert.equal((ci.match(/^    name: CI$/gm)??[]).length,1);
   assert.equal(condition(job),"always()");
@@ -161,7 +168,7 @@ test("required commands, provisioning, and diagnostic paths are preserved on the
   runs("parity","Prebuild Rust evaluation test binaries",
     "cargo build --quiet"+manifest+" --example evaluate_fixture --bin evaluation_stdio");
   assert.match(step("parity","Check English DSL reference for Rust parity changes"),/^        run: npm run docs:dsl:check$/m);
-  for (const lane of lanes) {
+  for (const lane of lanes.filter(lane => lane !== "changed_node")) {
     const job=getJob(lane);
     for (const name of ["Checkout", ...(lane==="rust"?[]:["Setup Node","Install Node dependencies"]),
         ...((["rust","parity"].includes(lane)||shards.includes(lane))?["Setup Rust"]:[]), ...(lane==="rust"?["Install cargo-nextest"]:[])])
@@ -186,6 +193,9 @@ test("required commands, provisioning, and diagnostic paths are preserved on the
   for (const [lane,report] of Object.entries(reports))
     assert.ok(step(lane,"Upload structured test results").includes("path: ${{ runner.temp }}/"+report));
   assert.match(step("parity","TypeScript\/Rust parity"),/VITEST_JUNIT_OUTPUT_FILE: .*\/parity\.xml/);
+  assert.equal((ci.match(/^        run: npm test -- test\/bindingResolutionPublicSurface\.test\.ts$/gm)??[]).length, 1);
+  assert.match(step("node","Verify filesystem-backed binding evidence"),/^        run: python3 scripts\/ci\/verifyChangedNode\.py binding "\$RUNNER_TEMP\/node-binding-resolution\.xml"$/m);
+  assert.doesNotMatch(getJob("node"),/npm test -- --changed/);
   assert.doesNotMatch(ci,/verifyParallelCi\.mjs|verifyFullNodeShards|rust_parity|(?:shard_proof|proof_compare)|(?:PARALLEL|FULL_NODE)_PROOF/);
 });
 

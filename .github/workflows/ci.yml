@@ -121,6 +121,12 @@ jobs:
             node scripts/ci/classifyTypeScriptRuntime.mjs --full </dev/null >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Verify CI routing and changed Node evidence contracts
+        if: ${{ steps.classify.outputs.workflow == 'true' }}
+        run: |
+          node --test scripts/ci/verifyParallelCi.node-test.mjs scripts/ci/changedNodeManifest.node-test.mjs
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/ci -p verifyChangedNode_test.py
+
       - name: Upload structured test results
         if: always()
         continue-on-error: true
@@ -163,18 +169,15 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Changed Node tests
-        if: ${{ needs.classification.outputs.full_node != 'true' }}
-        env:
-          BASE_SHA: ${{ needs.classification.outputs.base_sha }}
-          VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/node-changed.xml
-        run: npm test -- --changed "$BASE_SHA" --passWithNoTests
-
       - name: Filesystem-backed binding resolution invariant
         if: ${{ needs.classification.outputs.full_node != 'true' }}
         env:
           VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/node-binding-resolution.xml
         run: npm test -- test/bindingResolutionPublicSurface.test.ts
+
+      - name: Verify filesystem-backed binding evidence
+        if: ${{ needs.classification.outputs.full_node != 'true' }}
+        run: python3 scripts/ci/verifyChangedNode.py binding "$RUNNER_TEMP/node-binding-resolution.xml"
 
       - name: Build VS Code extension
         if: ${{ needs.classification.outputs.vscode == 'true' }}
@@ -186,11 +189,19 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuinuicad-ci-test-results-node-attempt-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/node-changed.xml
-            ${{ runner.temp }}/node-binding-resolution.xml
+          path: ${{ runner.temp }}/node-binding-resolution.xml
           if-no-files-found: ignore
           retention-days: 1
+
+  changed_node:
+    name: Changed Node
+    needs: classification
+    if: ${{ needs.classification.result == 'success' && needs.classification.outputs.node == 'true' && needs.classification.outputs.full_node == 'false' }}
+    uses: ./.github/workflows/changed-node.yml
+    with:
+      source_base: ${{ needs.classification.outputs.base_sha }}
+      source_head: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      source_tested: ${{ github.sha }}
 
   rust:
     name: Rust
@@ -842,6 +853,7 @@ jobs:
     needs:
       - classification
       - node
+      - changed_node
       - rust
       - full_one
       - full_two
@@ -870,6 +882,7 @@ jobs:
           TS_RUNTIME_BUILD_RESULT: ${{ needs.ts_runtime_build.result }}
           TS_RUNTIME_RESULT: ${{ needs.ts_runtime.result }}
           NODE_RESULT: ${{ needs.node.result }}
+          CHANGED_NODE_RESULT: ${{ needs.changed_node.result }}
           RUST_RESULT: ${{ needs.rust.result }}
           FULL_ONE_RESULT: ${{ needs.full_one.result }}
           FULL_TWO_RESULT: ${{ needs.full_two.result }}
@@ -913,7 +926,12 @@ jobs:
             fi
           }
 
+          changed_node_required=false
+          if [[ "$CLASSIFICATION_NODE" == "true" && "$CLASSIFICATION_FULL_NODE" == "false" ]]; then
+            changed_node_required=true
+          fi
           check_lane Node "$CLASSIFICATION_NODE" "$NODE_RESULT"
+          check_lane "Changed Node" "$changed_node_required" "$CHANGED_NODE_RESULT"
           check_lane Rust "$CLASSIFICATION_RUST" "$RUST_RESULT"
           check_lane "Full Node (1/6)" "$CLASSIFICATION_FULL_NODE" "$FULL_ONE_RESULT"
           check_lane "Full Node (2/6)" "$CLASSIFICATION_FULL_NODE" "$FULL_TWO_RESULT"
