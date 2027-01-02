@@ -1281,7 +1281,7 @@ window.addEventListener('message',async event=>{
         drag.step&&(motion.operands.length!==1||motion.operands[0]!.role!==drag.step.role)){resetNumericDrag(true,true,'Invalid selective polar target');return}
       drag.polar=polar;drag.selectiveRoles=motion.operands.map(o=>o.role)
     }else if(motion){
-      if(motion.operands.some(o=>o.role==='angle'||o.role==='distance')||!drag.privateResult||drag.step&&(motion.operands.length!==1||cartesianRole(motion.operands[0]!.role)!==drag.step.role)||!privateTarget||privateTarget.site!==drag.selected.site||privateTarget.site!==motion.site||privateTarget.writable.length!==motion.operands.length||JSON.stringify(privateTarget.outputPath)!==JSON.stringify(drag.selected.path)){resetNumericDrag(true,true,'Invalid selective Cartesian target');return}
+      if(motion.between||motion.operands.some(o=>o.role==='angle'||o.role==='distance'||o.role==='ratio')||!drag.privateResult||drag.step&&(motion.operands.length!==1||cartesianRole(motion.operands[0]!.role)!==drag.step.role)||!privateTarget||privateTarget.site!==drag.selected.site||privateTarget.site!==motion.site||privateTarget.writable.length!==motion.operands.length||JSON.stringify(privateTarget.outputPath)!==JSON.stringify(drag.selected.path)){resetNumericDrag(true,true,'Invalid selective Cartesian target');return}
       const roles=motion.operands.map(o=>o.role)
       if(roles.some((role,i)=>privateTarget.writable[i]!==cartesianRole(role))){resetNumericDrag(true,true,'Invalid selective Cartesian roles');return}
       drag.selectiveRoles=roles

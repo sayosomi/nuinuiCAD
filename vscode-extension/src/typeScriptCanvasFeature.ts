@@ -2014,7 +2014,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(request.motionPattern?.selective?.motion?.polar){
             if(!('angle' in values)||!('distance' in values)||roles.some((role,i)=>role!=='angle'&&role!=='distance'||!Object.is((values as PolarDragValues)[role],exact[i]))){finishDrag(request);return}
           }else{
-            if(!('dx' in values)||!('dy' in values)||roles.some((role,i)=>role==='angle'||role==='distance'||(values as NumericDragValues)[cartesianRole(role)]!==exact[i])){finishDrag(request);return}
+            if(!('dx' in values)||!('dy' in values)||roles.some((role,i)=>role==='angle'||role==='distance'||role==='ratio'||(values as NumericDragValues)[cartesianRole(role)]!==exact[i])){finishDrag(request);return}
             values={...values,...Object.fromEntries(roles.map((role,i)=>[cartesianRole(role),exact[i]!]))}
           }
         }

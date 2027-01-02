@@ -317,13 +317,16 @@ const motionPrograms=new WeakMap<PreparedPattern,DemandProgramReceipt&{motion:Se
 // Keep the exact compiler-owned polar final preparation separate from the
 // browser's three-live-receipt comparison. A caller-owned structural copy
 // cannot establish the compiler half of a future native write transaction.
-const polarFinalPreparations=new WeakMap<PreparedPattern,{motion:PreparedPattern;edits:readonly ArgumentEdit[]}>()
-export function consumePrivatePolarFinalPreparation(motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){
-  const proof=polarFinalPreparations.get(candidate)
+const directFinalPreparations=new WeakMap<PreparedPattern,{motion:PreparedPattern;edits:readonly ArgumentEdit[]}>()
+function consumePrivateDirectFinalPreparation(operation:'polar'|'between',motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){
+  if(!motion.selective?.motion?.[operation])return false
+  const proof=directFinalPreparations.get(candidate)
   if(!proof||proof.motion!==motion||!isDeepStrictEqual(proof.edits,edits))return false
-  polarFinalPreparations.delete(candidate)
+  directFinalPreparations.delete(candidate)
   return true
 }
+export function consumePrivatePolarFinalPreparation(motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){return consumePrivateDirectFinalPreparation('polar',motion,candidate,edits)}
+export function consumePrivateBetweenFinalPreparation(motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){return consumePrivateDirectFinalPreparation('between',motion,candidate,edits)}
 // One current normal compiler-owned plan can seed successive gestures if
 // every input remains identical. Weak keys do not retain historical plans.
 const readPrograms=new WeakMap<SelectivePlan,DemandProgramReceipt>()
@@ -354,11 +357,11 @@ export async function prepareSelectiveMotionFinal(prepared:PreparedPattern,snaps
     // exact unmodified compiler inputs, never the old plan or source proof.
     if(exact&&programInputsCurrent(receipt.program,receipt.sources,readSdk())){
       const candidate=await preparePatternOwned(snapshot,entry,authority,options,undefined,receipt.program)
-      if(receipt.motion.polar)polarFinalPreparations.set(candidate,{motion:prepared,edits:structuredClone(edits)})
+      if(receipt.motion.polar||receipt.motion.between)directFinalPreparations.set(candidate,{motion:prepared,edits:structuredClone(edits)})
       return candidate
     }
   }
-  if(prepared.selective?.motion?.polar)throw Error('Unproven private polar final source edit')
+  if(prepared.selective?.motion?.polar||prepared.selective?.motion?.between)throw Error('Unproven private '+(prepared.selective.motion.polar?'polar':'between')+' final source edit')
   return preparePatternOwned(snapshot,entry,authority,options)
 }
 

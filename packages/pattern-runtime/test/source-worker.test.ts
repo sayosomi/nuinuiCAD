@@ -1,3 +1,4 @@
+import {privateBetweenEvidence} from '../src/between-motion-evidence.ts'
 import {privatePolarEvidence} from '../src/polar-motion-evidence.ts'
 import {validCanvasGeometry} from '../src/canvas-geometry.ts'
 import {validDemand,sameDemandPathInspection} from '../src/demand-receipt.ts'
@@ -14,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, consumePrivatePolarFinalPreparation, selectiveCartesianRoster, selectiveCartesianTarget, selectivePolarRoster, selectivePolarTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, consumePrivatePolarFinalPreparation, consumePrivateBetweenFinalPreparation, selectiveCartesianRoster, selectiveCartesianTarget, selectivePolarRoster, selectivePolarTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -8089,4 +8090,48 @@ export const unsupported=canvas({draw:()=>Dynamic({})})
   const isolated=await run(unrelated,'Hand.ts',['tip'])
   assert.equal(isolated.receipt.counts.constructions,5)
   assert.deepEqual(isolated.result.canvasGeometry,final.result.canvasGeometry)
+}))
+
+
+test('private between station verifies exact distinct endpoint receipt, signed distance and ratio frames, final source and stale refusal',()=>withSourceWorker(async page=>{
+  const options={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  for(const mode of ['ratio','distance'] as const){
+    const source=`import {canvas,definePart,point,between,segment} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const first=point(0,0),same=point(0,0),last=point(10,0),cold=point(1/0,0)
+  const tip=between({start:first,end:last,${mode}:-0})
+  return {drawing:{tip,edge:segment(same,last)}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+    const snapshot:PatternSnapshot={projectId:'between-private-'+mode,revision:'1',dependencies:[],files:[{path:'entry.ts',text:source}]}
+    const revise=(text:string,revision:string):PatternSnapshot=>({...snapshot,revision,files:[{path:'entry.ts',text}]})
+    const before=await preparePattern(snapshot,entry,auth(snapshot),options)
+    const call=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='between')!,arg=call.arguments.find(a=>a.role===mode)!
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const read=await page.evaluate(({before,wasm})=>window.patternTest.selectiveBetweenTarget(before,wasm,['tip']),{before,wasm:wasmBase64})
+    assert.equal(read.actual.status,'success');assert.ok(read.evidence);assert.equal(read.clone,undefined);assert.equal(read.revoked,undefined);assert.equal(read.signedZero,true);assert.deepEqual(read.roster,[['tip']])
+    if(read.actual.status!=='success'||!read.evidence)continue
+    assert.deepEqual(read.evidence.geometry,{kind:'segment',path:[],start:{x:0,y:0},end:{x:10,y:0}})
+    const sites=before.selective!.sourceObservationSites!,receipt=read.actual.demand!
+    const equalOther=sites.calls.find(c=>c.operation==='point'&&c.call.start===source.lastIndexOf('point(0,0)'))!
+    const wrongOrigin=receipt.work.find(w=>w.site===equalOther.id)!.origin
+    const mutated=structuredClone(receipt)
+    mutated.inputs=mutated.inputs.map(use=>use.target.site===call.id&&use.role==='start'?{...use,input:{...wrongOrigin,projection:'result' as const}}:use)
+    assert.equal(privateBetweenEvidence(before.selective!,mutated,read.actual.canvasGeometry!,['tip']),undefined)
+    assert.equal(validDemand(before.selective!,mutated,receipt.id,read.actual.canvasGeometry!,read.actual.value),false)
+    const request={site:call.id,path:['tip'],roles:[mode]}
+    const motion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),request)
+    assert.equal(motion.selective!.motion!.between,true)
+    await assert.rejects(prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),{...request,roles:[mode,mode]}),/Unproven selective numeric motion literal/)
+    const vectors=[['-0'],[-0.5],[1.25]] as const
+    const replace=(v:number|'-0',cold=true)=>{const out=source.replace(mode+':-0',mode+':'+v);return cold?out:out.replace('point(1/0,0)','point(99,99)')}
+    const final=revise(replace(vectors.at(-1)![0]),'2'),edits=[{file:call.file,range:arg.value,oldText:'-0',newText:'1.25'}]
+    const after=await prepareSelectiveMotionFinal(motion,final,entry,auth(final),edits)
+    const ordinary=await Promise.all(vectors.map(async (v,i)=>{const own=revise(replace(v[0],false),'fresh'+i);return preparePattern(own,entry,auth(own),{canvasPreview:true,forceFresh:true})}))
+    const result=await page.evaluate(({before,motion,after,ordinary,wasm,edits,vectors})=>window.patternTest.selectivePolarFrames(before,motion,after,ordinary,wasm,edits,vectors),{before,motion,after,ordinary,wasm:wasmBase64,edits,vectors})
+    assert.equal(result.initial.status,'success');assert.equal(result.absent.status,'error');assert.equal(result.stale.status,'error');assert.equal(result.final.status,'success')
+    for(const frame of result.frames){assert.equal(frame.result.status,'success');assert.equal(frame.independent.status,'success');if(frame.result.status!=='success'||frame.independent.status!=='success')continue;assert.deepEqual(frame.result.canvasGeometry,frame.independent.canvasGeometry);assert.equal(frame.result.demand?.counts.constructions,5);assert.equal(frame.read,undefined);assert.equal(frame.target,undefined)}
+    assert.equal(result.verified,true);assert.equal(result.wrongValue,false);assert.equal(result.missing,false);assert.equal(result.earlier,false);assert.equal(result.retired,false)
+    assert.equal(consumePrivateBetweenFinalPreparation(structuredClone(motion),after,edits),false);assert.equal(consumePrivatePolarFinalPreparation(motion,after,edits),false);assert.equal(consumePrivateBetweenFinalPreparation(motion,after,edits),true);assert.equal(consumePrivateBetweenFinalPreparation(motion,after,edits),false)
+  }
 }))
