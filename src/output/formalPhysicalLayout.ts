@@ -3,7 +3,7 @@ import type {FormalLayoutInputs,FormalLayoutPath} from "../../packages/pattern-r
 import {exactOccurrenceKey} from "../../packages/pattern-runtime/src/source-occurrence";
 import {MAX_CANVAS_GEOMETRY_ITEMS} from "../../packages/pattern-runtime/src/canvas-geometry";
 import {
-  OUTPUT_PALETTE,PX_TO_MM,OutputPlanError,placeResolvedPathRecipe,placementSides,resolvePhysicalOutput,
+  OUTPUT_PALETTE,PX_TO_MM,OutputPlanError,placeResolvedPathRecipe,placementSides,resolvePhysicalOutput,resolvePrivatePhysicalPrint,
   type OutputPathSegment,type ResolvedPathRecipe
 } from "./outputCore";
 
@@ -20,10 +20,10 @@ const recipeFor=(path:FormalLayoutPath):ResolvedPathRecipe=>{
     s.kind==="arc"?{kind:"arc",center:s.center,radius:s.radius,startAngleDeg:s.startAngleDeg,sweepAngleDeg:s.sweepAngleDeg}:
     s.kind==="bezier"?{kind:"bezier",start:s.start,control1:s.control1,control2:s.control2,end:s.end}:
     {kind:"line",start:s.start,end:s.end})};
-  throw new OutputPlanError("Unsupported formal SVG path geometry.");
+  throw new OutputPlanError("Unsupported formal path geometry.");
 };
 
-// No huge-value or page materialization: this private vertical is SVG only.
+// No huge-value or page materialization in either selected format.
 // Finite authored coordinates can still overflow after scaling or bounds
 // subtraction. Do not return a physical computation containing nonfinite data.
 const finiteGeometry=(segment:OutputPathSegment):boolean=>{
@@ -32,12 +32,13 @@ const finiteGeometry=(segment:OutputPathSegment):boolean=>{
     Number.isFinite(segment.startAngleDeg)&&Number.isFinite(segment.sweepAngleDeg):
     point(segment.start)&&point(segment.end)&&(segment.kind!=="bezier"||point(segment.control1)&&point(segment.control2));
 };
-function compute(inputs:FormalLayoutInputs){
+function resolvedFormalPlacements(inputs:FormalLayoutInputs){
+  const format=inputs.layout.kind==="private-svg-layout"?"SVG":"print";
   // Repeated placement is bounded by the same private receipt primitive
   // budget as native Canvas geometry, not a new product coordinate/page cap.
   // Check the complete expansion before recipe copies or side materialization.
   let primitives=0;
-  const overBudget=()=>{throw new OutputPlanError("Formal SVG projection exceeds the private geometry receipt budget.");};
+  const overBudget=()=>{throw new OutputPlanError(`Formal ${format} projection exceeds the private geometry receipt budget.`);};
   for(const path of inputs.paths){
     const row=path.geometry,count=row.kind==="segment"||row.kind==="arc"?1:row.segments.length;
     if(!count||count>MAX_CANVAS_GEOMETRY_ITEMS-primitives)overBudget();
@@ -59,9 +60,14 @@ function compute(inputs:FormalLayoutInputs){
       origin:inputs.origin.position,at:p.at,scale:p.scale,angleDeg:((p.angleDeg%360)+360)%360,mirror
     },true)));
     if(!drawables.length||drawables.some(d=>d.kind==="text"||("segments" in d?!d.segments.length||!d.segments.every(finiteGeometry):!finiteGeometry(d))))
-      throw new OutputPlanError("Invalid formal SVG placed geometry.");
+      throw new OutputPlanError(`Invalid formal ${format} placed geometry.`);
     return {id:p.id,drawables};
   });
+  return placements;
+}
+function compute(inputs:FormalLayoutInputs){
+  if(inputs.layout.kind!=="private-svg-layout")throw new OutputPlanError("Formal Layout format mismatch.");
+  const placements=resolvedFormalPlacements(inputs);
   const physical=resolvePhysicalOutput({kind:"svg",marginMm:inputs.layout.marginMm},placements.flatMap(p=>p.drawables),true);
   if(physical.empty||!physical.svg||![...Object.values(physical.renderedBounds),...Object.values(physical.bounds),
     physical.svg.widthMm,physical.svg.heightMm,...Object.values(physical.svg.viewBox)].every(Number.isFinite))
@@ -73,5 +79,19 @@ function compute(inputs:FormalLayoutInputs){
  * supplied by name/shape. The returned geometry is not output eligibility. */
 export function computeFormalPhysicalSvg(result:FormalDrawingResult){
   try{return withFormalLayoutInputs(result,compute)??{status:"cancelled" as const,exportEligible:false as const}}
+  catch(error){return {status:"error" as const,diagnostic:error instanceof Error?error.message:String(error),exportEligible:false as const}}
+}
+
+/** Same one-use selected geometry custody, distinct format-specific plan.
+ * No materialized page list, encoder payload or output permission. */
+export function computeFormalPhysicalPrint(result:FormalDrawingResult){
+  try{return withFormalLayoutInputs(result,inputs=>{
+    if(inputs.layout.kind!=="private-print-layout")throw new OutputPlanError("Formal Layout format mismatch.");
+    const placements=resolvedFormalPlacements(inputs);
+    const {paper,orientation,overlapMm}=inputs.layout;
+    const physical=resolvePrivatePhysicalPrint({paper,orientation,overlapMm},placements.flatMap(p=>p.drawables));
+    return {status:"physical-computed" as const,identity:inputs.identity,designationId:inputs.designationId,preparationSeal:inputs.preparationSeal,
+      artifactFingerprint:inputs.artifactFingerprint,origin:inputs.origin,placements,physical,exportEligible:false as const};
+  })??{status:"cancelled" as const,exportEligible:false as const}}
   catch(error){return {status:"error" as const,diagnostic:error instanceof Error?error.message:String(error),exportEligible:false as const}}
 }

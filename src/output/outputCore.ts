@@ -5,7 +5,7 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, parseDslAuthoredGeometryOperandReference,
   runtimeDescendantIds, runtimeAncestors, selectGeometrySetTemplates, selectGeometrySetOccurrences,
-  printPaperOptions, propertyBindingOccurrenceKey, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity,
+  printPaperDimensions, propertyBindingOccurrenceKey, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity,
   elementDisplayName, currentOutputNumericInspection, attestOutputGeneratedInspection, type OutputGeneratedPropertyObservation, type DslOutputNumericEvaluationResultTarget
 } from "@nuinuicad/nui-language";
 import { runtimeDrawableAtStage } from "../geometry/runtimeDrawablePublication";
@@ -1825,6 +1825,60 @@ type ResolvedOutputPlanMetadata = ResolvedPhysicalOutputSettings & {
 
 type ResolvedPhysicalOutput = Pick<OutputPlan, "drawables" | "empty" | "renderedBounds" | "bounds" | "rustPayload" | "svg" | "print">;
 
+// Shared physical extents; strict mode is only used by the private
+// geometry-only projection. Legacy text and physical behavior are unchanged.
+const resolvedPhysicalBounds = (drawables: OutputDrawable[],strictGeometry?: true) => {
+  const empty = drawables.length === 0;
+  let renderedBounds = empty
+    ? { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 }
+    : emptyBounds();
+  let geometryBounds = empty
+    ? { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 }
+    : emptyBounds();
+  for (const drawable of drawables) {
+    const bounds = drawableBoundsParts(drawable, strictGeometry);
+    renderedBounds = mergeBounds(renderedBounds, bounds.renderedBounds);
+    geometryBounds = mergeBounds(geometryBounds, bounds.geometryBounds);
+    if (strictGeometry) {
+      representableBounds(renderedBounds, "rendered union");
+      representableBounds(geometryBounds, "geometry union");
+    }
+  }
+  if (!Number.isFinite(renderedBounds.minX) || !Number.isFinite(renderedBounds.minY)) {
+    throw new OutputPlanError("Output has invalid rendered bounds.");
+  }
+
+  return {empty,renderedBounds,geometryBounds};
+};
+
+const physicalPrintWarning = (renderedBounds: OutputBounds, empty: boolean,
+  tiling: PrintGridDimensions, overlapMm: number) => {
+  const physicalPaperBounds={
+    minX:-overlapMm,minY:-overlapMm,
+    maxX:tiling.columns*tiling.strideXmm+overlapMm,maxY:tiling.rows*tiling.strideYmm+overlapMm
+  };
+  return !empty&&(
+    renderedBounds.minX<physicalPaperBounds.minX-roundingToleranceMm(renderedBounds.minX,physicalPaperBounds.minX)||
+    renderedBounds.minY<physicalPaperBounds.minY-roundingToleranceMm(renderedBounds.minY,physicalPaperBounds.minY)||
+    renderedBounds.maxX>physicalPaperBounds.maxX+roundingToleranceMm(renderedBounds.maxX,physicalPaperBounds.maxX)||
+    renderedBounds.maxY>physicalPaperBounds.maxY+roundingToleranceMm(renderedBounds.maxY,physicalPaperBounds.maxY)
+  )?{kind:"physical-paper-overflow" as const}:null;
+};
+
+/** Strict geometry-only private print calculation. No legacy page payload,
+ * font grant, authored output identity or materialized page roster. */
+export const resolvePrivatePhysicalPrint = (settings: Pick<Extract<ResolvedPhysicalOutputSettings,{kind:"print"}>,"paper"|"orientation"|"overlapMm">,
+  drawables: OutputDrawable[]) => {
+  if(drawables.some(drawable=>drawable.kind==="text"))throw new OutputPlanError("Private print requires geometry-only drawing.");
+  const dimensions=printPaperDimensions(settings.paper,settings.orientation);
+  if(!dimensions)throw new OutputPlanError("Invalid private print paper.");
+  const {empty,renderedBounds,geometryBounds}=resolvedPhysicalBounds(drawables,true);
+  const grid=resolvePrivatePrintGrid({bounds:geometryBounds,...dimensions,overlapMm:settings.overlapMm,empty});
+  return {empty,bounds:renderedBounds,renderedBounds,geometryBounds,print:{
+    ...settings,...dimensions,grid,warning:physicalPrintWarning(renderedBounds,empty,grid,settings.overlapMm)
+  }};
+};
+
 /** Calculate physical extents from already-resolved and placed drawables.
  * This is a geometry calculation, not an accepted plan or export permit.
  * Callers own complete selection, geometry, paint and settings validation. */
@@ -1838,25 +1892,8 @@ export const resolvePhysicalOutput = (
   if (representableSvg && (metadata.kind !== "svg" || drawables.some(d => d.kind === "text"))) {
     throw new OutputPlanError("Strict physical representability requires geometry-only SVG.");
   }
-  const empty = drawables.length === 0;
-  let renderedBounds = empty
-    ? { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 }
-    : emptyBounds();
-  let geometryBounds = empty
-    ? { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 }
-    : emptyBounds();
-  for (const drawable of drawables) {
-    const bounds = drawableBoundsParts(drawable, representableSvg);
-    renderedBounds = mergeBounds(renderedBounds, bounds.renderedBounds);
-    geometryBounds = mergeBounds(geometryBounds, bounds.geometryBounds);
-    if (representableSvg) {
-      representableBounds(renderedBounds, "rendered union");
-      representableBounds(geometryBounds, "geometry union");
-    }
-  }
-  if (!Number.isFinite(renderedBounds.minX) || !Number.isFinite(renderedBounds.minY)) {
-    throw new OutputPlanError("Output has invalid rendered bounds.");
-  }
+  const {empty,renderedBounds:initialRenderedBounds,geometryBounds}=resolvedPhysicalBounds(drawables,representableSvg);
+  let renderedBounds=initialRenderedBounds;
 
   if (metadata.kind === "svg") {
     for (const drawable of drawables) {
@@ -1913,18 +1950,6 @@ export const resolvePhysicalOutput = (
     stride: { x: tiling.strideXmm, y: tiling.strideYmm },
     pages: tiling.pages
   };
-  const physicalPaperBounds = {
-    minX: -metadata.overlapMm,
-    minY: -metadata.overlapMm,
-    maxX: tiling.columns * tiling.strideXmm + metadata.overlapMm,
-    maxY: tiling.rows * tiling.strideYmm + metadata.overlapMm
-  };
-  const exceedsPhysicalPaper = !empty && (
-    renderedBounds.minX < physicalPaperBounds.minX - roundingToleranceMm(renderedBounds.minX, physicalPaperBounds.minX) ||
-    renderedBounds.minY < physicalPaperBounds.minY - roundingToleranceMm(renderedBounds.minY, physicalPaperBounds.minY) ||
-    renderedBounds.maxX > physicalPaperBounds.maxX + roundingToleranceMm(renderedBounds.maxX, physicalPaperBounds.maxX) ||
-    renderedBounds.maxY > physicalPaperBounds.maxY + roundingToleranceMm(renderedBounds.maxY, physicalPaperBounds.maxY)
-  );
   return {
     drawables,
     empty,
@@ -1938,7 +1963,7 @@ export const resolvePhysicalOutput = (
       paperHeightMm: metadata.paperHeightMm,
       overlapMm: metadata.overlapMm,
       ...tiling,
-      warning: exceedsPhysicalPaper ? { kind: "physical-paper-overflow" } : null
+      warning: physicalPrintWarning(renderedBounds,empty,tiling,metadata.overlapMm)
     }
   };
 };
@@ -2107,10 +2132,9 @@ export const buildOutputPlan = ({
       marginMm
     }, placements);
   }
-  const paperBase = printPaperOptions.find(option => option.id === output.paper);
-  if (!paperBase) throw new OutputPlanError(`Unsupported print paper: ${output.paper}.`);
-  const paperWidthMm = output.orientation === "landscape" ? paperBase.heightMm : paperBase.widthMm;
-  const paperHeightMm = output.orientation === "landscape" ? paperBase.widthMm : paperBase.heightMm;
+  const paperDimensions=printPaperDimensions(output.paper,output.orientation==="landscape"?"landscape":"portrait");
+  if (!paperDimensions) throw new OutputPlanError(`Unsupported print paper: ${output.paper}.`);
+  const {paperWidthMm,paperHeightMm}=paperDimensions;
   const overlapMm = resolveNumeric({ value: output.overlap, occurrence: propertyBindingOccurrenceKey(outputIndex, "overlap"), compiledDocument, evaluation });
   return outputPlanFromResolvedPlacements({
     kind: "print",
