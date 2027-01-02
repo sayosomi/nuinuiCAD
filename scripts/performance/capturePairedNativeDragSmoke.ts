@@ -11,6 +11,7 @@ import {sourceFingerprint} from "../../packages/pattern-runtime/src/source-finge
 import type {PairedDragBrowserCaptureReader,BrowserPairedDragSnapshot} from "../../src/performance/pairedDragBrowserObserver";
 import {preparePairedDragFixture,verifyPairedDragReleaseSource,PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA} from "./preparePairedDragFixture";
 import {analyzeNativeDrag,verifyPairedDragRows,type NativeDragRaw} from "./pairedNativeDragProtocol";
+import {calibrateNativeDragPointer} from "./pairedNativeDragCalibration";
 import {streamNativeDragPointer,type PointerDispatchReceipt,type PointerStreamAbortReceipt} from "./pairedNativePointerStream";
 import {browserPaintFrame,pairedDragSourceReceipts,firstCurrentFormalDragFrame,type DragHostSnapshot} from "./pairedNativeDragReceipt";
 
@@ -83,11 +84,8 @@ async function main(){
       const initial=calibrated(initialBeforeCalibration)?initialBeforeCalibration:await wait(async()=>{const frame=await settled();return frame?.sourceVersion===opened.version&&frame.at>initialBeforeCalibration.at&&calibrated(frame)?frame:undefined},"actual native Reset View formal repaint");
       partial.initial=initial;assert.deepEqual(initial.surface,prescribedSurface);assert(verifyPairedDragRows(initial.geometry.rows,fixture.initial));assert(calibrated(initial));
       const before=await command("snapshot");partial.before=before;assert.equal(before.version,opened.version);assert.equal(before.text,opened.text);assert.equal(before.changes.length,0);
-      const canvasBox=await canvas.boundingBox();const localBox=await canvas.evaluate(el=>{const b=el.getBoundingClientRect();return {x:b.x,y:b.y,width:b.width,height:b.height}});assert(canvasBox);assert.equal(canvasBox.width,initial.surface.cssWidthPx);assert.equal(canvasBox.height,initial.surface.cssHeightPx);
-      const driverPageOrigin={x:canvasBox.x-localBox.x,y:canvasBox.y-localBox.y};
-      const start={x:canvasBox.x+canvasBox.width/2+initial.viewport.panX+PAIRED_DRAG_TARGET.x*initial.zoom,y:canvasBox.y+canvasBox.height/2+initial.viewport.panY-PAIRED_DRAG_TARGET.y*initial.zoom};
-      const end={x:start.x+PAIRED_DRAG_DELTA.x*initial.zoom,y:start.y-PAIRED_DRAG_DELTA.y*initial.zoom};partial.pointerCalibration={canvasBox,localBox,start,end,driverPageOrigin};
-      for(const point of [start,end])assert(point.x>=canvasBox.x&&point.x<canvasBox.x+canvasBox.width&&point.y>=canvasBox.y&&point.y<canvasBox.y+canvasBox.height,"gesture target must be on actual canvas");
+      const canvasBox=await canvas.boundingBox();const localBox=await canvas.evaluate(el=>{const b=el.getBoundingClientRect(),bitmap=el as unknown as {width:number;height:number};return {x:b.x,y:b.y,width:b.width,height:b.height,clientWidth:el.clientWidth,clientHeight:el.clientHeight,backingWidth:bitmap.width,backingHeight:bitmap.height}});partial.pointerCalibration={canvasBox,localBox};assert(canvasBox);
+      const {driverPageOrigin,start,end}=calibrateNativeDragPointer(canvasBox,localBox,initial.surface,{zoom:initial.zoom,...initial.viewport},PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA);partial.pointerCalibration={canvasBox,localBox,start,end,driverPageOrigin};
       const gesture=randomUUID();const armed=await canvas.evaluate((el,arm)=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.arm(arm),{gesture,targetPath:"Motion.A",sourceVersion:before.version});assert(armed);
       const driver=await streamNativeDragPointer(window.mouse,start,end,{cancelBeforeRelease:()=>window.keyboard.press("Escape"),onDispatch:d=>dispatches.push(d),onAbort:a=>{abort=a}});partial.driver=driver;
       const final=await current(before.version+1);partial.final=final;const after=await command("snapshot");partial.after=after;assert.equal(after.version,before.version+1);
