@@ -876,13 +876,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       type PrivateDraftRecord={scope:PrivateDraftScope;editor:vscode.TextEditor;document:vscode.TextDocument;prior:NonNullable<typeof admitted>;buffers:ReadonlyMap<string,{doc:vscode.TextDocument;version:number}>}
       let privateDraft:PrivateDraftRecord|undefined
       let acceptedPrivateBuffers:{prior:NonNullable<typeof admitted>;buffers:ReadonlyMap<string,{doc:vscode.TextDocument;version:number}>}|undefined
-      type PaintSourceIntent={generation:number;fingerprint:string;kind:'reveal'|'definition'|'copy'|'inspection'|'pick'|'motion'|'step'|'layer';motion?:{gesture:number;path:readonly string[];sourceGeneration:number};direction?:1|-1;layer?:import('../../src/vscode/typeScriptLayerPanel').PaintLayerNavigationIntent;editor?:vscode.TextEditor;version?:number;selection?:vscode.Selection;copyContext?:{editor:vscode.TextEditor;version:number;selection:vscode.Selection};paths:readonly (readonly string[])[]}
+      type PaintSourceIntent={generation:number;fingerprint:string;kind:'reveal'|'definition'|'copy'|'inspection'|'pick'|'motion'|'step'|'layer';motion?:{gesture:number;path:readonly string[];sourceGeneration:number};direction?:1|-1;layer?:import('../../src/vscode/typeScriptLayerPanel').PaintLayerNavigationIntent;layerOriginGeneration?:number;editor?:vscode.TextEditor;version?:number;selection?:vscode.Selection;copyContext?:{editor:vscode.TextEditor;version:number;selection:vscode.Selection};paths:readonly (readonly string[])[]}
       let paintSourceIntent:PaintSourceIntent|undefined
       let paintSourceRefresh:{generation:number;fingerprint:string}|undefined
       const retirePaintSourceIntent=(consumedMotion=false)=>{
         if(!paintSourceIntent)return
         const retired=paintSourceIntent;paintSourceIntent=undefined
-        if(retired.motion&&!consumedMotion)post({type:'paintMotionCancel',generation,gesture:retired.motion.gesture})
+        if(retired.motion&&!consumedMotion){if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'paintMotionTrace',generation,gesture:retired.motion.gesture,capture:false,focused:false,scope:false,stage:'host-retire'});post({type:'paintMotionCancel',generation,gesture:retired.motion.gesture})}
         if(cancelActivePaintSourceIntent===retirePaintSourceIntent){
           cancelActivePaintSourceIntent=undefined
           void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasPaintSourceIntentPending',false)
@@ -1185,8 +1185,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       // A cached paint frame is current visual data, not current author
       // evidence. Retain only the user's invocation and exact current path
       // names (not old occurrences) across a forced actual Source preview.
-      const refreshPaintSource=(kind:PaintSourceIntent['kind'],editor?:vscode.TextEditor,extra?:Pick<PaintSourceIntent,'motion'|'direction'|'layer'>)=>{
-        if(paintSourceIntent){retirePaintSourceIntent();if(extra?.motion)post({type:'paintMotionCancel',generation,gesture:extra.motion.gesture});return true}
+      const refreshPaintSource=(kind:PaintSourceIntent['kind'],editor?:vscode.TextEditor,extra?:Pick<PaintSourceIntent,'motion'|'direction'|'layer'|'layerOriginGeneration'>)=>{
+        if(paintSourceIntent){if(kind==='step'&&paintSourceIntent.kind==='step')return true;retirePaintSourceIntent();if(extra?.motion)post({type:'paintMotionCancel',generation,gesture:extra.motion.gesture});return true}
         if(!published?.paintOnly||lastAccepted!==published)return false
         if(disposed||retired||!panel.visible||!vscode.workspace.isTrusted||pendingPick||pendingCopy||pendingDrag||pendingStep||pointCreation)return true
         const fingerprint=published.sourceFingerprint
@@ -2741,7 +2741,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const i=raw.intent
           if(published?.paintOnly&&lastAccepted===published&&raw.generation===generation&&raw.sourceFingerprint===published.sourceFingerprint&&panel.active&&vscode.window.state.focused&&i&&
             (i.kind==='definition'||i.kind==='assignment')&&Array.isArray(i.rows)&&i.rows.length>0&&i.rows.length<=10000&&i.rows.every(row=>typeof row==='string'&&row.length<=4096)&&typeof i.viewKey==='string'&&i.viewKey.length<=1000000&&(i.name===undefined||typeof i.name==='string'))
-            refreshPaintSource('layer',undefined,{layer:{...i,rows:[...i.rows]}})
+            refreshPaintSource('layer',undefined,{layer:{...i,rows:[...i.rows]},layerOriginGeneration:raw.generation})
+        }else if(!disposed&&raw?.type==='paintLayerNavigationRetired'){
+          const intent=paintSourceIntent
+          if(intent?.kind==='layer'&&intent.layerOriginGeneration===raw.sourceGeneration&&JSON.stringify(intent.layer)===JSON.stringify(raw.intent))retirePaintSourceIntent()
         }else if(!disposed&&raw?.type==='paintLayerNavigationResolved'){
           const intent=paintSourceIntent
           if(intent?.kind!=='layer'||!intent.layer||raw.generation!==generation||intent.generation!==generation||raw.sourceFingerprint!==intent.fingerprint||JSON.stringify(raw.intent)!==JSON.stringify(intent.layer))return
@@ -2757,6 +2760,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)
           const intent=paintSourceIntent
           if(intent?.motion?.gesture===raw.gesture&&(raw.generation===generation||raw.generation===intent.motion.sourceGeneration))retirePaintSourceIntent()
+        }else if(!disposed&&raw?.type==='paintMotionTrace'){
+          if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)
         }else if(!disposed&&raw?.type==='paintMotionQualified'){
           if(context.extensionMode===vscode.ExtensionMode.Test&&raw.generation===generation)pickHistory.push(raw)
         }else if(!disposed&&raw?.type==='paintMotionCandidate'){

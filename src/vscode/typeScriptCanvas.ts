@@ -130,8 +130,10 @@ export type PreviewViewMessage =
   | {type:'paintMotionCandidate';generation:number;gesture:number;selected:SourceOutput}
   | {type:'paintMotionRetired';generation:number;gesture:number}
   | {type:'paintMotionQualified';generation:number;gesture:number;pointerId:number}
+  | {type:'paintMotionTrace';generation:number;gesture:number;stage:string;capture:boolean;focused:boolean;scope:boolean}
   | {type:'paintLayerNavigationRequest';generation:number;sourceFingerprint:string;intent:PaintLayerNavigationIntent}
   | {type:'paintLayerNavigationResolved';generation:number;sourceFingerprint:string;intent:PaintLayerNavigationIntent;targets:readonly CanvasSourceTarget[]}
+  | {type:'paintLayerNavigationRetired';generation:number;sourceGeneration:number;intent:PaintLayerNavigationIntent}
   | {type:'selectionAvailability';generation:number;selectionChanged:boolean;targets:readonly {path:readonly string[];site?:string}[];available:boolean;instanceAvailable:boolean;rangeAvailable:boolean}
   | {type:'chooseRange';generation:number;request:number;labels:string[]}
   | {type:'rangeSelection';generation:number;part?:readonly string[];group?:readonly string[];paths:CanvasNavigationSelection['paths']}
@@ -163,7 +165,7 @@ const resolveCanvasTheme=createVSCodeCanvasThemeResolver()
 const observe=document.documentElement.dataset.previewObservation==='true'
 const observePaired=observe&&document.documentElement.dataset.previewPairedCapture==='true'
 let pairedPaintSequence=0
-const send=(m:PreviewViewMessage)=>{if(m.type==='paintLayerNavigationRequest'||m.type==='paintLayerNavigationResolved'||m.type==='paintMotionRequest'||m.type==='paintMotionCandidate'||m.type==='paintMotionRetired'||m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='paintLayerNavigationRetired'||m.type==='paintLayerNavigationRequest'||m.type==='paintLayerNavigationResolved'||m.type==='paintMotionRequest'||m.type==='paintMotionCandidate'||m.type==='paintMotionRetired'||m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -267,6 +269,8 @@ let initialEntry:string|undefined
 let awaitingPaintSource=false
 let acceptedPaintOnly:{generation:number;fingerprint:string}|undefined
 let paintMotionSequence=0
+let pendingPaintLayer:{sourceGeneration:number;fingerprint:string;intent:PaintLayerNavigationIntent}|undefined
+function retirePaintLayer(){const prior=pendingPaintLayer;pendingPaintLayer=undefined;if(prior)send({type:'paintLayerNavigationRetired',generation,sourceGeneration:prior.sourceGeneration,intent:prior.intent})}
 // Keep the private projections from the exact session that validated
 // the result. They cannot be reconstructed from public source outputs.
 function displayCandidate(owner:PatternSession,result:ExecutionResult,pattern:PreparedPattern,artifact:Uint8Array){
@@ -298,6 +302,7 @@ function paintLayerPanel(){
     current:()=>layerFrame,canOperate:layerPanelCanOperate,
     change:(accepted,action)=>{
       if(layerFrame!==accepted||!layerPanelCanOperate())return
+      retirePaintLayer()
       const next=changeTypeScriptLayerView(accepted,accepted.presentation,action)
       if(next===accepted)return
       retireTemporaryReveal();clearPendingPointer(false)
@@ -320,8 +325,10 @@ function paintLayerPanel(){
       if(layerFrame===accepted&&layerPanelCanOperate()&&accepted.sites)send({type:'layerNavigation',generation,sourceFingerprint:accepted.sites.identity.sourceFingerprint,kind,targets})
     },
     ...(acceptedPaintOnly?.generation===generation?{paintNavigate:(accepted:TypeScriptLayerViewFrame,intent:PaintLayerNavigationIntent)=>{
-      if(layerFrame===accepted&&layerPanelCanOperate()&&acceptedPaintOnly?.generation===generation)
+      if(layerFrame===accepted&&layerPanelCanOperate()&&acceptedPaintOnly?.generation===generation){
+        retirePaintLayer();pendingPaintLayer={sourceGeneration:generation,fingerprint:acceptedPaintOnly.fingerprint,intent}
         send({type:'paintLayerNavigationRequest',generation,sourceFingerprint:acceptedPaintOnly.fingerprint,intent})
+      }
     }}:{}),
     focusCanvas:()=>canvas.focus()
   })
@@ -756,7 +763,7 @@ function visibleClickMembers(mode:ReturnType<typeof rectangleUpdateMode>){
   return new Set(shown.filter(item=>display.showCanvasPoints||item.kind!=='point').map(item=>JSON.stringify(item.path)))
 }
 function commitSelection(path:readonly string[]|null,mode:ReturnType<typeof rectangleUpdateMode>='replace'){
-  if(drag?.paintMotion)clearPendingPointer()
+  retirePaintLayer();if(drag?.paintMotion)clearPendingPointer()
   selection=clickSelection(selection,path,mode,visibleClickMembers(mode))
   temporaryReveal=undefined;pendingReveal=undefined
   const single=selection.single?selection.paths[0]!:null
@@ -968,13 +975,15 @@ const chromeObserver=new ResizeObserver(()=>{
 chromeObserver.observe(modeChrome)
 const themeObserver=new MutationObserver(()=>{paint();refreshActiveDragFeedback()});themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
 function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number,preservePaint=false,keepPaintMotion=false){acceptedPaintOnly=undefined;temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;if(!keepPaintMotion)clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);if(preservePaint){if(authority)session.retireForPresentationRevision()}else session.stop();authority=undefined;pending=undefined;stagedPreviewArtifact=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined;layerFrame=undefined}if(!keepPaintMotion)selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
-function report(error:string){if(drag?.paintMotion)clearPendingPointer();send({type:'previewTerminalFailure',generation});if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
+function report(error:string){retirePaintLayer();if(drag?.paintMotion)clearPendingPointer();send({type:'previewTerminalFailure',generation});if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
   if(!message||!Number.isSafeInteger(message.generation)||message.generation!<generation)return
   if(message.type==='resolvePaintLayerNavigation'){
     if(message.generation!==generation||!message.intent||!message.sourceFingerprint)return
-    const targets=layerFrame&&layerPanelCanOperate()&&layerFrame.sites?.identity.sourceFingerprint===message.sourceFingerprint?paintLayerNavigationTargets(layerFrame,message.intent):[]
+    const prior=pendingPaintLayer;pendingPaintLayer=undefined
+    const targets=prior&&prior.sourceGeneration+1===generation&&prior.fingerprint===message.sourceFingerprint&&JSON.stringify(prior.intent)===JSON.stringify(message.intent)&&
+      layerFrame&&layerPanelCanOperate()&&layerFrame.sites?.identity.sourceFingerprint===message.sourceFingerprint?paintLayerNavigationTargets(layerFrame,message.intent):[]
     send({type:'paintLayerNavigationResolved',generation,sourceFingerprint:message.sourceFingerprint,intent:message.intent,targets})
     return
   }
@@ -1151,7 +1160,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='canvasCommand'){
     if(message.generation===generation&&message.commandId){
-      if(drag?.paintMotion)clearPendingPointer()
+      retirePaintLayer();if(drag?.paintMotion)clearPendingPointer()
       const command=message.commandId
       if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows'||command==='toggleCanvasFills')toggleDisplay(command)
       else if(command==='toggleCanvasDraggableTargets')toggleDraggableTargets()
@@ -1498,6 +1507,7 @@ window.addEventListener('message',async event=>{
     return
   }
   if(message.type==='invalidate'){
+    if(pendingPaintLayer&&(!message.paintRefresh||message.generation!==pendingPaintLayer.sourceGeneration+1||message.diagnostic||message.retireArtifact))retirePaintLayer()
     // Retain only one exact existing-reference deletion explicitly proved
     // by the Host before invalidation. Detach its current admitted receipt
     // before the normal session is stopped; never keep a Worker alive.
@@ -1538,6 +1548,7 @@ window.addEventListener('message',async event=>{
     if(pointCreation)delete pointCreation.verified
     const held=drag?.paintMotion
     const keepPaintMotion=!!held&&message.paintRefresh===true&&message.paintMotion===held.id&&message.generation===generation+1&&held.requested&&!!drag&&paintMotionCurrent(drag)&&!message.diagnostic&&!message.retireArtifact&&!reuse&&!privateReuse&&!creation&&!keepCreation&&!nextDraft
+    if(observe&&held&&drag)send({type:'paintMotionTrace',generation,gesture:held.id,stage:'invalidate:'+keepPaintMotion,capture:canvas.hasPointerCapture(drag.id),focused:document.activeElement===canvas&&document.hasFocus(),scope:paintMotionCurrent(drag)})
     if(keepPaintMotion&&held)held.refreshGeneration=message.generation!
     const retained=keepPaintMotion?geometry:request!==undefined?(activeDrag?.request===request?activeDrag.final?.geometry:commitDisplayRequest===request?geometry:undefined):keepCreation?geometry:undefined
     if(pointCreation&&!keepCreation)endPointCreation()
@@ -1662,6 +1673,7 @@ window.addEventListener('message',async event=>{
   const current=generation,sourceFingerprint=message.pattern.sourceFingerprint
   const resolution=await previewArtifacts.resolve(message.artifact)
   if(current!==generation||startedGeneration===generation||resolution.kind==='obsolete')return
+  if(pendingPaintLayer&&(!message.freshSource||sourceFingerprint!==pendingPaintLayer.fingerprint||generation!==pendingPaintLayer.sourceGeneration+1))retirePaintLayer()
   if(resolution.kind!=='resolved'){
     if(resolution.kind==='invalid'){
       previewArtifacts.retire();previewWasm=undefined;lastDisplay=undefined
@@ -1672,7 +1684,11 @@ window.addEventListener('message',async event=>{
   }
   retirePrivateDraft()
   startedGeneration=generation
-  const retained=commitDisplay?geometry:undefined;clear(pointCreation?pointCreationText():retained?'Applying drag…':undefined,retained,commitDisplayRequest,!!message.pattern.selective?.styleRevision&&!retained&&!message.freshSource);authority=message.authority
+  const retained=commitDisplay?geometry:undefined
+  const held=drag?.paintMotion
+  const keepPaintMotion=!!held&&!!drag&&held.refreshGeneration===generation&&held.fingerprint===sourceFingerprint&&message.freshSource===true&&paintMotionCurrent(drag)
+  if(observe&&held&&drag)send({type:'paintMotionTrace',generation,gesture:held.id,stage:'preview:'+keepPaintMotion,capture:canvas.hasPointerCapture(drag.id),focused:document.activeElement===canvas&&document.hasFocus(),scope:paintMotionCurrent(drag)})
+  clear(pointCreation?pointCreationText():retained?'Applying drag…':undefined,retained,commitDisplayRequest,!!message.pattern.selective?.styleRevision&&!retained&&!message.freshSource,keepPaintMotion);authority=message.authority
   previewWasm=resolution.artifact.bytes
   observedPreviewTransport=undefined
   const result=await session.run(message.pattern,previewWasm,{}, {freshSource:message.freshSource===true})
@@ -1689,7 +1705,7 @@ function reportInteraction(){if(observe)send({type:'interaction',generation,view
 // the same input event so a browser frame cannot present two viewports.
 function paintViewport(){flushSync(paint)}
 function runViewportCommand(command:PreviewViewportCommand,anchor?:CanvasPosition){
-  if(drag?.paintMotion)clearPendingPointer()
+  retirePaintLayer();if(drag?.paintMotion)clearPendingPointer()
   if(activeDrag?.step)resetNumericDrag(true,true)
   if(activeDrag)return
   clearPendingPointer()
@@ -1852,7 +1868,7 @@ function clearPendingPointer(publish=true){
   if(pointer?.rectangle)rectangleRoot.render(null)
   dragFeedbackRoot.render(null)
   drag=undefined
-  if(pointer?.paintMotion?.requested)send({type:'paintMotionRetired',generation,gesture:pointer.paintMotion.id})
+  if(pointer?.paintMotion?.requested){if(observe)send({type:'paintMotionTrace',generation,gesture:pointer.paintMotion.id,stage:'retire',capture:canvas.hasPointerCapture(pointer.id),focused:document.activeElement===canvas&&document.hasFocus(),scope:false});send({type:'paintMotionRetired',generation,gesture:pointer.paintMotion.id})}
   viewportElement.classList.remove('is-panning')
   if(pointer&&canvas.hasPointerCapture(pointer.id))canvas.releasePointerCapture(pointer.id)
   if(pointer&&publish){
@@ -2043,7 +2059,7 @@ canvas.addEventListener('contextmenu',event=>{hover.clear();overlap.cancel();pub
 canvas.addEventListener('pointerleave',()=>{hover.clear();updateReferenceHover()})
 canvas.addEventListener('pointercancel',()=>{hover.clear();updateReferenceHover()})
 canvas.addEventListener('pointerdown',event=>{
-  hover.clear()
+  retirePaintLayer();hover.clear()
   const confirmed=confirmedBezier;confirmedBezier=undefined
   const dismissedOverlap=!!overlap.preview
   overlap.cancel()
@@ -2315,7 +2331,7 @@ window.addEventListener('keyup',event=>{
   else requestKeyboardPick('apply')
 },{capture:true})
 const cancelFocusedGesture=()=>{
-  cancelCreationPointer();hover.clear()
+  retirePaintLayer();cancelCreationPointer();hover.clear()
   overlap.cancel()
   const interrupted=activePick?.keyboard&&!activePick.keyboard.items?activePick:undefined
   clearSpacePan();cancelQueuedKeyboardPick()
@@ -2368,7 +2384,7 @@ canvas.addEventListener('keydown',event=>{
     if(action){event.preventDefault();event.stopPropagation();requestKeyboardPick(action);return}
     if(event.key==='Enter'){event.preventDefault();event.stopPropagation();spaceInput.cancelTap();if(!event.repeat)confirmReferencePick(activePick);return}
   }
-  if(event.key==='Escape'){clearSpacePan();cancelQueuedKeyboardPick();if(awaitingPaintSource){awaitingPaintSource=false;if(drag?.paintMotion)clearPendingPointer();send({type:'paintSourceCancelled',generation});event.preventDefault();event.stopPropagation();return}}
+  if(event.key==='Escape'){clearSpacePan();cancelQueuedKeyboardPick();if(awaitingPaintSource){awaitingPaintSource=false;retirePaintLayer();if(drag?.paintMotion)clearPendingPointer();send({type:'paintSourceCancelled',generation});event.preventDefault();event.stopPropagation();return}}
   if(event.key==='Escape'&&activeDrag){clearPendingPointer();resetNumericDrag(true,true);event.preventDefault();return}
   if(event.key==='Escape'&&drag){
     clearPendingPointer()

@@ -1542,7 +1542,13 @@ try{
     const rings=frame.locator('[data-draggable-point]')
     if(process.env.NUI_TS_MOTION_PAINT==='1'){
       const marker=name=>writeFileSync(join(workspace,'continuity-'+name),'ok')
-      for(const name of ['release','escape','noop','positive']){
+      await waitCommandStep('continuity hidden start')
+      const hidden=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='continuity hidden start')
+      const hiddenBox=await canvas.boundingBox();assert.ok(hiddenBox)
+      await canvas.focus();await window.mouse.move(hiddenBox.x+hidden.x,hiddenBox.y+hidden.y);await window.mouse.down();await window.mouse.move(hiddenBox.x+hidden.x+10,hiddenBox.y+hidden.y-10);await window.mouse.up()
+      await canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));marker('hidden-done')
+      await waitCommandStep('continuity hidden PASS')
+      for(const name of ['release','escape','viewport','away','revision','natural','noop','positive']){
         await waitCommandStep('continuity '+name+' start')
         const at=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='continuity '+name+' start')
         await window.bringToFront();await canvas.focus();await waitForCanvasInput(canvas)
@@ -1551,11 +1557,23 @@ try{
         await window.mouse.move(box.x+at.x,box.y+at.y);await window.mouse.down()
         const pointer=await canvas.evaluate(el=>globalThis.__paintPointer)
         assert.ok(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),'actual primary pointer capture')
+        const file=join(workspace,'continuity-'+name+'-input');writeFileSync(file+'.pending',JSON.stringify({sent:Date.now()}));renameSync(file+'.pending',file)
         await window.mouse.move(box.x+at.x+10,box.y+at.y-10)
+        if(name==='natural'){
+          await waitCommandStep('continuity natural qualified')
+          assert.ok(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),'natural qualification preserved capture')
+          await window.mouse.up();marker('natural-released');await waitCommandStep('continuity natural PASS');continue
+        }
         await waitCommandStep('continuity '+name+' held')
         assert.ok(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),'same capture through actual fresh Worker delay')
         if(name==='release'){await window.mouse.up();assert.equal(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),false);marker(name+'-pending')}
         else if(name==='escape'){await window.keyboard.press('Escape');await window.mouse.up();assert.equal(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),false);marker(name+'-pending')}
+        else if(name==='viewport'){await window.mouse.wheel(0,100);await canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),false);await window.mouse.up();marker(name+'-pending')}
+        else if(name==='away'||name==='revision'){
+          marker(name+'-pending');await waitCommandStep('continuity '+name+' returned')
+          assert.equal(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),false,'actual capture retired before restored focus or identical source')
+          await window.mouse.up();marker(name+'-released')
+        }
         else{
           const latest={x:at.x+20,y:at.y-22}
           await window.mouse.move(box.x+latest.x,box.y+latest.y)
@@ -1575,11 +1593,12 @@ try{
       }
       const panel=frame.locator('.canvas-layer-panel')
       await waitCommandStep('continuity layer definition')
-      await panel.getByText('cut',{exact:true}).click({button:'right'})
+      await panel.locator('.canvas-layer-named-header').getByText('cut',{exact:true}).click({button:'right'})
       await frame.getByRole('menuitem',{name:'Go to Layer Definition'}).click()
       await waitCommandStep('continuity layer assignment')
-      await panel.getByRole('button',{name:'Individual layers for cut'}).click()
-      await panel.getByText('cut',{exact:true}).last().click({button:'right'})
+      const disclosure=panel.getByRole('button',{name:'Individual layers for cut'})
+      if(await disclosure.getAttribute('aria-expanded')!=='true')await disclosure.click()
+      await panel.locator('.canvas-layer-details:visible').getByText('cut',{exact:true}).click({button:'right'})
       await frame.getByRole('menuitem',{name:'Go to Layer Assignment'}).click()
     }else{
     const styled=process.env.NUI_TS_MOTION_STYLED==='1'
