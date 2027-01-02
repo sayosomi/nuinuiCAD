@@ -1,3 +1,4 @@
+import type { NumericCanvasScope } from '../../src/vscode/typeScriptCanvasActivation';
 /** Passive capture in an explicitly isolated ExtensionMode.Test Host only.
  * Timestamps are in the Extension Host clock, never compared to Webview time.
  */
@@ -13,4 +14,4 @@ export function createPairedNativeDragHostObservation(now:()=>number){
   };
 }
 
-export type PairedNativeDragHostInteractionStatus=Readonly<{documentUri:string;documentVersion:number;generation:number;numericEpoch:number;focused:boolean;visible:boolean;active:boolean;numericActive:boolean;ordinaryCurrent:boolean;pendingNativeEdit:boolean}>;
+export type PairedNativeDragHostInteractionStatus=Readonly<{documentUri:string;documentVersion:number;generation:number;numericEpoch:number;focused:boolean;visible:boolean;active:boolean;numericActive:boolean;scope?:NumericCanvasScope;ordinaryCurrent:boolean;pendingNativeEdit:boolean}>;

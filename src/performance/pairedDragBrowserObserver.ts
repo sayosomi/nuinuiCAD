@@ -1,3 +1,4 @@
+import type { NumericCanvasScope } from '../vscode/typeScriptCanvasActivation';
 import type { PairedCanvasGeometry } from "./pairedCanvasGeometryContract";
 import type { BenchmarkRenderSurface } from "./benchmarkResultSchema";
 
@@ -8,7 +9,7 @@ export type BrowserPairedDragPointer=Readonly<{sequence:number;at:number;pointer
 export type BrowserPairedDragPaint=Readonly<{paintId:string;at:number;gesture:string;inputSequence:number;kind:"projected"|"preview"|"formal";sourceVersion:number;geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;current:true;producer:string}>;
 export type BrowserPairedDragUnboundFormalPaint=Readonly<Omit<BrowserPairedDragPaint,"inputSequence"|"producer"|"kind">&{kind:"formal"}>;
 export type BrowserPairedDragAdmission=Readonly<{pointerId:number;targetPath:string;producer:string;ordinary:boolean}>;
-export type BrowserPairedDragInteraction=Readonly<{generation:number;epoch:number;enabled:boolean;at:number}>;
+export type BrowserPairedDragInteraction=Readonly<{generation:number;epoch:number;enabled:boolean;active:boolean;awaitingOwner:boolean;scope?:NumericCanvasScope;at:number}>;
 export type BrowserPairedDragPointerPlan=Readonly<{generation:number;epoch:number;enabled:boolean;pointerId:number;targetPath?:string;rectangle:boolean;at:number}>;
 export type BrowserPairedDragPointerRetirement=Readonly<{generation:number;epoch:number;pointerId:number;candidatePath?:string;moved:boolean;reason:string;at:number}>;
 export type BrowserPairedDragWorkerObservation=Readonly<{producer:string;at:number;phase:"motion-frame"|"release";partEvaluations:number;partReuses:number;workerStarts:number;workerRequests:number;workerResponses:number}>;

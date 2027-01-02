@@ -407,6 +407,13 @@ let keyboardRosterSequence=0
 let proofSession:PatternSession|undefined
 let activeCopy:{request:number;selection:string;claimed:boolean;privateRead?:{result:ExecutionResult;artifact:Uint8Array;data:NonNullable<typeof navigationData>;selected:SourceOutput}}|undefined
 let numericEpoch=0,numericEnabled=false,numericCanvasState:NumericCanvasState|undefined,awaitingCanvasOwner=false,activationIntentSequence=0
+// Passive ready-state benchmark observation. It is not an activation
+// receipt, never changes the lane and records only actual accepted state.
+function observePairedNumericState(){
+  if(!pairedDragObserver)return
+  const state=numericCanvasState,current=!!state&&state.epoch===numericEpoch&&state.enabled===numericEnabled&&actualAcceptedNumericScope(state.scope)
+  pairedDragObserver.interaction({generation,epoch:numericEpoch,enabled:numericEnabled,active:!!current&&state?.active===true,awaitingOwner:awaitingCanvasOwner,scope:current?state?.scope:undefined})
+}
 type ActiveDrag={epoch:number;request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
   selected:SourceOutput;privateResult?:ExecutionResult;artifact:Uint8Array;selectiveRoles?:readonly SelectiveMotionRole[];start?:CanvasPosition;polarOperation:boolean;tangentOperation:boolean;tangent?:CertifiedTangentDragTarget;curveSide?:CertifiedCurveSideStepTarget;stationGesture?:RelativePathStationGesture;station?:CertifiedStationDragTarget;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptSelectiveCartesianDrag|TypeScriptSelectivePolarDrag|TypeScriptSelectiveBetweenDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag|TypeScriptTangentDrag|TypeScriptCurveSideStep;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
   expressionStep?:true;directMotionSession?:PatternSession;final?:{values:DragMotionValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession;verifiedPrivate?:{authority:ExecutionAuthority;display:ReturnType<typeof displayCandidate>;owner:PatternSession}}
@@ -1087,12 +1094,14 @@ window.addEventListener('message',async event=>{
       visible:document.visibilityState==='visible',activeDrag:!!activeDrag})){
       numericEpoch=state.epoch;numericEnabled=state.enabled;awaitingCanvasOwner=!state.active
       if(drag?.activationIntent||drag?.candidate||drag?.paintMotion)clearPendingPointer()
+      observePairedNumericState()
       return
     }
     const intent=drag?.activationIntent
     if(intent){
       if(!activationFrameCurrent(intent)||!intent.lane.observe(state))clearPendingPointer()
     }
+    observePairedNumericState()
     return
   }
   if(message.type==='numericActivationOwnerReceipt'){
@@ -1123,7 +1132,7 @@ window.addEventListener('message',async event=>{
     numericEpoch=nextEpoch;numericEnabled=message.enabled
     numericCanvasState=laterState??(message.generation===generation?message.canvasState:message.canvasState?{epoch:nextEpoch,active:message.canvasState.active,enabled:message.canvasState.enabled}:undefined)
     awaitingCanvasOwner=numericCanvasState?.active===false
-    pairedDragObserver?.interaction({generation,epoch:numericEpoch,enabled:numericEnabled})
+    observePairedNumericState()
     // A pending activation is not an old candidate or issued request. Only
     // the exact ordinary activation offer may mint a new current candidate.
     if(intent&&pointer&&granted&&drag===pointer){noteActivationPointer(pointer,'offer');tryActivatePointer(pointer)}
@@ -2120,7 +2129,7 @@ function tryActivatePointer(pointer:NonNullable<typeof drag>){
   }
   const fresh=numericDragCandidate(pointer.start)
   if(!fresh||fresh.handle||!sameReferenceOccurrence(fresh.output,held.target)||JSON.stringify(fresh.output.path)!==JSON.stringify(held.target.path)){clearPendingPointer();return}
-  noteActivationPointer(pointer,'consumed');awaitingCanvasOwner=false;delete pointer.activationIntent
+  noteActivationPointer(pointer,'consumed');awaitingCanvasOwner=false;observePairedNumericState();delete pointer.activationIntent
   pointer.candidate=fresh
   if(pointer.moved){
     if(beginNumericDrag(fresh.output)){viewportElement.classList.add('is-point-dragging');movePoint(pointer,pointer.last)}
@@ -2651,7 +2660,7 @@ viewportElement.addEventListener('focusout',event=>{
   if(event.relatedTarget instanceof Element&&(event.relatedTarget===canvas||event.relatedTarget.closest('.canvas-overlap-candidate-menu--ordinary')))return
   cancelFocusedGesture(event)
 })
-window.addEventListener('blur',event=>{awaitingCanvasOwner=true;cancelFocusedGesture(event)})
+window.addEventListener('blur',event=>{awaitingCanvasOwner=true;observePairedNumericState();cancelFocusedGesture(event)})
 document.addEventListener('visibilitychange',event=>{if(document.visibilityState==='hidden')cancelFocusedGesture(event);else{bezierRosterKey='';paint()}})
 canvas.addEventListener('focus',()=>{
   if(drag?.activationIntent)tryActivatePointer(drag)

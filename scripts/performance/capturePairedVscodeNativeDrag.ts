@@ -8,7 +8,8 @@ import {existsSync,mkdirSync,readFileSync,writeFileSync} from "node:fs";
 import {dirname,join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import os from "node:os";
-import {preparePairedDragFixture} from "./preparePairedDragFixture";
+import {preparePairedDragFixture,PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA} from "./preparePairedDragFixture";
+import {PAIRED_NATIVE_DRAG_PLAN} from "./pairedNativeDragProtocol";
 import {assertProtectedMeasurementHead} from "./pairedOpeningPlan";
 import {dragCohortPlan,dragCohortPersistent,executeNativeDragCohort,summarizeNativeDragMeasurement,validateNativeDragCohort,type DragCohortMode,type DragCohortResult} from "./pairedNativeDragCohort";
 import {createPairedDragGeometryArchive,restoreDragEvidence} from "./pairedDragGeometryArchive";
@@ -37,7 +38,7 @@ export async function main(){
   const cpus=os.cpus(),machine={platform:process.platform,arch:process.arch,osRelease:os.release(),cpuModel:cpus[0]?.model??"unknown",logicalCpuCount:cpus.length};
   mkdirSync(output);
   const manifest={schema:"paired-native-cartesian-drag-v1",purpose:measurement?"representative protected measurement":mode==="diagnostic"?"TypeScript cancellation diagnosis only, not a paired smoke":"correctness smoke only, no distribution",mode,scenario:"cartesian",build:pinned,cohort:measurement?{kind:"same-protected",protectedSha:pinned.commit}:{kind:"same-candidate-smoke",protectedBaseSha:protectedBase},
-    code:product.version,codeCommit:product.commit,machine,settingsSha256:sha(pairedDragHostSettings),fixtureSourceSha256:fixture.sourceSha256,equivalenceSha256:fixture.equivalenceSha256,surface:pairedDragSurface,viewport:pairedDragViewport,viewportRecipe:"native Reset View if initial transform differs",windowSizes:pairedDragWindowSizes,schedule:dragCohortPlan(mode),persistentHost:persistent,leanCapture:persistent,inputTransport:persistent?"offered-native-cdp":"sequential-playwright-mouse",realizedCadence:"measured separately; offered recipe does not imply equal delivered span",cancelObservationMs:1000};
+    code:product.version,codeCommit:product.commit,machine,settingsSha256:sha(pairedDragHostSettings),fixtureSourceSha256:fixture.sourceSha256,equivalenceSha256:fixture.equivalenceSha256,surface:pairedDragSurface,viewport:pairedDragViewport,viewportRecipe:"native Reset View if initial transform differs",windowSizes:pairedDragWindowSizes,schedule:dragCohortPlan(mode),pointerPlan:{...PAIRED_NATIVE_DRAG_PLAN,targetPath:"Motion.A",target:PAIRED_DRAG_TARGET,worldDelta:PAIRED_DRAG_DELTA},persistentHost:persistent,leanCapture:persistent,inputTransport:persistent?"offered-native-cdp":"sequential-playwright-mouse",realizedCadence:"measured separately; offered recipe does not imply equal delivered span",cancelObservationMs:1000};
   save(join(output,"manifest.json"),manifest);
   const archive=persistent?createPairedDragGeometryArchive(join(output,"geometry-chunks")):undefined;
   const results:DragCohortResult[]=[];

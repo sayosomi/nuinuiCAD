@@ -1,3 +1,4 @@
+import { sameNumericCanvasScope } from '../../src/vscode/typeScriptCanvasActivation';
 import assert from "node:assert/strict";
 import type { BrowserPairedDragSnapshot,BrowserPairedDragPaint,BrowserPairedDragInteraction } from "../../src/performance/pairedDragBrowserObserver";
 import type { PairedNativeDragHostRequest,PairedNativeDragHostInteractionStatus } from "../../vscode-extension/src/pairedNativeDragHostObservation";
@@ -63,5 +64,6 @@ export function firstCurrentFormalDragFrame(browser:BrowserPairedDragSnapshot,ve
 /** Setup-only native activation proof. The existing Host/renderer epoch
  * guards are not bypassed; source and actual document identity stay exact. */
 export function pairedNativeDragInteractionReady(host:PairedNativeDragHostInteractionStatus|undefined,browser:BrowserPairedDragInteraction|undefined,before:Pick<DragHostSnapshot,"documentUri"|"version">):boolean{
-  return !!host&&!!browser&&host.documentUri===before.documentUri&&host.documentVersion===before.version&&host.focused&&host.visible&&host.active&&host.numericActive&&host.ordinaryCurrent&&!host.pendingNativeEdit&&browser.enabled&&browser.epoch===host.numericEpoch&&browser.generation<=host.generation;
+  return !!host&&!!browser&&host.documentUri===before.documentUri&&host.documentVersion===before.version&&host.focused&&host.visible&&host.active&&host.numericActive&&host.ordinaryCurrent&&!host.pendingNativeEdit&&browser.enabled&&browser.active&&!browser.awaitingOwner&&browser.epoch===host.numericEpoch&&browser.generation===host.generation&&
+    host.scope?.revision===before.version&&host.scope.generation===host.generation&&sameNumericCanvasScope(browser.scope,host.scope);
 }

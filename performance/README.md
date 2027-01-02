@@ -405,8 +405,12 @@ curve station and distant dependent shapes (1,031 named geometry rows).
 Both sides use the same independent coordinate/curve oracle and actual
 canonical Source document. The setup verifies the exact same rendered
 surface and viewport, the real per-renderer focus owner and its workbench
-and Webview focus chain. Fractional DOM layout bounds are retained separately
-from the renderer's logical client size. No focus is restored while a
+and Webview focus chain. TypeScript additionally requires the existing
+accepted current ordinary Source scope and active interaction epoch
+at both real owners, with no pending local activation ownership. This is
+ready-state measurement, not a claim about first-gesture focus recovery.
+Fractional DOM layout bounds are retained separately from the renderer's
+logical client size. No focus is restored while a
 native pointer is held.
 
 ```text
@@ -469,7 +473,9 @@ capture, redundant test-only full-frame IPC is suppressed (the ordinary
 product does not send it), while actual painter and Worker receipts remain.
 
 `manifest.json`, `journal.json`, per-slot Host/Source/browser/focus evidence
-and `completed-results.json` are retained. Geometry is stored as lossless
+and `completed-results.json` are retained. The manifest pins the exact
+offered pointer count, interval, hold, target and world displacement, and
+predeclared warmup/measured attempt counts. Geometry is stored as lossless
 ordered content-addressed chunks, retaining every observed distinct byte
 sequence and verifying reconstruction before any distribution. A failed,
 refused or unattempted slot, wrong panel/version/geometry, failed Undo,
