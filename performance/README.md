@@ -308,3 +308,62 @@ authorization/evaluation paths. For opening, the extra artifact counters
 count logical transmitted WASM payload bytes/reference events or actual
 Worker request/response events, not estimated serialized IPC wire bytes or
 geometry row counts.
+
+### Paired opening measurement cohort
+
+After the capture driver itself is on protected `main`, build the exact clean
+revision (release native evaluator and WASM, extension and both Webviews).
+On the same otherwise idle Mac, with no concurrent builds, tests, other
+benchmark Hosts, or user interaction with the isolated windows, run:
+
+```text
+./node_modules/.bin/tsx scripts/performance/capturePairedVscodeOpenSmoke.ts \
+  <new-output-directory> <VSCode executable> <verified release evaluation_stdio> \
+  --measure-opening
+```
+
+This mode refuses a candidate, stale local main, or historical comparison:
+`HEAD` must equal the current remote protected main at preflight. It pins the
+actual artifact bytes and source identity before launch and checks them again
+for every Host. The comparison manifest and Host journal declare the entire
+order before execution. A and B are legacy and TypeScript, respectively:
+
+- Five process-cold pairs, ordered AB, BA, AB, BA, AB. Each first panel has its
+  own new VS Code process, isolated profile/extensions and workspace; no
+  claim is made about clearing the OS filesystem cache.
+- Warm order BA: one new persistent Host per side, one first/prime panel,
+  three warm-up reopens and 21 measured reopens, with actual production
+  current frame admission for each. The single prime is retained as a raw
+  observation; no p50/p95 or ratio is calculated from n=1.
+- The independent cold-panel sample also records driver monotonic launch to
+  successful result-file receipt as `driver.launchToResultReceipt`. This
+  includes Host startup and runner polling, is not a direct scanout timestamp,
+  and is reported separately from Extension Host panel-open to current next-rAF.
+  No subtraction across clocks or warm compound-run duration as a per-panel
+  metric is performed.
+
+Both sides must match the predeclared actual render surface, source and
+geometry oracle, every sample identity and count, and observed current
+frame. Only complete comparable cohorts produce `opening-distribution.json`.
+The raw Host prefix, partial failure/status/progress, unchanged disk sources,
+per-Host driver timing, and `host-journal.json` are retained. Any failed or
+refused Host stops the cohort and leaves remaining planned Hosts explicitly
+unattempted. There is no retry, missing-slot substitution or timing-based
+exclusion; a failed or interrupted cohort does not yield a partial performance
+claim. Statistics are nearest-rank from the fixed sample counts. Backend
+phases/counters that cannot actually be observed remain unavailable.
+
+The opening measurement includes **zero** native Source edits; the preceding
+one-edit smoke remains a correctness-only scenario. A separate paired live
+Source cohort must first support repeated native edit and exact restoration
+on the same already-open panel. For each predeclared A→B (`Panel000.x` -180 to
+-179), verify the single native event/version change, exact changed geometry
+and newly accepted current frame. Outside the measurement interval, use the
+native editor route to restore B→A and independently verify the original
+buffer, geometry, version and fresh accepted frame before the next sample;
+retain reset evidence and abort on any mismatch. Do not force-save, reopen
+Canvas as a substitute, reuse a stale result, or call the old store-only
+commit path. Fix the sufficient repeat count, warm-up, side order and reset
+sequence in the manifest before launching that separate cohort. That protocol,
+part switches, S2 operation scenarios and the practical-pattern comparison
+are not implemented or measured by the opening-only driver.
