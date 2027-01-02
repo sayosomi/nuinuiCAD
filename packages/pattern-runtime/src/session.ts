@@ -2,7 +2,9 @@ import {acceptComputedReveals,type ComputedReveal} from './computed-reveal.ts'
 import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence, invocationOccurrenceKey as occurrenceKey } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
-import { acceptReturnedParts, type ReturnedParts, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
+import { acceptReturnedParts, type ReturnedParts,type CanvasRangeMembership, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
+import {verifySelectiveCreation} from './selective-point-creation.ts'
+import type {CoordinateCreationScope} from './coordinate-point-evidence.ts'
 import { validDemand } from './demand-receipt.ts'
 import {validSelectiveMotionFrame,verifySelectiveCartesianProposal,sameCartesianPresentationAfterEdits,type SelectiveCartesianValue} from './selective-motion.ts'
 import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt, readComputedBindingReceipt } from './browser.ts'
@@ -63,6 +65,7 @@ const paintSnapshots=new WeakMap<StylePaintCustody,NonNullable<PaintSnapshot>>()
 // Host-owned lifecycle. The transport is replaceable; this development
 // browser adapter starts a fresh isolation session for each requested run.
 // Future caching can preserve a session without changing revision authority.
+const verifiedPrivateCreations=new WeakSet<ExecutionResult>()
 export class PatternSession {
   private sequence = 0
   private active: ExecutionTransport | undefined
@@ -70,7 +73,7 @@ export class PatternSession {
   private runningIdentity: ExecutionIdentity | undefined
   private get paintCache(){return paintSnapshots.get(this.paintCustody)}
   private set paintCache(value:PaintSnapshot){if(value)paintSnapshots.set(this.paintCustody,value);else paintSnapshots.delete(this.paintCustody)}
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; computed?:readonly ComputedReveal[] } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectiveRanges?:CanvasRangeMembership; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; computed?:readonly ComputedReveal[] } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number,private readonly paintCustody=new StylePaintCustody()) {
@@ -94,6 +97,13 @@ export class PatternSession {
     return this.latest?.result===expected?this.latest.membership:undefined
   }
 
+  // A private Group/Part range projection is read-only and available only
+  // on the exact current result. It never supplies returnedParts authority.
+  selectiveRangeMembership(expected:ExecutionResult){
+    this.authorityChanged()
+    return this.latest?.result===expected?this.latest.selectiveRanges:undefined
+  }
+
   // Only the current structurally checked selective drawing's presentation
   // projection; validate effective attributes with the shared paint adapter;
   // never publish returnedParts or source sites through this lane.
@@ -110,6 +120,12 @@ export class PatternSession {
   selectiveLayerOwners(expected:ExecutionResult){
     this.authorityChanged()
     return this.latest?.result===expected?this.latest.selectiveLayerOwners:undefined
+  }
+
+  // Check custody without cloning the full current private read roster.
+  hasCurrentSelectiveRead(expected:ExecutionResult){
+    this.authorityChanged()
+    return this.latest?.result===expected&&!!this.latest.selectiveReadNavigation
   }
 
   // Read-only projection for the normal Canvas read/selection adapters.
@@ -131,6 +147,20 @@ export class PatternSession {
       expected.status!=='success'||next.status!=='success'||!expected.demand||!next.demand)return false
     const currentTarget=before.selectiveReadNavigation.sites.calls.find(call=>call.id===target.id)
     return !!currentTarget&&verifySelectiveReferenceProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edit,currentTarget,role,selected)
+  }
+
+  // Two live, independently admitted private publications only. No raw
+  // receipt, cached paint, prior generation or ordinary source result
+  // can produce a creation proof. Successful candidate use is one-shot.
+  verifySelectivePointCreation(expected:ExecutionResult,candidate:PatternSession,next:ExecutionResult,scope:CoordinateCreationScope){
+    this.authorityChanged();candidate.authorityChanged()
+    const before=this.latest,after=candidate.latest
+    if(candidate===this||before?.result!==expected||after?.result!==next||!before.selectiveReadNavigation||!after.selectiveReadNavigation||
+      !before.selectivePlan||!after.selectivePlan||expected.status!=='success'||next.status!=='success'||!expected.demand||!next.demand||
+      !expected.canvasGeometry||!next.canvasGeometry||verifiedPrivateCreations.has(next))return
+    const verified=verifySelectiveCreation(scope,before.selectivePlan,after.selectivePlan,expected.demand,next.demand,expected.canvasGeometry,next.canvasGeometry)
+    if(verified)verifiedPrivateCreations.add(next)
+    return verified
   }
 
   retainSelectiveDraftPredecessor(expected:ExecutionResult,scope:PrivateDraftScope):SelectiveDraftPredecessor|undefined{
@@ -323,11 +353,12 @@ export class PatternSession {
     const priorPresentation=requiresMotionPresentation?predecessor():undefined
     const priorPlan=priorPresentation?.selectivePlan
     const presentationScope=!!priorPlan?.sourceObservationSites&&!!priorPresentation?.selectivePresentation&&
-      privateDemandCartesianMotionGraph(priorPlan.sourceObservationSites,!!priorPlan.styleRevision)&&
+      !priorPlan.sourceGroups?.length&&privateDemandCartesianMotionGraph(priorPlan.sourceObservationSites,!!priorPlan.styleRevision)&&
       (!priorPlan.styleRevision||compatibleStyleProjection(priorPresentation.selectivePresentation,priorPlan.styleRevision))&&
       JSON.stringify(priorPlan.presentationSites)===JSON.stringify(selective?.presentationSites)&&
       JSON.stringify(priorPlan.sourceObservationSites)===JSON.stringify(selective?.sourceObservationSites)
     if(selective&&(!preview||sites||pattern.reusable||transientCanvas||certifiedLayers&&!layerPlan||layerPlan&&!layerSites||
+      selective.sourceGroups?.length&&(!selective.sourceObservationSites||!selective.presentationSites||freshSelectiveMotion||!!selective.styleRevision)||
       freshSelectiveMotion&&(!selective.sourceObservationSites||!selective.sourceUniquePaths||!!selective.styleRevision||
         requiresMotionPresentation!==!!selective.presentationSites||requiresMotionPresentation&&!presentationScope)||
       !authorized({...identity,trusted:true},selective.identity))){
@@ -418,9 +449,9 @@ export class PatternSession {
         this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'&&(selective||result.demand)){
-        let presentation:DrawingStyleProjection|undefined,layers:DrawingLayerProjection|undefined,layerOwners:DrawingLayerOwners|undefined
+        let presentation:DrawingStyleProjection|undefined,layers:DrawingLayerProjection|undefined,layerOwners:DrawingLayerOwners|undefined,ranges:CanvasRangeMembership|undefined
         if(!selective||!publication||!result.demand||!result.canvasGeometry||!consumeDemandReceipt(result,publication)
-          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p},(p,owners)=>{layers=p;layerOwners=owners}))
+          ||!validDemand(selective,result.demand,publication.id,result.canvasGeometry,result.value,p=>{presentation=p},(p,owners)=>{layers=p;layerOwners=owners},p=>{ranges=p}))
           return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
         if(freshSelectiveMotion){
           if(motionValues===undefined||!validSelectiveMotionFrame(selective,result.demand,motionValues,result.canvasGeometry))return {status:'error',diagnostic:'Invalid selective motion consumption'}
@@ -445,7 +476,7 @@ export class PatternSession {
         // Keep shared rows; make a single detached projection at the read boundary.
         const observation=result.demand.sourceObservation
         const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:observedSourceOutputs(result.demand)!,uses:result.demand.inputs,inspections:observation.bindingInspections,sourceInspections:observation.inspections,centerPaths:observedCenterPaths(result.demand)}:undefined
-        this.latest={identity,result,...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective}:{})}
+        this.latest={identity,result,...(ranges?{selectiveRanges:ranges}:{}),...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective}:{})}
         return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){

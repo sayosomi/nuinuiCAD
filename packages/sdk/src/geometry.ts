@@ -2269,6 +2269,7 @@ export const demand=createDemand({
     return [['start',path.start],['end',path.end],...(path.kind==='arc'?[['center',(path as Arc).center] as const]:[])] as const
   },
   layer:value=>layerHandles.has(value),
+  group:value=>groups.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
   transformPolylineTerminal(fn,value){

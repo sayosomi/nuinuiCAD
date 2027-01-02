@@ -2,6 +2,7 @@ import { captureParts } from './capture-parts.ts'
 // Trusted test fixture, loaded in the host page, never in the author's Worker.
 import { BrowserWorkerTransport } from '../src/browser.ts'
 import { PatternSession, claimSelectiveDraftPredecessor, retireSelectiveDraftPredecessor } from '../src/session.ts'
+import {createPartRangeResolver} from '../../../src/vscode/typeScriptCanvasBelonging.ts'
 import {TypeScriptSelectiveCartesianDrag} from '../../../src/vscode/typeScriptNumericDrag.ts'
 import type {CanvasGeometry,NumericDragValues} from '@nuinuicad/sdk/development'
 import type { ArgumentEdit } from '../src/source-sites.ts'
@@ -267,6 +268,44 @@ const host = {
   selectivePresentation:()=>session.result&&session.selectivePresentation(session.result),
   selectiveLayerPresentation:()=>session.result&&session.selectiveLayerPresentation(session.result),
   selectiveLayerOwners:()=>session.result&&session.selectiveLayerOwners(session.result),
+  selectiveRangeChoices:(path:readonly string[], hidden:readonly (readonly string[])[]=[])=>{
+    const current=session.result
+    if(current?.status!=='success'||!current.canvasGeometry)return
+    const membership=session.selectiveRangeMembership(current),read=session.selectiveReadContext(current)
+    if(!membership||!read)return
+    const excluded=new Set(hidden.map(p=>JSON.stringify(p)))
+    const visible=new Set(current.canvasGeometry.filter(g=>!excluded.has(JSON.stringify(g.path))).map(g=>JSON.stringify(g.path)))
+    const ranges=createPartRangeResolver(membership,current.canvasGeometry)
+    const choices=ranges.resolve({paths:[path]},visible)??[]
+    const group=choices.find(choice=>choice.range.group!==undefined)
+    return {choices:choices.map(choice=>({path:choice.path,paths:choice.paths})),selection:group&&{paths:group.paths}}
+  },
+  selectiveCreationWitness:async (before:PreparedPattern,after:PreparedPattern,scope:import('../src/coordinate-point-evidence.ts').CoordinateCreationScope,wasm:FixtureArtifact)=>{
+    const oldAuthority:ExecutionAuthority={...before,trusted:true}
+    let staleAuthority=oldAuthority
+    const nextAuthority:ExecutionAuthority={...after,trusted:true}
+    const prior=new PatternSession(()=>oldAuthority,()=>new BrowserWorkerTransport(document),5000)
+    const candidate=new PatternSession(()=>nextAuthority,()=>new BrowserWorkerTransport(document),5000)
+    const stale=new PatternSession(()=>staleAuthority,()=>new BrowserWorkerTransport(document),5000)
+    try{
+      const original=await prior.run(before,decodeFixtureArtifact(wasm),{})
+      const updated=await candidate.run(after,decodeFixtureArtifact(wasm),{})
+      const oldAgain=await stale.run(before,decodeFixtureArtifact(wasm),{})
+      const wrong=prior.verifySelectivePointCreation(original,candidate,updated,{...scope,x:scope.x+1})
+      const copied=prior.verifySelectivePointCreation(structuredClone(original),candidate,updated,scope)
+      const same=prior.verifySelectivePointCreation(original,prior,original,scope)
+      // Stale predecessor cannot consume a candidate before a real current
+      // pair succeeds. Restore only test authority after explicitly retiring
+      // a separate session; its old result remains retired.
+      staleAuthority={...oldAuthority,revision:'retired'};stale.authorityChanged()
+      staleAuthority=oldAuthority
+      const retired=stale.verifySelectivePointCreation(oldAgain,candidate,updated,scope)
+      const verified=prior.verifySelectivePointCreation(original,candidate,updated,scope)
+      const repeated=prior.verifySelectivePointCreation(original,candidate,updated,scope)
+      return {original,updated,wrong,copied,same,verified,repeated,retired,ordinary:candidate.returnedParts(updated),ordinarySource:candidate.sourceOccurrence([scope.name])}
+    }finally{prior.stop();candidate.stop();stale.stop()}
+  },
+  selectiveRanges:()=>session.result&&session.selectiveRangeMembership(session.result),
   membership:()=>session.result&&session.returnedParts(session.result),
   computedReveals:()=>session.result&&session.computedReveals(session.result),
   stop: () => session.stop(),

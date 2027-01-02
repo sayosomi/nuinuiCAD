@@ -3,6 +3,7 @@ import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence }
 import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import { demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
+import {validSelectiveGroups} from './demand-group-membership.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 import {matchesDemandPathData} from './demand-path-data.ts'
 import {validPrivateConstructionInputs} from './demand-construction-inputs.ts'
@@ -15,7 +16,7 @@ import { matchingOffsetLedgers } from './offset-invocation.ts'
 import { matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { isEndpointOperation, isTransform, resultProjection, endpointProjection, isResultProjection, sourcePathKind, sourceProducesScalar, scalarMeasurementOperands, scalarInspectionChoices, sourceReferenceKind, validResultKind, privateDemandSourceOperation, privateDemandPresentationOperation, privateDemandPathMembers } from './source-operation.ts'
 import { sameReferenceOccurrence, sameSourceFrame, exactOccurrenceKey } from './source-occurrence.ts'
-import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, drawingLayerOwners, exactSelectiveLayerPublications, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
+import { acceptReturnedParts, drawingStyleProjection, drawingLayerProjection, drawingLayerOwners, exactSelectiveLayerPublications,canvasRangeMembership,type CanvasRangeMembership, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
 
 const halves=['near','near.start','near.end','far','far.start','far.end']
 const trims=['first','first.start','first.end','second','second.start','second.end']
@@ -43,7 +44,7 @@ export function sameDemandPathInspection(actual:InspectionValue|undefined,value:
 
 // This proves work in one admitted generation only. It grants neither
 // ordinary source authority nor permission to retain a deferred result.
-export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection,owners:DrawingLayerOwners)=>void){
+export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection,owners:DrawingLayerOwners)=>void,onRanges?:(projection:CanvasRangeMembership)=>void){
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
@@ -68,12 +69,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     parents.set(frame.instance,parent)
   }
   if(!frames.has(receipt.root))return false
-  let validatedPresentation:DrawingStyleProjection|undefined,validatedLayers:DrawingLayerProjection|undefined,validatedLayerOwners:DrawingLayerOwners|undefined
+  let validatedPresentation:DrawingStyleProjection|undefined,validatedLayers:DrawingLayerProjection|undefined,validatedLayerOwners:DrawingLayerOwners|undefined,validatedRanges:CanvasRangeMembership|undefined
   if(plan.presentationSites){
     const presentation=receipt.presentation
     if(!presentation||!Array.isArray(presentation.parts)||!value)return false
     const tree=acceptReturnedParts(presentation.returned,id,plan.presentationSites,value,geometry)
-    if(!tree||tree.parts.length!==presentation.parts.length||tree.parts[0]?.path.length!==0||tree.parts[0]?.frames.at(-1)?.instance!==receipt.root)return false
+    if(!tree||Object.hasOwn(presentation.returned as object,'groups')!==!!tree.groups||!validSelectiveGroups(plan,receipt,tree,value)||tree.parts.length!==presentation.parts.length||tree.parts[0]?.path.length!==0||tree.parts[0]?.frames.at(-1)?.instance!==receipt.root)return false
     if(tree.parts.some((part,index)=>{
       const captured=presentation.parts[index],frame=part.frames.at(-1)
       const original=frame&&frames.get(frame.instance)
@@ -101,9 +102,10 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const exact=frames.get(row.owner.instance)
       return !emitted.has(row.owner.instance)||!exact||!sameSourceFrame(exact,row.owner)
     }))return false
+    if(plan.sourceGroups?.length)validatedRanges=canvasRangeMembership(tree)
     validatedPresentation=drawingStyleProjection(tree)
     if(tree.layers||plan.sourceObservationSites){validatedLayers=drawingLayerProjection(tree);validatedLayerOwners=drawingLayerOwners(tree)}
-  }else if(receipt.presentation!==undefined||counts.layerDeclarations!==undefined)return false
+  }else if(receipt.presentation!==undefined||counts.layerDeclarations!==undefined||plan.sourceGroups!==undefined)return false
   const slots=new Set(plan.slots),cells=new Map<number,string>()
   const validConsumer=(cell:number)=>cell===0||cells.has(cell)
   const known=(instance:string)=>instance==='entry'||frames.has(instance)
@@ -996,6 +998,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     return true
   }
   const complete=valid&&aggregateOutputs.size===0&&pending.size===0&&pairIndex===receipt.pairPaths.length&&validObservationStructure()&&matchesDemandPathData(receipt,geometry)
+  if(complete&&validatedRanges)onRanges?.(validatedRanges)
   if(complete&&validatedPresentation)onPresentation?.(validatedPresentation)
   if(complete&&validatedLayers&&validatedLayerOwners)onLayers?.(validatedLayers,validatedLayerOwners)
   return complete

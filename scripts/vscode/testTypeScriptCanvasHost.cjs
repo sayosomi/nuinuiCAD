@@ -1200,7 +1200,80 @@ const testSelectiveMotion=async()=>{
   await cmd('workbench.action.closeAllEditors')
   await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
+const testPrivateGroup=async()=>{
+  await cmd('nuinuiCAD.testTsSelectiveRead',true)
+  const doc=await open('private-group.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');const accepted=await renderedAfter(0)
+  assert.ok(!accepted.diagnostic,accepted.diagnostic)
+  assert.equal(accepted.selectiveParts,3);assert.equal(accepted.selectiveNativeCalls,8)
+  await until(canvasActive,'private Group active Canvas')
+  const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  const endpoint=async()=>{
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='second.box.stroke.end'},'actual overlapping endpoint')
+    await until(async()=>(await context()).selectParentGroup===true,'current Group range available')
+  }
+  const group=async(paths)=>{
+    const selected=await until(async()=>{const o=await observation();return o?.type==='rangeSelection'&&o.group?.join('.')==='second.box.cut'?o:undefined},'actual private Group selection')
+    assert.equal(selected.generation,accepted.generation);assert.deepEqual(selected.paths.map(p=>p.join('.')),paths)
+    await until(async()=>(await context()).selectInstance===false,'range never a single source target')
+  }
+  write({step:'private group ready'});await endpoint()
+  write({step:'private group endpoint selected'});await group(['second.box.mark','second.box.stroke'])
+  write({step:'private group selected'});await endpoint()
+  write({step:'private group hidden endpoint selected'});await group(['second.box.stroke'])
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,1,'visibility and range require no new native evaluation')
+  write({step:'private group hidden selected'});await endpoint()
+  const previous=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  write({step:'private group stale ready'})
+  await until(()=>fs.existsSync(path.join(root,'private-group-picker-ready')),'actual held Group range picker')
+  const changed=original+'// current revision changed while Group choice open\n'
+  await replace(doc,changed)
+  write({step:'private group stale source changed'})
+  await until(()=>fs.existsSync(path.join(root,'private-group-picker-done')),'actual old Group choice retired')
+  const fresh=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'&&o.generation>accepted.generation).at(-1),'fresh current Group display')
+  assert.equal(fresh.selectiveNativeCalls,8)
+  assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(previous).some(o=>o.type==='rangeSelection'))
+  assert.equal(doc.getText(),changed);assert.equal(doc.version,version+1)
+  write({step:'private group stale refused'})
+  await cmd('workbench.action.closeAllEditors')
+  const source=await open('private-return.ts'),initial=source.getText(),initialVersion=source.version
+  await cmd('nuinuiCAD.openCanvas');const before=await renderedAfter(0)
+  assert.equal(before.selectiveNativeCalls,1)
+  const select=async()=>{
+    const editor=await vscode.window.showTextDocument(source,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=source.getText().indexOf('drawing:{a}')+'drawing:{'.length
+    editor.selection=new vscode.Selection(source.positionAt(at),source.positionAt(at))
+    await until(()=>vscode.window.activeTextEditor===editor&&source.offsetAt(editor.selection.active)===at,'exact explicit drawing caret')
+  }
+  await select()
+  write({step:'private return picker'});await cmd('nuinuiCAD.addReturnGeometry')
+  const edited=initial.replace('drawing:{a}','drawing:{a, box}')
+  assert.equal(source.getText(),edited);assert.equal(source.version,initialVersion+1)
+  const after=await renderedAfter(before.generation)
+  assert.equal(after.selectiveNativeCalls,3)
+  assert.ok(after.geometry.some(g=>g.path.join('.')==='box.line'))
+  await sourceUndoOrRedo(source,'undo',()=>source.getText()===initial)
+  await sourceUndoOrRedo(source,'redo',()=>source.getText()===edited)
+  const editor=await vscode.window.showTextDocument(source,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const offset=source.getText().indexOf('drawing:{a, box}')+'drawing:{'.length
+  editor.selection=new vscode.Selection(source.positionAt(offset),source.positionAt(offset))
+  const current=source.version
+  write({step:'private return picker cancel'});await cmd('nuinuiCAD.addReturnGeometry')
+  assert.equal(source.getText(),edited);assert.equal(source.version,current)
+  write({step:'private return picker stale'})
+  const pending=cmd('nuinuiCAD.addReturnGeometry')
+  await until(()=>fs.existsSync(path.join(root,'private-return-picker-ready')),'actual held explicit Return picker')
+  const changedReturn=edited+'// revision changed while Return choice open\n'
+  await replace(source,changedReturn)
+  const staleVersion=source.version
+  write({step:'private return stale source changed'});await pending
+  assert.equal(source.getText(),changedReturn);assert.equal(source.version,staleVersion)
+  write({step:'actual private range, overlap, hidden, explicit Return helper, native Undo/Redo and cancellation PASS'})
+  await cmd('workbench.action.closeAllEditors');await cmd('nuinuiCAD.testTsSelectiveRead',false)
+}
 const testBelongingRange=async()=>{
+  if(process.env.NUI_TS_PRIVATE_GROUP==='1')return testPrivateGroup()
   const doc=await open('select-instance.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas')
   const accepted=await renderedAfter(0)
@@ -4288,6 +4361,8 @@ const testPreviewArtifactDraft=async()=>{
 }
 
 const testPointCreateAnchor=async()=>{
+  const privateRead=process.env.NUI_TS_PRIVATE_CREATION==='1'
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('point-create-anchor.ts'),initial=doc.getText()
   const editor=vscode.window.activeTextEditor
   assert.ok(editor?.document===doc)
@@ -4302,10 +4377,13 @@ const testPointCreateAnchor=async()=>{
   }
   let view=await start()
   const originalGeometry=view.geometry
+  if(privateRead){assert.equal(view.selectiveNativeCalls,3);assert.equal(view.selectiveParts,1)}
   const creationHistory=async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='pointCreationStatus')
   const create=async(stage,name,afterNames)=>{
     const version=doc.version,renderCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
     const priorHistory=(await creationHistory()).length
+    const previousWorkers=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='previewArtifactObserved'&&o.phase==='workerStart').length
+    const previousProofs=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='pointCreationVerified'&&o.privateVerified).length
     if(stage==='first')await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
     try{
       write({step:'TS anchor click '+stage})
@@ -4327,6 +4405,14 @@ const testPointCreateAnchor=async()=>{
     assert.deepEqual(view.geometry.filter(g=>!/^P[0-9]+$/.test(g.path[0])),originalGeometry)
     assert.equal(view.geometry.filter(g=>/^P[0-9]+$/.test(g.path[0])).length,afterNames.length)
     assert.equal((await creationHistory()).slice(priorHistory).filter(o=>o.state==='verified publication').length,1)
+    if(privateRead){
+      assert.equal(view.selectiveNativeCalls,3+afterNames.length);assert.equal(view.selectiveNativeDispatches,3+afterNames.length);assert.equal(view.selectiveParts,1)
+      const h=await cmd('nuinuiCAD.testTsCanvasHistory')
+      assert.equal(h.filter(o=>o.type==='previewArtifactObserved'&&o.phase==='workerStart').length,previousWorkers,'adopted live private candidate avoids second native preview')
+      const proofs=h.filter(o=>o.type==='pointCreationVerified'&&o.privateVerified)
+      assert.equal(proofs.length,previousProofs+1);assert.equal(proofs.at(-1).selectiveNativeCalls,view.selectiveNativeCalls)
+      assert.ok(body.includes('refs:{a}'),'new coordinate remains private drawing only')
+    }
     write({step:'TS anchor accepted '+stage})
     if(stage!=='first')await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'anchor mode finished')
     return body
@@ -4364,6 +4450,39 @@ const testPointCreateAnchor=async()=>{
   assert.deepEqual(view.geometry.find(g=>g.path[0]==='a').point,{x:-42,y:-20})
   write({step:'TS anchor accepted stale'})
   write({step:'TS native Source insertion boundary, rapid advance, Undo/Redo anchor restoration and one edit per click, staged native success and external-change retirement PASS'})
+  if(privateRead){
+    for(const stage of ['cancel','revision']){
+      // Reopen an actual fresh current private publication. A retained tab
+      // may have an interaction observation rather than a new rendered one.
+      for(const group of vscode.window.tabGroups.all)for(const tab of [...group.tabs])if(tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))assert.ok(await vscode.window.tabGroups.close(tab))
+      await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+      view=await start()
+      const text=doc.getText(),version=doc.version,oldGeometry=view.geometry
+      const proofCount=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='pointCreationVerified'&&o.privateVerified).length
+      const settled=(await creationHistory()).filter(o=>o.state==='private proof response settled').length
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+      try{
+        write({step:'TS private creation '+stage+' click'})
+        await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='pointCreationVerified'&&o.privateVerified).length>proofCount,'actual private creation Worker proof held')
+        assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+        write({step:'TS private creation '+stage+' held'})
+        if(stage==='revision'){
+          await replace(doc,text+'// identical-text round trip pending creation\n')
+          await replace(doc,text)
+          assert.equal(doc.version,version+2)
+        }
+        await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).creatingPoint===false,'private creation mode revoked')
+      }finally{await cmd('nuinuiCAD.testTsCanvasHoldPick',false)}
+      await until(async()=>(await creationHistory()).filter(o=>o.state==='private proof response settled').length>settled,'late private proposal actually settled after cancellation')
+      assert.equal(doc.getText(),text);assert.equal(doc.version,version+(stage==='revision'?2:0))
+      if(stage==='revision'){
+        const fresh=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'&&o.generation>view.generation).at(-1),'fresh exact restored source')
+        assert.deepEqual(fresh.geometry,oldGeometry)
+      }
+      write({step:'TS private creation '+stage+' refused'})
+    }
+    await cmd('nuinuiCAD.testTsSelectiveRead',false)
+  }
   await cmd('workbench.action.closeAllEditors')
 }
 

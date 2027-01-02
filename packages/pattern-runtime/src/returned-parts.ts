@@ -17,6 +17,21 @@ export type ReturnedLayerDefinition=Readonly<{id:string;name:string;site?:string
 export type ReturnedLayerApplication=Readonly<{site:string;ownerPath:Path;path:Path;order:number;kind:'body'|'part'|'group'|'record';layer:string;members:readonly number[]}>
 export type ReturnedLayers=Readonly<{definitions:readonly ReturnedLayerDefinition[];published:readonly Readonly<{id:string;path:Path}>[];applications:readonly ReturnedLayerApplication[]}>
 export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[];groups?:Groups;styles?:readonly ReturnedStyleApplication[];layers?:ReturnedLayers}>
+// The selection adapter needs only immutable scoped member indices. This
+// projection deliberately excludes object IDs, source/write authority and
+// presentation, and may be obtained independently from current demand.
+export type CanvasRangeMembership=Readonly<{
+  parts:readonly Readonly<Pick<Part,'path'|'parent'|'frames'|'start'|'end'>>[]
+  bodies:readonly Readonly<Pick<Body,'path'|'owner'>>[]
+  groups?:Groups
+}>
+export function canvasRangeMembership(tree:ReturnedParts):CanvasRangeMembership{
+  return Object.freeze({
+    parts:Object.freeze(tree.parts.map(({path,parent,frames,start,end})=>Object.freeze({path,parent,frames,start,end}))),
+    bodies:Object.freeze(tree.bodies.map(({path,owner})=>Object.freeze({path,owner}))),
+    ...(tree.groups?{groups:tree.groups}:{})
+  })
+}
 // Presentation consumers need only named drawing body membership and
 // concrete owner paths, never author-edit/returned-Part authority.
 export type DrawingBodyMembership=readonly Readonly<{path:Path;instancePath:Path}>[]
@@ -62,7 +77,7 @@ export function containsReturnedBody(tree:ReturnedParts,part:number,body:number)
 // output membership. These lookups project an already verified structural
 // path; they do not prove that an authored expression selected that path.
 // In particular, never infer a named target from shared geometry identity.
-export function returnedTargetIndex(tree:ReturnedParts){
+export function returnedTargetIndex(tree:CanvasRangeMembership){
   const key=(path:Path)=>JSON.stringify(path)
   const bodies=new Map(tree.bodies.map((body,index)=>[key(body.path),index]))
   type RangeNode={start:number;end:number;invalid:boolean;children:Map<string,RangeNode>}

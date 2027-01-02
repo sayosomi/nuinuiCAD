@@ -657,6 +657,17 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+if(process.env.NUI_TS_PRIVATE_CREATION==='1')writeFileSync(join(workspace,'point-create-anchor.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(-40,-20)
+
+  const b=point(a.x+80,a.y+40)
+  const line=segment(a,b)
+  const cold=point(1/0,0)
+  return {drawing:{a,b,line},refs:{a}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'point-create.ts'),`import {canvas,definePart,point as dotPoint} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const anchor=dotPoint(-40,-30)
@@ -921,6 +932,25 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
+if(process.env.NUI_TS_PRIVATE_GROUP==='1'){
+writeFileSync(join(workspace,'private-group.ts'),`import {canvas,definePart,point,segment,group,layer,inLayer} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{
+ const marks=layer('marks'),mark=point(0,0),end=point(30,0),stroke=segment(mark,end),other=point(20,20)
+ const cut=group([{mark,stroke},mark])
+ return {drawing:{box:{mark:inLayer(mark,marks),stroke,cut,alias:cut,other}}}
+}})
+const Drawing=definePart({draw:()=>({drawing:{first:Piece({}),second:Piece({})}})})
+export const view=canvas({draw:()=>Drawing({})})
+`)
+writeFileSync(join(workspace,'private-return.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const a=point(0,0),b=point(30,20),line=segment(a,b),cold=point(1/0,0)
+ const box={b,line}
+ return {drawing:{a},refs:{a}}
+}})
+export const view=canvas({draw:()=>Drawing({})})
+`)
+}
 writeFileSync(join(workspace,'select-instance.ts'),`import {canvas,definePart,point,segment${testScenario==='belongingRange'?',group':''}} from '@nuinuicad/sdk'
 const Leaf=definePart(({x}:{x:number})=>{
   const mark=point(x,0),stroke=segment(mark,point(x+10,3))
@@ -2457,6 +2487,18 @@ try{
         await mode.waitFor({state:'detached',timeout:5000})
       }
     }
+    if(process.env.NUI_TS_PRIVATE_CREATION==='1'){
+      for(const stage of ['cancel','revision']){
+        await waitCommandStep('TS private creation '+stage+' click')
+        await mode.waitFor({state:'attached',timeout:5000})
+        const box=await canvas.boundingBox();assert.ok(box)
+        await canvas.click({position:{x:Math.round(box.width*.41),y:Math.round(box.height*.66)},timeout:5000})
+        await waitCommandStep('TS private creation '+stage+' held')
+        if(stage==='cancel'){await canvas.focus();await window.keyboard.press('Escape')}
+        await mode.waitFor({state:'detached',timeout:5000})
+        await waitCommandStep('TS private creation '+stage+' refused')
+      }
+    }
   }
   if(testScenario==='pointCreate'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
@@ -3190,7 +3232,68 @@ try{
       await window.keyboard.press('Enter')
     }
   }
-  if(testScenario==='belongingRange'){
+  if(testScenario==='belongingRange'&&process.env.NUI_TS_PRIVATE_GROUP==='1'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas'),palette=window.locator('.quick-input-widget:visible')
+    const outline=frame.locator('[data-belonging-range-frame]'),overlap=frame.locator('.canvas-overlap-candidate-menu--ordinary')
+    const center=async name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name.replaceAll('.','\\.')+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+    const pick=async name=>{
+      await canvas.click({position:await center(name)})
+      await overlap.getByText(name,{exact:true}).waitFor()
+      await overlap.getByText(name,{exact:true}).click()
+    }
+    const chooseRange=async()=>{
+      await canvas.focus()
+      await window.keyboard.press(process.platform==='darwin'?'Control+Shift+u':'Control+Shift+Alt+u')
+      await palette.getByText('Group · second.box.cut',{exact:true}).waitFor()
+      await palette.getByText('Part · second',{exact:true}).waitFor()
+    }
+    const group=async()=>{
+      await chooseRange()
+      await palette.getByText('Group · second.box.cut',{exact:true}).click()
+      await outline.getByText('second.box.cut',{exact:true}).waitFor()
+    }
+    await waitCommandStep('private group ready')
+    await pick('second.box.stroke.end')
+    await waitCommandStep('private group endpoint selected')
+    await group()
+    await waitCommandStep('private group selected')
+    await canvas.focus();await window.keyboard.press('Escape');await outline.waitFor({state:'detached'})
+    const panel=frame.locator('.canvas-layer-panel')
+    await panel.getByRole('checkbox',{name:'Show all layers named marks'}).click()
+    await panel.getByRole('checkbox',{name:'Show all layers named marks'}).evaluate(el=>{if(el.checked)throw Error('Layer was not hidden')})
+    await frame.locator('text[data-element-identity]').filter({hasText:/^second.box.mark$/}).waitFor({state:'detached'})
+    await pick('second.box.stroke.end')
+    await waitCommandStep('private group hidden endpoint selected')
+    await group()
+    await waitCommandStep('private group hidden selected')
+    await canvas.focus();await window.keyboard.press('Escape');await outline.waitFor({state:'detached'})
+    await pick('second.box.stroke.end')
+    await waitCommandStep('private group stale ready')
+    await chooseRange()
+    writeFileSync(join(workspace,'private-group-picker-ready'),'ok')
+    await waitCommandStep('private group stale source changed')
+    if(await palette.isVisible())await palette.getByText('Group · second.box.cut',{exact:true}).click()
+    writeFileSync(join(workspace,'private-group-picker-done'),'ok')
+    await waitCommandStep('private group stale refused')
+    await waitCommandStep('private return picker')
+    const box=palette.getByText('box',{exact:true}).locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+    await box.waitFor()
+    await box.getByText('Record',{exact:true}).waitFor()
+    await box.locator('.monaco-checkbox[role=checkbox]').click()
+    await palette.locator('.quick-input-box input').first().press('Enter')
+    await waitCommandStep('private return picker cancel')
+    await palette.getByText('cold',{exact:true}).waitFor()
+    await palette.locator('.quick-input-box input').first().press('Escape')
+    await waitCommandStep('private return picker stale')
+    const cold=palette.getByText('cold',{exact:true}).locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+    await cold.waitFor()
+    writeFileSync(join(workspace,'private-return-picker-ready'),'ok')
+    await waitCommandStep('private return stale source changed')
+    await cold.locator('.monaco-checkbox[role=checkbox]').click()
+    await palette.locator('.quick-input-box input').first().press('Enter')
+  }
+  if(testScenario==='belongingRange'&&process.env.NUI_TS_PRIVATE_GROUP!=='1'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas'),menu=window.locator('.monaco-menu:visible')
     const outline=frame.locator('[data-belonging-range-frame]')

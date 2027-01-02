@@ -164,3 +164,43 @@ export const other=canvas({draw:()=>Other({})})`
   assert.deepEqual(secondPrepared,await preparePattern(second.snapshot,entry,finalAuthority,{canvasPreview:true}))
   await assert.rejects(prepareCoordinatePointCreation(first,entry,nextAuthority),/stale/)
 })
+
+test('explicit draw coordinate creation uses the same exact root authoring proof and leaves refs untouched',async()=>{
+  const text=`import {canvas,definePart,point as pt} from '@nuinuicad/sdk'
+const Root=definePart({draw:()=>{
+  const a=pt(1,2), b=pt(3,4)
+  return {drawing:{a},refs:{a,b}}
+}})
+export const view=canvas({draw:()=>Root({})})`
+  const plan=await fixture(text),candidate=plan(5,6)
+  assert.ok(candidate)
+  assert.equal(candidate.snapshot.files[0]!.text,text.replace('return {drawing:{a}', 'const P1 = pt(5, 6)\n  return {drawing:{a, P1}'))
+})
+
+test('explicit draw concise coordinate creation appends only a named drawing field',async()=>{
+  const text=`import {canvas,definePart,point} from '@nuinuicad/sdk'
+const Root=definePart({draw:()=>({drawing:{a:point(1,2)},refs:{}})})
+export const view=canvas({draw:()=>Root({})})`
+  const plan=await fixture(text)
+  assert.equal(plan(5,6)?.snapshot.files[0]!.text,text.replace('drawing:{a:point(1,2)}','drawing:{a:point(1,2), P1: point(5, 6)}'))
+})
+
+test.each([
+  '({drawing:{...{a:point(1,2)}},refs:{}})',
+  '({drawing:{a:point(1,2)},refs:{},...{}})',
+  '{const a=point(1,2),drawing={a};return {drawing}}',
+  '{const a=point(1,2),cut=group([a]);return {drawing:{a,cut}}}',
+  '{const a=style(point(1,2),{visible:false});return {drawing:{a}}}',
+])('explicit draw coordinate creation refuses unsupported envelope or metadata %s',async body=>{
+  const text=`import {canvas,definePart,point,group,style} from '@nuinuicad/sdk'
+const Root=definePart({draw:()=>${body}})
+export const view=canvas({draw:()=>Root({})})`
+  assert.equal((await fixture(text))(),undefined)
+})
+
+test('explicit draw duplicate drawing key never admits an ordinary compiler program',async()=>{
+  const text=`import {canvas,definePart,point} from '@nuinuicad/sdk'
+const Root=definePart({draw:()=>({drawing:{a:point(1,2)},refs:{},drawing:{}})})
+export const view=canvas({draw:()=>Root({})})`
+  await assert.rejects(fixture(text),/Duplicate key/)
+})

@@ -49,6 +49,7 @@ export function createDemand(context:{
   pairBindingParts:(value:object)=>readonly (readonly [string,object])[]|undefined
   pathParts:(value:object)=>readonly (readonly ['start'|'end'|'center',object])[]|undefined
   layer:(value:object)=>boolean
+  group:(value:object)=>boolean
   transformPolylineTerminal?:(fn:(...args:never[])=>unknown,value:unknown)=>TransformPolylineTerminal|undefined
   reversePolylineSeam?:(fn:(...args:never[])=>unknown,values:unknown[],value:unknown)=>ReversePolylineSeam|undefined
   extractionStations?:(fn:(...args:never[])=>unknown,value:unknown)=>ExtractionStations|undefined
@@ -135,9 +136,19 @@ export function createDemand(context:{
     current()
     if(depth>128)throw Error('Selective drawing depth exceeded')
     if(!value||typeof value!=='object'||context.geometry(value)||pairs.has(value)||aggregateRecords.has(value))return value
-    if(context.layer(value))return value
+    if(context.layer(value)||context.group(value))return value
     const elements=arrays.get(value)
-    if(elements&&!drawing)return Object.freeze(elements.map(item=>materialize(item.read(),false,depth+1)))
+    if(elements){
+      if(!drawing)return Object.freeze(elements.map(item=>materialize(item.read(),false,depth+1)))
+      // A drawn dense literal array is the same closed container model as a
+      // named record. Read every displayed member in authored order; reuse
+      // its actual projected container on aliases, never the private refs.
+      const actual=current().drawingRecords.get(value)
+      if(actual)return actual
+      const projected=Object.freeze(elements.map(item=>materialize(item.read(),true,depth+1)))
+      current().drawingRecords.set(value,projected)
+      return projected
+    }
     const part=parts.get(value)
     if(part&&drawing){
       if(!partDrawings.has(value)){
@@ -301,6 +312,12 @@ export function createDemand(context:{
       const frame=selectiveFrame(value)
       if(frame.site!==site||!parts.has(value))throw Error('Unproven selective Part')
       current(frame.site.length+frame.instance.length+48).frames.push(frame)
+      return value
+    },
+    group(fn:(...args:never[])=>unknown,arg:unknown){
+      current()
+      const value=fn(materialize(arg,false) as never)
+      if(!value||typeof value!=='object'||!context.group(value))throw Error('Invalid selective Group handle')
       return value
     },
     layer(site:string,fn:(...args:never[])=>unknown,name:string){

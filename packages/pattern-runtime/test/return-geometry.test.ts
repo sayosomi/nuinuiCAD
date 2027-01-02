@@ -177,3 +177,56 @@ test.each(invalidContextOffsets)('return context rejects exact candidate at offs
   const {snapshot}=setup(contextFixture)
   assert.equal(inspectReturnGeometry(snapshot,'part.ts',offset),undefined)
 })
+
+test('explicit inline draw return authoring edits drawing only, leaving refs and comments intact',()=>{
+  const text=`import {definePart as part,point,segment} from '@nuinuicad/sdk'
+const Draw=part({draw:()=>{
+  const a=point(0,0),b=point(1,2),alias=b
+  const line=segment(a,b)
+  const pieces=[point(3,4),point(5,6)]
+  return {drawing:{a /* drawing */},refs:{a,b /* public */}}
+}})`
+  const {snapshot}=setup(text),offset=text.indexOf('a /* drawing */'),ref=text.indexOf('b /* public */')
+  assert.equal(mayAddReturnGeometry(text,offset),true)
+  assert.equal(mayAddReturnGeometry(text,ref),false)
+  assert.equal(inspectReturnGeometry(snapshot,'part.ts',ref),undefined)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'},{name:'line',kind:'path'},{name:'pieces',kind:'array'}])
+  const edits=proposeReturnGeometry(snapshot,'part.ts',offset,['pieces','b'])
+  assert.ok(edits)
+  assert.equal(apply(text,edits),text.replace('a /* drawing */','a, /* drawing */ b, pieces '))
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['b','alias']),undefined)
+})
+
+test.each([
+  'part({draw:()=>{const a=point(0,0);return {drawing:{...{a}},refs:{}}}})',
+  'part({draw:()=>{const a=point(0,0);return {drawing:{a},...{refs:{a}}}}})',
+  'part({draw:()=>{const a=point(0,0);return {drawing:{a},drawing:{a}}}})',
+  'part({draw:()=>{const a=point(0,0),drawing={a};return {drawing}}})',
+  'part({draw:()=>{const a=point(0,0);return {drawing:{a}}},...{}})',
+])('explicit draw return authoring rejects unsupported shape %s',expression=>{
+  const text=`import {definePart as part,point} from '@nuinuicad/sdk';const Draw=${expression}`
+  const {snapshot}=setup(text),offset=text.lastIndexOf('{a}')+1
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['a']),undefined)
+})
+
+test('explicit draw helper accepts closed named record/array and refuses duplicate leaves, mutation and unknown shapes',()=>{
+  const text=`import {definePart,point,segment} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const a=point(0,0),b=point(1,2),line=segment(a,b),c=point(3,4)
+  const box={b,nested:{line}},items=[{c},{line}]
+  const overlaps={a,c},mixed={a,n:3},moved={a:b}
+  moved.a=c
+  return {drawing:{a},refs:{a}}
+}})`
+  const {snapshot}=setup(text),offset=text.indexOf('drawing:{a}')+'drawing:{'.length
+  const candidates=inspectReturnGeometry(snapshot,'part.ts',offset)
+  assert.ok(candidates)
+  assert.ok(candidates.some(row=>row.name==='box'&&row.kind==='record'))
+  assert.ok(candidates.some(row=>row.name==='items'&&row.kind==='array'))
+  assert.ok(!candidates.some(row=>['overlaps','mixed','moved'].includes(row.name)))
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['box','items']),undefined)
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['box','b']),undefined)
+  const edits=proposeReturnGeometry(snapshot,'part.ts',offset,['box'])
+  assert.ok(edits)
+  assert.equal(apply(text,edits),text.replace('drawing:{a}','drawing:{a, box}'))
+})

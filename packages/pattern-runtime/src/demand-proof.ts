@@ -1,6 +1,7 @@
 import { arrayLimit, demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
 import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 import {proveDirectAggregateSource,type AggregateSourceLeaf} from './demand-aggregate-proof.ts'
+import {proveLocalDrawingGroups,type SelectiveGroupProof} from './demand-group-proof.ts'
 import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
 import {literalNumericMetadata} from './numeric-metadata-syntax.ts'
@@ -47,6 +48,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
   const aggregateTransforms=new Map<string,readonly AggregateSourceLeaf[]>()
   const publicSourcePaths:SelectiveSourcePublicPath[]=[],sourceAliases:SelectiveSourceAlias[]=[],sourceRecordPaths:SelectiveSourceRecordPath[]=[]
+  const groupProofs:SelectiveGroupProof[]=[]
   const possibleEdges:PartEdge[]=[],geometryOwners=new Map<string,string>()
   let staticRoot:string|undefined,activeOwner:string|undefined
   let usesBuiltinLayer=false
@@ -56,6 +58,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     admit(!file.isDeclarationFile&&path.endsWith('.ts')&&!/@ts-(ignore|nocheck|expect-error)/i.test(file.text),file)
     graph.set(file,new Set())
     const calls=new Map(sites.calls.filter(c=>c.file===path).map(c=>[c.call.start,c]))
+    const groups=new Set<string>()
     const bindings=new Map(sites.bindings?.filter(b=>b.file===path).map(b=>[b.name.start,b]))
     const names=new Set<string>()
     function collect(node:ts.Node){
@@ -305,6 +308,10 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         admit(symbol?.declarations?.length===1&&ts.isImportSpecifier(symbol.declarations[0]!)&&literalNumericMetadata(node),node)
         return node.getText(file)
       }
+      if(sdkValue(checker,node.expression,'group')){
+        admit(groups.has(path+':'+node.getStart(file))&&node.arguments.length===1,node)
+        return helper+'.group('+node.expression.getText(file)+','+emit(node.arguments[0]!)+')'
+      }
       const site=calls.get(node.getStart(file)),target=declaration(node.expression)
       admit(site&&target&&site.call.end===node.end,node)
       const prefix=JSON.stringify(site.id)+','+node.expression.getText(file)+',['
@@ -491,6 +498,11 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       if(ts.isBlock(body)){
         const last=body.statements.at(-1)
         admit(last&&ts.isReturnStatement(last)&&last.expression,body)
+        if(part&&observeSource){
+          const proof=proveLocalDrawingGroups(checker,file,{file:path!,range:{start:node.name.getStart(file),end:node.name.end}},callback,last.expression,calls)
+          admit(groupProofs.length+proof.length<=1024,body)
+          for(const row of proof){groups.add(row.call);groupProofs.push(row)}
+        }
         for(const stmt of body.statements.slice(0,-1)){
           if(part&&ts.isExpressionStatement(stmt)&&ts.isCallExpression(stmt.expression)&&calls.get(stmt.expression.getStart(file))?.presentation?.mode==='statement'){
             locals.push(expression(stmt.expression,node)+';')
@@ -552,10 +564,10 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const motionFrames=motionSite&&uniqueSourceGeometryPaths.get(motionSite.id)
   const styleRevision=proveStyleRevision(program,sites,sdk,identity)
   const motionPresentation=hasLayer||sites.calls.some(call=>call.operation==='style')
-  if(motionRequest&&(!motionSite||motionEmissions.size!==operands.length||!motionFrames||!privateDemandCartesianMotionGraph(sites,!!styleRevision)))
+  if(motionRequest&&(groupProofs.length||!motionSite||motionEmissions.size!==operands.length||!motionFrames||!privateDemandCartesianMotionGraph(sites,!!styleRevision)))
     throw Error('Unproven selective motion topology')
   const motion:SelectiveMotionPlan|undefined=motionRequest&&motionSite&&motionFrames?{
     site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands,...(motionPresentation?{presentation:true as const}:{})
   }:undefined
-  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,motion,styleRevision:motion?undefined:styleRevision}
+  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,groupProofs,motion,styleRevision:motion||groupProofs.length?undefined:styleRevision}
 }

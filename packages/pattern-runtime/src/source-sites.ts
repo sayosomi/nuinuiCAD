@@ -1417,7 +1417,7 @@ export function planFreshReferenceEdit(table:SourceSites,previous:ReadonlyMap<st
 
 // Static return authoring: the actual SDK definePart callback and exact
 // lexical const declarations are the authority. No pattern is evaluated.
-export type ReturnGeometryCandidate=Readonly<{name:string;kind:'point'|'path'|'part'|'array'}>
+export type ReturnGeometryCandidate=Readonly<{name:string;kind:'point'|'path'|'part'|'array'|'record'}>
 type ReturnGeometryTarget={callback:ts.ArrowFunction|ts.FunctionExpression;object:ts.ObjectLiteralExpression;statement?:ts.ReturnStatement}
 function unwrapReturnExpression(expression:ts.Expression):ts.Expression{
   while(ts.isParenthesizedExpression(expression)||ts.isSatisfiesExpression(expression))expression=expression.expression
@@ -1433,9 +1433,20 @@ function singleCallbackReturn(callback:ReturnGeometryTarget['callback'],statemen
   visit(callback.body)
   return count===1&&ts.isBlock(callback.body)&&statement.parent===callback.body
 }
+// The explicit authoring API has exactly one inline draw callback. Do not
+// treat a shared callback, spread, getter or other options object as an edit
+// target. Return authoring inspects the *drawing* member, never refs.
+function returnPartCall(callback:ReturnGeometryTarget['callback']):{call:ts.CallExpression;explicit:boolean}|undefined{
+  const parent=callback.parent
+  if(ts.isCallExpression(parent)&&parent.arguments[0]===callback)return {call:parent,explicit:false}
+  if(!ts.isPropertyAssignment(parent)||parent.initializer!==callback||!ts.isIdentifier(parent.name)||parent.name.text!=='draw')return
+  const options=parent.parent,call=options.parent
+  if(ts.isObjectLiteralExpression(options)&&options.properties.length===1&&ts.isCallExpression(call)&&call.arguments.length===1&&call.arguments[0]===options)return {call,explicit:true}
+}
 function syntacticPartCallee(source:ts.SourceFile,callback:ReturnGeometryTarget['callback']):boolean{
-  const call=callback.parent
-  if(!ts.isCallExpression(call)||call.arguments[0]!==callback)return false
+  const owner=returnPartCall(callback)
+  if(!owner)return false
+  const {call}=owner
   const expression=call.expression
   const binding=ts.isIdentifier(expression)?expression.text
     :ts.isPropertyAccessExpression(expression)&&ts.isIdentifier(expression.expression)?expression.expression.text:undefined
@@ -1488,13 +1499,31 @@ function collectReturnGeometryTargets(source:ts.SourceFile):readonly {target:Ret
   visit(source)
   return matches
 }
+function authoringReturnTargets(source:ts.SourceFile){
+  return collectReturnGeometryTargets(source).flatMap(item=>{
+    const owner=returnPartCall(item.target.callback)
+    if(!owner?.explicit)return [item]
+    const fields=new Map<string,ts.Expression>()
+    for(const property of item.target.object.properties){
+      if(!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property))return []
+      const name=propertyKey(property.name)
+      if(name!=='drawing'&&name!=='refs'||fields.has(name)||ts.isShorthandPropertyAssignment(property)&&property.objectAssignmentInitializer)return []
+      fields.set(name,ts.isPropertyAssignment(property)?property.initializer:property.name)
+    }
+    const drawing=fields.get('drawing')
+    const object=drawing&&unwrapReturnExpression(drawing)
+    if(!object||!ts.isObjectLiteralExpression(object))return []
+    // Selecting refs must not accidentally offer to append to drawing.
+    return [{target:{...item.target,object},range:range(object)}]
+  })
+}
 function returnGeometryTarget(source:ts.SourceFile,offset:number):ReturnGeometryTarget|undefined{
   if(!Number.isSafeInteger(offset)||offset<0||offset>source.end)return undefined
-  const matches=collectReturnGeometryTargets(source).filter(({range})=>range.start<=offset&&offset<=range.end)
+  const matches=authoringReturnTargets(source).filter(({range})=>range.start<=offset&&offset<=range.end)
   return matches.length===1?matches[0]?.target:undefined
 }
 export function returnGeometryTargetSpans(text:string):readonly Span[]{
-  return collectReturnGeometryTargets(ts.createSourceFile('return.ts',text,ts.ScriptTarget.Latest,true)).filter(item=>syntacticPartCallee(item.target.callback.getSourceFile(),item.target.callback)).map(item=>item.range)
+  return authoringReturnTargets(ts.createSourceFile('return.ts',text,ts.ScriptTarget.Latest,true)).filter(item=>syntacticPartCallee(item.target.callback.getSourceFile(),item.target.callback)).map(item=>item.range)
 }
 export function mayAddReturnGeometry(text:string,offset:number):boolean{
   return returnGeometryTargetSpans(text).filter(range=>range.start<=offset&&offset<=range.end).length===1
@@ -1520,8 +1549,8 @@ function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyM
   const target=returnGeometryTarget(source,offset)
   if(!target)return undefined
   const {callback,object,statement}=target
-  const parent=callback.parent
-  if(!ts.isCallExpression(parent)||parent.arguments[0]!==callback||!sdkValue(checker,parent.expression,'definePart'))return undefined
+  const owner=returnPartCall(callback)
+  if(!owner||!sdkValue(checker,owner.call.expression,'definePart'))return undefined
   if(object.properties.some(property=>!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property)))return undefined
   const diagnostics=new Map<ts.SourceFile,readonly ts.Diagnostic[]>([[source,program.getSemanticDiagnostics(source)]])
   const local=new Map<ts.Symbol,ts.VariableDeclaration>()
@@ -1586,13 +1615,31 @@ function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyM
     seen.delete(declaration);validity.set(declaration,valid);return valid
   }
   const validLocal=(symbol:ts.Symbol)=>{const declaration=local.get(symbol);return !!declaration&&validDeclaration(declaration)}
+  // Explicit drawing accepts closed literal named records as containers.
+  // A type-shaped arbitrary object, scalar sibling, getter or spread
+  // neither proves a drawing nor becomes a return candidate.
+  function closedReturnFields(object:ts.ObjectLiteralExpression){
+    const names=new Set<string>(),members:ts.Expression[]=[]
+    for(const property of object.properties){
+      if(!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property)||
+        ts.isShorthandPropertyAssignment(property)&&property.objectAssignmentInitializer)return
+      const name=propertyKey(property.name)
+      if(name===undefined||['__proto__','constructor','prototype'].includes(name)||names.has(name))return
+      names.add(name);members.push(ts.isPropertyAssignment(property)?property.initializer:property.name)
+    }
+    return members
+  }
   const construction=(expression:ts.Expression):boolean=>{
     const init=unwrapReturnExpression(expression)
     if(ts.isIdentifier(init)){
-      const symbol=checker.getSymbolAtLocation(init)
+      const symbol=ts.isShorthandPropertyAssignment(init.parent)&&init.parent.name===init?checker.getShorthandAssignmentValueSymbol(init.parent):checker.getSymbolAtLocation(init)
       return !!symbol&&canonical(symbol)!==undefined
     }
     if(ts.isArrayLiteralExpression(init))return init.elements.length>0&&init.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element)&&construction(element))
+    if(owner.explicit&&ts.isObjectLiteralExpression(init)){
+      const members=closedReturnFields(init)
+      return !!members?.length&&members.every(construction)
+    }
     if(!ts.isCallExpression(init)||init.questionDotToken)return false
     const operation=sdkOperation(checker.getResolvedSignature(init)?.getDeclaration())
     if(operation&&sdkValue(checker,init.expression,operation))return true
@@ -1638,6 +1685,50 @@ function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyM
     const symbol=ts.isShorthandPropertyAssignment(property)?checker.getShorthandAssignmentValueSymbol(property):returnedSymbol(property.initializer)
     if(symbol){returned.add(symbol);returned.add(returnedOrigin(symbol))}
   }
+  const literalUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
+  // For explicit named drawing candidates, retain the exact immutable leaf
+  // declaration/call identities. A record or dense array may not escape
+  // through an unknown mutable alias or overlap already returned leaves.
+  function explicitGeometry(value:ts.Expression){
+    let budget=4096
+    const leaves=new Set<ts.Expression>()
+    function kind(value:ts.Expression,depth:number):ReturnGeometryCandidate['kind']|undefined{
+      if(depth>16||--budget<0)return
+      const init=unwrapReturnExpression(value)
+      if(ts.isIdentifier(init)){
+        const ref=ts.isShorthandPropertyAssignment(init.parent)&&init.parent.name===init?checker.getShorthandAssignmentValueSymbol(init.parent):checker.getSymbolAtLocation(init)
+        const original=ref&&canonical(ref),declaration=original&&local.get(original),initializer=declaration?.initializer
+        if(!initializer||!declaration)return
+        const resolved=unwrapReturnExpression(initializer)
+        if((ts.isArrayLiteralExpression(resolved)||ts.isObjectLiteralExpression(resolved))&&!stableLiteralRecordUses(checker,declaration,literalUses))return
+        return kind(initializer,depth+1)
+      }
+      if(ts.isObjectLiteralExpression(init)){
+        const members=closedReturnFields(init)
+        return members?.length&&members.every(member=>kind(member,depth+1))?'record':undefined
+      }
+      if(ts.isArrayLiteralExpression(init))
+        return init.elements.length&&init.elements.every(member=>kind(member,depth+1))?'array':undefined
+      if(ts.isCallExpression(init)&&construction(init)){
+        const actual=geometryCandidateKind(checker,checker.getTypeAtLocation(init))
+        if(actual)leaves.add(init)
+        return actual
+      }
+    }
+    const result=kind(value,0)
+    return result?{kind:result,leaves}:undefined
+  }
+  const explicitReturned=new Set<ts.Expression>()
+  let opaqueDrawing=false
+  if(owner.explicit)for(const property of object.properties){
+    if(!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property))return undefined
+    const evidence=explicitGeometry(ts.isPropertyAssignment(property)?property.initializer:property.name)
+    // Existing opaque drawing values cannot establish duplicate exclusion
+    // for a new container. Keep the existing direct authoring scope only.
+    if(evidence)for(const leaf of evidence.leaves)explicitReturned.add(leaf)
+    else opaqueDrawing=true
+  }
+  const selectedLeaves=new Map<string,ReadonlySet<ts.Expression>>()
   const candidates:ReturnGeometryCandidate[]=[]
   const listed=new Set<ts.Symbol>()
   for(const [symbol,declaration] of local){
@@ -1645,10 +1736,14 @@ function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyM
     const name=declaration.name.text,origin=canonical(symbol)
     if(!origin||existing.has(name)||returned.has(symbol)||returned.has(origin)||listed.has(origin)||name==='__proto__')continue
     if(checker.resolveName(name,object,ts.SymbolFlags.Value,false)!==symbol)continue
-    const kind=geometryCandidateKind(checker,checker.getTypeOfSymbolAtLocation(symbol,object))
-    if(kind){candidates.push({name,kind});listed.add(origin)}
+    const explicit=owner.explicit?explicitGeometry(declaration.name):undefined
+    const kind=owner.explicit?explicit?.kind:geometryCandidateKind(checker,checker.getTypeOfSymbolAtLocation(symbol,object))
+    if(kind&&(!explicit||(!opaqueDrawing||kind!=='record'&&kind!=='array')&&![...explicit.leaves].some(leaf=>explicitReturned.has(leaf)))){
+      candidates.push({name,kind});listed.add(origin)
+      if(explicit)selectedLeaves.set(name,explicit.leaves)
+    }
   }
-  return {source,object,candidates,program}
+  return {source,object,candidates,program,selectedLeaves}
 }
 export function returnGeometryCandidates(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number):readonly ReturnGeometryCandidate[]|undefined{
   return returnGeometryAnalysis(sources,sdk,file,offset)?.candidates
@@ -1658,6 +1753,11 @@ export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sd
   if(!analysis||text===undefined||!selected.length||new Set(selected).size!==selected.length)return undefined
   const names=analysis.candidates.filter(candidate=>selected.includes(candidate.name)).map(candidate=>candidate.name)
   if(names.length!==selected.length)return undefined
+  const selectedLeaves=new Set<ts.Expression>()
+  for(const name of names)for(const leaf of analysis.selectedLeaves.get(name)??[]){
+    if(selectedLeaves.has(leaf))return undefined
+    selectedLeaves.add(leaf)
+  }
   const {source,object,program}=analysis
   const edits=returnMemberEdits(source,object,file,names)
   if(!edits)return undefined
@@ -1676,7 +1776,7 @@ export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sd
 }
 
 // Internal compiler helpers shared with explicit coordinate creation.
-export {createProgram, analyzeProgramSites, AUTHOR, collectReturnGeometryTargets, sdkValue, valueDeclaration, unwrapReturnExpression}
+export {createProgram, analyzeProgramSites, AUTHOR, collectReturnGeometryTargets, authoringReturnTargets, returnPartCall, sdkValue, valueDeclaration, unwrapReturnExpression}
 export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralExpression,file:string,names:readonly string[]){
   const text=source.text,last=object.properties.at(-1),close=object.end-1
   if(text[close]!=='}')return undefined
