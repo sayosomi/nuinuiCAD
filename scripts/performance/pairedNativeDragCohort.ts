@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {calculateBenchmarkStatistics} from "../../src/performance/benchmarkStatistics";
 import {pairedNativeDragSchedule,PAIRED_NATIVE_DRAG_PLAN,type NativeDragAnalysis} from "./pairedNativeDragProtocol";
+import {PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA} from "./preparePairedDragFixture";
 export type DragCohortMode="single-smoke"|"diagnostic"|"cycle-smoke"|"measurement";
 export type DragCohortSide="legacy"|"typescript";
 export type DragCohortSlot=Readonly<{side:DragCohortSide;phase:"control"|"warmup"|"measured";index:number;operation:"release"|"cancel"}>;
@@ -10,6 +11,14 @@ export function dragCohortPlan(mode:DragCohortMode):readonly DragCohortSlot[]{
   const sides:readonly DragCohortSide[]=mode==="diagnostic"?["typescript"]:["legacy","typescript"];
   if(!dragCohortPersistent(mode))return sides.map(side=>({side,phase:"measured",index:0,operation:"release"}));
   return [...sides.map(side=>({side,phase:"control" as const,index:0,operation:"cancel" as const})),...pairedNativeDragSchedule(mode==="measurement"?"measurement":"smoke").map(slot=>({...slot,operation:"release" as const}))];
+}
+/** Manifest pins physical recipe and *actual* scheduled attempt counts.
+ * Representative defaults never label candidate-smoke roles as measured
+ * representative attempts. */
+export function nativeDragManifestPlan(mode:DragCohortMode){
+  const schedule=dragCohortPlan(mode),{moves,intervalMs,settleMs}=PAIRED_NATIVE_DRAG_PLAN;
+  const slotCounts=Object.fromEntries((["legacy","typescript"] as const).map(side=>[side,Object.fromEntries((["control","warmup","measured"] as const).map(phase=>[phase,schedule.filter(slot=>slot.side===side&&slot.phase===phase).length]))]));
+  return {schedule,slotCounts,pointerPlan:{moves,intervalMs,settleMs,targetPath:"Motion.A",target:PAIRED_DRAG_TARGET,worldDelta:PAIRED_DRAG_DELTA}};
 }
 /** One fixed predeclared attempt per slot. No fallback/replacement, no native
  * input overlap. Persistent cohort retains exactly one live Host per side. */

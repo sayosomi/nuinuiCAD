@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "vitest";
-import {dragCohortPlan,executeNativeDragCohort,validateNativeDragCohort,summarizeNativeDragMeasurement,type DragCohortJournalEntry,type DragCohortResult} from "./pairedNativeDragCohort";
+import {dragCohortPlan,nativeDragManifestPlan,executeNativeDragCohort,validateNativeDragCohort,summarizeNativeDragMeasurement,type DragCohortJournalEntry,type DragCohortResult} from "./pairedNativeDragCohort";
 import {createHash} from "node:crypto";
 test("cycle and measurement predeclare separate cancel controls and alternating complete AB/BA release slots",()=>{
   for(const [mode,count] of [["cycle-smoke",6],["measurement",48]] as const){const plan=dragCohortPlan(mode);assert.equal(plan.length,count+2);assert.deepEqual(plan.slice(0,2).map(r=>[r.side,r.operation]),[["legacy","cancel"],["typescript","cancel"]]);
@@ -25,4 +25,12 @@ test("partial availability is counted but never presented as a full-cohort perce
     assert.deepEqual(metric,{attempts:21,available:20,unavailable:1,statistics:null});
   }
   assert.equal(summary.typescript!.timing.releaseToFinalFrameMs.statistics?.p50,200);
+});
+
+test("manifest distinguishes candidate smoke roles from representative counts and pins physical recipe",()=>{
+  const smoke=nativeDragManifestPlan("cycle-smoke"),measurement=nativeDragManifestPlan("measurement");
+  assert.deepEqual(smoke.slotCounts,{legacy:{control:1,warmup:1,measured:2},typescript:{control:1,warmup:1,measured:2}});
+  assert.deepEqual(measurement.slotCounts,{legacy:{control:1,warmup:3,measured:21},typescript:{control:1,warmup:3,measured:21}});
+  assert.deepEqual(smoke.pointerPlan,measurement.pointerPlan);assert.equal(smoke.pointerPlan.moves,60);assert.equal(smoke.pointerPlan.intervalMs,50);assert.equal(smoke.pointerPlan.settleMs,1000);
+  assert.deepEqual(smoke.schedule,dragCohortPlan("cycle-smoke"));assert(!("measured" in smoke.pointerPlan));
 });
