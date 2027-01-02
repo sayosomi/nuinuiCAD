@@ -133,7 +133,7 @@ export class PatternSession {
       if(!sameWasm(bytes,artifact)||demandPathSha256(bytes)!==captured.wasmHash||hash(bundle)!==captured.predecessorBundleHash||hash(captured.bundle)!==captured.bundleHash)return
     }catch{return}
     let transport:ExecutionTransport
-    try{transport=this.factory()}catch{return}
+    try{transport=(this.coldFactory??this.factory)()}catch{return}
     if(!(transport instanceof BrowserWorkerTransport)){transport.dispose();return}
     const pending={transport,sequence:this.sequence,intent};this.coldActive=pending
     const request=prepareColdProbeRequest(captured,bytes)
@@ -151,7 +151,7 @@ export class PatternSession {
   }
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
-    private readonly timeoutMs: number,private readonly paintCustody=new StylePaintCustody()) {
+    private readonly timeoutMs: number,private readonly paintCustody=new StylePaintCustody(),private readonly coldFactory?:TransportFactory) {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid execution deadline')
   }
 

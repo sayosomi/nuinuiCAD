@@ -423,7 +423,7 @@ export async function prepareColdComputedProbe(plan:SelectivePlan,snapshot:Patte
 // One-shot raw-engine verification only. Browser transport must still pin
 // this exact terminal to its actual live predecessor and isolated request
 // before any Host or UI consumer can use it.
-export function verifyColdComputedProbe(prepared:ColdProbePreparation,plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,offset:number,wasm:Uint8Array,raw:unknown){
+export function verifyColdComputedProbe(prepared:ColdProbePreparation,plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,offset:number,wasm:Uint8Array,raw:unknown,observe?:(counts:import('@nuinuicad/sdk/development').ColdProbeReceipt['counts'])=>void){
   const expected=coldProbePreparations.get(prepared)
   coldProbePreparations.delete(prepared)
   if(!expected||expected.predecessor!==plan||coldProbeGenerations.get(plan)?.get(expected.generationKey)?.token!==expected.generation)return
@@ -432,7 +432,9 @@ export function verifyColdComputedProbe(prepared:ColdProbePreparation,plan:Selec
     if(!isDeepStrictEqual(expected.target,inspectColdComputedTopology(plan,snapshot,entry,authority,file,offset))||!isDeepStrictEqual(expected.plan,plan)||
       !isDeepStrictEqual(expected.target,prepared.target)||!isDeepStrictEqual(expected.plan,prepared.plan)||!isDeepStrictEqual(expected.intent,prepared.intent)||prepared.file!==file||prepared.offset!==offset||digest(prepared.bundle)!==expected.bundleHash||prepared.bundleHash!==expected.bundleHash||digest(wasm)!==prepared.wasmHash||
       !raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==3||!Object.hasOwn(raw,'coldProbeWire')||Reflect.get(raw,'status')!=='cold-probe'||Reflect.get(raw,'requestId')!==prepared.id)return
-    return validColdProbe(expected.plan,expected.target,decodeColdProbeReceipt(Reflect.get(raw,'coldProbeWire')),prepared.id)
+    const receipt=decodeColdProbeReceipt(Reflect.get(raw,'coldProbeWire')),computed=validColdProbe(expected.plan,expected.target,receipt,prepared.id)
+    if(computed)observe?.(receipt.counts)
+    return computed
   }catch{return}
 }
 
