@@ -68,7 +68,6 @@ self.addEventListener('message', async (event) => {
   const close = port.close.bind(port);
   const stringify = JSON.stringify.bind(JSON);
   const selective = __NUI_SELECTIVE__;
-  const strictNamedDrawing = __NUI_STRICT_NAMED_DRAWING__;
   const motion = __NUI_SELECTIVE_MOTION__;
   const selectivePresentation = __NUI_SELECTIVE_PRESENTATION__;
   const selectivePartRanges = __NUI_SELECTIVE_PART_RANGES__;
@@ -99,7 +98,7 @@ self.addEventListener('message', async (event) => {
         : {value:canvasPreview ? runCanvas(entry) : recording ? traceSourceCall('selected-entry',entry,[input]) : entry(input)};
       // Preserve ordinary JS entry completion in both paths, including
       // promise/thenable assimilation after non-data proof fallback.
-      const value = selective ? demand.project(evaluation.value,strictNamedDrawing) : await evaluation.value;
+      const value = selective ? demand.project(evaluation.value) : await evaluation.value;
       const geometry = [];
       const capture = (recording || selectivePresentation) && canvasPreview && !dragTarget && publication ? canvasGroupCapture() : undefined;
       let geometryChars = 0;
@@ -572,7 +571,6 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
     .replace('__NUI_MOTION_IMPORT__',motionAuthor?"import {createSelectiveAuthor} from 'nui:motion-author';":'')
     .replace('__NUI_SELECTIVE_MOTION__',demandPlan?.motion?JSON.stringify(demandPlan.motion):'undefined')
     .replace('__NUI_SELECTIVE__',String(!!demandPlan))
-    .replace('__NUI_STRICT_NAMED_DRAWING__',String(!!demandPlan?.sequentialMembers.length))
     .replace('__NUI_SELECTIVE_PRESENTATION__',String(selectivePresentation))
     .replace('__NUI_SELECTIVE_PART_RANGES__',String(selectivePartRanges))
     .replace('__NUI_SELECTIVE_OBSERVE_SOURCE__',String(options.selectiveObserveSource===true))

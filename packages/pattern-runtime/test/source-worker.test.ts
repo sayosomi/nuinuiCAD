@@ -8561,3 +8561,38 @@ export const view=canvas({draw:()=>Drawing({})})`
   if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
   assert.deepEqual(result.canvasGeometry,fresh.canvasGeometry)
 }))
+
+test('actual Chromium ordinary and private explicit drawing reject only selected scalar members at their exact paths',()=>withSourceWorker(async page=>{
+  const make=(sequential:boolean,displayChild:boolean)=>`import {canvas,definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
+const Child=definePart({draw:()=>{
+  ${sequential?'const box:Named<Path|number>={};box.edge=segment(point(0,0),point(10,0));box.width=12':'const box={edge:segment(point(0,0),point(10,0)),width:12}'}
+  return {drawing:{nested:{box}},refs:{width:12}}
+}})
+const Drawing=definePart({draw:()=>{
+  const child=Child({})
+  return {drawing:{${displayChild?'child':'selected:point(child.width,0)'}}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const run=async(text:string,selective:boolean)=>{
+    const snapshot:PatternSnapshot={projectId:'strict-explicit-drawing',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,...(selective?{selective:true,selectiveObserveSource:true}:{})})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    return {pattern,result:await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  }
+  for(const sequential of [false,true]){
+    for(const selective of [false,true]){
+      const bad=await run(make(sequential,true),selective)
+      assert.equal(bad.result.status,'error')
+      if(bad.result.status==='error')assert.equal(bad.result.diagnostic,'Non-drawable selected member: '+JSON.stringify(['child','nested','box','width']))
+      assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['child','nested','box','edge']})),undefined)
+    }
+    const {result:ordinary}=await run(make(sequential,false),false)
+    const {pattern,result:selected}=await run(make(sequential,false),true)
+    if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+    if(selected.status!=='success')assert.fail(JSON.stringify(selected))
+    assert.deepEqual(selected.canvasGeometry,ordinary.canvasGeometry)
+    assert.deepEqual(selected.canvasGeometry,[{kind:'point',path:['selected'],point:{x:12,y:0}}])
+    assert.equal(selected.demand?.counts.dispatches,1)
+    assert.ok(validDemand(pattern.selective!,selected.demand!,selected.demand!.id,selected.canvasGeometry!,selected.value))
+  }
+}))

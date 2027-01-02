@@ -2,6 +2,12 @@ import type { CanvasCubic, CanvasGeometry, Group, Path, Point } from './geometry
 
 // Only the SDK serializer and geometry owner can reach private drawing records.
 export const partDrawings = new WeakMap<object, object>()
+// Explicit drawing snapshots only. These containers are not public refs or
+// geometry metadata. Validation occurs at the actual selected projection.
+export const explicitDrawingContainers = new WeakSet<object>()
+export function nonDrawableSelectedMember(path:readonly string[]):never{
+  throw Error('Non-drawable selected member: '+JSON.stringify(path))
+}
 
 export const layerHandles=new WeakMap<object,Readonly<{name:string;builtin:boolean}>>()
 const DEFAULT_LAYER_ID='source-layer:builtin:default'
@@ -916,6 +922,10 @@ function serializeObservedObjects(value:unknown,stringify:typeof JSON.stringify,
     const path:string[]|undefined=first||parent?[]:undefined
     if(path&&parent){for(let i=0;i<parent.length;i++)path[i]=parent[i]!;path[parent.length]=key}
     first=false
+    if(canvasProjection&&explicitDrawingContainers.has(this)&&(current===null||typeof current!=='object')){
+      if(!path)throw Error('Missing selected drawing member path')
+      return nonDrawableSelectedMember(path)
+    }
     const observed=path&&observe(current,path,this)
     if(current===null||typeof current!=='object')return current
     const drawing=canvasProjection?partDrawings.get(current):undefined

@@ -1,6 +1,6 @@
 import { finite, observeNativeDispatch } from './binding.ts'
 import type {ExtractionStations} from './geometry.ts'
-import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive, recordSourceBinding } from './part-reuse.ts'
+import { captureSourceProducer, partDrawings, nonDrawableSelectedMember, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive, recordSourceBinding } from './part-reuse.ts'
 import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SourceBindingObservation, SourceInspection, BindingInspection, SpreadAngleInvocation } from './part-reuse.ts'
 
 const MAX_EVIDENCE=2*1024*1024
@@ -144,22 +144,20 @@ export function createDemand(context:{
     if((pairs.has(value)||aggregateRecords.has(value)||context.geometry(value))&&Object.hasOwn(value,key))return Reflect.get(value,key)
     throw Error('Unsupported selective member: '+key)
   }
-  const nonDrawable=(path:readonly string[]):never=>{throw Error('Non-drawable selected member: '+JSON.stringify(path))}
   function materialize(value:unknown,drawing:boolean,depth=0,strictPath?:readonly string[]):unknown{
     current()
     if(depth>128)throw Error('Selective drawing depth exceeded')
-    // The explicitly admitted named-member trial validates the actual
-    // selected drawing subtree, not every declared/public data field.
-    // Keep the same materialization and alias owner for ordinary records.
+    // Validate the actual selected explicit drawing subtree, not every
+    // declared/public data field. This is independent of the authored
+    // literal or sequential initialization form.
     if(!value||typeof value!=='object'){
-      if(drawing&&strictPath)return nonDrawable(strictPath)
+      if(drawing&&strictPath)return nonDrawableSelectedMember(strictPath)
       return value
     }
     if(context.geometry(value)||pairs.has(value)||aggregateRecords.has(value))return value
-    if(context.layer(value)){
-      if(drawing&&strictPath)return nonDrawable(strictPath)
-      return value
-    }
+    // Existing branded Layer publications are certified metadata, not
+    // author scalar drawing leaves or synthetic geometry.
+    if(context.layer(value))return value
     if(context.group(value))return value
     const elements=arrays.get(value)
     if(elements){
@@ -332,11 +330,11 @@ export function createDemand(context:{
       parts.set(part,fields)
       return part
     },
-    project(root:object,strictNamedDrawing=false){
+    project(root:object){
       if(state?.probe)throw Error('Cold probe cannot project drawing')
       if(!parts.has(root))throw Error('Expected selective Part')
       current().root=root
-      return materialize(root,true,0,strictNamedDrawing?[]:undefined)
+      return materialize(root,true,0,[])
     },
     branch(slot:string,value:unknown,nullish=false){
       if(state?.probe)throw Error('Cold probe cannot branch')

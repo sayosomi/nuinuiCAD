@@ -410,8 +410,11 @@ test('module Part call cannot defer an eagerly captured later binding past initi
  for(const [early,selection] of [['const early=Early({})','early'],['const early={one:Early({})}','early.one']]){
    const files={...modules,'Face.ts':declaration+early+'\n'+ending+'export const view=canvas({draw:()=>'+selection+'})'}
    const ordinary=await run(await fixture('Face.ts',false,files))
-   assert.equal(ordinary.status,'success',ordinary.diagnostic)
-   assert.deepEqual(JSON.parse(ordinary.json),{})
+   // The actual earlier binding remains undefined: strict selected drawing
+   // now diagnoses that member rather than silently serializing an empty Part.
+   assert.equal(ordinary.status,'error')
+   assert.equal(ordinary.diagnostic,'Non-drawable selected member: '+JSON.stringify(['p']))
+   assert.equal(ordinary.demand,undefined)
    await assert.rejects(fixture('Face.ts',true,files),/Unsupported selective Canvas expression/)
  }
  // Calling through the selected draw after the module initialized preserves
@@ -2723,4 +2726,77 @@ export const view=canvas({draw:()=>Drawing({})})`
   // A required *invalid* scalar is not rescued by selective execution.
   const required=await run(await fixture('Hand.ts',true,{'Hand.ts':selected.replace('values.width=values.base+7','values.width=1/0')},true))
   assert.equal(required.status,'error');assert.equal(required.demand,undefined)
+})
+
+test('strict selected explicit drawing matches eager and private literal/sequential forms without forcing unselected data',async()=>{
+  const root=(scalar:string)=>`
+const Drawing=definePart({draw:()=>({
+  drawing:{line:segment(point(0,0),point(10,0)),nested:{data:{bad:${scalar}}}}
+})})
+export const view=canvas({draw:()=>Drawing({})})`
+  for(const scalar of ['12','false','"text"','null']){
+    for(const selective of [false,true]){
+      const result=await run(await fixture('Hand.ts',selective,{'Hand.ts':root(scalar)},selective))
+      assert.equal(result.status,'error')
+      assert.equal(result.diagnostic,'Non-drawable selected member: '+JSON.stringify(['nested','data','bad']))
+      assert.equal(result.demand,undefined)
+    }
+  }
+  const omitted=await run(await fixture('Hand.ts',false,{'Hand.ts':root('undefined')}))
+  assert.equal(omitted.status,'error')
+  assert.equal(omitted.diagnostic,'Non-drawable selected member: '+JSON.stringify(['nested','data','bad']))
+  // The existing private compiler does not admit the ambient undefined
+  // identifier. Keep that earlier rejection rather than broaden syntax.
+  await assert.rejects(()=>fixture('Hand.ts',true,{'Hand.ts':root('undefined')},true),/Unsupported selective Canvas expression/)
+  const sequential=`
+import type {Named} from '@nuinuicad/sdk'
+const Body=definePart({draw:()=>{
+  const data:Named<number>={},cutting:Named<Path>={}
+  data.width=12
+  cutting.side=segment(point(0,0),point(10,0))
+  return {drawing:{nested:{data,cutting}},refs:{width:data.width}}
+}})
+const Drawing=definePart({draw:()=>{
+  const child=Body({})
+  return {drawing:{child}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  for(const selective of [false,true]){
+    const result=await run(await fixture('Hand.ts',selective,{'Hand.ts':sequential},selective))
+    assert.equal(result.status,'error')
+    assert.equal(result.diagnostic,'Non-drawable selected member: '+JSON.stringify(['child','nested','data','width']))
+    assert.equal(result.demand,undefined)
+  }
+  const unselected=sequential.replace('return {drawing:{child}}','return {drawing:{selected:point(child.width,0)}}')
+  const ordinary=await run(await fixture('Hand.ts',false,{'Hand.ts':unselected}))
+  const plan=await fixture('Hand.ts',true,{'Hand.ts':unselected},true),selected=await run(plan)
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(selected.status,'success',selected.diagnostic)
+  assert.deepEqual(selected.canvasGeometry,ordinary.canvasGeometry)
+  assert.deepEqual(selected.calls.map(call=>call.op),['point'],'the invalid unselected child drawing must stay completely cold')
+  assert.ok(validDemand(plan.selective!,selected.demand!,'test',selected.canvasGeometry,JSON.parse(selected.json)))
+})
+
+test('strict selected explicit drawing retains certified Layer publication and rejects fake scalar metadata',async()=>{
+  const text=`
+import {layer,defaultLayer,inLayer} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const cut=layer('cut')
+  return {drawing:{shape:inLayer(point(2,3),cut),layers:{cut,base:defaultLayer}}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const ordinary=await run(await fixture('Hand.ts',false,{'Hand.ts':text}))
+  const plan=await fixture('Hand.ts',true,{'Hand.ts':text},true),selected=await run(plan)
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(selected.status,'success',selected.diagnostic)
+  assert.deepEqual(selected.canvasGeometry,ordinary.canvasGeometry)
+  let published:readonly {id:string;path:readonly string[]}[]|undefined
+  assert.ok(validDemand(plan.selective!,selected.demand!,'test',selected.canvasGeometry,JSON.parse(selected.json),undefined,layer=>{published=layer.layers?.published}))
+  assert.deepEqual(published?.map(row=>row.path.join('.')).sort(),['layers.base','layers.cut'])
+  const bad=text.replace('layers:{cut,base:defaultLayer}','layers:{fake:{name:"cut"}}')
+  for(const selective of [false,true]){
+    const result=await run(await fixture('Hand.ts',selective,{'Hand.ts':bad},selective))
+    assert.equal(result.status,'error')
+    assert.equal(result.diagnostic,'Non-drawable selected member: '+JSON.stringify(['layers','fake','name']))
+  }
 })
