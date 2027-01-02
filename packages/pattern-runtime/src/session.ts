@@ -6,7 +6,7 @@ import {acceptComputedReveals,acceptPrivateComputedReveals,type ComputedReveal} 
 import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence, invocationOccurrenceKey as occurrenceKey } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
-import { acceptReturnedParts, type ReturnedParts,type CanvasRangeMembership, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
+import { acceptReturnedParts, matchesReturnedFiniteNamed, type ReturnedParts,type CanvasRangeMembership, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
 import {verifySelectiveCreation} from './selective-point-creation.ts'
 import type {CoordinateCreationScope} from './coordinate-point-evidence.ts'
 import { validDemand,validColdProbe } from './demand-receipt.ts'
@@ -695,6 +695,14 @@ export class PatternSession {
         const membership=id&&result.canvasGeometry
           ?acceptReturnedParts(receipt,id,sites,result.value,result.canvasGeometry):undefined
         if(styled&&!membership)throw Error('Style occurrence proof unavailable')
+        if(!matchesReturnedFiniteNamed(sites,result.sourceOutputs,membership)){
+          // The independently admitted body/presentation roster is still
+          // current. Strip Source reference/edit authority only; preserve
+          // actual geometry and validated presentation on this result.
+          const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
+          this.latest={identity,result:ordinary,...(membership?{membership}:{})}
+          return ordinary
+        }
         const computed=preview&&!transientCanvas?acceptComputedReveals(computedReceipt,sites,result.sourceInspections,result.sourceOutputs,result.bindingInspections):undefined
         this.latest={identity,result,sourceSites:sites,...(membership?{membership}:{}),...(computed?.length?{computed}:{})}
       }else if(result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined)){

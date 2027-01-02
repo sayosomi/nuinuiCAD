@@ -41,6 +41,12 @@
     ],
     "keybindings": [
       {
+        "command": "nuinuiCAD.addNamedObjectGeometry",
+        "key": "ctrl+k ctrl+shift+a",
+        "mac": "cmd+k cmd+shift+a",
+        "when": "editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsNamedObjectAvailable"
+      },
+      {
         "command": "nuinuiCAD.canvasNativeEditBusy",
         "key": "ctrl+s",
         "mac": "cmd+s",
@@ -264,6 +270,10 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "nuinuiCAD.addNamedObjectGeometry",
+          "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)"
+        },
         {
           "command": "nuinuiCAD.addReturnGeometry",
           "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)"
@@ -766,11 +776,16 @@
       "editor/context": [
         {
           "submenu": "nuinuiCAD.sourceContext",
-          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && (nuinuiCAD.tsCanvasRevealAvailable || nuinuiCAD.tsCanvasVisualAvailable)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasEntryAvailable) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsSourceValueStepTarget && !editorReadonly)",
+          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && (nuinuiCAD.tsCanvasRevealAvailable || nuinuiCAD.tsCanvasVisualAvailable)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && (nuinuiCAD.tsReturnGeometryAvailable || nuinuiCAD.tsNamedObjectAvailable)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasEntryAvailable) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsSourceValueStepTarget && !editorReadonly)",
           "group": "2_nuinuiCAD@1"
         }
       ],
       "nuinuiCAD.sourceContext": [
+        {
+          "command": "nuinuiCAD.addNamedObjectGeometry",
+          "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsNamedObjectAvailable",
+          "group": "2_reference@3"
+        },
         {
           "command": "nuinuiCAD.addReturnGeometry",
           "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable",
@@ -819,6 +834,12 @@
       ]
     },
     "commands": [
+      {
+        "command": "nuinuiCAD.addNamedObjectGeometry",
+        "title": "%command.addNamedObjectGeometry.title%",
+        "category": "nuinuiCAD",
+        "enablement": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsNamedObjectAvailable"
+      },
       {
         "command": "nuinuiCAD.addReturnGeometry",
         "title": "%command.addReturnGeometry.title%",

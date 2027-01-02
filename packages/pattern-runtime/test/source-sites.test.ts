@@ -3,7 +3,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import { readFileSync } from 'node:fs'
 import { analyzeCanvasSourceSites, analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
-import { inspectNamedMember, sequentialMemberAt, type SequentialMemberDiscovery, selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
+import { inspectNamedObjectAddition, proposeNamedObjectAddition, namedObjectContextSpans, inspectNamedMember, sequentialMemberAt, type SequentialMemberDiscovery, selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
 import type { Span } from '../src/source-sites.ts'
 
 const sdk = new Map(['binding.ts','geometry.ts','index.ts','development.ts','part-reuse.ts','demand.ts','demand-wire.ts','demand-path-data.ts','named-target.ts'].map(name =>
@@ -1335,4 +1335,170 @@ export const view=canvas({draw:()=>Draw({})})`
   const pending=source.replace('import {canvas,definePart,point,segment,offset','import {canvas,definePart,point,segment,offset,pick')
     .replace('segment(point(0,0),point(10,0))','segment(pick.point(),point(10,0))')
   await assert.rejects(prepare(pending),/unsupported Pick marker location/)
+})
+
+test('ordinary finite Named bulk publication has exact source and caller proof only for stable checked literals',async()=>{
+ const source=`import {canvas,definePart,point,segment,offset,type Named,type Path} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{
+ const side=segment(point(0,0),point(40,0)),upper=segment(side.end,point(40,30))
+ const cutting={side,upper} satisfies Named<Path>
+ return {drawing:{cutting},refs:{outline:{cutting}}}
+}})
+const Draw=definePart({draw:()=>{
+ const first=Piece({}),second=Piece({})
+ const alias=second
+ const guide=offset(alias.outline.cutting.upper.end,2,3)
+ return {drawing:{first,second,guide}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+ const prepare=async(text:string)=>{
+   const current=snapshot(text),entry={file:'entry.ts',exportName:'view'}
+   return preparePattern(current,entry,{...inspectPatternIdentity(current,entry),trusted:true},{canvasPreview:true})
+ }
+ const ordinary=await prepare(source),table=ordinary.sourceSites!
+ const alias=table.bindings!.find(b=>source.slice(b.name.start,b.name.end)==='alias')!
+ const finite=table.bindings!.find(b=>source.slice(b.name.start,b.name.end)==='cutting')!
+ assert.ok(finite.recordLiteral&&finite.finiteNamed&&!finite.sequential)
+ assert.deepEqual(finite.finiteNamed.members.map(m=>[m.members.join('.'),m.producer?.site]),[
+   ['side','entry.ts:'+source.indexOf('segment(point(0,0),point(40,0))')],['upper','entry.ts:'+source.indexOf('segment(side.end,point(40,30))')]
+ ])
+ const member=alias.publicNamed!.part.members.find(m=>m.members.join('.')==='outline.cutting.upper')!
+ assert.equal(source.slice(member.definition.range.start,member.definition.range.end),'upper')
+ assert.equal(member.origin.site,'entry.ts:'+source.indexOf('segment(side.end,point(40,30))'))
+ assert.equal(member.localMembers.join('.'),'upper')
+ assert.equal(alias.publicNamed!.callerSite,'entry.ts:'+source.indexOf('Piece({})',source.indexOf('second=')))
+ assert.equal(alias.publicNamed!.reads.some(row=>row.members.join('.')==='outline.cutting.upper.end'),true)
+ assert.deepEqual(table.calls.find(c=>c.operation==='offset')?.arguments[0]?.definition,member.definition)
+ for(const text of [
+   source.replace('const alias=second','let alias=second'),
+   source.replace('const alias=second','const alias=({other:second}).other'),
+   source.replace('const alias=second','const alias=([second])[0]!'),
+ ]){
+   const result=await prepare(text)
+   assert.equal(result.sourceSites!.bindings!.find(row=>text.slice(row.name.start,row.name.end)==='alias')?.publicNamed,undefined)
+ }
+ for(const text of [
+   source.replace('return {drawing:{cutting},refs:', 'cutting.upper=side;return {drawing:{cutting},refs:'),
+   source.replace('return {drawing:{cutting},refs:', 'if(Math.random()>0) return {drawing:{cutting},refs:{outline:{cutting:{side:upper,upper:side}}}};return {drawing:{cutting},refs:'),
+   source.replace('satisfies Named<Path>','as Named<Path>'),
+   source.replace('return {drawing:{cutting},refs:{outline:{cutting}}}','return {drawing:{cutting},refs:{outline:{other:cutting}}}'),
+   source.replace('type Named,type Path','type Path').replace('const Piece=', 'type Named<T>=Record<string,T>;const Piece='),
+ ]){
+   const result=await prepare(text)
+   const proof=result.sourceSites!.bindings!.find(row=>text.slice(row.name.start,row.name.end)==='alias')?.publicNamed
+   assert.equal(proof?.part.members.some(member=>member.members.join('.')==='outline.cutting.upper')??false,false)
+ }
+})
+
+test('Named object addition shares checked return roster and exact source selection without a partial or duplicate add',()=>{
+  const text=`import {canvas,definePart,point,segment,type Named,type Path,type Point} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const base=point(0,0)
+ const side=segment(base,point(40,0))
+ const alias=side
+ const upper=segment(side.end,point(40,30))
+ const cutting={} satisfies Named<Path>
+ const marks={} satisfies Named<Point>
+ const other={upper} satisfies Named<Path>
+ const late=segment(base,point(2,3))
+ return {drawing:{cutting,marks,other,late},refs:{cutting,other}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const current=snapshot(text),file='entry.ts'
+  const caret=(at:number)=>({start:at,end:at})
+  const at=(fragment:string)=>text.indexOf(fragment)
+  const cursor=caret(at('const side'))
+  const source=inspectNamedObjectAddition(current,file,[cursor])!
+  assert.equal(source.route,'source')
+  assert.deepEqual(source.targets.map(row=>[row.name,row.selected]),[['cutting',['side']],['other',['side']]])
+  assert.deepEqual(source.targets.map(row=>[row.scopeName,row.preferenceKey]),[['Draw',JSON.stringify(['Draw','cutting'])],['Draw',JSON.stringify(['Draw','other'])]])
+  const selected=[caret(at('side=segment')+2),caret(at('upper=segment')+2)]
+  const multi=inspectNamedObjectAddition(current,file,selected)!
+  assert.deepEqual(multi.targets.map(row=>[row.name,row.selected]),[['cutting',['side','upper']]])
+  const object=inspectNamedObjectAddition(current,file,[caret(at('const cutting'))])!
+  assert.equal(object.route,'object')
+  assert.deepEqual(object.targets[0]?.candidates.map(row=>row.name),['side','upper'])
+  const id=multi.targets[0]!.id
+  assert.equal(proposeNamedObjectAddition(current,file,selected,id,['side']),undefined,'no partial source selection')
+  assert.equal(proposeNamedObjectAddition(current,file,selected,id,['side','side']),undefined,'no duplicate source selection')
+  assert.equal(proposeNamedObjectAddition(snapshot(text+'// changed dependency snapshot\n'),file,selected,id,['side','upper'],multi),undefined,'retained Program is not authority for changed bytes')
+  assert.equal(proposeNamedObjectAddition(current,file,[cursor],id,['side'],multi),undefined,'retained Program is not authority for changed selection')
+  assert.equal(proposeNamedObjectAddition(current,file,selected,id,['side','upper'],structuredClone(multi)),undefined,'only the issued checked inspection may retain Program')
+  const edits=proposeNamedObjectAddition(current,file,selected,id,['upper','side'],multi)!
+  assert.ok(edits.length)
+  const patched=[...edits].reverse().reduce((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text)
+  assert.equal(patched,text.replace('cutting={} satisfies','cutting={ side, upper } satisfies'))
+  assert.equal(inspectNamedObjectAddition(snapshot(patched),file,[caret(patched.indexOf('const cutting'))]),undefined,'existing members are not reoffered')
+  assert.equal(inspectNamedObjectAddition(current,file,[caret(at('const alias'))]),undefined,'alias is not silently rewritten to original')
+  assert.equal(inspectNamedObjectAddition(current,file,[caret(at('const late'))]),undefined,'a later declaration cannot be added before initialization')
+  let refusal:import('../src/source-sites.ts').NamedObjectAdditionRefusal|undefined
+  assert.equal(inspectNamedObjectAddition(current,file,[cursor,caret(at('const base'))],value=>{refusal=value}),undefined,'mixed Point and Path selection is not partially admitted')
+  assert.deepEqual(refusal,{kind:'incompatible',name:'base',objectName:'cutting'})
+  const shifted='// earlier comment\n'+text
+  const shiftedTarget=inspectNamedObjectAddition(snapshot(shifted),file,[caret(shifted.indexOf('const side'))])!.targets[1]!
+  assert.notEqual(shiftedTarget.id,source.targets[1]!.id)
+  assert.equal(shiftedTarget.preferenceKey,source.targets[1]!.preferenceKey,'current checked scope, not previous offset')
+  const otherPart=text.replace('const Draw=','const Second=').replace('()=>Draw({})','()=>Second({})')
+  assert.notEqual(inspectNamedObjectAddition(snapshot(otherPart),file,[caret(otherPart.indexOf('const side'))])!.targets[1]!.preferenceKey,source.targets[1]!.preferenceKey)
+  const nested=text.replace('const Draw=','function make(){const Draw=').replace('export const view=canvas({draw:()=>Draw({})})','return Draw}\nexport const view=canvas({draw:()=>make()({})})')
+  const nestedTarget=inspectNamedObjectAddition(snapshot(nested),file,[caret(nested.indexOf('const side'))])?.targets.find(row=>row.name==='cutting')
+  assert.ok(nestedTarget,'nested local authoring roster stays available')
+  assert.equal(nestedTarget.preferenceKey,undefined,'no sticky name across unproved nested scopes')
+  assert.ok(namedObjectContextSpans(text).some(span=>span.start<=cursor.start&&cursor.start<=span.end))
+})
+
+test('Named object addition preserves original trivia, rejects wrong owner/type/mutation and retains source-only scope',()=>{
+  const text=`import {canvas,definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const side=segment(point(0,0),point(40,0))
+ const upper=segment(side.end,point(40,30))
+ const cutting={
+   side, // preserve existing
+ } satisfies Named<Path>
+ return {drawing:{cutting},refs:{cutting}}
+}})
+export const view=canvas({draw:()=>Draw({})})`.replaceAll('\n','\r\n')
+  const current=snapshot(text),file='entry.ts',at=text.indexOf('side, //'),selection=[{start:at,end:at}]
+  const target=inspectNamedObjectAddition(current,file,selection)?.targets[0]
+  assert.ok(target)
+  assert.equal(target.name,'cutting')
+  assert.deepEqual(target.candidates.map(c=>c.name),['upper'])
+  const edits=proposeNamedObjectAddition(current,file,selection,target.id,['upper'])!
+  const patched=[...edits].reverse().reduce((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text)
+  assert.equal(patched,text.replace('   side, // preserve existing\r\n','   side, // preserve existing\r\n   upper,\r\n'))
+  for(const variant of [
+    text.replace('satisfies Named<Path>','as Named<Path>'),
+    text.replace('type Named,type Path','type Path').replace('const Draw=','type Named<T>=Record<string,T>;const Draw='),
+    text.replace('return {drawing:{cutting}', 'cutting.side=upper;return {drawing:{cutting}'),
+    text.replace('side, // preserve existing','...{side}, // preserve existing'),
+    text.replace('side, // preserve existing','side:someUnknown, // preserve existing'),
+    text.replace('side, // preserve existing','side:point(0,0), // preserve existing'),
+  ]){
+    const at=variant.indexOf('const cutting')
+    assert.equal(inspectNamedObjectAddition(snapshot(variant),file,[{start:at,end:at}]),undefined)
+  }
+})
+
+
+test('Named object addition never trims an outer or cross-Part Source selection to a valid local declaration',()=>{
+  const text=`import {canvas,definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
+const Prior=definePart({draw:()=>{
+ const foreign=segment(point(5,5),point(10,10))
+ return {drawing:{foreign}}
+}})
+const Draw=definePart({draw:()=>{
+ const side=segment(point(0,0),point(40,0))
+ const upper=segment(point(0,10),point(40,10))
+ const cutting={} satisfies Named<Path>
+ return {drawing:{cutting},refs:{cutting}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const current=snapshot(text),file='entry.ts',start=text.indexOf(' const side'),end=text.indexOf(' const upper')
+  const valid=inspectNamedObjectAddition(current,file,[{start,end}])
+  assert.deepEqual(valid?.targets.map(target=>target.selected),[['side']])
+  for(const outside of [0,text.indexOf(' const foreign'),text.indexOf('const Draw=')]){
+    assert.equal(inspectNamedObjectAddition(current,file,[{start:outside,end}]),undefined)
+    assert.equal(proposeNamedObjectAddition(current,file,[{start:outside,end}],valid!.targets[0]!.id,['side']),undefined)
+  }
+  assert.equal(inspectNamedObjectAddition(current,file,[{start,end},{start:text.indexOf('foreign=segment'),end:text.indexOf('foreign=segment')}]),undefined)
 })

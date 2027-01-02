@@ -1,6 +1,7 @@
 import type { CanvasGeometry, SourceOutput } from '@nuinuicad/sdk/development'
 import { canvasBodyKeys } from './canvas-geometry.ts'
 import type { SourceSites } from './source-sites.ts'
+import {sameSourceFrame} from './source-occurrence.ts'
 export type ReturnedPartSites=Readonly<{calls:readonly Pick<SourceSites['calls'][number],'id'|'operation'|'definition'|'file'|'call'|'presentation'|'layerDeclaration'|'layerOperand'>[];identity?:SourceSites['identity'];rootLayerSites?:SourceSites['rootLayerSites'];layerPublications?:SourceSites['layerPublications']}>
 
 type Path=readonly string[]
@@ -113,6 +114,44 @@ export function returnedTargetIndex(tree:CanvasRangeMembership){
     return interval&&Object.freeze({start:interval.start,end:interval.end})
   }
   return Object.freeze({bodyByPath:(path:Path)=>bodies.get(key(path)),bodyByKey:(id:string)=>bodies.get(id),recordRange})
+}
+
+/** New finite-public custody requires exact actual returned body membership.
+ * A structural drawing path and its owner come from the independently
+ * admitted returned Part roster, not from the SourceOutput's own frame.
+ * Other ordinary Source receipt lanes retain their pre-existing policy. */
+export function matchesReturnedFiniteNamed(sites:SourceSites,outputs:readonly SourceOutput[]|undefined,tree:ReturnedParts|undefined){
+  const finite=new Map((sites.bindings??[]).flatMap(binding=>binding.finiteNamed?[[binding.id,{
+    members:new Map(binding.finiteNamed.members.filter(row=>row.producer).map(row=>[JSON.stringify(row.members),row])),
+    drawing:new Map(binding.finiteNamed.drawing.map(row=>[JSON.stringify(row.members),row.paths]))
+  }] as const]:[]))
+  if(!finite.size)return true
+  const paths=tree&&returnedTargetIndex(tree)
+  for(const output of outputs??[])for(const binding of output.bindings??[]){
+    const proof=finite.get(binding.binding)
+    if(!proof)continue
+    if(!tree||!paths)return false
+    // Exact primary body first; automatically projected endpoint has the
+    // same canonical body immediately above its actual endpoint key.
+    let member=proof.members.get(JSON.stringify(binding.members))
+    let projection:string|undefined
+    if(!member){
+      const endpoint=binding.members.at(-1)
+      if(endpoint!=='start'&&endpoint!=='end')return false
+      member=proof.members.get(JSON.stringify(binding.members.slice(0,-1)))
+      if(member?.kind!=='path'||member.producer?.projection!=='result')return false
+      projection=endpoint
+    }
+    const bodyPath=projection&&output.path.at(-1)===projection?output.path.slice(0,-1):output.path
+    const index=paths.bodyByPath(bodyPath),body=index===undefined?undefined:tree.bodies[index],owner=body&&tree.parts[body.owner]
+    if(!owner||owner.derived||owner.frames.length!==output.frames.length||!owner.frames.every((frame,i)=>sameSourceFrame(frame,output.frames[i]!)))return false
+    const drawing=proof.drawing.get(JSON.stringify(member.members))
+    if(!drawing||!drawing.some(keys=>{
+      const expected=[...owner.path,...keys,...(projection?[projection]:[])]
+      return expected.length===output.path.length&&expected.every((key,i)=>output.path[i]===key)
+    }))return false
+  }
+  return true
 }
 
 // Resolve visibility only on demand against the Host's exact output keys.

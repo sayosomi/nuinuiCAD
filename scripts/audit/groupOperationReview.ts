@@ -9,7 +9,7 @@ export const groupOperationFamilies = {
     "findUnusedItems", "showEvaluationResult", "copySourceGeometryReference",
     "convertPointToXYOffset", "convertPointToAngleDistanceOffset", "convertPointToCoordinate",
     "convertGeometryToConst", "convertConstToDrawableGeometry",
-    "stepSourceValueForward", "stepSourceValueBackward", "addReturnGeometry",
+    "stepSourceValueForward", "stepSourceValueBackward", "addReturnGeometry", "addNamedObjectGeometry",
   ],
   "runtime-selection-and-mutation": [
     "clearCanvasSelection", "selectParentGroup", "selectInstance", "duplicateAsSnapshot",
@@ -60,7 +60,7 @@ const nativeRegistrationGroups: readonly {
   // Local checked Named source completion and definition are read-only Source identity providers.
   { file: "typeScriptNamedSourceFeature.ts", method: "registerCompletionItemProvider", family: "source-and-runtime-identity", arguments: ["selector"] },
   { file: "typeScriptNamedSourceFeature.ts", method: "registerDefinitionProvider", family: "source-and-runtime-identity", arguments: ["selector"] },
-  { file: "extension.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["\"nuinuiCAD.addReturnGeometry\"", "\"nuinuiCAD.findUnusedItems\"", "\"nuinuiCAD.copyCanvasReference\"", "\"nuinuiCAD.explainEmptyCanvasCopyShortcut\"", "\"nuinuiCAD.explainEmptyCanvasDefinitionShortcut\"", "\"nuinuiCAD.goToSourceDefinition\"", "\"nuinuiCAD.goToSourceDefinitionFromCanvasShortcut\"", "\"nuinuiCAD.revealInCanvas\"", "NUI_CHOICE_QUICK_FIX_APPLY_COMMAND"] },
+  { file: "extension.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["\"nuinuiCAD.addReturnGeometry\"", "\"nuinuiCAD.addNamedObjectGeometry\"", "\"nuinuiCAD.findUnusedItems\"", "\"nuinuiCAD.copyCanvasReference\"", "\"nuinuiCAD.explainEmptyCanvasCopyShortcut\"", "\"nuinuiCAD.explainEmptyCanvasDefinitionShortcut\"", "\"nuinuiCAD.goToSourceDefinition\"", "\"nuinuiCAD.goToSourceDefinitionFromCanvasShortcut\"", "\"nuinuiCAD.revealInCanvas\"", "NUI_CHOICE_QUICK_FIX_APPLY_COMMAND"] },
   { file: "extension.ts", method: "registerCompletionItemProvider", family: "source-and-runtime-identity", arguments: ["nuiCompletionSelector"] },
   { file: "extension.ts", method: "registerSignatureHelpProvider", family: "source-and-runtime-identity", arguments: ["nuiSignatureHelpSelector"] },
   { file: "extension.ts", method: "registerDefinitionProvider", family: "source-and-runtime-identity", arguments: ["nuiDefinitionSelector"] },

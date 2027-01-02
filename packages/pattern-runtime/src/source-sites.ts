@@ -6,9 +6,10 @@ import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
 import { isEndpointChoice, isTransform } from './source-operation.ts'
 import {nameIsSafe} from './source-names.ts'
-import {SDK,SDK_GEOMETRY,SDK_INDEX,referenceType} from './sdk-source-types.ts'
+import {SDK,SDK_GEOMETRY,SDK_INDEX,referenceType,isSdkNamedType} from './sdk-source-types.ts'
 export {referenceType,isSdkNamedType} from './sdk-source-types.ts'
-import {localNamedSourceBindings,type LocalNamedBinding} from './local-sequential-source.ts'
+import {localNamedSourceBindings,type LocalNamedBinding,type FiniteNamedBinding,type PublishedNamedPart} from './local-sequential-source.ts'
+import {publicNamedCallerBindings,type PublicNamedBinding} from './public-named-source.ts'
 import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
@@ -33,7 +34,7 @@ export type CallSite = Readonly<{
   calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null;layerOperand?:LayerHandleProof
   arguments: readonly ArgumentSite[]
 }>
-export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;sequential?:LocalNamedBinding;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
+export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;sequential?:LocalNamedBinding;finiteNamed?:FiniteNamedBinding;publicNamed?:PublicNamedBinding;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
 export type SourceSites = Readonly<{
   hasAuthorDiagnostics?:true
   // Filled only by the executable bundle compiler, not the TS type graph.
@@ -588,6 +589,26 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
   const entryDecl=entrySymbol?.valueDeclaration
   const entryPath=entryDecl&&authorPath(entryDecl.getSourceFile().fileName)
   const entryDefinition=entryPath&&entryDecl?{file:entryPath,range:range((entryDecl as ts.NamedDeclaration).name??entryDecl)}:undefined
+  const diagnosticsByFile=new Map<ts.SourceFile,readonly ts.Diagnostic[]>()
+  const localByFile=new Map<ts.SourceFile,ReturnType<typeof localNamedSourceBindings>>()
+  const publications=new Map<ts.VariableDeclaration,PublishedNamedPart>()
+  const literalUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
+  const diagnosticsFor=(file:ts.SourceFile)=>{
+    let diagnostics=diagnosticsByFile.get(file)
+    if(!diagnostics){diagnostics=[...program.getSyntacticDiagnostics(file),...program.getSemanticDiagnostics(file)];diagnosticsByFile.set(file,diagnostics)}
+    return diagnostics
+  }
+  const cleanNode=(node:ts.Node)=>!diagnosticsFor(node.getSourceFile()).some(d=>d.start!==undefined&&d.start<node.end&&d.start+(d.length??0)>=node.getStart())
+  if(ordinaryNamed)for(const file of program.getSourceFiles()){
+    const path=authorPath(file.fileName);if(!path)continue
+    const local=localNamedSourceBindings(checker,file,path,e=>!!sdkValue(checker,e,'definePart'),call=>{
+      if(call.questionDotToken||!cleanNode(call))return
+      const op=sdkOperation(checker.getResolvedSignature(call)?.getDeclaration())
+      return op&&sdkValue(checker,call.expression,op)?op:undefined
+    },call=>!!markerKind(call,e=>valueDeclaration(checker,e)),(decl,literal)=>cleanNode(decl)&&stableLiteralRecordUses(checker,decl,literalUses)?literalRecordShape(checker,literal):undefined)
+    localByFile.set(file,local)
+    for(const [decl,publication] of local.publications)publications.set(decl,publication)
+  }
   for (const file of program.getSourceFiles()) {
     const path = authorPath(file.fileName)
     if (!path) continue
@@ -595,15 +616,16 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
     const identifiers=new Set<string>()
     const literalRecordUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
     const initialCount=calls.length,initialBindings=bindings.length
-    const diagnostics = [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)]
-    const localNamed=ordinaryNamed?localNamedSourceBindings(checker,file,path,e=>!!sdkValue(checker,e,'definePart'),call=>{
-      if(call.questionDotToken||diagnostics.some(d=>d.start!==undefined&&d.start<call.end&&d.start+(d.length??0)>=call.getStart(file)))return undefined
-      const op=sdkOperation(checker.getResolvedSignature(call)?.getDeclaration())
-      return op&&sdkValue(checker,call.expression,op)?op:undefined
-    },call=>!!markerKind(call,e=>valueDeclaration(checker,e))):undefined
+    const diagnostics=diagnosticsFor(file)
+    const localNamed=localByFile.get(file)
+    const publicNamed=ordinaryNamed&&publications.size?publicNamedCallerBindings(checker,file,path,publications,
+      call=>checker.getResolvedSignature(call)&&valueDeclaration(checker,call.expression),
+      e=>!!sdkValue(checker,e,'definePart'),cleanNode):undefined
+    const namedDefinition=(expression:ts.Expression)=>localNamed?.definition(expression)??publicNamed?.definition(expression)
     const wrapperCalls:Span[]=[]
     if(diagnostics.length)hasAuthorDiagnostics=true
     const visit = (node: ts.Node) => {
+      publicNamed?.observe(node)
       if(ts.isIdentifier(node))identifiers.add(node.text)
       if(bindingsEnabled&&(ts.isIdentifier(node)||ts.isPropertyAccessExpression(node))&&!(ts.isPropertyAccessExpression(node.parent)&&node.parent.expression===node)){
         const isPart=(e:ts.Expression)=>!!sdkValue(checker,e,'definePart')
@@ -646,7 +668,8 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
 
         const aggregateTransform=clean&&directGeometry&&isTransform(directOperation!)
         const candidateRecord=clean&&ts.isObjectLiteralExpression(init)?literalRecordShape(checker,init):undefined
-        const recordLiteral=candidateRecord&&stableLiteralRecordUses(checker,node,literalRecordUses)?candidateRecord:undefined
+        const finiteNamed=localNamed?.finiteBindings.get(node)
+        const recordLiteral=finiteNamed?.shape??(candidateRecord&&stableLiteralRecordUses(checker,node,literalRecordUses)?candidateRecord:undefined)
         const sequential=localNamed?.bindings.get(node)
         if(sequential){
           bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
@@ -657,7 +680,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
             &&init.arguments.length===1&&(ts.isArrowFunction(init.arguments[0]!)||ts.isFunctionExpression(init.arguments[0]!))
             ?{receiverEnd:init.expression.expression.end,argsStart:init.arguments.pos}:undefined
           bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
-            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(recordLiteral?{recordLiteral}:{}),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{}),...(directReference?{directReference:true as const}:{}),...(computed?{computed}:{})})
+            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(recordLiteral?{recordLiteral}:{}),...(finiteNamed?{finiteNamed:{...finiteNamed.proof,drawing:finiteNamed.drawing}}:{}),...(publicNamed?.bindings.get(node)?{publicNamed:publicNamed.bindings.get(node)!}:{}),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{}),...(directReference?{directReference:true as const}:{}),...(computed?{computed}:{})})
         }
       }
       if (ts.isCallExpression(node) && !node.questionDotToken) {
@@ -672,7 +695,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         if(!diagnostics.length&&decl&&ts.isFunctionDeclaration(decl)&&isSdkFunctionDeclaration(decl)&&decl.name?.text==='numeric'&&literalNumericMetadata(node))wrapperCalls.push(call)
         if (operation && sig && (part || sdkValue(checker,node.expression,operation)) && !diagnostics.some(d => d.start !== undefined && d.start < call.end
           && d.start + (d.length ?? 0) >= call.start)) {
-          const args = part||presentation ? [] : argumentsFor(checker, sig, node,localNamed?.definition)
+          const args = part||presentation ? [] : argumentsFor(checker, sig, node,namedDefinition)
           // Opaque object arguments retain their source/navigation evidence,
           // but no individual writable field is inferred.
           const definitionFile=part&&decl&&authorPath(decl.getSourceFile().fileName)
@@ -829,7 +852,7 @@ export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity,
   const candidate=argumentEditCandidate(table,current,sources,site,role,replacement)
   if(!candidate)return undefined
   const program=createProgram(candidate.sources,sdk,current.entry.file)
-  const verified=analyzeProgramSites({...current,sourceFingerprint:candidate.fingerprint},program,false,!!table.bindings?.some(binding=>binding.sequential))
+  const verified=analyzeProgramSites({...current,sourceFingerprint:candidate.fingerprint},program,false,!!table.bindings?.some(binding=>binding.sequential||binding.publicNamed))
   return candidate.validate(verified)
 }
 
@@ -973,7 +996,9 @@ export function programReferenceExpressions(table:SourceSites,program:ts.Program
     }
   }
   visit(source)
-  const bindingIds=new Map((table.bindings??[]).filter(b=>b.inspection!=='number').map(b=>[b.id,b]))
+  // Finite capture exists only to authenticate an actual public caller.
+  // Local B1 and ordinary literal query lanes remain unchanged.
+  const bindingIds=new Map((table.bindings??[]).filter(b=>b.inspection!=='number'&&!b.finiteNamed).map(b=>[b.id,b]))
   const typeOnly=(symbol:ts.Symbol)=>symbol.declarations?.some(d=>{
     if(ts.isImportClause(d))return d.isTypeOnly
     if(ts.isImportSpecifier(d))return d.isTypeOnly||d.parent.parent.isTypeOnly
@@ -1508,7 +1533,7 @@ function syntacticPartCallee(source:ts.SourceFile,callback:ReturnGeometryTarget[
 // A native Source context click in the indentation or trailing horizontal
 // whitespace of the same return line still belongs to that statement. Do
 // not consume a neighboring statement, comment, or adjacent empty line.
-function returnStatementContextRange(source:ts.SourceFile,node:ts.ReturnStatement):Span{
+function returnStatementContextRange(source:ts.SourceFile,node:ts.Statement):Span{
   const span=range(node),line=source.getLineAndCharacterOfPosition(span.start).line
   const start=source.getLineStarts()[line]!
   let end=span.end
@@ -1554,8 +1579,11 @@ function returnGeometryTarget(source:ts.SourceFile,offset:number):ReturnGeometry
   const matches=authoringReturnTargets(source).filter(({range})=>range.start<=offset&&offset<=range.end)
   return matches.length===1?matches[0]?.target:undefined
 }
+function returnGeometrySpansFromSource(source:ts.SourceFile):readonly Span[]{
+  return authoringReturnTargets(source).filter(item=>syntacticPartCallee(source,item.target.callback)).map(item=>item.range)
+}
 export function returnGeometryTargetSpans(text:string):readonly Span[]{
-  return authoringReturnTargets(ts.createSourceFile('return.ts',text,ts.ScriptTarget.Latest,true)).filter(item=>syntacticPartCallee(item.target.callback.getSourceFile(),item.target.callback)).map(item=>item.range)
+  return returnGeometrySpansFromSource(ts.createSourceFile('return.ts',text,ts.ScriptTarget.Latest,true))
 }
 export function mayAddReturnGeometry(text:string,offset:number):boolean{
   return returnGeometryTargetSpans(text).filter(range=>range.start<=offset&&offset<=range.end).length===1
@@ -1574,12 +1602,71 @@ function geometryCandidateKind(checker:ts.TypeChecker,type:ts.Type,depth=0):Retu
   }
   return referenceContainer(checker,type)?'part':undefined
 }
+type NamedObjectTarget=Readonly<{callback:ts.ArrowFunction|ts.FunctionExpression;object:ts.ObjectLiteralExpression;statement:ts.VariableStatement;declaration:ts.VariableDeclaration;annotation:ts.TypeReferenceNode;range:Span}>
+function namedObjectTargets(source:ts.SourceFile){
+  const targets:NamedObjectTarget[]=[],namedTypes=new Set<string>()
+  for(const statement of source.statements){
+    if(!ts.isImportDeclaration(statement)||!ts.isStringLiteral(statement.moduleSpecifier)||statement.moduleSpecifier.text!=='@nuinuicad/sdk')continue
+    const bindings=statement.importClause?.namedBindings
+    if(bindings&&ts.isNamedImports(bindings))for(const element of bindings.elements)if((element.propertyName??element.name).text==='Named')namedTypes.add(element.name.text)
+  }
+  if(!namedTypes.size)return targets
+  function visit(node:ts.Node){
+    if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer&&ts.isSatisfiesExpression(node.initializer)&&
+      ts.isObjectLiteralExpression(node.initializer.expression)&&ts.isTypeReferenceNode(node.initializer.type)&&ts.isIdentifier(node.initializer.type.typeName)&&
+      namedTypes.has(node.initializer.type.typeName.text)&&node.initializer.type.typeArguments?.length===1&&ts.isVariableDeclarationList(node.parent)&&node.parent.flags&ts.NodeFlags.Const&&
+      ts.isVariableStatement(node.parent.parent)&&ts.isBlock(node.parent.parent.parent)){
+      const block=node.parent.parent.parent,callback=block.parent
+      if((ts.isArrowFunction(callback)||ts.isFunctionExpression(callback))&&returnPartCall(callback)?.explicit&&syntacticPartCallee(source,callback))
+        targets.push({callback,object:node.initializer.expression,statement:node.parent.parent,declaration:node,annotation:node.initializer.type,range:range(node.initializer.expression)})
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(source);return targets
+}
+function namedObjectContextRange(source:ts.SourceFile,target:NamedObjectTarget){
+  return target.statement.declarationList.declarations.length===1?returnStatementContextRange(source,target.statement):range(target.declaration)
+}
+function namedObjectSpansFromSource(source:ts.SourceFile):readonly Span[]{
+  const targets=namedObjectTargets(source),spans:Span[]=[]
+  for(const target of targets){
+    spans.push(namedObjectContextRange(source,target))
+    if(!ts.isBlock(target.callback.body))continue
+    for(const statement of target.callback.body.statements){
+      if(statement===target.statement)break
+      if(ts.isVariableStatement(statement)&&statement.declarationList.flags&ts.NodeFlags.Const)spans.push(returnStatementContextRange(source,statement))
+    }
+  }
+  return spans
+}
+export function namedObjectContextSpans(text:string):readonly Span[]{
+  return namedObjectSpansFromSource(ts.createSourceFile('named.ts',text,ts.ScriptTarget.Latest,true))
+}
+export function sourceRosterContextSpans(text:string){
+  const source=ts.createSourceFile('source.ts',text,ts.ScriptTarget.Latest,true)
+  return {returns:returnGeometrySpansFromSource(source),named:namedObjectSpansFromSource(source)}
+}
+function checkedNamedLeaf(checker:ts.TypeChecker,target:NamedObjectTarget){
+  const reference=target.annotation
+  let symbol=checker.getSymbolAtLocation(reference.typeName)
+  if(symbol?.flags&&symbol.flags&ts.SymbolFlags.Alias)symbol=checker.getAliasedSymbol(symbol)
+  if(symbol?.declarations?.length!==1||!isSdkNamedType(symbol.declarations[0]!))return
+  const expected=checker.getTypeFromTypeNode(reference.typeArguments![0]!)
+  if(!(expected.isUnion()?expected.types:[expected]).every(type=>!!referenceType(checker,type))||
+    !checker.isTypeAssignableTo(checker.getTypeAtLocation(target.object),checker.getTypeFromTypeNode(reference)))return
+  return expected
+}
+type GeometryAuthoringTarget={callback:ReturnGeometryTarget['callback'];object:ts.ObjectLiteralExpression;statement?:ts.Statement}
 function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number){
   if(!sources.has(file))return undefined
-  const program=createProgram(sources,sdk,file),checker=program.getTypeChecker(),source=program.getSourceFile(AUTHOR+file)
+  const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file)
   if(!source||program.getSyntacticDiagnostics(source).length)return undefined
   const target=returnGeometryTarget(source,offset)
   if(!target)return undefined
+  return geometryAuthoringAnalysis(program,source,target)
+}
+function geometryAuthoringAnalysis(program:ts.Program,source:ts.SourceFile,target:GeometryAuthoringTarget,expected?:ts.Type){
+  const checker=program.getTypeChecker()
   const {callback,object,statement}=target
   const owner=returnPartCall(callback)
   if(!owner||!sdkValue(checker,owner.call.expression,'definePart'))return undefined
@@ -1760,28 +1847,34 @@ function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyM
     if(evidence)for(const leaf of evidence.leaves)explicitReturned.add(leaf)
     else opaqueDrawing=true
   }
+  if(expected&&opaqueDrawing)return undefined
   const selectedLeaves=new Map<string,ReadonlySet<ts.Expression>>()
+  const declarations=new Map<string,ts.VariableDeclaration>()
   const candidates:ReturnGeometryCandidate[]=[]
   const listed=new Set<ts.Symbol>()
   for(const [symbol,declaration] of local){
     if(!ts.isIdentifier(declaration.name))continue
     const name=declaration.name.text,origin=canonical(symbol)
-    if(!origin||existing.has(name)||returned.has(symbol)||returned.has(origin)||listed.has(origin)||name==='__proto__')continue
+    if(!origin||existing.has(name)||returned.has(symbol)||returned.has(origin)||listed.has(origin)||name==='__proto__'||expected&&(!nameIsSafe(name)||Object.hasOwn(Object.prototype,name)))continue
     if(checker.resolveName(name,object,ts.SymbolFlags.Value,false)!==symbol)continue
     const explicit=owner.explicit?explicitGeometry(declaration.name):undefined
     const kind=owner.explicit?explicit?.kind:geometryCandidateKind(checker,checker.getTypeOfSymbolAtLocation(symbol,object))
+    if(expected&&(kind!=='point'&&kind!=='path'||!checker.isTypeAssignableTo(checker.getTypeOfSymbolAtLocation(symbol,object),expected)))continue
     if(kind&&(!explicit||(!opaqueDrawing||kind!=='record'&&kind!=='array')&&![...explicit.leaves].some(leaf=>explicitReturned.has(leaf)))){
-      candidates.push({name,kind});listed.add(origin)
+      candidates.push({name,kind});listed.add(origin);declarations.set(name,declaration)
       if(explicit)selectedLeaves.set(name,explicit.leaves)
     }
   }
-  return {source,object,candidates,program,selectedLeaves}
+  return {source,object,candidates,program,selectedLeaves,declarations}
 }
 export function returnGeometryCandidates(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number):readonly ReturnGeometryCandidate[]|undefined{
   return returnGeometryAnalysis(sources,sdk,file,offset)?.candidates
 }
 export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number,selected:readonly string[]):readonly ArgumentEdit[]|undefined{
   const analysis=returnGeometryAnalysis(sources,sdk,file,offset),text=sources.get(file)
+  return planGeometryRosterAddition(analysis,sources,sdk,file,selected,text)
+}
+function planGeometryRosterAddition(analysis:ReturnType<typeof geometryAuthoringAnalysis>,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selected:readonly string[],text=sources.get(file),reuseCheckedProgram=false){
   if(!analysis||text===undefined||!selected.length||new Set(selected).size!==selected.length)return undefined
   const names=analysis.candidates.filter(candidate=>selected.includes(candidate.name)).map(candidate=>candidate.name)
   if(names.length!==selected.length)return undefined
@@ -1798,13 +1891,125 @@ export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sd
   // diagnostics are allowed, but we never widen them by this operation.
   const proposed=[...edits].reverse().reduce((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text)
   const patched=new Map(sources);patched.set(file,proposed)
-  const after=createProgram(patched,sdk,file),next=after.getSourceFile(AUTHOR+file)
+  const after=createProgram(patched,sdk,file,reuseCheckedProgram?program:undefined),next=after.getSourceFile(AUTHOR+file)
   if(!next||after.getSyntacticDiagnostics(next).length)return undefined
   const key=(diagnostic:ts.Diagnostic)=>diagnostic.code+':'+ts.flattenDiagnosticMessageText(diagnostic.messageText,'\n')
   const before=new Map<string,number>()
   for(const diagnostic of program.getSemanticDiagnostics(source)){const k=key(diagnostic);before.set(k,(before.get(k)??0)+1)}
   for(const diagnostic of after.getSemanticDiagnostics(next)){const k=key(diagnostic),count=before.get(k)??0;if(count===0)return undefined;before.set(k,count-1)}
   return edits
+}
+
+export type NamedObjectAdditionTarget=Readonly<{id:number;name:string;line:number;scopeLine:number;scopeName?:string;preferenceKey?:string;candidates:readonly ReturnGeometryCandidate[];selected:readonly string[]}>
+export type NamedObjectAdditionRefusal=Readonly<{kind:'invalid-selection'|'scope'|'not-preceding'|'not-complete'|'duplicate'|'ineligible'|'incompatible'|'no-target';name?:string;objectName?:string}>
+// A preference is display-only. Carry it across revisions only for a uniquely
+// checked, top-level immutable Part binding and its uniquely declared object.
+// Never use an old source offset or a remembered name as edit authority.
+function namedObjectScope(source:ts.SourceFile,checker:ts.TypeChecker,target:NamedObjectTarget){
+  const call=returnPartCall(target.callback)!.call,owner=call.parent
+  const scopeLine=source.getLineAndCharacterOfPosition(call.getStart(source)).line+1
+  const direct=ts.isVariableDeclaration(owner)&&owner.initializer===call&&ts.isIdentifier(owner.name)
+  const scopeName=direct?(owner.name as ts.Identifier).text:undefined
+  const scopeSymbol=direct?checker.getSymbolAtLocation(owner.name):undefined
+  const objectSymbol=checker.getSymbolAtLocation(target.declaration.name)
+  const stable=direct&&scopeSymbol?.declarations?.length===1&&scopeSymbol.valueDeclaration===owner&&
+    ts.isVariableDeclarationList(owner.parent)&&!!(owner.parent.flags&ts.NodeFlags.Const)&&
+    ts.isVariableStatement(owner.parent.parent)&&owner.parent.parent.parent===source&&
+    objectSymbol?.declarations?.length===1&&objectSymbol.valueDeclaration===target.declaration
+  return {scopeLine,...(scopeName===undefined?{}:{scopeName}),...(stable?{preferenceKey:JSON.stringify([scopeName,target.declaration.name.getText(source)])}:{})}
+}
+type NamedObjectAdditionAnalysis=Readonly<{route:'object'|'source';targets:readonly {info:NamedObjectAdditionTarget;analysis:NonNullable<ReturnType<typeof geometryAuthoringAnalysis>>}[]}>
+function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[],onRefusal?:(reason:NamedObjectAdditionRefusal)=>void):NamedObjectAdditionAnalysis|undefined{
+  const invalid=()=>{onRefusal?.({kind:'invalid-selection'});return undefined}
+  if(!sources.has(file)||!selections.length||selections.length>64)return invalid()
+  const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file),checker=program.getTypeChecker()
+  if(!source||program.getSyntacticDiagnostics(source).length||selections.some(s=>!Number.isSafeInteger(s.start)||!Number.isSafeInteger(s.end)||s.start<0||s.end<s.start||s.end>source.end))return invalid()
+  const targets=namedObjectTargets(source)
+  const objectHits=targets.filter(t=>{const context=namedObjectContextRange(source,t);return selections.length===1&&selections[0]!.start>=context.start&&selections[0]!.end<=context.end})
+  if(objectHits.length>1||targets.length>64)return invalid()
+  let refusal:NamedObjectAdditionRefusal={kind:'no-target'}
+  const priority:Record<NamedObjectAdditionRefusal['kind'],number>={'no-target':0,scope:1,'invalid-selection':2,'not-preceding':3,'not-complete':4,ineligible:5,duplicate:5,incompatible:6}
+  const reject=(reason:NamedObjectAdditionRefusal)=>{if(priority[reason.kind]>priority[refusal.kind])refusal=reason}
+  const route=objectHits.length?'object':'source'
+  const results:NamedObjectAdditionAnalysis['targets'][number][]=[]
+  const literalUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
+  for(const target of objectHits.length?objectHits:targets){
+    const expected=checkedNamedLeaf(checker,target)
+    if(!expected||!stableLiteralRecordUses(checker,target.declaration,literalUses))continue
+    // Existing keys must be plain and exact, with no opaque member whose
+    // identity would make duplicate exclusion impossible.
+    const analysis=geometryAuthoringAnalysis(program,source,target,expected)
+    if(!analysis?.candidates.length)continue
+    const selected=new Set<string>()
+    if(route==='source'){
+      if(!ts.isBlock(target.callback.body))continue
+      // A native selection is one all-or-nothing request. Never trim a
+      // cross-callback or outer declaration span to this Part's local hits.
+      // The brace interior still admits line indentation and whitespace.
+      const interior={start:target.callback.body.getStart(source)+1,end:target.callback.body.end-1}
+      if(selections.some(selection=>selection.start<interior.start||selection.end>interior.end)){reject({kind:'scope'});continue}
+      const declarations:ts.VariableDeclaration[]=[]
+      const statements=target.callback.body.statements
+      for(const statement of statements){
+        if(statement===target.statement)break
+        if(ts.isVariableStatement(statement)&&statement.declarationList.flags&ts.NodeFlags.Const)declarations.push(...statement.declarationList.declarations)
+      }
+      const namesByDeclaration=new Map([...analysis.declarations].map(([name,decl])=>[decl,name]))
+      let valid=true
+      for(const selection of selections){
+        const cursor=selection.start===selection.end
+        const hits=declarations.filter(decl=>{
+          const statement=decl.parent.parent,context=ts.isVariableStatement(statement)&&statement.declarationList.declarations.length===1?returnStatementContextRange(source,statement):range(decl)
+          return cursor?context.start<=selection.start&&selection.start<=context.end:decl.getStart(source)<selection.end&&decl.end>selection.start
+        })
+        if(!hits.length||cursor&&hits.length!==1){reject({kind:'not-preceding'});valid=false;break}
+        if(!cursor&&statements.some(statement=>statement.getStart(source)<selection.end&&statement.end>selection.start&&
+          (!ts.isVariableStatement(statement)||!(statement.declarationList.flags&ts.NodeFlags.Const)||statement===target.statement||statement.getStart(source)>target.statement.getStart(source)))){reject({kind:'not-preceding'});valid=false;break}
+        for(const decl of hits){
+          const name=namesByDeclaration.get(decl)
+          const nameRange=range(decl.name)
+          const displayName=decl.name.getText(source)
+          if(!name){
+            const actual=checker.getTypeAtLocation(decl.name)
+            reject({kind:checker.isTypeAssignableTo(actual,expected)?'ineligible':'incompatible',name:displayName,objectName:target.declaration.name.getText(source)});valid=false;break
+          }
+          if(selected.has(name)){reject({kind:'duplicate',name});valid=false;break}
+          if(!cursor&&!(selection.start<=decl.getStart(source)&&selection.end>=decl.end||selection.start===nameRange.start&&selection.end===nameRange.end)){
+            reject({kind:'not-complete',name});valid=false;break
+          }
+          selected.add(name)
+        }
+        if(!valid)break
+      }
+      if(!valid||!selected.size)continue
+    }
+    const name=target.declaration.name.getText(source)
+    results.push({info:{id:target.range.start,name,line:source.getLineAndCharacterOfPosition(target.range.start).line+1,...namedObjectScope(source,checker,target),
+      candidates:analysis.candidates,selected:analysis.candidates.filter(c=>selected.has(c.name)).map(c=>c.name)},analysis})
+  }
+  if(!results.length){onRefusal?.(refusal);return undefined}
+  return {route,targets:results}
+}
+export type NamedObjectAdditionInspection=Readonly<{route:'object'|'source';targets:readonly NamedObjectAdditionTarget[]}>
+const namedObjectReceipts=new WeakMap<NamedObjectAdditionInspection,Readonly<{
+  result:NamedObjectAdditionAnalysis;file:string;selections:readonly Span[];sources:ReadonlyMap<string,string>
+}>>()
+export function inspectNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[],onRefusal?:(reason:NamedObjectAdditionRefusal)=>void):NamedObjectAdditionInspection|undefined{
+  const result=namedObjectAdditionAnalysis(sources,sdk,file,selections,onRefusal)
+  if(!result)return
+  const inspection:NamedObjectAdditionInspection=Object.freeze({route:result.route,targets:result.targets.map(t=>t.info)})
+  namedObjectReceipts.set(inspection,{result,file,selections:selections.map(s=>({...s})),sources:new Map(sources)})
+  return inspection
+}
+export function planNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[],targetId:number,names:readonly string[],inspection?:NamedObjectAdditionInspection){
+  const receipt=inspection&&namedObjectReceipts.get(inspection)
+  if(inspection&&(!receipt||receipt.file!==file||receipt.selections.length!==selections.length||
+    !receipt.selections.every((s,i)=>s.start===selections[i]!.start&&s.end===selections[i]!.end)||
+    receipt.sources.size!==sources.size||[...sources].some(([key,text])=>receipt.sources.get(key)!==text)||
+    !programInputsCurrent(receipt.result.targets[0]!.analysis.program,sources,sdk)))return
+  const result=receipt?.result??namedObjectAdditionAnalysis(sources,sdk,file,selections),target=result?.targets.find(t=>t.info.id===targetId)
+  if(!target||result?.route==='source'&&(names.length!==target.info.selected.length||!names.every(name=>target.info.selected.includes(name))))return
+  return planGeometryRosterAddition(target.analysis,sources,sdk,file,names,undefined,true)
 }
 
 // Internal compiler helpers shared with explicit coordinate creation.

@@ -1,4 +1,5 @@
 {
+  "command.addNamedObjectGeometry.title": "Add to Object…",
   "command.addReturnGeometry.title": "Add Geometry to Return",
   "command.convertGeometryToConst.title": "Convert Geometry to Const",
   "command.convertConstToDrawableGeometry.title": "Convert Const to Drawable Geometry",

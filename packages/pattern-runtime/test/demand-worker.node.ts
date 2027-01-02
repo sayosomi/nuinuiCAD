@@ -2940,3 +2940,31 @@ export const view=canvas({draw:()=>Draw({})})`
   assert.deepEqual(actual.calls.map(row=>row.op),['point','point','segment','offset','segment'])
   assert.deepEqual(actual.outside,oracle.outside)
 })
+
+test('ordinary finite Named bulk publication reuses the exact eager native dispatch and child instances',async()=>{
+  const source=(finite:boolean)=>`import type {Named} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{
+ const side=segment(point(0,0),point(40,0))
+ const upper=segment(side.end,point(40,30))
+ const privateMark=segment(point(0,0),point(40,0))
+ const cutting={side,upper}${finite?' satisfies Named<Path>':''}
+ return {drawing:{cutting,privateMark},refs:{cutting}}
+}})
+const Draw=definePart({draw:()=>{
+ const first=Piece({}),second=Piece({}),hidden=Piece({})
+ const alias=second
+ const guide=offset(alias.cutting.upper.end,2,3)
+ return {drawing:{first,second,guide}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const actual=await run(await fixture('Hand.ts',false,{'Hand.ts':source(true)}))
+  const oracle=await run(await fixture('Hand.ts',false,{'Hand.ts':source(false)}))
+  assert.equal(actual.status,'success',actual.diagnostic);assert.equal(oracle.status,'success',oracle.diagnostic)
+  assert.deepEqual(actual.canvasGeometry,oracle.canvasGeometry)
+  assert.deepEqual(actual.calls.map(row=>[row.op,row.native]),oracle.calls.map(row=>[row.op,row.native]))
+  assert.deepEqual(actual.outside,oracle.outside)
+  assert.equal(actual.calls.filter(row=>row.op==='segment').length,9)
+  assert.equal(actual.calls.filter(row=>row.op==='point').length,15)
+  assert.equal(actual.calls.filter(row=>row.op==='offset').length,1)
+  assert.equal(new Set(actual.calls.filter(row=>row.op==='segment').map(row=>row.instance)).size,3)
+})

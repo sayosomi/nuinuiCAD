@@ -69,6 +69,7 @@ const packageNlsPath = resolve(process.cwd(), "vscode-extension/package.nls.json
 const packageNlsJaPath = resolve(process.cwd(), "vscode-extension/package.nls.ja.json");
 const agentsPath = resolve(process.cwd(), "AGENTS.md");
 const commandIds = [
+  "nuinuiCAD.addNamedObjectGeometry",
   "nuinuiCAD.addReturnGeometry",
   "nuinuiCAD.openCanvas",
   "nuinuiCAD.exportSewingJson",
@@ -175,6 +176,7 @@ const staticWebviewCanonicalCommandIds = [
   "nuinuiCAD.extractModule",
 ] as const;
 const sourceContextTitles = [
+  ["nuinuiCAD.addNamedObjectGeometry", "Add to Object…", "オブジェクトに追加…"],
   ["nuinuiCAD.addReturnGeometry", "Add Geometry to Return", "return に図形を追加"],
   ["nuinuiCAD.revealInCanvas", "Reveal in Canvas", "Canvasで表示"],
   ["nuinuiCAD.openCanvas", "Open Canvas", "Canvasを開く"],
@@ -224,6 +226,7 @@ const tsPickWhen = "(editorLangId == typescript && resourceScheme == file && (re
 const canvasRevealContextWhen = `(${sourcePaletteWhen} && nuinuiCAD.revealInCanvasSourceTarget) || ${tsVisualContextWhen}`;
 const returnGeometryPaletteWhen="editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)";
 const returnGeometryContextWhen=returnGeometryPaletteWhen+" && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable";
+const namedObjectContextWhen=returnGeometryPaletteWhen+" && !editorReadonly && nuinuiCAD.tsNamedObjectAvailable";
 const sourceRevealPaletteWhen = `(${sourcePaletteWhen}) || ${tsRevealContextWhen}`;
 const sourceVisualPaletteWhen = `(${sourcePaletteWhen}) || ${tsVisualContextWhen}`;
 const sourceStepPaletteWhen = sourceRevealPaletteWhen.replace("nuinuiCAD.tsCanvasRevealAvailable)", "(nuinuiCAD.tsCanvasRevealAvailable || nuinuiCAD.tsCanvasEntryAvailable || nuinuiCAD.tsSourceValueStepTarget))");
@@ -528,6 +531,7 @@ describe("VS Code extension manifest command contributions", () => {
     }
 
     const sourcePaletteCommands = [
+      "nuinuiCAD.addNamedObjectGeometry",
       "nuinuiCAD.addReturnGeometry",
       "nuinuiCAD.exportSewingJson",
       "nuinuiCAD.showSeamLengths",
@@ -579,6 +583,7 @@ describe("VS Code extension manifest command contributions", () => {
 
     expect(commands.map(({ command }) => command)).toEqual(commandIds);
     expect(commands.map(({ title }) => resolveNlsToken(title, english))).toEqual([
+      "Add to Object…",
       "Add Geometry to Return",
       "Open Canvas",
       "Export Sewing JSON",
@@ -908,6 +913,15 @@ describe("VS Code extension manifest command contributions", () => {
     ]);
   });
 
+  it("scopes the Named object addition chord to the eligible editable TypeScript Source", async () => {
+    const manifest=await readManifest()
+    const keys=manifest.contributes?.keybindings??[]
+    expect(keys.filter(key=>key.command==="nuinuiCAD.addNamedObjectGeometry")).toEqual([
+      {command:"nuinuiCAD.addNamedObjectGeometry",key:"ctrl+k ctrl+shift+a",mac:"cmd+k cmd+shift+a",when:"editorTextFocus && "+namedObjectContextWhen}
+    ])
+    expect(keys.filter(key=>key.key==="ctrl+k ctrl+shift+a"||key.mac==="cmd+k cmd+shift+a")).toHaveLength(1)
+  });
+
   it("scopes the current open commands by surface", async () => {
     const manifest = await readManifest();
     const commandPalette = (manifest.contributes?.menus?.commandPalette ?? []).filter(({ command }) =>
@@ -915,6 +929,7 @@ describe("VS Code extension manifest command contributions", () => {
     );
 
     expect(commandPalette).toEqual([
+      { command: "nuinuiCAD.addNamedObjectGeometry", when: returnGeometryPaletteWhen },
       { command: "nuinuiCAD.addReturnGeometry", when: returnGeometryPaletteWhen },
       { command: "nuinuiCAD.openCanvas", when: sourceOrOutputPreviewPaletteWhen },
       { command: "nuinuiCAD.exportSewingJson", when: sourcePaletteWhen },
@@ -969,9 +984,10 @@ describe("VS Code extension manifest command contributions", () => {
     const manifest = await readManifest();
     const menus = manifest.contributes?.menus;
     expect(menus?.["editor/context"]).toEqual([
-      { submenu: sourceContextMenuId, when: sourceRevealPaletteWhen.replace("nuinuiCAD.tsCanvasRevealAvailable","(nuinuiCAD.tsCanvasRevealAvailable || nuinuiCAD.tsCanvasVisualAvailable)")+` || (${returnGeometryContextWhen}) || ${tsCanvasEntryContextWhen} || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsSourceValueStepTarget && !editorReadonly)`, group: "2_nuinuiCAD@1" }
+      { submenu: sourceContextMenuId, when: sourceRevealPaletteWhen.replace("nuinuiCAD.tsCanvasRevealAvailable","(nuinuiCAD.tsCanvasRevealAvailable || nuinuiCAD.tsCanvasVisualAvailable)")+` || (${returnGeometryContextWhen.replace("nuinuiCAD.tsReturnGeometryAvailable","(nuinuiCAD.tsReturnGeometryAvailable || nuinuiCAD.tsNamedObjectAvailable)")}) || ${tsCanvasEntryContextWhen} || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsSourceValueStepTarget && !editorReadonly)`, group: "2_nuinuiCAD@1" }
     ]);
     expect(menus?.[sourceContextMenuId]).toEqual([
+      { command: "nuinuiCAD.addNamedObjectGeometry", when: namedObjectContextWhen, group: "2_reference@3" },
       { command: "nuinuiCAD.addReturnGeometry", when: returnGeometryContextWhen, group: "2_reference@2" },
       { command: "nuinuiCAD.revealInCanvas", when: canvasRevealContextWhen, group: "1_view@1" },
       { command: "nuinuiCAD.openCanvas", when: canvasOpenFallbackContextWhen, group: "1_view@1" },
@@ -1054,6 +1070,7 @@ describe("VS Code extension manifest command contributions", () => {
     const sourceContextCommands = (menus?.[sourceContextMenuId] ?? []).map(({ command, submenu }) => command ?? submenu);
     const editorContextCommands = [sourceContextMenuId, ...sourceContextCommands];
     expect(sourceContextCommands).toEqual([
+      "nuinuiCAD.addNamedObjectGeometry",
       "nuinuiCAD.addReturnGeometry",
       "nuinuiCAD.revealInCanvas",
       "nuinuiCAD.openCanvas",
@@ -1165,7 +1182,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings.filter(({command})=>command!=='nuinuiCAD.cancelTypeScriptPaintSourceIntent')).toHaveLength(36);
+    expect(keybindings.filter(({command})=>command!=='nuinuiCAD.cancelTypeScriptPaintSourceIntent')).toHaveLength(37);
     expect(keybindings.filter(({command})=>command==='nuinuiCAD.cancelTypeScriptPaintSourceIntent')).toEqual([{
       command:'nuinuiCAD.cancelTypeScriptPaintSourceIntent',key:'escape',
       when:'editorTextFocus && editorLangId == typescript && nuinuiCAD.tsCanvasPaintSourceIntentPending'
@@ -1392,11 +1409,11 @@ describe("VS Code extension manifest keybindings", () => {
       "nuinuiCAD.outputPreviewRedo"
     ];
 
-    expect(keybindings.filter(({command})=>command!=='nuinuiCAD.cancelTypeScriptPaintSourceIntent')).toHaveLength(existingBindingCommands.length + expectedNewBindings.length + 5);
+    expect(keybindings.filter(({command})=>command!=='nuinuiCAD.cancelTypeScriptPaintSourceIntent')).toHaveLength(existingBindingCommands.length + expectedNewBindings.length + 6);
     expect(keybindings.filter(({ command }) => newBindingCommands.includes(command))).toEqual(expectedNewBindings);
     expect(keybindings.every(({ command }) =>
       existingBindingCommands.includes(command) || newBindingCommands.includes(command) ||
-      command === "nuinuiCAD.showEvaluationResult" || command === "nuinuiCAD.canvasNativeEditBusy" || command === 'nuinuiCAD.cancelTypeScriptPaintSourceIntent')).toBe(true);
+      command === "nuinuiCAD.showEvaluationResult" || command === "nuinuiCAD.canvasNativeEditBusy" || command === 'nuinuiCAD.cancelTypeScriptPaintSourceIntent' || command === 'nuinuiCAD.addNamedObjectGeometry')).toBe(true);
     expect(expectedNewBindings.flatMap(({ key, mac }) => [key, mac].filter((shortcut): shortcut is string => typeof shortcut === "string"))
       .every((shortcut) => !shortcut.includes(" "))).toBe(true);
     expect(new Set(expectedNewBindings.map(({ command, key, when }) => `${command}::${key}::${when}`)).size)
