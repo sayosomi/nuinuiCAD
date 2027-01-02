@@ -1480,6 +1480,10 @@ const namedExtract=extract({source:line,left:'start',right:'end'})
 const typedExtract:ExtractInput={source:line,left:'start',right:'end'}
 const fixedExtract=extract<'start','end'>(line,'start','end')
 const broadExtract=extract<PathEndpoint,PathEndpoint>({source:line,left:'start',right:'end'})
+const fixedAlias:typeof extract<'start','end'>=extract
+const aliasExtract=fixedAlias(line,'start','end')
+const broadAlias:typeof extract<PathEndpoint,PathEndpoint>=extract
+const aliasBroad=broadAlias({source:line,left:'start',right:'end'})
 `)
 
   writeFileSync(join(workspace,'finite-choice-diagnostic.ts'),`import {canvas,definePart,point,arc,commonTangent} from '@nuinuicad/sdk'
@@ -3815,7 +3819,7 @@ try{
     await waitCommandStep('finite cold key Forward diagnostic current Canvas');await chord('Forward')
     await physical('Forward','namedExtract');await physical('Backward','namedExtract')
     await physical('Forward','typedExtract');await physical('Forward','broadExtract')
-    await physical('Forward','fixedExtract')
+    await physical('Forward','fixedExtract');await physical('Forward','aliasExtract');await physical('Forward','aliasBroad')
 
   }
   if(testScenario==='curveSideStep'&&!finiteCold){

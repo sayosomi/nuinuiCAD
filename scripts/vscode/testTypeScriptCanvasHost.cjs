@@ -6306,7 +6306,7 @@ const testFiniteChoiceCold=async extension=>{
   const extractStep=async(name,oldToken,nextToken,direction,available=true)=>{
     const ed=vscode.window.activeTextEditor;assert.equal(ed.document,extractDoc)
     const line=extractText.indexOf('const '+name+'=' )>=0?extractText.indexOf('const '+name+'='):extractText.indexOf('const '+name+':')
-    const marker=name==='fixedExtract'?extractText.indexOf('>(line,',line)+7:extractText.indexOf('left:',line)+5
+    const marker=name==='fixedExtract'||name==='aliasExtract'?extractText.indexOf('line,',line)+5:extractText.indexOf('left:',line)+5
     const at=extractText.indexOf(oldToken,marker)
     assert.ok(line>=0&&marker>=line&&at>=marker&&at<extractText.indexOf('\n',line),name)
     ed.selection=new vscode.Selection(extractDoc.positionAt(at),extractDoc.positionAt(at+oldToken.length))
@@ -6326,7 +6326,9 @@ const testFiniteChoiceCold=async extension=>{
   await extractStep('typedExtract',"'start'","'end'",'Forward')
   await extractStep('broadExtract',"'start'","'end'",'Forward')
   await extractStep('fixedExtract',"'start'","'end'",'Forward',false)
-  assert.equal(extractDoc.getText(),extractInitial.replace("typedExtract:ExtractInput={source:line,left:'start'","typedExtract:ExtractInput={source:line,left:'end'").replace("broadExtract=extract<PathEndpoint,PathEndpoint>({source:line,left:'start'","broadExtract=extract<PathEndpoint,PathEndpoint>({source:line,left:'end'"))
+  await extractStep('aliasExtract',"'start'","'end'",'Forward',false)
+  await extractStep('aliasBroad',"'start'","'end'",'Forward')
+  assert.equal(extractDoc.getText(),extractInitial.replace("typedExtract:ExtractInput={source:line,left:'start'","typedExtract:ExtractInput={source:line,left:'end'").replace("broadExtract=extract<PathEndpoint,PathEndpoint>({source:line,left:'start'","broadExtract=extract<PathEndpoint,PathEndpoint>({source:line,left:'end'").replace("aliasBroad=broadAlias({source:line,left:'start'","aliasBroad=broadAlias({source:line,left:'end'"))
   write({step:'actual Source-only generic Extract named, typed input, explicit broad, narrowed negative PASS',locale})
   await cmd('workbench.action.closeAllEditors')
 }

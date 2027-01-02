@@ -121,3 +121,22 @@ const allowed=offsetLine<{side:'left'|'right'}>([line],1,{side:/*allowed*/'right
   for(const [labels,values] of groups)for(const label of labels)expect(select(label),label).toMatchObject({kind:'choice',values})
   expect(select('fixed')).toEqual({kind:'choiceRefused'})
 })
+
+
+it('retains explicit instantiated types through checked SDK callable alias annotations and chains',()=>{
+  const text=header+`import type {PathEndpoint} from '@nuinuicad/sdk'
+const narrow:typeof extract<'start','end'>=extract
+const x=narrow(line,/*narrowLeft*/'start',/*narrowRight*/'end')
+const y=narrow({source:line,left:/*narrowNamedLeft*/'start',right:/*narrowNamedRight*/'end'})
+const chain=narrow
+const z=chain(line,/*narrowChain*/'start','end')
+const restricted:typeof offsetLine<{side:'left'}>=offsetLine
+const q=restricted([line],1,{side:/*narrowOffset*/'left'})
+const broad:typeof extract<PathEndpoint,PathEndpoint>=extract
+const v=broad({source:line,left:/*broadLeft*/'start',right:/*broadRight*/'end'})
+const generic:typeof extract=extract
+const w=generic(line,/*genericLeft*/'start','end')`
+  const {select}=fixture(text)
+  for(const name of ['narrowLeft','narrowRight','narrowNamedLeft','narrowNamedRight','narrowChain','narrowOffset'])expect(select(name),name).toEqual({kind:'choiceRefused'})
+  for(const name of ['broadLeft','broadRight','genericLeft'])expect(select(name),name).toMatchObject({kind:'choice',values:['start','end']})
+})

@@ -84,9 +84,16 @@ function argumentOwner(checker:ts.TypeChecker,node:ts.Expression){
   if(!call||call.questionDotToken||call.arguments.some(ts.isSpreadElement))return
   const signature=checker.getResolvedSignature(call),decl=signature?.getDeclaration(),index=call.arguments.indexOf(argument),parameter=decl?.parameters[index]
   if(!signature||!decl||!parameter||!ts.isIdentifier(parameter.name)||parameter.dotDotDotToken)return
-  // Inference may change after replacing a finite literal. Explicit type
-  // arguments, however, remain authored constraints and must never widen.
-  const explicit=!!call.typeArguments?.length,instantiated=signature.getParameters()[index]
+  // Inference may change after replacing a finite literal. An explicit
+  // type argument or a pre-instantiated callable alias is an authored
+  // constraint that remains fixed across the edit. Resolve the exact
+  // declaration in the callee's pre-invocation signature roster; absent
+  // or ambiguous generic authority must not widen the instantiated type.
+  const declaredGeneric=!!decl.typeParameters?.length
+  const callableSignatures=checker.getSignaturesOfType(checker.getTypeAtLocation(call.expression),ts.SignatureKind.Call)
+    .filter(candidate=>candidate.getDeclaration()===decl)
+  const prebound=declaredGeneric&&(callableSignatures.length!==1||!callableSignatures[0]!.getTypeParameters()?.length)
+  const explicit=!!call.typeArguments?.length||prebound,instantiated=signature.getParameters()[index]
   if(explicit&&!instantiated)return
   const parameterType=explicit?checker.getTypeOfSymbolAtLocation(instantiated!,call):checker.getTypeAtLocation(parameter)
   const constraint=explicit?parameterType:checker.getBaseConstraintOfType(parameterType)??parameterType
