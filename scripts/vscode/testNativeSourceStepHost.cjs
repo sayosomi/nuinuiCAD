@@ -1,5 +1,5 @@
 const vscode=require('vscode'), fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict')
-const root=process.env.NUI_NATIVE_STEP_ROOT,log=path.join(root,'native-log.jsonl')
+const root=process.env.NUI_NATIVE_STEP_ROOT,log=path.join(root,'native-log.jsonl'),retain=process.env.NUI_NATIVE_STEP_RETAIN==='1'
 const write=x=>fs.appendFileSync(log,JSON.stringify({at:Date.now(),...x})+'\n')
 const cmd=(c,...a)=>vscode.commands.executeCommand(c,...a)
 const wait=async(f,why,timeout=20000)=>{const t=Date.now();while(Date.now()-t<timeout){const x=await f();if(x)return x;await new Promise(r=>setTimeout(r,15))}throw Error(why)}
@@ -24,6 +24,8 @@ exports.run=async()=>{
   e.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start))
   return e
  }
+ const fixed={kind:'segment',path:['fixed','line'],start:{x:80,y:40},end:{x:140,y:40}}
+ const verifyFixed=render=>{if(retain)assert.deepEqual(render.geometry.find(g=>g.path.join('.')==='fixed.line'),fixed)}
  const phase=async(name,withCanvas)=>{
   const ed=await focus()
   await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.step&&c.nativeStep&&(!withCanvas||c.reveal)},'actual native numeric Source context')
@@ -48,6 +50,7 @@ exports.run=async()=>{
     const o=await cmd('nuinuiCAD.testTsCanvasObservation')
     return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='hand.tip'&&g.point.x===18+Number(value()))?o:false
    },'native Source ordinary Canvas publication',12000)
+   if(render)verifyFixed(render)
    const result={event:'phase-result',phase:name,initial:0,final:value(),changes,input,render,finished:Date.now()}
    write(result)
    await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.settled&&c.entrySources.includes(doc.uri.toString())},'current resource entry receipt after native edits')
@@ -73,8 +76,28 @@ exports.run=async()=>{
  assert(await vscode.workspace.applyEdit(edit))
  await focus();await cmd('nuinuiCAD.openCanvas')
  const base=await wait(async()=>{const o=await cmd('nuinuiCAD.testTsCanvasObservation');return o?.type==='rendered'?o:false},'actual rendered Canvas')
- assert(!base.diagnostic)
+ assert(!base.diagnostic);verifyFixed(base);if(retain)write({event:'retained-base',render:base})
  const canvas=await phase('with-canvas',true)
+ if(retain){
+   const ed=await focus();await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.step&&c.nativeStep&&c.reveal},'native repeat/held context')
+   const beforeCounts=(await cmd('nuinuiCAD.testTsCanvasCommandContext')).numericStepCounts
+   const changes=[],initial=Number(value());let last=initial
+   const listener=vscode.workspace.onDidChangeTextDocument(e=>{if(e.document!==doc||!e.contentChanges.length)return;const next=Number(value());changes.push({before:last,after:next,version:doc.version});last=next})
+   write({event:'retained-base',render:canvas.render})
+   write({event:'ready',phase:'retain-more',caret:doc.offsetAt(ed.selection.active),version:doc.version})
+   try{
+     await wait(()=>fs.existsSync(path.join(root,'keys-retain-more.done')),'actual held and reversed native keys')
+     const expected=Number(value());assert(changes.some(c=>c.after===c.before-1)&&changes.some(c=>c.after===c.before+1),'both actual directions must write')
+     assert(changes.length<=8&&changes.every(c=>Math.abs(c.after-c.before)===1),'no replay or non-native step')
+     const rendered=async(x)=>wait(async()=>{const o=await cmd('nuinuiCAD.testTsCanvasObservation');return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='hand.tip'&&g.point.x===18+x)?o:false},'actual current ordinary Canvas after Step',12000)
+     verifyFixed(await rendered(expected))
+     write({event:'retain-more-result',initial,expected,changes,offered:8,beforeCounts,afterCounts:(await cmd('nuinuiCAD.testTsCanvasCommandContext')).numericStepCounts})
+     listener.dispose()
+     await cmd('undo');await wait(()=>Number(value())!==expected,'actual native Undo changes Source');const undone=Number(value());verifyFixed(await rendered(undone))
+     await cmd('redo');await wait(()=>Number(value())===expected,'actual native Redo restores Source');verifyFixed(await rendered(expected))
+     write({event:'retain-undo-redo',expected,undone,redo:Number(value())})
+   }finally{listener.dispose()}
+ }
  assert(canvas.changes.length>0,'Canvas associated source key did not edit')
  assert.equal(canvas.final,stock.final,'plain Source Step matches native VS Code');assert.equal(canvas.final,'12')
  write({pass:true,stock:{final:stock.final,changes:stock.changes.length,firstMs:stock.changes[0].at-stock.input.start},canvas:{final:canvas.final,changes:canvas.changes.length,firstMs:canvas.changes[0].at-canvas.input.start,finishAfterKeys:canvas.finished-canvas.input.end}})
