@@ -1,5 +1,5 @@
 // Actual isolated VS Code Extension Host test, only invoked by the paired
-// synthetic smoke runner. Never a production command or alternate evaluator.
+// synthetic paired opening runner. Never a production command or alternate evaluator.
 const vscode=require('vscode'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
 const config=JSON.parse(fs.readFileSync(process.env.NUINUICAD_VSCODE_PAIRED_HOST_CONFIG,'utf8'))
 const cmd=(name,...args)=>vscode.commands.executeCommand(name,...args)
@@ -27,7 +27,9 @@ exports.run=async()=>{
       return
     }
     const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(config.workspace,'imported-root.ts')))
-    const initial=doc.getText()
+    const initial=doc.getText(),initialVersion=doc.version
+    assert(Number.isSafeInteger(config.warmups)&&config.warmups>=0&&Number.isSafeInteger(config.measured)&&config.measured>0&&typeof config.nativeSourceEdit==='boolean')
+    assert(config.mode==='warm'||config.mode==='cold'&&config.warmups===0&&config.measured===1&&!config.nativeSourceEdit)
     const seen=new Set()
     const artifactEvents=async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='previewArtifactObserved')
     const withTraffic=async(observed,priorCount)=>{
@@ -54,7 +56,7 @@ exports.run=async()=>{
     const open=async(phase,index)=>{
       await closeCanvas()
       await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
-      assert.equal(doc.getText(),initial)
+      assert.equal(doc.getText(),initial);assert.equal(doc.version,initialVersion)
       const beforeArtifacts=(await artifactEvents()).length
       const commandAt=now()
       await cmd('nuinuiCAD.openCanvas')
@@ -68,34 +70,38 @@ exports.run=async()=>{
     if(config.mode==='cold')await open('measured',0)
     else{
       await open('prime',-1)
-      await open('warmup',0)
-      const previous=await open('measured',0)
-      // Actual native Source edit in the same current panel, matching the
-      // legacy paired capture route; the unsaved document owns the edit.
-      const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
-      const match=/Panel000: Panel\(\{ x: (-?\d+)/.exec(doc.getText());assert(match)
-      const begin=match.index+match[0].length-match[1].length
-      const expected=initial.slice(0,begin)+String(Number(match[1])+1)+initial.slice(begin+match[1].length)
-      const beforeVersion=doc.version,beforeArtifacts=(await artifactEvents()).length
-      let sourceCommitAt,observedChanges=0
-      const listener=vscode.workspace.onDidChangeTextDocument(e=>{
-        if(e.document!==doc)return;
-        if(e.contentChanges.length===1&&e.contentChanges[0].rangeOffset===begin&&e.contentChanges[0].rangeLength===match[1].length&&
-           e.contentChanges[0].text===String(Number(match[1])+1)&&e.document.version===beforeVersion+1&&e.document.getText()===expected){
-          sourceCommitAt=now();observedChanges++
-        }
-      })
-      try{
-        const inputAt=now()
-        assert(await editor.edit(b=>b.replace(new vscode.Range(doc.positionAt(begin),doc.positionAt(begin+match[1].length)),String(Number(match[1])+1)),
-          {undoStopBefore:true,undoStopAfter:true}))
-        const editorResultAt=now()
-        assert.equal(doc.getText(),expected);assert.equal(doc.version,beforeVersion+1)
-        const observed=await frame(config.afterFingerprint)
-        assert.equal(observed.documentId,previous.documentId);assert(observed.generation>previous.generation)
-        assert.equal(observedChanges,1);assert(sourceCommitAt>=inputAt&&Number.isFinite(observed.hostSourceFirstResponseAt)&&observed.hostSourceFirstResponseAt>=sourceCommitAt&&observed.hostAcceptedAt>=observed.hostSourceFirstResponseAt)
-        sourceEdits.push({inputAt,sourceCommitAt,editorResultAt,beforeVersion,afterVersion:doc.version,sourceWrites:observedChanges,bufferSourceText:doc.getText(),...observed,...await withTraffic(observed,beforeArtifacts)})
-      }finally{listener.dispose()}
+      for(let index=0;index<config.warmups;index++)await open('warmup',index)
+      let previous
+      for(let index=0;index<config.measured;index++)previous=await open('measured',index)
+      assert(previous)
+      if(config.nativeSourceEdit){
+        // Actual native Source edit in the same current panel, matching the
+        // legacy paired capture route; the unsaved document owns the edit.
+        const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
+        const match=/Panel000: Panel\(\{ x: (-?\d+)/.exec(doc.getText());assert(match)
+        const begin=match.index+match[0].length-match[1].length
+        const expected=initial.slice(0,begin)+String(Number(match[1])+1)+initial.slice(begin+match[1].length)
+        const beforeVersion=doc.version,beforeArtifacts=(await artifactEvents()).length
+        let sourceCommitAt,observedChanges=0
+        const listener=vscode.workspace.onDidChangeTextDocument(e=>{
+          if(e.document!==doc)return;
+          if(e.contentChanges.length===1&&e.contentChanges[0].rangeOffset===begin&&e.contentChanges[0].rangeLength===match[1].length&&
+             e.contentChanges[0].text===String(Number(match[1])+1)&&e.document.version===beforeVersion+1&&e.document.getText()===expected){
+            sourceCommitAt=now();observedChanges++
+          }
+        })
+        try{
+          const inputAt=now()
+          assert(await editor.edit(b=>b.replace(new vscode.Range(doc.positionAt(begin),doc.positionAt(begin+match[1].length)),String(Number(match[1])+1)),
+            {undoStopBefore:true,undoStopAfter:true}))
+          const editorResultAt=now()
+          assert.equal(doc.getText(),expected);assert.equal(doc.version,beforeVersion+1)
+          const observed=await frame(config.afterFingerprint)
+          assert.equal(observed.documentId,previous.documentId);assert(observed.generation>previous.generation)
+          assert.equal(observedChanges,1);assert(sourceCommitAt>=inputAt&&Number.isFinite(observed.hostSourceFirstResponseAt)&&observed.hostSourceFirstResponseAt>=sourceCommitAt&&observed.hostAcceptedAt>=observed.hostSourceFirstResponseAt)
+          sourceEdits.push({inputAt,sourceCommitAt,editorResultAt,beforeVersion,afterVersion:doc.version,sourceWrites:observedChanges,bufferSourceText:doc.getText(),...observed,...await withTraffic(observed,beforeArtifacts)})
+        }finally{listener.dispose()}
+      }
     }
     fs.writeFileSync(config.resultPath,JSON.stringify({status:'complete',hostPid:process.pid,mode:config.mode,opens,sourceEdits},null,2))
   }catch(error){

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join,resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { openingRunPlan, openingHostSlots } from "./pairedOpeningPlan";
 import {
   comparePairedVscodeOperations, pairedManifestSha256, PAIRED_VSCODE_SCHEMA,
   type PairedOperationManifest, type PairedOperationCapture, type PairedOperationTrial
@@ -221,4 +222,51 @@ test("manifest pins all actual per-side build artifacts and distinguishes protec
   data.manifest.cohort={kind:"same-candidate-smoke",protectedBaseSha:commit("a")};
   for(const c of [data.legacy,data.typescript])c.manifestSha256=pairedManifestSha256(data.manifest);
   assert.throws(()=>compare(data),/Candidate cohorts/);
+});
+
+test("one warm prime is a raw observation even in a measurement cohort, not a p95 distribution",()=>{
+  const data=spec(),c=data.manifest.cases[0]!;
+  c.warmups=0;c.measured=1;
+  data.manifest.schedule=data.manifest.schedule.filter(s=>s.phase==="measured"&&s.index===0);
+  for(const capture of [data.legacy,data.typescript]){
+    capture.manifestSha256=pairedManifestSha256(data.manifest);
+    capture.trials=capture.trials.filter(t=>t.phase==="measured"&&t.index===0).map(t=>({...t,ordinal:capture.side==="legacy"?0:1}));
+  }
+  const result=compare(data),r=result.cases[0]!;
+  assert(result.comparable);assert.equal(r.legacy.metrics.currentRaf.count,1);assert.equal(r.legacy.metrics.currentRaf.statistics,null);
+  assert.equal(r.p95Ratios.currentRaf,null);assert.equal(result.captures.legacy.trials.length,1);
+});
+
+
+test("full opening measurement verifies cold5 and warm3+21, one shared warm Host, and driver clock separate",()=>{
+  const data=spec(),base=data.manifest.cases[0]!;
+  const source={legacy:{beforeGraphSha256:sha("b"),afterGraphSha256:sha("b")},typescript:{beforeGraphSha256:sha("c"),afterGraphSha256:sha("c")}};
+  const makeCase=(id:string,warmups:number,measured:number,hostMode:"independent"|"persistent")=>({...base,id,warmups,measured,hostMode,...(hostMode==="persistent"?{hostGroup:"warm"}:{}),sourceWrites:0,source,requiredCounters:{legacy:[],typescript:[]}});
+  data.manifest.cases=[makeCase("cold-first-panel",0,5,"independent"),makeCase("warm-first-panel",0,1,"persistent"),makeCase("warm-reopen",3,21,"persistent")];
+  data.manifest.schedule=openingRunPlan("measurement").flatMap(openingHostSlots);
+  for(const capture of [data.legacy,data.typescript]){
+    const template=trial(capture,0);capture.manifestSha256=pairedManifestSha256(data.manifest);
+    capture.trials=data.manifest.schedule.flatMap((s,ordinal)=>{
+      if(s.side!==capture.side)return [];
+      const c=data.manifest.cases.find(c=>c.id===s.caseId)!,cold=s.caseId==="cold-first-panel";
+      const hostId=cold?`${s.side}-cold-${s.index}`:`${s.side}-warm`,operationId=`${s.side}-${ordinal}`;
+      const n=s.index+1,graph=c.source[s.side].afterGraphSha256;
+      const phases:Complete["phases"]=cold?{"driver.launchToResultReceipt":{clock:"driver",status:"complete",ms:100+n*10}}:{};
+      return [{...template,...s,ordinal,hostId,operationId,recipeSha256:c.recipeSha256,sourceWrites:0,beforeVersion:1,afterVersion:1,
+        beforeSourceGraphSha256:graph,afterSourceGraphSha256:graph,finalFrame:{...template.finalFrame,token:operationId,sourceVersion:1,sourceGraphSha256:graph},
+        milestones:{clock:"extension-host" as const,input:0,firstResponse:1,sourceCommit:null,currentRaf:n*10},
+        phases}];
+    });
+  }
+  let result=compare(data);assert(result.comparable);
+  const cold=result.cases[0]!,prime=result.cases[1]!,warm=result.cases[2]!;
+  assert.equal(cold.legacy.measuredComplete,5);assert.equal(cold.legacy.metrics.currentRaf.statistics?.p95,50);
+  assert.equal(cold.legacy.phases["driver.launchToResultReceipt"]?.clock,"driver");
+  assert.equal(cold.legacy.phases["driver.launchToResultReceipt"]?.distribution.statistics?.p95,150);
+  assert.equal(prime.legacy.measuredComplete,1);assert.equal(prime.legacy.metrics.currentRaf.statistics,null);
+  assert.equal(warm.legacy.measuredComplete,21);assert.equal(warm.legacy.metrics.currentRaf.statistics?.p95,200);
+  assert.equal(result.captures.legacy.trials.length,30);
+  const tsPrime=data.typescript.trials.find(t=>t.caseId==="warm-first-panel")!;tsPrime.hostId="different-warm-host";
+  result=compare(data);assert(!result.comparable);assert(result.cases[1]!.typescript.invalidHostMode);assert(result.cases[2]!.typescript.invalidHostMode);
+  assert.equal(result.cases[2]!.typescript.metrics.currentRaf.statistics,null);
 });

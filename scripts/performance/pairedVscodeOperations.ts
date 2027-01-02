@@ -24,6 +24,8 @@ export type PairedOperationCase = {
   // case. Do not hash transport rows, runtime implementation IDs or pixels.
   geometrySha256: string;
   hostMode: "independent" | "persistent";
+  // Separate cases may be observations in the same predeclared persistent Host.
+  hostGroup?: string;
   clock: Clock;
   warmups: number;
   measured: number;
@@ -165,7 +167,8 @@ function assertManifest(value: unknown): asserts value is PairedOperationManifes
   const ids = new Set<string>(), planned = new Set<string>();
   for (const c of value.cases) {
     assert(record(c) && string(c.id) && !ids.has(c.id) && hex(c.recipeSha256) && hex(c.geometrySha256) &&
-      (c.hostMode === "independent" || c.hostMode === "persistent") && clock(c.clock) && count(c.warmups) && count(c.measured) && c.measured > 0 &&
+      (c.hostMode === "independent" || c.hostMode === "persistent") &&
+      (c.hostGroup===undefined||c.hostMode==="persistent"&&string(c.hostGroup)) && clock(c.clock) && count(c.warmups) && count(c.measured) && c.measured > 0 &&
       Array.isArray(c.inputOutcomes) && c.inputOutcomes.length > 0 && c.inputOutcomes.every(outcome) && count(c.sourceWrites) &&
       typeof c.expectsNewFrame === "boolean" && record(c.source) && record(c.requiredCounters), "Invalid operation case");
     ids.add(c.id);
@@ -290,12 +293,13 @@ export function comparePairedVscodeOperations(manifestInput: unknown, legacyInpu
       }
       const uniqueHosts = new Set(trials.map(t => t.hostId)).size;
       const reusedColdHost = c.hostMode==="independent" && trials.some(t=>capture.trials.some(other=>other.caseId!==t.caseId&&other.hostId===t.hostId));
-      const invalidHostMode = trials.length > 0 && (c.hostMode === "independent" ? uniqueHosts !== trials.length || reusedColdHost : uniqueHosts !== 1);
+      const groupedHosts=c.hostGroup===undefined?undefined:new Set(capture.trials.filter(t=>manifest.cases.find(other=>other.id===t.caseId)?.hostGroup===c.hostGroup).map(t=>t.hostId));
+      const invalidHostMode = trials.length > 0 && (c.hostMode === "independent" ? uniqueHosts !== trials.length || reusedColdHost : uniqueHosts !== 1 || groupedHosts!==undefined&&groupedHosts.size!==1);
       const missing = c.warmups + c.measured - trials.length;
       const failed = trials.filter(t => t.status === "failed").length;
       const timedOut = trials.filter(t => t.status === "timeout").length;
       const eligible = !missing && !failed && !timedOut && !problems.length && !invalidHostMode;
-      const statistical=eligible&&manifest.purpose==="measurement";
+      const statistical=eligible&&manifest.purpose==="measurement"&&c.measured>1; // one warm prime is a raw observation, not a distribution
       const metrics = Object.fromEntries((["firstResponse", "sourceCommit", "currentRaf"] as const).map(metric =>
         [metric, distribution(measured.map(t => t.milestones[metric] === null ? null : t.milestones[metric]! - t.milestones.input), statistical)])) as Record<Milestone, Distribution>;
       const counters = Object.fromEntries(PAIRED_COUNTERS.map(k => [k, distribution(measured.map(t => t.counters[k] ?? null), statistical)])) as Record<Counter, Distribution>;

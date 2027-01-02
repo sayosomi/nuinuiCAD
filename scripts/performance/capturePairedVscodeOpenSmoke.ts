@@ -1,4 +1,4 @@
-/** Correctness/protocol smoke, deliberately NOT a timing distribution. */
+/** Paired native correctness smoke, or protected opening-only measurement. */
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -14,6 +14,8 @@ import { CANVAS_OPEN_PHASE_METRICS } from "../../src/performance/canvasOpenPhase
 import { comparePairedVscodeOperations,pairedManifestSha256,PAIRED_VSCODE_SCHEMA,type PairedOperationManifest,type PairedOperationCapture,type PairedOperationTrial } from "./pairedVscodeOperations";
 import type { BenchmarkRenderSurface } from "../../src/performance/benchmarkResultSchema";
 import type { PairedCanvasGeometry } from "../../src/performance/pairedCanvasGeometryContract";
+import { openingRunPlan, openingHostSlots, openingPanelSlot, assertOpeningRows, assertProtectedMeasurementHead, executeOpeningPlan, type OpeningHost } from "./pairedOpeningPlan";
+import { DEFAULT_CANVAS_OPEN_COLD_SAMPLES, DEFAULT_CANVAS_OPEN_WARMUPS, DEFAULT_CANVAS_OPEN_WARM_SAMPLES, DEFAULT_CANVAS_OPEN_HOST_TIMEOUT_MS } from "../../src/performance/canvasOpenCapture";
 import { sourceFingerprint } from "../../packages/pattern-runtime/src/source-fingerprint.ts";
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
@@ -29,17 +31,27 @@ type TsFrame={phase:"prime"|"warmup"|"measured";index:number;generation:number;d
   surface:BenchmarkRenderSurface;webviewUserAgent:string;partEvaluations?:number;partReuses?:number;nativeConstructions?:number;workerTransportRequests?:number;workerTransportResponses?:number;previewArtifactPayloadBytes?:number;previewArtifactReferences?:number;previewArtifactSends?:number};
 type TsSourceEdit=TsFrame&{inputAt:number;sourceCommitAt:number;editorResultAt:number;beforeVersion:number;afterVersion:number;sourceWrites:number;bufferSourceText:string};
 type TsRun={status:"complete"|"failed";mode:Mode;hostPid:number;opens:TsFrame[];sourceEdits:TsSourceEdit[];error?:string};
-type RawRun={side:Side;mode:Mode;observedBuild:PairedOperationManifest["build"][Side];data:CanvasOpenHostRunResult|TsRun;driverElapsedToResultMs:number;windowContentSize:readonly number[]};
+type RawRun={run:OpeningHost;side:Side;mode:Mode;observedBuild:PairedOperationManifest["build"][Side];data:CanvasOpenHostRunResult|TsRun;driverElapsedToResultMs:number;windowContentSize:readonly number[]};
 
 async function main(){
   const [outputArg,vscodeExecutable,nativeRelease,...rest]=process.argv.slice(2);
-  assert(outputArg&&vscodeExecutable&&nativeRelease&&!rest.length,
-    "usage: tsx scripts/performance/capturePairedVscodeOpenSmoke.ts <new-output-dir> <VSCode executable> <verified release evaluation_stdio>");
+  assert(outputArg&&vscodeExecutable&&nativeRelease&&(rest.length===0||rest.length===1&&rest[0]==="--measure-opening"),
+    "usage: tsx scripts/performance/capturePairedVscodeOpenSmoke.ts <new-output-dir> <VSCode executable> <verified release evaluation_stdio> [--measure-opening]");
+  const purpose=rest.length?"measurement":"smoke";
+  const runs=openingRunPlan(purpose);
   const output=resolve(outputArg);mkdirSync(output);
+  try{await capture(output,vscodeExecutable,nativeRelease,purpose,runs);}
+  catch(error){writeFileSync(join(output,"cohort-failure.json"),JSON.stringify({error:String(error)},null,2),{flag:"wx"});throw error;}
+}
+
+async function capture(output:string,vscodeExecutable:string,nativeRelease:string,purpose:"smoke"|"measurement",runs:readonly OpeningHost[]){
+  const measurement=purpose==="measurement";
   const extension=join(root,"vscode-extension"),wasm=join(extension,"dist/pattern-runtime/geometry.wasm");
-  assert(existsSync(wasm)&&existsSync(nativeRelease)&&existsSync(vscodeExecutable),"Build exact extension and verified release runtime artifacts before smoke");
   const commit=execFileSync("git",["rev-parse","HEAD"],{cwd:root,encoding:"utf8"}).trim();
-  assert.equal(execFileSync("git",["status","--porcelain"],{cwd:root,encoding:"utf8"}).trim(),"","Smoke must identify a clean exact source commit");
+  assert.equal(execFileSync("git",["status","--porcelain"],{cwd:root,encoding:"utf8"}).trim(),"","Capture must identify a clean exact source commit");
+  const remoteMain=measurement?execFileSync("git",["ls-remote","--exit-code","origin","refs/heads/main"],{cwd:root,encoding:"utf8"}).trim().split(/\s+/)[0]:undefined;
+  if(measurement)assertProtectedMeasurementHead(commit,remoteMain??"");
+  assert(existsSync(wasm)&&existsSync(nativeRelease)&&existsSync(vscodeExecutable),"Build exact extension and verified release runtime artifacts before capture");
   // The macOS Electron executable is not the Code CLI wrapper. Read the
   // installed bundle metadata directly; never launch the user's normal profile
   // merely to discover the version.
@@ -51,33 +63,32 @@ async function main(){
   const codeVersion=[product.version,product.commit];
   const pair=preparePair();
   const cases:PairedOperationManifest["cases"]=[
-    {id:"cold-first-panel",recipeSha256:hash("open imported first panel in independent Host"),geometrySha256:pair.geometrySha256,hostMode:"independent",clock:"extension-host",warmups:0,measured:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
+    {id:"cold-first-panel",recipeSha256:hash("open imported first panel in independent Host"),geometrySha256:pair.geometrySha256,hostMode:"independent",clock:"extension-host",warmups:0,measured:measurement?DEFAULT_CANVAS_OPEN_COLD_SAMPLES:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
       source:{legacy:{beforeGraphSha256:pair.sourceSha256.legacy,afterGraphSha256:pair.sourceSha256.legacy},typescript:{beforeGraphSha256:pair.sourceSha256.typescript,afterGraphSha256:pair.sourceSha256.typescript}},requiredCounters:{legacy:[],typescript:[]}},
-    {id:"warm-first-panel",recipeSha256:hash("open imported prime panel in warm cohort Host"),geometrySha256:pair.geometrySha256,hostMode:"persistent",clock:"extension-host",warmups:0,measured:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
+    {id:"warm-first-panel",recipeSha256:hash("open imported prime panel in warm cohort Host"),geometrySha256:pair.geometrySha256,hostMode:"persistent",hostGroup:"opening-warm",clock:"extension-host",warmups:0,measured:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
       source:{legacy:{beforeGraphSha256:pair.sourceSha256.legacy,afterGraphSha256:pair.sourceSha256.legacy},typescript:{beforeGraphSha256:pair.sourceSha256.typescript,afterGraphSha256:pair.sourceSha256.typescript}},requiredCounters:{legacy:[],typescript:[]}},
-    {id:"warm-reopen",recipeSha256:hash("close and reopen imported panel in same Host"),geometrySha256:pair.geometrySha256,hostMode:"persistent",clock:"extension-host",warmups:1,measured:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
+    {id:"warm-reopen",recipeSha256:hash("close and reopen imported panel in same Host"),geometrySha256:pair.geometrySha256,hostMode:"persistent",hostGroup:"opening-warm",clock:"extension-host",warmups:measurement?DEFAULT_CANVAS_OPEN_WARMUPS:1,measured:measurement?DEFAULT_CANVAS_OPEN_WARM_SAMPLES:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
       source:{legacy:{beforeGraphSha256:pair.sourceSha256.legacy,afterGraphSha256:pair.sourceSha256.legacy},typescript:{beforeGraphSha256:pair.sourceSha256.typescript,afterGraphSha256:pair.sourceSha256.typescript}},requiredCounters:{legacy:[],typescript:[]}},
     {id:"native-source-edit",recipeSha256:hash("same visible panel, actual native editor.edit Panel000 x -180 to -179, no save"),geometrySha256:pair.afterGeometrySha256,
-      hostMode:"persistent",clock:"extension-host",warmups:0,measured:1,inputOutcomes:["accepted"],sourceWrites:1,expectsNewFrame:true,
+      hostMode:"persistent",hostGroup:"opening-warm",clock:"extension-host",warmups:0,measured:1,inputOutcomes:["accepted"],sourceWrites:1,expectsNewFrame:true,
       source:{legacy:{beforeGraphSha256:pair.sourceSha256.legacy,afterGraphSha256:pair.afterEdit.legacy},typescript:{beforeGraphSha256:pair.sourceSha256.typescript,afterGraphSha256:pair.afterEdit.typescript}},requiredCounters:{legacy:[],typescript:[]}}
   ];
-  const slot=(phase:string,index:number,mode:Mode)=>({caseId:mode==="cold"?"cold-first-panel":phase==="prime"?"warm-first-panel":"warm-reopen",
-    phase:phase==="warmup"?"warmup" as const:"measured" as const,index:phase==="prime"?0:index});
+  const selectedCases=measurement?cases.filter(c=>c.id!=="native-source-edit"):cases;
   const sourceSlot={caseId:"native-source-edit",phase:"measured" as const,index:0};
-  const metadata={label:"correctness smoke, not representative latency",sourceCommitSha:commit,codeVersion,
+  const metadata={label:measurement?"paired opening distribution only; native Source repetitions not included":"correctness smoke, not representative latency",sourceCommitSha:commit,codeVersion,
     nativeReleaseSha256:fileHash(nativeRelease),wasmSha256:fileHash(wasm),
     extensionSha256:fileHash(join(extension,"dist/extension.js")),legacyWebviewSha256:fileHash(join(extension,"dist/webview.js")),
     typescriptWebviewSha256:fileHash(join(extension,"dist/pattern-webview/webview.js")),
     sourceSha256:pair.sourceSha256,equivalenceSha256:pair.equivalenceSha256,settingsSha256:hash(settings)};
   const protectedBaseSha=execFileSync("git",["merge-base",commit,"origin/main"],{cwd:root,encoding:"utf8"}).trim();
   assert(/^[a-f0-9]{40}$/.test(protectedBaseSha));
-  const cohort:PairedOperationManifest["cohort"]=commit===protectedBaseSha?{kind:"same-protected",protectedSha:commit}:{kind:"same-candidate-smoke",protectedBaseSha};
+  const cohort:PairedOperationManifest["cohort"]=measurement||commit===protectedBaseSha?{kind:"same-protected",protectedSha:commit}:{kind:"same-candidate-smoke",protectedBaseSha};
   const build:PairedOperationManifest["build"]={
     legacy:{sourceCommitSha:commit,extensionBundleSha256:metadata.extensionSha256,webviewBundleSha256:metadata.legacyWebviewSha256,runtimeArtifactSha256:metadata.nativeReleaseSha256,runtimeBuild:"release"},
     typescript:{sourceCommitSha:commit,extensionBundleSha256:metadata.extensionSha256,webviewBundleSha256:metadata.typescriptWebviewSha256,runtimeArtifactSha256:metadata.wasmSha256,runtimeBuild:"release"}
   };
-  const manifest:PairedOperationManifest={schema:PAIRED_VSCODE_SCHEMA,purpose:"smoke",cohort,build,expectedSurface:{cssWidthPx:423,cssHeightPx:677,backingWidthPx:423,backingHeightPx:677,devicePixelRatio:1},windowContentSize:{legacy:[1500,800],typescript:[1500,804]},fixture:{id:"imported-pair",equivalenceSha256:pair.equivalenceSha256,sourceSha256:pair.sourceSha256},cases,
-    schedule:(["legacy","typescript"] as const).flatMap(side=>[{side,...slot("measured",0,"cold")},{side,...slot("prime",-1,"warm")},{side,...slot("warmup",0,"warm")},{side,...slot("measured",0,"warm")},{side,...sourceSlot}])};
+  const manifest:PairedOperationManifest={schema:PAIRED_VSCODE_SCHEMA,purpose,cohort,build,expectedSurface:{cssWidthPx:423,cssHeightPx:677,backingWidthPx:423,backingHeightPx:677,devicePixelRatio:1},windowContentSize:{legacy:[1500,800],typescript:[1500,804]},fixture:{id:"imported-pair",equivalenceSha256:pair.equivalenceSha256,sourceSha256:pair.sourceSha256},cases:selectedCases,
+    schedule:runs.flatMap(openingHostSlots)};
   writeFileSync(join(output,"manifest.json"),JSON.stringify(manifest,null,2),{flag:"wx"});
   writeFileSync(join(output,"metadata.json"),JSON.stringify(metadata,null,2),{flag:"wx"});
   const observedBuildFor=(side:Side):PairedOperationManifest["build"][Side]=>{
@@ -90,7 +101,8 @@ async function main(){
     return actual;
   };
   const rawRuns:RawRun[]=[];
-  async function run(side:Side,mode:Mode){
+  async function run(plan:OpeningHost){
+    const {side,mode}=plan;
     const beforeBuild=observedBuildFor(side);
     const scratch=mkdtempSync(join(process.platform==="darwin"?"/tmp":os.tmpdir(),"nui-paired-open-"));
     const workspace=join(scratch,"workspace"),profile=join(scratch,"profile"),extensions=join(scratch,"extensions");
@@ -100,20 +112,22 @@ async function main(){
     for(const [name,text] of files)writeFileSync(join(workspace,name),text,{flag:"wx"});
     const resultPath=join(scratch,"result.json"),statusPath=join(scratch,"status.json"),progressPath=join(scratch,"progress.json"),viewportReady=join(scratch,"viewport-ready");
     const hostConfig=join(scratch,"paired-host.json");
-    writeFileSync(hostConfig,JSON.stringify({side,mode,workspace,resultPath,progressPath,viewportReady,beforeFingerprint:pair.sourceSha256.typescript,afterFingerprint:pair.afterEdit.typescript}),{flag:"wx"});
+    writeFileSync(hostConfig,JSON.stringify({side,mode,warmups:plan.warmups,measured:plan.measured,nativeSourceEdit:plan.nativeSourceEdit,workspace,resultPath,progressPath,viewportReady,beforeFingerprint:pair.sourceSha256.typescript,afterFingerprint:pair.afterEdit.typescript}),{flag:"wx"});
     const marker="instance Panel000 = pattern::Panel(x: ",oldSource=pair.legacyFiles[0][1];
     const markerOffset=oldSource.indexOf(marker);
     assert(markerOffset>=0&&oldSource.slice(markerOffset+marker.length,markerOffset+marker.length+4)==="-180");
     const sourceStart=markerOffset+marker.length;
     const legacyAfter=oldSource.slice(0,sourceStart)+"-179"+oldSource.slice(sourceStart+4);
     const legacyConfig:CanvasOpenHostConfig={schemaVersion:CANVAS_OPEN_CAPTURE_SCHEMA_VERSION,runId:randomUUID(),resultPath,statusPath,mode,
-      warmupCount:mode==="warm"?1:0,measuredSampleCount:1,panelTimeoutMs:60000,hostTimeoutMs:120000,capturePairedGeometry:true,
-      ...(mode==="warm"?{pairedNativeSourceEdit:{start:sourceStart,oldText:"-180",newText:"-179",afterRootSha256:hash(legacyAfter)}}:{}),
+      warmupCount:plan.warmups,measuredSampleCount:plan.measured,panelTimeoutMs:60000,hostTimeoutMs:DEFAULT_CANVAS_OPEN_HOST_TIMEOUT_MS,capturePairedGeometry:true,
+      ...(plan.nativeSourceEdit?{pairedNativeSourceEdit:{start:sourceStart,oldText:"-180",newText:"-179",afterRootSha256:hash(legacyAfter)}}:{}),
       fixture:{id:"imported",hash:pair.legacyTrackerFixtureHash,kind:"imported",rootSourceSha256:hash(pair.legacyFiles[0][1]),
         expectedDependencyCount:1,minimumRuntimeElementCount:1000,minimumComputedGeometryCount:800,minimumDrawablePrimitiveCount:500}};
     let app:Awaited<ReturnType<typeof _electron.launch>>|undefined,windowContentSize:readonly number[]=[],observedResultAt:number|undefined;
-    const launchedAt=now();
+    let launchedAt:number|undefined;
     const launch=async()=>{
+      assert(launchedAt===undefined,"one launch per predeclared Host");
+      launchedAt=now();
       app=await _electron.launch({executablePath:vscodeExecutable,args:["--new-window","--user-data-dir",profile,"--extensions-dir",extensions,
         "--extensionDevelopmentPath",extension,"--extensionTestsPath",join(root,"scripts/performance/pairedVscodeOpenHost.cjs"),
         "--skip-welcome","--skip-sessions-welcome","--skip-release-notes","--disable-workspace-trust",workspace],
@@ -134,14 +148,14 @@ async function main(){
       writeFileSync(viewportReady,"ready",{flag:"wx"});
       return app;
     };
-    const evidenceDir=join(output,side+"-"+mode);mkdirSync(evidenceDir);
+    const evidenceDir=join(output,plan.id);mkdirSync(evidenceDir);
     const preserve=()=>{
       if(!existsSync(scratch))return;
       for(const p of [resultPath,statusPath,resultPath+".error.json",resultPath+".test-error.json",progressPath])
         if(existsSync(p))copyFileSync(p,join(evidenceDir,basename(p)));
       const oldOrNewSource=files.map(([name])=>[name,readFileSync(join(workspace,name),"utf8")] as const);
       writeFileSync(join(evidenceDir,"source-after.json"),JSON.stringify(oldOrNewSource,null,2));
-      writeFileSync(join(evidenceDir,"driver.json"),JSON.stringify({windowContentSize,launchToResultMs:observedResultAt===undefined?null:observedResultAt-launchedAt},null,2));
+      writeFileSync(join(evidenceDir,"driver.json"),JSON.stringify({windowContentSize,launchToResultMs:observedResultAt===undefined||launchedAt===undefined?null:observedResultAt-launchedAt},null,2));
       rmSync(scratch,{recursive:true,force:true});
     };
     const found=(p:string)=>{
@@ -164,25 +178,25 @@ async function main(){
           },fileExists:found,readFile:p=>readFileSync(p,"utf8"),now,delay,removeTempDirectory:preserve,cleanupPath:scratch});
       }else{
         await launch();
-        const deadline=now()+120000;
+        const deadline=now()+DEFAULT_CANVAS_OPEN_HOST_TIMEOUT_MS;
         while(!found(resultPath)&&now()<deadline)await delay(100);
         assert(found(resultPath),"TS actual Host did not provide result");
         data=JSON.parse(readFileSync(resultPath,"utf8")) as TsRun;
         assert.equal(data.status,"complete",JSON.stringify(data));
         await app?.close();app=undefined;
       }
-      assert(observedResultAt!==undefined);
+      assert(observedResultAt!==undefined&&launchedAt!==undefined);
       const observedBuild=observedBuildFor(side);assert.deepEqual(observedBuild,beforeBuild);
-      rawRuns.push({side,mode,observedBuild,data,driverElapsedToResultMs:observedResultAt-launchedAt,windowContentSize});
+      rawRuns.push({run:plan,side,mode,observedBuild,data,driverElapsedToResultMs:observedResultAt-launchedAt,windowContentSize});
       writeFileSync(join(output,"raw-runs.json"),JSON.stringify(rawRuns,null,2));
     }catch(error){
       writeFileSync(join(evidenceDir,"failure.json"),JSON.stringify({error:String(error)},null,2));
       throw error;
     }finally{await app?.close().catch(()=>undefined);preserve()}
   }
-  // Smoke protocol: independently cold Host and one warm prime/warmup/sample
-  // per side. Do not use these n=1 results as distribution claims.
-  for(const side of ["legacy","typescript"] as const)for(const mode of ["cold","warm"] as const)await run(side,mode);
+  // Fail closed as a cohort: preserve the actual attempted Host/raw prefix,
+  // mark the untouched planned slots unattempted, and produce no distributions.
+  await executeOpeningPlan(runs,run,journal=>writeFileSync(join(output,"host-journal.json"),JSON.stringify(journal,null,2)));
   const cpus=os.cpus(),machine={platform:process.platform,arch:process.arch,osRelease:os.release(),cpuModel:cpus[0]?.model??"unknown",logicalCpuCount:cpus.length};
   const machineKey=randomUUID();
   const captures:PairedOperationCapture[]=[];
@@ -190,13 +204,15 @@ async function main(){
     const trials:PairedOperationTrial[]=[];let surface:BenchmarkRenderSurface|undefined,userAgent:string|undefined;
     for(const run of rawRuns.filter(r=>r.side===side)){
       assert.deepEqual(run.windowContentSize,manifest.windowContentSize[side]);
-      const after=JSON.parse(readFileSync(join(output,side+"-"+run.mode,"source-after.json"),"utf8")) as [string,string][];
-      assert.equal(sourceFingerprint(new Map(after)),pair.sourceSha256[side],"actual on-disk Source graph must remain unchanged in unsaved-edit smoke");
+      const after=JSON.parse(readFileSync(join(output,run.run.id,"source-after.json"),"utf8")) as [string,string][];
+      assert.equal(sourceFingerprint(new Map(after)),pair.sourceSha256[side],"actual on-disk Source graph must remain unchanged during capture");
+      const coldPhase:NonNullable<Extract<PairedOperationTrial,{status:"complete"}>["phases"]>=run.mode==="cold"?{"driver.launchToResultReceipt":{clock:"driver" as const,status:"complete" as const,ms:run.driverElapsedToResultMs}}:{};
       if(side==="legacy"){
         const data=run.data as CanvasOpenHostRunResult;
         assert(data.pairedSamples);
+        assertOpeningRows(run.run,data.pairedSamples.map(p=>({phase:p.phase,index:p.sampleIndex})),data.pairedSourceEdit?1:0);
         for(const raw of data.pairedSamples){
-          const s=slot(raw.phase,raw.sampleIndex,run.mode),ordinal=manifest.schedule.findIndex(p=>p.side===side&&p.caseId===s.caseId&&p.phase===s.phase&&p.index===s.index);
+          const s=openingPanelSlot(run.run,raw.phase,raw.sampleIndex),ordinal=manifest.schedule.findIndex(p=>p.side===side&&p.caseId===s.caseId&&p.phase===s.phase&&p.index===s.index);
           const geometrySha256=verifyImportedPairGeometry(raw.pairedGeometry.rows,pair.geometry);
           const recipeSha256=cases.find(c=>c.id===s.caseId)!.recipeSha256;
           surface??=raw.renderSurface;userAgent??=raw.webviewUserAgent;
@@ -216,10 +232,10 @@ async function main(){
             counters:{
               legacyHostRustRequestsObserved:observedRustEvents("rustRequestReceived"),
               legacyHostRustResponsesDispatched:observedRustEvents("rustResponseDispatched")
-            },phases});
+            },phases:{...phases,...coldPhase}});
         }
         const edit=data.pairedSourceEdit;
-        assert.equal(!!edit,run.mode==="warm","exact planned legacy native Source attempt count");
+        assert.equal(!!edit,run.run.nativeSourceEdit,"exact planned legacy native Source attempt count");
         if(edit){
           const previous=data.pairedSamples.at(-1)!;
           assert.equal(previous.openId,edit.panelOpenId);assert.notEqual(edit.operationId,edit.panelOpenId);
@@ -245,9 +261,9 @@ async function main(){
         }
       }else{
         const data=run.data as TsRun;
-        assert.equal(data.sourceEdits.length,run.mode==="warm"?1:0,"exact planned TS native Source attempt count");
+        assertOpeningRows(run.run,data.opens,data.sourceEdits.length);
         for(const raw of data.opens){
-          const s=slot(raw.phase,raw.index,run.mode),ordinal=manifest.schedule.findIndex(p=>p.side===side&&p.caseId===s.caseId&&p.phase===s.phase&&p.index===s.index);
+          const s=openingPanelSlot(run.run,raw.phase,raw.index),ordinal=manifest.schedule.findIndex(p=>p.side===side&&p.caseId===s.caseId&&p.phase===s.phase&&p.index===s.index);
           assert.equal(raw.sourceFingerprint,pair.sourceSha256.typescript);
           const geometrySha256=verifyImportedPairGeometry(raw.geometry.rows,pair.geometry);
           const recipeSha256=cases.find(c=>c.id===s.caseId)!.recipeSha256;
@@ -261,7 +277,7 @@ async function main(){
             counters:{partEvaluations:raw.partEvaluations??null,partReuses:raw.partReuses??null,nativeConstructions:raw.nativeConstructions??null,
               workerTransportRequests:raw.workerTransportRequests??null,workerTransportResponses:raw.workerTransportResponses??null,
               previewArtifactPayloadBytes:raw.previewArtifactPayloadBytes??null,previewArtifactReferences:raw.previewArtifactReferences??null,previewArtifactSends:raw.previewArtifactSends??null},
-            phases:{"webview.drawToRaf":{clock:"webview",status:"complete",ms:raw.drawToRafMs},"host.commandToPanel":{clock:"extension-host",status:"complete",ms:raw.hostPanelOpenedAt-raw.commandAt}}});
+            phases:{...coldPhase,"webview.drawToRaf":{clock:"webview",status:"complete",ms:raw.drawToRafMs},"host.commandToPanel":{clock:"extension-host",status:"complete",ms:raw.hostPanelOpenedAt-raw.commandAt}}});
         }
         for(const edit of data.sourceEdits){
           assert.equal(edit.sourceFingerprint,pair.afterEdit.typescript);
@@ -295,6 +311,14 @@ async function main(){
   }
   for(const capture of captures)writeFileSync(join(output,capture.side+".json"),JSON.stringify(capture,null,2),{flag:"wx"});
   const result=comparePairedVscodeOperations(manifest,captures[0],captures[1]);
+  if(measurement){
+    if(!result.comparable){
+      writeFileSync(join(output,"opening-invalid.json"),JSON.stringify({comparable:false,cases:result.cases.map(c=>({id:c.id,comparable:c.comparable,legacy:c.legacy.problems,typescript:c.typescript.problems}))},null,2),{flag:"wx"});
+      throw Error("paired opening measurement conditions or correctness differ");
+    }
+    writeFileSync(join(output,"opening-distribution.json"),JSON.stringify(result,null,2),{flag:"wx"});
+    console.log("Paired opening distribution complete; repeated native Source and other operations remain unmeasured.");return;
+  }
   // Smoke is protocol evidence only, retain the raw normalized observations
   // but do not publish n=1 comparison ratios as performance findings.
   writeFileSync(join(output,"smoke-correctness.json"),JSON.stringify({comparable:result.comparable,caseResults:result.cases.map(c=>({id:c.id,comparable:c.comparable,
