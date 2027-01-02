@@ -16,3 +16,13 @@ test("measurement requires complete exact schedule and persistent identity; null
   const results=fixture();validateNativeDragCohort("measurement",results);const summary=summarizeNativeDragMeasurement("measurement",results);assert.equal(summary.legacy?.timing.firstAdvanceMs.available,0);assert.equal(summary.legacy?.timing.firstAdvanceMs.statistics,null);assert.equal(summary.typescript?.timing.firstAdvanceMs.statistics?.p50,20);assert.equal(summary.typescript?.measuredAttempts,21);assert.equal(summary.legacy?.backend.motionPartEvaluations.statistics,null);assert.equal(summary.typescript?.backend.motionPartEvaluations.available,21);assert.equal(summary.typescript?.dispatchLags.plannedToSendMs.offeredDispatches,1260);assert.equal(summary.typescript?.lastMatchPhases.hold,21);
   assert.throws(()=>summarizeNativeDragMeasurement("cycle-smoke",results));assert.throws(()=>summarizeNativeDragMeasurement("measurement",results.slice(0,-1)));assert.throws(()=>validateNativeDragCohort("measurement",results.map((r,i)=>i===4?{...r,documentId:"reopened"}:r)));assert.throws(()=>validateNativeDragCohort("measurement",results.map((r,i)=>i===4?{...r,beforeVersion:r.beforeVersion+1,afterVersion:r.afterVersion+1}:r)));
 });
+
+test("partial availability is counted but never presented as a full-cohort percentile",()=>{
+  const results=fixture().map(r=>r.slot.side==="typescript"&&r.slot.phase==="measured"&&r.slot.index===0
+    ?{...r,metrics:{...r.metrics!,firstAdvanceMs:null,lastMoveToMatchingFrameMs:null,lastMatchPhase:null},backendCounters:{...r.backendCounters!,motionPartEvaluations:null}}:r);
+  const summary=summarizeNativeDragMeasurement("measurement",results);
+  for(const metric of [summary.typescript!.timing.firstAdvanceMs,summary.typescript!.timing.lastMoveToMatchingFrameMs,summary.typescript!.backend.motionPartEvaluations]){
+    assert.deepEqual(metric,{attempts:21,available:20,unavailable:1,statistics:null});
+  }
+  assert.equal(summary.typescript!.timing.releaseToFinalFrameMs.statistics?.p50,200);
+});
