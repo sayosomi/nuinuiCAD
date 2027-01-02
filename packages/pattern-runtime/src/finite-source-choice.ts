@@ -29,7 +29,7 @@ const roles:Readonly<Record<string,Readonly<Record<string,readonly FiniteValue[]
 // The same role can be authored in an explicitly typed SDK options record
 // before a call. Only the actual SDK property declaration owns that domain.
 const sdkOptionOwners:Readonly<Record<string,string>>={Style:'style',OffsetLineOptions:'offsetLine',PolylineOptions:'polyline',JoinOptions:'join',
-  OnLineOptions:'onLine',IntersectionOptions:'intersection',TangentOffsetOptions:'tangentOffset',CommonTangentOptions:'commonTangent',ArcOptions:'arc',
+  OnLineOptions:'onLine',ExtractInput:'extract',IntersectionOptions:'intersection',TangentOffsetOptions:'tangentOffset',CommonTangentOptions:'commonTangent',ArcOptions:'arc',
   ExtendTrimOptions:'extendTrim',EdgeOptions:'edge',CornerOptions:'corner',LineAngleInput:'lineAngle',TransformOptions:'transform'}
 function optionsPropertyChoices(declaration:ts.Declaration|undefined):readonly FiniteValue[]|undefined{
   if(!declaration||!ts.isPropertySignature(declaration))return
@@ -82,12 +82,25 @@ function argumentOwner(checker:ts.TypeChecker,node:ts.Expression){
   if(prop&&(!object||!ownProperty(object,prop)))return
   const argument=object??node,call=ts.isCallExpression(argument.parent)&&argument.parent.arguments.includes(argument)?argument.parent:undefined
   if(!call||call.questionDotToken||call.arguments.some(ts.isSpreadElement))return
-  const signature=checker.getResolvedSignature(call),decl=signature?.getDeclaration(),parameter=decl?.parameters[call.arguments.indexOf(argument)]
-  if(!decl||!parameter||!ts.isIdentifier(parameter.name)||parameter.dotDotDotToken)return
-  const parameterType=checker.getTypeAtLocation(parameter),constraint=checker.getBaseConstraintOfType(parameterType)??parameterType
+  const signature=checker.getResolvedSignature(call),decl=signature?.getDeclaration(),index=call.arguments.indexOf(argument),parameter=decl?.parameters[index]
+  if(!signature||!decl||!parameter||!ts.isIdentifier(parameter.name)||parameter.dotDotDotToken)return
+  // Inference may change after replacing a finite literal. An explicit
+  // type argument or a pre-instantiated callable alias is an authored
+  // constraint that remains fixed across the edit. Resolve the exact
+  // declaration in the callee's pre-invocation signature roster; absent
+  // or ambiguous generic authority must not widen the instantiated type.
+  const declaredGeneric=!!decl.typeParameters?.length
+  const callableSignatures=checker.getSignaturesOfType(checker.getTypeAtLocation(call.expression),ts.SignatureKind.Call)
+    .filter(candidate=>candidate.getDeclaration()===decl)
+  const prebound=declaredGeneric&&(callableSignatures.length!==1||!callableSignatures[0]!.getTypeParameters()?.length)
+  const explicit=!!call.typeArguments?.length||prebound,instantiated=signature.getParameters()[index]
+  if(explicit&&!instantiated)return
+  const parameterType=explicit?checker.getTypeOfSymbolAtLocation(instantiated!,call):checker.getTypeAtLocation(parameter)
+  const constraint=explicit?parameterType:checker.getBaseConstraintOfType(parameterType)??parameterType
   const role=prop?plainKey(prop.name):parameter.name.text
   const symbol=prop&&role!==undefined?checker.getPropertyOfType(checker.getNonNullableType(constraint),role):undefined
-  const expected=prop?(symbol?checker.getTypeOfSymbolAtLocation(symbol,parameter):undefined):constraint
+  const field=prop?(symbol?checker.getTypeOfSymbolAtLocation(symbol,explicit?call:parameter):undefined):constraint
+  const expected=field&&(explicit?field:checker.getBaseConstraintOfType(field)??field)
   if(!role||!expected)return
   return {call,decl,role,expected,parameter,property:prop,symbol}
 }
@@ -105,18 +118,18 @@ export function proveFiniteSourceChoice(checker:ts.TypeChecker,node:ts.Expressio
   }else{
     // Explicit authored type syntax, not compiler union member order or
     // a singleton inferred from the current literal.
-    let owner:ts.Node=node.parent,type:ts.TypeNode|undefined,propertyChoices:readonly FiniteValue[]|undefined
+    let owner:ts.Node=node.parent,type:ts.TypeNode|undefined,propertyChoices:readonly FiniteValue[]|undefined,propertyExpected:ts.Type|undefined
     if((ts.isVariableDeclaration(owner)||ts.isParameter(owner))&&owner.initializer===node)type=owner.type
     else if(ts.isPropertyAssignment(owner)&&owner.initializer===node&&ts.isObjectLiteralExpression(owner.parent)&&ownProperty(owner.parent,owner)){
       const context=checker.getContextualType(owner.parent),name=plainKey(owner.name),symbol=context&&name!==undefined?checker.getPropertyOfType(context,name):undefined
-      const ds=symbol?.declarations;if(ds?.length===1){type=declarationType(ds[0]);propertyChoices=optionsPropertyChoices(ds[0])}
+      const ds=symbol?.declarations;if(ds?.length===1){type=declarationType(ds[0]);propertyChoices=optionsPropertyChoices(ds[0]);if(propertyChoices&&symbol)propertyExpected=checker.getTypeOfSymbolAtLocation(symbol,owner)}
     }else if(argument&&!argument.property&&authorPath(argument.decl.getSourceFile().fileName)!==undefined){
       if(!ts.isFunctionDeclaration(argument.decl)&&!ts.isArrowFunction(argument.decl)&&!ts.isFunctionExpression(argument.decl))return
       if(argument.decl.typeParameters?.length)return
       type=argument.parameter.type;owner=argument.call
     }
     if(!type||overlaps(owner)||overlaps(type))return
-    values=propertyChoices??orderedType(checker,type);expected=checker.getTypeFromTypeNode(type)
+    values=propertyChoices??orderedType(checker,type);expected=propertyExpected??checker.getTypeFromTypeNode(type)
     const contextual=checker.getContextualType(node)
     if(contextual&&values&&!fits(checker,contextual,values))return
   }

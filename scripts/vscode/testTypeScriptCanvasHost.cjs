@@ -6301,6 +6301,36 @@ const testFiniteChoiceCold=async extension=>{
   const terminal=await renderedAfter(recovered.generation);assert.ok(terminal.diagnostic?.includes('internal'));assert.ok(!terminal.geometry?.length,'terminal choice diagnostic retires visual pending history')
   write({step:'finite cold real Source-only normal activation, typed imported choice, boolean, native numeric, Palette/context, current ordinary Canvas, downstream geometry diagnostic, native Undo/Redo PASS',locale})
   await cmd('workbench.action.closeAllEditors')
+  const extractDoc=await open('finite-choice-extract.ts'),extractInitial=extractDoc.getText()
+  let extractText=extractInitial
+  const extractStep=async(name,oldToken,nextToken,direction,available=true)=>{
+    const ed=vscode.window.activeTextEditor;assert.equal(ed.document,extractDoc)
+    const line=extractText.indexOf('const '+name+'=' )>=0?extractText.indexOf('const '+name+'='):extractText.indexOf('const '+name+':')
+    const marker=name==='fixedExtract'||name==='aliasExtract'?extractText.indexOf('line,',line)+5:extractText.indexOf('left:',line)+5
+    const at=extractText.indexOf(oldToken,marker)
+    assert.ok(line>=0&&marker>=line&&at>=marker&&at<extractText.indexOf('\n',line),name)
+    ed.selection=new vscode.Selection(extractDoc.positionAt(at),extractDoc.positionAt(at+oldToken.length))
+    await cmd('workbench.action.focusActiveEditorGroup')
+    await until(async()=>vscode.window.activeTextEditor===ed&&extractDoc.getText(ed.selection)===oldToken&&(await context()).step===available,'exact generic Extract Source choice '+name)
+    const version=extractDoc.version,expected=extractText.slice(0,at)+nextToken+extractText.slice(at+oldToken.length)
+    write({step:'finite cold key '+direction+' '+name,sourceOnly:panels('nuinuiCAD.tsCanvas')===0,available})
+    const markerFile=path.join(root,'finite-key-'+direction+'-'+name+'.json')
+    await until(()=>fs.existsSync(markerFile),'actual trusted Extract shortcut '+name)
+    const input=JSON.parse(fs.readFileSync(markerFile,'utf8'));assert.equal(input.length,1);assert.ok(input[0].trusted&&input[0].sourceFocus)
+    if(available){await until(()=>extractDoc.getText()===expected,'actual generic Extract Source edit '+name);assert.equal(extractDoc.version,version+1);extractText=expected}
+    else {await new Promise(resolve=>setTimeout(resolve,150));assert.equal(extractDoc.version,version);assert.equal(extractDoc.getText(),extractText)}
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  }
+  await extractStep('namedExtract',"'start'","'end'",'Forward')
+  await extractStep('namedExtract',"'end'","'start'",'Backward')
+  await extractStep('typedExtract',"'start'","'end'",'Forward')
+  await extractStep('broadExtract',"'start'","'end'",'Forward')
+  await extractStep('fixedExtract',"'start'","'end'",'Forward',false)
+  await extractStep('aliasExtract',"'start'","'end'",'Forward',false)
+  await extractStep('aliasBroad',"'start'","'end'",'Forward')
+  assert.equal(extractDoc.getText(),extractInitial.replace("typedExtract:ExtractInput={source:line,left:'start'","typedExtract:ExtractInput={source:line,left:'end'").replace("broadExtract=extract<PathEndpoint,PathEndpoint>({source:line,left:'start'","broadExtract=extract<PathEndpoint,PathEndpoint>({source:line,left:'end'").replace("aliasBroad=broadAlias({source:line,left:'start'","aliasBroad=broadAlias({source:line,left:'end'"))
+  write({step:'actual Source-only generic Extract named, typed input, explicit broad, narrowed negative PASS',locale})
+  await cmd('workbench.action.closeAllEditors')
 }
 
 const testCurveSideStep=async()=>{
@@ -8183,6 +8213,23 @@ const testNamedObjectAssist=async(extension)=>{
   assert.equal(panels('nuinuiCAD.tsCanvas'),0)
   assert.ok(!(await history()).some(row=>row.type==='rendered'),'no Canvas/Worker render during Source-only roster')
   write({step:'actual cold keyboard Named object add selected declarations / target roster / Undo Redo / Escape / stale PASS',locale})
+  const local=await open('named-local-public.ts'),localText=local.getText(),localVersion=local.version
+  const base=vscode.Uri.file(path.join(root,'named-local-base.ts')),baseText=fs.readFileSync(base.fsPath,'utf8')
+  const localEditor=vscode.window.activeTextEditor,localAt=localText.indexOf('const cutting=')
+  assert.ok(localEditor&&localEditor.document===local&&localAt>=0)
+  localEditor.selection=new vscode.Selection(local.positionAt(localAt),local.positionAt(localAt))
+  await cmd('workbench.action.focusActiveEditorGroup')
+  await until(async()=>vscode.window.activeTextEditor===localEditor&&(await context()).namedMemberEditAvailable,'actual local public member target')
+  write({step:'Named local public edit'})
+  await until(()=>local.getText()===localText.replace('cutting={side,upper}','cutting={upper}'),'actual local nonescaping public member removal')
+  assert.equal(local.version,localVersion+1)
+  assert.equal(fs.readFileSync(base.fsPath,'utf8'),baseText)
+  await vscode.window.showTextDocument(local,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  await cmd('workbench.action.focusActiveEditorGroup');write({step:'Named local public undo'})
+  await until(()=>local.getText()===localText,'actual local public removal native Undo')
+  assert.equal(local.version,localVersion+2);assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  assert.ok(!(await history()).some(row=>row.type==='rendered'),'no Canvas/Worker during local public member editing')
+  write({step:'local Canvas-only Part public member removal with imported geometry and standard Undo PASS',locale})
   await cmd('workbench.action.closeAllEditors')
 }
 const testNamedSource=async()=>{

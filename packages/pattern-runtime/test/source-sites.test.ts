@@ -1557,7 +1557,7 @@ test('Named membership preserves exact retained property text and trailing style
 })
 test('Named membership locks public, inline and comment-adjacent rows and rejects local broken reference',()=>{
   for(const body of ['return {drawing:{cutting},refs:{cutting}}','return {cutting}','const refs={base};return {drawing:{cutting},refs}']){
-    const edit=membership(membershipFixture('side, upper',body))
+    const edit=membership(membershipFixture('side, upper',body).replace('const Draw=','export const Draw='))
     assert.deepEqual(edit.inspection?.rows.filter(row=>row.selected).map(row=>row.locked),['public','public'])
     assert.equal(edit.propose(['upper']),undefined)
     if(body!=='return {cutting}')assert.ok(edit.propose(['side','upper','extra']),body)
@@ -1592,4 +1592,53 @@ test('Named membership rejects unsafe existing property keys and preserves full-
   assert.ok(patched)
   assert.ok(patched.includes('       extra,\r\n '),'original member indent and trailing comma preserved')
   assert.equal(patched.replaceAll('\r\n','').includes('\n'),false)
+})
+
+
+test('Named public membership may remove an unused key only from a nonexported Canvas-only Part',()=>{
+  const text=membershipFixture('side, upper','return {drawing:{cutting},refs:{cutting}}')
+  const edit=membership(text)
+  assert.deepEqual(edit.inspection?.rows.filter(row=>row.selected).map(row=>row.locked),[undefined,undefined])
+  assert.equal(edit.patch(['upper']),text.replace('{side, upper}','{upper}'))
+  const alternate=text.replace('draw:()=>Draw({})','draw:()=>{return Draw({})}')
+  assert.ok(membership(alternate).propose(['upper']))
+  assert.ok(membership(text+'\nfunction unrelated(Draw:number){return Draw};const other={Draw:1}').propose(['upper']))
+  const imported=text.replace('const Draw=',"import {anchor} from './base.ts'\nconst Draw=").replace('const base=point(0,0)','const base=anchor')
+  const input={...snapshot(imported),files:[{path:'entry.ts',text:imported},{path:'base.ts',text:"import {point} from '@nuinuicad/sdk'; export const anchor=point(0,0)"}]}
+  const start=imported.indexOf('const cutting'),selection={start,end:start},inspection=inspectNamedObjectMemberEdit(input,'entry.ts',selection)
+  assert.ok(inspection)
+  const proposed=proposeNamedObjectMemberEdit(input,'entry.ts',selection,['upper'],inspection)
+  assert.ok(proposed?.length)
+  assert.equal(proposed[0]?.newText,'{upper}')
+  assert.equal(proposeNamedObjectMemberEdit({...input,files:[input.files[0]!,{path:'base.ts',text:input.files[1]!.text+'\n'}]},'entry.ts',selection,['upper'],inspection),undefined)
+
+  for(const variant of [
+    text.replace('const Draw=','export const Draw='),
+    text+'\nexport {Draw as Alias}',
+    text+'\nexport default Draw',
+    text+'\nexport type Exposed=typeof Draw',
+    text+'\nconst alias=Draw',
+    text+'\nconst escaped={Draw}',
+    text+'\nconst dynamic=eval("1")',
+    text+"\nimport {unresolved} from './missing.ts'",
+    text+'\nconst materialized=Draw({})',
+    text.replace('draw:()=>Draw({})','draw:()=>{const result=Draw({});return result}'),
+    text.replace('draw:()=>Draw({})','draw:()=>true?Draw({}):Draw({})'),
+    text.replace('return {drawing:{cutting},refs:{cutting}}','const n=cutting.side.length;return {drawing:{cutting},refs:{cutting,n}}')
+  ]){
+    const unsafe=membership(variant)
+    assert.ok(unsafe.inspection,variant)
+    assert.equal(unsafe.propose(['upper']),undefined,variant)
+  }
+})
+
+test('Named membership must not remove through unproven identity-returning presentation aliases',()=>{
+  const base=membershipFixture('side, upper','const styled=style(cutting,{color:"accent"});return {drawing:{styled},refs:{styled}}')
+    .replace('canvas,definePart,point,segment,','canvas,definePart,point,segment,style,').replace('const Draw=','export const Draw=')
+  const edit=membership(base)
+  assert.equal(edit.inspection,undefined,'an exported presentation alias can publish the same record')
+  assert.equal(edit.propose(['upper']),undefined)
+  const local=base.replace('export const Draw=','const Draw=').replace('return {drawing:{styled},refs:{styled}}','const count=Object.keys(styled).length;return {drawing:{styled},refs:{count}}')
+  assert.equal(membership(local).inspection,undefined,'dynamic reads through the returned identity cannot be proved')
+  assert.equal(membership(local).propose(['upper']),undefined)
 })

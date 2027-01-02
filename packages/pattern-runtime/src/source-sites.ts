@@ -2026,15 +2026,59 @@ export function planNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:R
 
 
 // Edit the membership of one exact finite Named literal. Existing geometry
-// declarations remain untouched. Until reverse caller ownership is known,
-// public records and ambiguous/comment-bearing properties are locked for
-// removal, while safe additions use the same canonical authoring analysis.
+// declarations remain untouched. Public records without a closed consumer
+// proof and ambiguous/comment-bearing properties are locked for removal;
+// additions share the canonical authoring analysis.
 export type NamedObjectMemberEditRow=Readonly<{name:string;kind:ReturnGeometryCandidate['kind'];selected:boolean;sourceName?:string;locked?:'public'|'binding'|'comment'}>
 export type NamedObjectMemberEditInspection=Readonly<{target:number;name:string;rows:readonly NamedObjectMemberEditRow[]}>
 const memberEditReceipts=new WeakMap<NamedObjectMemberEditInspection,Readonly<{
   target:NamedObjectAdditionAnalysis['targets'][number];file:string;selection:Span;sources:ReadonlyMap<string,string>
 }>>()
-function memberEditPublic(target:NamedObjectTarget,checker:ts.TypeChecker){
+// A local Part's public reference is not necessarily a module API. The
+// canonical Canvas entry is an opaque SDK identity: author code cannot obtain
+// a Part result from that callback. Establish this narrow closed consumer set
+// by actual declaration and symbol, never by missing reverse imports.
+function localPartCanvasOnly(target:NamedObjectTarget,checker:ts.TypeChecker,program:ts.Program):boolean{
+  const part=returnPartCall(target.callback)?.call,declaration=part?.parent
+  if(!part||!declaration||!ts.isVariableDeclaration(declaration)||declaration.initializer!==part||!ts.isIdentifier(declaration.name)||
+    !ts.isVariableDeclarationList(declaration.parent)||!(declaration.parent.flags&ts.NodeFlags.Const)||!ts.isVariableStatement(declaration.parent.parent))return false
+  const source=declaration.getSourceFile(),declarationName=declaration.name
+  if(declaration.parent.parent.parent!==source||!ts.isExternalModule(source)||program.getSyntacticDiagnostics(source).length||program.getSemanticDiagnostics(source).length)return false
+  const symbol=checker.getSymbolAtLocation(declaration.name),module=checker.getSymbolAtLocation(source)
+  if(!symbol||!module||symbol.valueDeclaration!==declaration||symbol.declarations?.length!==1)return false
+  const exports=checker.getExportsOfModule(module)
+  if(exports.some(item=>(item.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(item):item)===symbol))return false
+  function actualCanvasCall(id:ts.Identifier):boolean{
+    const call=id.parent
+    if(!ts.isCallExpression(call)||call.expression!==id||call.questionDotToken||call.arguments.some(ts.isSpreadElement))return false
+    let result:ts.Node=call
+    while(ts.isParenthesizedExpression(result.parent)&&result.parent.expression===result)result=result.parent
+    let callback:ts.Node=result.parent
+    if(ts.isReturnStatement(callback)&&callback.expression===result&&ts.isBlock(callback.parent)&&callback.parent.statements.length===1)callback=callback.parent.parent
+    if(!ts.isArrowFunction(callback)&&!ts.isFunctionExpression(callback)||callback.parameters.length||callback.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword)||
+      ts.isFunctionExpression(callback)&&callback.asteriskToken)return false
+    if(!ts.isBlock(callback.body)&&callback.body!==result)return false
+    const owner=returnPartCall(callback)
+    if(!owner?.explicit||!sdkValue(checker,owner.call.expression,'canvas')||owner.call.questionDotToken)return false
+    const view=owner.call.parent
+    return ts.isVariableDeclaration(view)&&view.initializer===owner.call&&ts.isIdentifier(view.name)&&ts.isVariableDeclarationList(view.parent)&&
+      !!(view.parent.flags&ts.NodeFlags.Const)&&ts.isVariableStatement(view.parent.parent)&&view.parent.parent.parent===source
+  }
+  let uses=0,invalid=false
+  function visit(node:ts.Node){
+    if(invalid)return
+    // Direct dynamic evaluation cannot participate in a finite symbol-use proof.
+    if(ts.isIdentifier(node)&&node.text==='eval'){invalid=true;return}
+    if(ts.isIdentifier(node)&&node!==declarationName&&node.text===declarationName.text){
+      const actual=ts.isShorthandPropertyAssignment(node.parent)&&node.parent.name===node?checker.getShorthandAssignmentValueSymbol(node.parent):checker.getSymbolAtLocation(node)
+      if(actual===symbol){uses++;if(!actualCanvasCall(node))invalid=true}
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(source)
+  return !invalid&&uses>0
+}
+function memberEditPublic(target:NamedObjectTarget,checker:ts.TypeChecker,program:ts.Program){
   // The explicit return envelope is the public/reference boundary. The
   // current forward source graph cannot prove unseen reverse callers of
   // a record exposed under refs. Do not infer privacy from missing uses.
@@ -2062,7 +2106,7 @@ function memberEditPublic(target:NamedObjectTarget,checker:ts.TypeChecker){
     }
     return ts.forEachChild(node,refers)===true
   }
-  return refers(root)
+  return refers(root)&&!localPartCanvasOnly(target,checker,program)
 }
 function namedMemberCommas(source:ts.SourceFile,object:ts.ObjectLiteralExpression){
   const list=object.getChildren(source).find(child=>child.kind===ts.SyntaxKind.SyntaxList)
@@ -2079,7 +2123,7 @@ function memberRows(entry:NamedObjectAdditionAnalysis['targets'][number]):readon
   const {analysis,target}=entry,{source,object,existingMembers}=analysis,checker=analysis.program.getTypeChecker()
   const commas=namedMemberCommas(source,object)
   if(!commas||existingMembers.length!==object.properties.length)return undefined
-  const publicRecord=memberEditPublic(target,checker)
+  const publicRecord=memberEditPublic(target,checker,analysis.program)
   const rows:NamedObjectMemberEditRow[]=existingMembers.map((member,index)=>{
     const {property,binding}=member,next=object.properties[index+1]
     // Adjacent comment trivia stays anchored to its author-written member.

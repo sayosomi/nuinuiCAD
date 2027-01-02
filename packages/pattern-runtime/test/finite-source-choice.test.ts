@@ -80,3 +80,63 @@ const t3=tangentOffset(curve,a,{distance:1,curveSide:/*invalid*/'x'});const t4=t
     expect(advanceFiniteSourceReceipt(receipt,index,indexNumericSource(changed+'\n'),scope,updated,edit,choice)).toBeUndefined()
   })
 })
+
+it('covers named generic extract branches and separately typed SDK option records without widening narrowed fields',()=>{
+  const text=header+`import type {ExtractInput,PathEndpoint} from '@nuinuicad/sdk'
+const x=extract({source:line,left:/*namedLeft*/'start',right:/*namedRight*/'end'})
+const opts:ExtractInput={source:line,left:/*typedLeft*/'start',right:/*typedRight*/'end'}
+const optExtract=extract(opts)
+const endpoints:ExtractInput<PathEndpoint,PathEndpoint>={source:line,left:/*explicitLeft*/'start',right:/*explicitRight*/'end'}
+const restricted:ExtractInput<'start','end'>={source:line,left:/*restrictedLeft*/'start',right:/*restrictedRight*/'end'}
+const mixed:ExtractInput={source:line,left:a,right:/*mixedRight*/'end'}
+const fixed=extract<'start','end'>(line,/*fixedLeft*/'start',/*fixedRight*/'end')
+const fixedNamed=extract<'start','end'>({source:line,left:/*fixedNamedLeft*/'start',right:/*fixedNamedRight*/'end'})
+const both=extract<PathEndpoint,PathEndpoint>({source:line,left:/*bothLeft*/'start',right:/*bothRight*/'end'})`
+  const {select}=fixture(text)
+  const actual=Object.fromEntries(['namedLeft','namedRight','typedLeft','typedRight','explicitLeft','explicitRight','restrictedLeft','restrictedRight','mixedRight','fixedLeft','fixedRight','fixedNamedLeft','fixedNamedRight','bothLeft','bothRight'].map(name=>[name,select(name).kind]))
+  expect(actual).toEqual({namedLeft:'choice',namedRight:'choice',typedLeft:'choice',typedRight:'choice',explicitLeft:'choice',explicitRight:'choice',restrictedLeft:'choiceRefused',restrictedRight:'choiceRefused',mixedRight:'choice',fixedLeft:'choiceRefused',fixedRight:'choiceRefused',fixedNamedLeft:'choiceRefused',fixedNamedRight:'choiceRefused',bothLeft:'choice',bothRight:'choice'})
+})
+
+it('covers each current named SDK role and respects explicitly fixed generic option domains',()=>{
+  const text=header+`const t=tangentOffset({line:curve,base:a,distance:1,curveSide:/*tc*/'convex'})
+const off=offsetLine({sources:[line],distance:1,side:/*os*/'left',closed:/*oc*/false,suppressTrimWarnings:/*ow*/true})
+const tan=commonTangent({first:arc1,second:arc1,kind:/*tk*/'external',side:/*ts*/'left'})
+const ar=arc({center:a,radius:10,startAngle:0,endAngle:90,direction:/*ad*/'clockwise'})
+const on=onLine({path:line,distance:2,from:/*of*/'end'})
+const ex=extract({source:line,left:/*el*/'start',right:/*er*/'end'})
+const trim=extendTrim({source:line,endpoint:/*te*/'end',target:b})
+const e=edge({line1:line,endpoint1:/*e1*/'start',line2:line,endpoint2:/*e2*/'end'})
+const co=corner({line1:line,endpoint1:/*c1*/'start',line2:line,endpoint2:/*c2*/'end',radius:3})
+const an=lineAngle({line1:line,endpoint1:/*a1*/'start',line2:line,endpoint2:/*a2*/'end'})
+const p=polyline({points:[a,b],closed:/*pc*/true}), j=join({paths:[line],closed:/*jc*/false}), i=intersection({line1:line,line2:line,index:1,extensions:/*ie*/true})
+const tr=transform({source:line,from:a,mirrorX:/*tm*/false})
+const fixed=offsetLine<{side:'left'}>([line],1,{side:/*fixed*/'left'})
+const allowed=offsetLine<{side:'left'|'right'}>([line],1,{side:/*allowed*/'right'})`
+  const {select}=fixture(text)
+  const groups:readonly [readonly string[],readonly (string|boolean)[]][]=[
+    [['tc'],['convex','concave']],[['os','allowed'],['right','left']],[['oc','ow','pc','jc','ie','tm'],[false,true]],
+    [['tk'],['external','internal']],[['ts'],['left','right']],[['ad'],['counterclockwise','clockwise']],
+    [['of','el','er','te','e1','e2','c1','c2','a1','a2'],['start','end']]
+  ]
+  for(const [labels,values] of groups)for(const label of labels)expect(select(label),label).toMatchObject({kind:'choice',values})
+  expect(select('fixed')).toEqual({kind:'choiceRefused'})
+})
+
+
+it('retains explicit instantiated types through checked SDK callable alias annotations and chains',()=>{
+  const text=header+`import type {PathEndpoint} from '@nuinuicad/sdk'
+const narrow:typeof extract<'start','end'>=extract
+const x=narrow(line,/*narrowLeft*/'start',/*narrowRight*/'end')
+const y=narrow({source:line,left:/*narrowNamedLeft*/'start',right:/*narrowNamedRight*/'end'})
+const chain=narrow
+const z=chain(line,/*narrowChain*/'start','end')
+const restricted:typeof offsetLine<{side:'left'}>=offsetLine
+const q=restricted([line],1,{side:/*narrowOffset*/'left'})
+const broad:typeof extract<PathEndpoint,PathEndpoint>=extract
+const v=broad({source:line,left:/*broadLeft*/'start',right:/*broadRight*/'end'})
+const generic:typeof extract=extract
+const w=generic(line,/*genericLeft*/'start','end')`
+  const {select}=fixture(text)
+  for(const name of ['narrowLeft','narrowRight','narrowNamedLeft','narrowNamedRight','narrowChain','narrowOffset'])expect(select(name),name).toEqual({kind:'choiceRefused'})
+  for(const name of ['broadLeft','broadRight','genericLeft'])expect(select(name),name).toMatchObject({kind:'choice',values:['start','end']})
+})
