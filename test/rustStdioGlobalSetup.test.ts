@@ -12,7 +12,8 @@ const existingTargetFiles = [
   targetFile("test/rootConstPointRust.integration.test.ts"),
   targetFile("test/vscodeGraphForwarding.integration.test.tsx"),
   targetFile("vscode-extension/src/multiDocumentHost.test.ts"),
-  targetFile("src/model/referencePickCandidateScopes.test.ts")
+  targetFile("src/model/referencePickCandidateScopes.test.ts"),
+  targetFile("src/node/rustLabelPreview.integration.test.ts")
 ];
 const constReaderTargetFile=targetFile("test/constReaderRust.integration.test.ts");
 const migratedTargetFiles = [
