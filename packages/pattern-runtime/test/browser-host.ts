@@ -73,6 +73,8 @@ const host = {
     return {result,current:row.session.result===row.expected,overlay:row.session.coldComputedProbe(row.expected),readUnchanged:JSON.stringify(before)===JSON.stringify(row.session.selectiveReadContext(row.expected)),ordinaryReveals:row.session.computedReveals(row.expected),traffic:row.traffic.map(t=>t.traffic)}
   },
   coldCancel:(slot:number)=>coldSessions.get(slot)!.session.cancelColdComputedProbe(),
+  coldRetire:(slot:number,intent:import('../src/cold-probe-contract.ts').ColdProbeIntent)=>coldSessions.get(slot)!.session.retireColdComputedProbe(intent),
+  coldClose:(slot:number)=>coldSessions.get(slot)!.session.stop(),
   coldState:(slot:number)=>{
     const row=coldSessions.get(slot)!;return {current:row.session.result===row.expected,overlay:row.session.coldComputedProbe(row.expected),traffic:row.traffic.map(t=>t.traffic)}
   },

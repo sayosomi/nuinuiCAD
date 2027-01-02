@@ -79,8 +79,8 @@ export class PatternSession {
   private set paintCache(value:PaintSnapshot){if(value)paintSnapshots.set(this.paintCustody,value);else paintSnapshots.delete(this.paintCustody)}
   private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectiveRanges?:CanvasRangeMembership; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; privateArtifact?:Uint8Array; privateBundle?:string; directMotion?:Readonly<{plan:SelectivePlan;predecessor:PatternSession;result:ExecutionResult;values:readonly number[]}>; computed?:readonly ComputedReveal[] } | undefined
 
-  private coldActive:{transport:BrowserWorkerTransport;sequence:number}|undefined
-  private coldAccepted:{expected:ExecutionResult;computed:ComputedReveal}|undefined
+  private coldActive:{transport:BrowserWorkerTransport;sequence:number;intent:ColdProbeIntent}|undefined
+  private coldAccepted:{expected:ExecutionResult;computed:ComputedReveal;intent:ColdProbeIntent}|undefined
   private coldIntent:ColdProbeIntent|undefined
   private coldPredecessor:string|undefined
   private coldGeneration=0
@@ -90,6 +90,11 @@ export class PatternSession {
   cancelColdComputedProbe(){
     const active=this.coldActive;this.coldActive=undefined;this.coldAccepted=undefined;this.coldIntent=undefined
     active?.transport.dispose()
+  }
+  retireColdComputedProbe(intent:ColdProbeIntent){
+    const current=this.coldIntent??this.coldActive?.intent??this.coldAccepted?.intent
+    if(!current||current.id!==intent.id||current.predecessor!==intent.predecessor||current.generation!==intent.generation||current.file!==intent.file||current.offset!==intent.offset)return false
+    this.cancelColdComputedProbe();return true
   }
   coldComputedProbe(expected:ExecutionResult){
     this.authorityChanged()
@@ -130,7 +135,7 @@ export class PatternSession {
     let transport:ExecutionTransport
     try{transport=this.factory()}catch{return}
     if(!(transport instanceof BrowserWorkerTransport)){transport.dispose();return}
-    const pending={transport,sequence:this.sequence};this.coldActive=pending
+    const pending={transport,sequence:this.sequence,intent};this.coldActive=pending
     const request=prepareColdProbeRequest(captured,bytes)
     const timer=setTimeout(()=>transport.dispose(),this.timeoutMs)
     try{
@@ -139,7 +144,7 @@ export class PatternSession {
       if(this.coldActive!==pending||this.sequence!==pending.sequence||this.latest!==prior||reply.status!=='cold-probe'||!consumeColdProbeReply(reply,request))return
       const computed=validColdProbe(plan,captured.target,decodeColdProbeReceipt(reply.coldProbeWire),captured.id)
       if(!computed)return
-      this.coldAccepted={expected,computed}
+      this.coldAccepted={expected,computed,intent}
       return {computed:structuredClone(computed),reply}
     }catch{return}
     finally{clearTimeout(timer);if(this.coldActive===pending)this.coldActive=undefined;transport.dispose()}

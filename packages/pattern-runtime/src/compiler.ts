@@ -385,21 +385,30 @@ export function inspectColdComputedTopology(plan:SelectivePlan,snapshot:PatternS
 // The Host must eventually pin its own accepted predecessor/publication;
 // this raw engine handle is not a committed session or Canvas authority.
 export type ColdProbePreparation=import('./cold-probe-contract.ts').ColdProbePreparation
-const coldProbeGenerations=new WeakMap<SelectivePlan,Map<string,{token:symbol;serial:number}>>()
+const coldProbeGenerations=new WeakMap<SelectivePlan,Map<string,{token:symbol;serial:number;id:string;intent?:import('./cold-probe-contract.ts').ColdProbeIntent}>>()
 const coldProbePreparations=new WeakMap<ColdProbePreparation,{predecessor:SelectivePlan;generation:symbol;generationKey:string;plan:SelectivePlan;target:ColdComputedTopology;bundleHash:string;intent?:import('./cold-probe-contract.ts').ColdProbeIntent}>()
 const digest=(bytes:string|Uint8Array)=>createHash('sha256').update(bytes).digest('hex')
-export function retireColdComputedProbe(plan:SelectivePlan,predecessor?:string){
-  if(predecessor===undefined)coldProbeGenerations.delete(plan)
-  else coldProbeGenerations.get(plan)?.delete(predecessor)
+// Retirement of an older intent cannot retire a newer compiler request.
+// The raw engine test lane has no browser predecessor and is independent.
+export function retireColdComputedProbe(plan:SelectivePlan,intent?:import('./cold-probe-contract.ts').ColdProbeIntent){
+  const pending=coldProbeGenerations.get(plan),key=intent?.predecessor??'',current=pending?.get(key)
+  if(!current||intent&&(current.id!==intent.id||current.serial!==intent.generation||!isDeepStrictEqual(current.intent,intent)))return false
+  return pending!.delete(key)
 }
+// Explicit owner/session closure retires its complete pending lane, not
+// any other session using the same immutable compiler plan.
+export function retireColdComputedProbeSession(plan:SelectivePlan,predecessor:string){
+  return coldProbeGenerations.get(plan)?.delete(predecessor)??false
+}
+
 export async function prepareColdComputedProbe(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,offset:number,wasm:Uint8Array,intent?:import('./cold-probe-contract.ts').ColdProbeIntent):Promise<ColdProbePreparation>{
   if(intent&&(!intent.id||!intent.predecessor||(!Number.isSafeInteger(intent.generation)||intent.generation<=0)||intent.file!==file||intent.offset!==offset))throw Error('Invalid cold probe host intent')
   const capturedIntent=intent&&Object.freeze(structuredClone(intent)),id=capturedIntent?.id??randomUUID(),wasmHash=digest(wasm)
   const generation=Symbol(),generationKey=capturedIntent?.predecessor??'',serial=capturedIntent?.generation??0
-  const pending=coldProbeGenerations.get(plan)??new Map<string,{token:symbol;serial:number}>()
+  const pending=coldProbeGenerations.get(plan)??new Map<string,{token:symbol;serial:number;id:string;intent?:import('./cold-probe-contract.ts').ColdProbeIntent}>()
   const previous=pending.get(generationKey)
   if(capturedIntent&&(previous&&serial<=previous.serial||!previous&&pending.size>=64))throw Error('Stale or excessive cold probe host intent')
-  pending.set(generationKey,{token:generation,serial});coldProbeGenerations.set(plan,pending)
+  pending.set(generationKey,{token:generation,serial,id,...(capturedIntent?{intent:capturedIntent}:{})});coldProbeGenerations.set(plan,pending)
   try{
     const target=inspectColdComputedTopology(plan,snapshot,entry,authority,file,offset),owned=readPrograms.get(plan)
     if(!target||!owned)throw Error('Unproven cold probe target')

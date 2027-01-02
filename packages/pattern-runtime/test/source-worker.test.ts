@@ -8392,7 +8392,7 @@ export const view=canvas({draw:()=>Draw({})})`
 }))
 
 test('actual isolated Chromium cold probe uses exact current independent session and leaves accepted Canvas untouched',()=>withSourceWorker(async page=>{
-  const {prepareColdComputedProbe,verifyColdComputedProbe}=await import('../src/compiler.ts')
+  const {prepareColdComputedProbe,verifyColdComputedProbe,retireColdComputedProbe,retireColdComputedProbeSession}=await import('../src/compiler.ts')
   const {decodeColdProbeReceipt}=await import('@nuinuicad/sdk/development')
   const text=`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
 const Draw=definePart({draw:()=>{
@@ -8460,7 +8460,11 @@ export const view=canvas({draw:()=>Draw({})})`
   const oldRun=run(0,old)
   await page.waitForFunction(()=>window.patternTest.coldHeld(0))
   const newer=await prepare(0,hidden)
+  assert.equal(retireColdComputedProbe(baseline.selective!,old.intent),false)
+  assert.equal(await page.evaluate(intent=>window.patternTest.coldRetire(0,intent),old.intent!),false)
   const latest=await run(0,newer);assert.ok(latest.result);assert.deepEqual((await state(0)).overlay,latest.overlay)
+  assert.deepEqual(verifyColdComputedProbe(newer,baseline.selective!,snapshot,entry,authority,'entry.ts',hidden,Uint8Array.from(wasm),latest.result.reply),latest.overlay)
+  assert.equal(await page.evaluate(intent=>window.patternTest.coldRetire(0,intent),old.intent!),false)
   // The older actual isolated reply was held after arrival, not fabricated.
   // Releasing it after a new accepted overlay must preserve the newer one.
   await page.evaluate(()=>window.patternTest.coldRelease(0))
@@ -8469,7 +8473,8 @@ export const view=canvas({draw:()=>Draw({})})`
   const retired=await prepare(0,base)
   await page.evaluate(()=>window.patternTest.coldHold(0));const retiredRun=run(0,retired)
   await page.waitForFunction(()=>window.patternTest.coldHeld(0))
-  await page.evaluate(()=>{window.patternTest.coldCancel(0);window.patternTest.coldRelease(0)})
+  assert.equal(retireColdComputedProbe(baseline.selective!,retired.intent),true)
+  assert.equal(await page.evaluate(intent=>{const result=window.patternTest.coldRetire(0,intent);window.patternTest.coldRelease(0);return result},retired.intent!),true)
   const cancelled=await retiredRun;assert.equal(cancelled.result,undefined);assert.equal(cancelled.overlay,undefined);assert.equal(cancelled.current,true)
   const wrongKind=await page.evaluate(({prepared,ordinary,wasm})=>window.patternTest.coldWrongKind(prepared,ordinary,wasm),{prepared:retired,ordinary,wasm:wasmBase64})
   assert.equal(wrongKind.status,'error')
@@ -8480,4 +8485,11 @@ export const view=canvas({draw:()=>Draw({})})`
   await page.waitForFunction(()=>window.patternTest.coldHeld(0))
   await page.evaluate(a=>{window.patternTest.coldChangeAuthority(a);window.patternTest.coldRelease(0)},{...authority,sourceFingerprint:'different-source'})
   assert.equal((await staleRun).result,undefined);assert.equal((await state(0)).current,false)
+  await page.evaluate(a=>window.patternTest.coldChangeAuthority(a),authority)
+  await setup(3);await setup(1);const closing=await prepare(3,base),other=await prepare(1,base)
+  assert.equal(retireColdComputedProbeSession(baseline.selective!,closing.intent!.predecessor),true)
+  await page.evaluate(()=>window.patternTest.coldClose(3))
+  assert.equal((await run(3,closing)).result,undefined)
+  const surviving=await run(1,other);assert.ok(surviving.result)
+  assert.deepEqual(verifyColdComputedProbe(other,baseline.selective!,snapshot,entry,authority,'entry.ts',base,Uint8Array.from(wasm),surviving.result.reply),surviving.overlay)
 }))
