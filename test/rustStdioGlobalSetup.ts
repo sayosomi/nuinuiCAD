@@ -252,6 +252,8 @@ const conditionalStdioTargetTestFiles = new Set([
 const isStdioTargetSpecification = (specification: TestSpecification) => {
   const file = resolve(specification.moduleId);
   return stdioTargetTestFiles.has(file) ||
+    (file === resolve(repositoryRoot, "src/output/outputCore.issue1509.integration.test.ts") &&
+      process.env.ISSUE1509_VALIDATE_ONLY !== "1") ||
     (conditionalStdioTargetTestFiles.has(file) && process.env.VITE_RUN_RUST_PARITY === "1");
 };
 

@@ -1,9 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isAbsolute, join, relative, sep } from "node:path";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileCanonicalText, compileFreshCanonicalText, type TextCompileResult } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
@@ -61,12 +61,27 @@ const bounded = async <T,>(p: Promise<T>) => {
     timer = setTimeout(() => { rust?.dispose(); reject(new Error("#1509 Rust operation exceeded 15s")); }, 15000);
   })]); } finally { clearTimeout(timer); }
 };
+const requireRustStdioSnapshot = (value: unknown): { path: string; sha256: string } => {
+  if (typeof value !== "string" || !isAbsolute(value)) {
+    throw new Error("#1509 requires an absolute injected rustStdioParityBinaryPath");
+  }
+  const stats = lstatSync(value);
+  if (!stats.isFile() || (stats.mode & 0o111) === 0 || (stats.mode & 0o222) !== 0) {
+    throw new Error("#1509 requires an immutable executable Rust snapshot");
+  }
+  const fromCheckout = relative(realpathSync("."), realpathSync(value));
+  if (!isAbsolute(fromCheckout) && fromCheckout !== ".." && !fromCheckout.startsWith(".." + sep)) {
+    throw new Error("#1509 Rust snapshot must be outside the mutable checkout");
+  }
+  accessSync(value, constants.X_OK);
+  return { path: value, sha256: sha(readFileSync(value)) };
+};
+
 beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), "nuinui-1509-"));
   if (validateOnly) return;
-  execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], { timeout: 120000, stdio: "inherit" });
-  const path = resolve(process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target", "debug", process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio");
-  binary = { path, sha256: sha(readFileSync(path)) }; // Missing Cargo product fails here.
+  binary = requireRustStdioSnapshot(inject("rustStdioParityBinaryPath" as never) as unknown);
+  const { path } = binary;
   rust = new RustEvaluationProcess(path, { spawnProcess: ((...args: Parameters<typeof spawn>) => {
     expect(args[0]).toBe(path);
     counts.spawns++;
@@ -256,6 +271,30 @@ describe("#1509 frozen curved-contour revisions through real persistent Rust and
     for(const cp of extremum.slice(1,3)) compare(cp.oracle.bounds.maxX,at(cp.oracle.drawables.find(d=>d.name === "Allowance")!.segments[1],1).x+25.4/96);
     expect(manifest.units.find(u=>u.id === "O2")!.checkpoints.map(cp=>cp.oracle.columns*cp.oracle.rows)).toEqual([1,2,3,1]);
     for(const u of units) {expect(u.checkpoints).toHaveLength(4);expect(u.checkpoints[3].source).toBe(u.checkpoints[0].source);for(const cp of u.checkpoints) {expect(sha(cp.source)).toBe(cp.sha256);expect(sha(cp.oracleCanonicalJson)).toBe(cp.oracleSha256);expect(JSON.parse(cp.oracleCanonicalJson)).toEqual(cp.oracle);}}
+  });
+  it("uses only the immutable executable supplied by canonical setup", () => {
+    if (validateOnly) {
+      expect(binary).toBeUndefined();
+      expect(counts.spawns).toBe(0);
+      return;
+    }
+    const supplied = inject("rustStdioParityBinaryPath" as never) as unknown;
+    expect(binary).toEqual(requireRustStdioSnapshot(supplied));
+    expect(counts.spawns).toBe(1);
+    expect(binary?.sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+  it("rejects missing, non-executable and mutable injected snapshots without spawning", () => {
+    const before = counts.spawns;
+    const nonExecutable = join(directory, "not-executable");
+    const mutable = join(directory, "mutable-executable");
+    writeFileSync(nonExecutable, "fixture");
+    chmodSync(nonExecutable, 0o444);
+    writeFileSync(mutable, "fixture");
+    chmodSync(mutable, 0o755);
+    for (const value of [undefined, null, "", 1, "evaluation_stdio", join(directory, "missing"), directory, nonExecutable, mutable]) {
+      expect(() => requireRustStdioSnapshot(value)).toThrow();
+    }
+    expect(counts.spawns).toBe(before);
   });
   it("rejects a deliberately incorrect independent mark oracle",() => {
     const p=manifest.units[0].checkpoints[0].oracle.points.Tip1;
