@@ -1,3 +1,4 @@
+import {coldComputedTopology} from './cold-computed-topology.ts'
 import {consumedStation} from './station-drag.ts'
 import {consumedPolar} from './polar-motion-evidence.ts'
 import {privateComputedCandidates} from './computed-reveal.ts'
@@ -340,6 +341,17 @@ export function consumePrivateWrappedFinalPreparation(motion:PreparedPattern,can
 // One current normal compiler-owned plan can seed successive gestures if
 // every input remains identical. Weak keys do not retain historical plans.
 const readPrograms=new WeakMap<SelectivePlan,DemandProgramReceipt>()
+// Cold Reveal admission only. Do not execute or mint an ordinary Canvas
+// artifact. The next protocol stage must additionally bind a live browser
+// predecessor and independently validate the target-only demand receipt.
+export function inspectColdComputedTopology(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,offset:number){
+  const receipt=readPrograms.get(plan),sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(!receipt||!authorized(authority,identity)||!authorized({...receipt.identity,trusted:true},identity)||!authorized({...identity,trusted:true},plan.identity)||!plan.sourceObservationSites||!authorized({...identity,trusted:true},plan.sourceObservationSites.identity)||snapshot.dependencies.length||
+    sources.size!==receipt.sources.size||[...sources].some(([path,text])=>receipt.sources.get(path)!==text)||
+    !programInputsCurrent(receipt.program,receipt.sources,readSdk()))return
+  return coldComputedTopology(receipt.program,plan,file,offset)
+}
+
 export async function prepareSelectiveMotion(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,request:SelectiveMotionRequest){
   const receipt=readPrograms.get(plan),options={canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:request} as const
   if(receipt){

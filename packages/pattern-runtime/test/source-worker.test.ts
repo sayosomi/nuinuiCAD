@@ -8346,3 +8346,47 @@ export const view=canvas({draw:()=>Root({})})`
   assert.equal(await page.evaluate(()=>window.patternTest.selectiveRanges()),undefined)
   assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
 }))
+
+test('cold computed topology admits one direct local dependency slice without minting runtime authority',()=>withSourceWorker(async page=>{
+  const {inspectColdComputedTopology}=await import('../src/compiler.ts')
+  const text=`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const scalar=2+3
+ const base=point(scalar,0)
+ const hidden=offset({from:base,dx:scalar,dy:2})
+ const visible=point(90,90)
+ const poison=point(1/0,0)
+ const alias=hidden
+ return {drawing:{visible}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'cold-topology',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  const plan=pattern.selective!
+  // The actual selected preview runs independently from the requested
+  // topology and leaves the cold closure untouched. This is a baseline
+  // witness, not a target-only terminal execution.
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const baseline=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(baseline.status!=='success')assert.fail(JSON.stringify(baseline))
+  assert.equal(baseline.demand?.counts.constructions,1)
+  assert.deepEqual(baseline.canvasGeometry,[{path:['visible'],kind:'point',point:{x:90,y:90}}])
+  assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
+  const pos=text.indexOf('hidden=offset')
+  const inspect=(at:number)=>inspectColdComputedTopology(plan,snapshot,entry,auth(snapshot),'entry.ts',at)
+  const actual=inspect(pos)
+  assert.ok(actual)
+  assert.deepEqual(actual.producers,[text.indexOf('point(scalar,0)'),text.indexOf('offset({from:base')].map(n=>'entry.ts:'+n).sort())
+  assert.ok(actual.slots.some(slot=>slot.startsWith('entry.ts:'+text.indexOf('2+3')+'-')))
+  assert.ok(!actual.slots.some(slot=>slot.startsWith('entry.ts:'+text.indexOf('point(90,90)')+'-')||slot.startsWith('entry.ts:'+text.indexOf('point(1/0,0)')+'-')))
+  assert.ok(inspect(text.indexOf('base=point')))
+  assert.equal(inspect(text.indexOf('alias=hidden')),undefined)
+  assert.equal(inspectColdComputedTopology(structuredClone(plan),snapshot,entry,auth(snapshot),'entry.ts',pos),undefined)
+  assert.equal(inspectColdComputedTopology(plan,{...snapshot,revision:'2'},entry,{...auth(snapshot),revision:'2'},'entry.ts',pos),undefined)
+  for(const source of [text.replace('2+3','true?2:3'),text.replace('base=point(scalar,0)','base=point(0,0)').replace('from:base','from:point(3,4)'),text.replace('()=>Draw({})','()=>{const root=Draw({});return root}')]){
+    const next={...snapshot,revision:source,files:[{path:'entry.ts',text:source}]}
+    const candidate=await preparePattern(next,entry,auth(next),opts)
+    assert.equal(inspectColdComputedTopology(candidate.selective!,next,entry,auth(next),'entry.ts',source.indexOf('hidden=offset')),undefined)
+  }
+}))
