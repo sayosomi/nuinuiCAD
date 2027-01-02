@@ -275,7 +275,7 @@ function retirePaintLayer(){const prior=pendingPaintLayer;pendingPaintLayer=unde
 // the result. They cannot be reconstructed from public source outputs.
 function displayCandidate(owner:PatternSession,result:ExecutionResult,pattern:PreparedPattern,artifact:Uint8Array){
   return {result,artifact,entry:pattern.entry.file+':'+pattern.entry.exportName,entryFile:pattern.entry.file,name:pattern.entry.exportName,fingerprint:pattern.sourceFingerprint,paintOnly:!!pattern.selective?.sourceObservationSites&&result.status==='success'&&!!result.presentationReuse,
-    sites:pattern.sourceSites,readOnly:pattern.selective?.sourceObservationSites?owner.selectiveReadContext(result):undefined,tree:owner.returnedParts(result),styleProjection:owner.selectivePresentation(result),layerProjection:owner.selectiveLayerPresentation(result),layerOwners:owner.selectiveLayerOwners(result),computed:owner.computedReveals(result)}
+    sites:pattern.sourceSites,readOnly:pattern.selective?.sourceObservationSites?owner.selectiveReadContext(result):undefined,tree:owner.returnedParts(result),rangeMembership:owner.selectiveRangeMembership(result),styleProjection:owner.selectivePresentation(result),layerProjection:owner.selectiveLayerPresentation(result),layerOwners:owner.selectiveLayerOwners(result),computed:owner.computedReveals(result)}
 }
 let pending:ReturnType<typeof displayCandidate>|undefined
 let stagedPreviewArtifact:{display:ReturnType<typeof displayCandidate>;artifact:ResolvedPreviewArtifact}|undefined
@@ -310,7 +310,8 @@ function paintLayerPanel(){
       if(lastDisplay?.generation===generation)lastDisplay={...lastDisplay,layer:next}
       const shown=visiblePathKeys()
       if(selection.paths.some(path=>!shown.has(JSON.stringify(path))))selection=canvasSelection(selection.paths.filter(path=>shown.has(JSON.stringify(path))))
-      ranges=next.tree?createCanvasRanges(next.tree,geometry,site=>next.sites?.calls.some(call=>call.id===site&&call.operation==='part')??false,shown):undefined
+      const membership=next.tree??(lastDisplay?.generation===generation?lastDisplay.rangeMembership:undefined)
+      ranges=membership?createCanvasRanges(membership,geometry,site=>next.sites?.calls.some(call=>call.id===site&&call.operation==='part')??false,shown):undefined
       // Drop outdated gesture/context witnesses before publishing the new view.
       // Model/geometry/Worker stay unchanged.
       blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined
@@ -345,7 +346,7 @@ function visiblePathKeys(){
 }
 let fillProjection:{presentation:TypeScriptDrawingPresentation;geometry:readonly CanvasGeometry[];fills:ReadonlyMap<string,CanvasFillPresentation>}|undefined
 let ordinaryFillFrame:{current:()=>boolean;contains:(id:string,screen:CanvasPosition)=>boolean}|undefined
-let lastDisplay:{generation:number;privateResult?:ExecutionResult;artifact:Uint8Array;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined}|undefined
+let lastDisplay:{generation:number;privateResult?:ExecutionResult;rangeMembership?:import('../../packages/pattern-runtime/src/returned-parts').CanvasRangeMembership;artifact:Uint8Array;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport;presentation:TypeScriptDrawingPresentation|undefined;layer:TypeScriptLayerViewFrame|undefined}|undefined
 type RetainedPrivateDraft={scope:PrivateDraftScope;token:SelectiveDraftPredecessor;display:NonNullable<typeof lastDisplay>}
 let retainedPrivateDraft:RetainedPrivateDraft|undefined
 const retirePrivateDraft=()=>{
@@ -1619,7 +1620,8 @@ window.addEventListener('message',async event=>{
     catch(error){geometry=[];presentation=undefined;fillProjection=undefined;layerFrame=undefined;navigationData=undefined;navigation=undefined;ranges=undefined;paint();report(error instanceof Error?error.message:String(error));return}
     const shown=visibleGeometry()===geometry?undefined:visiblePathKeys()
     if(shown&&selection.paths.some(path=>!shown.has(JSON.stringify(path))))selection=canvasSelection(selection.paths.filter(path=>shown.has(JSON.stringify(path))))
-    ranges=tree?createCanvasRanges(tree,geometry,site=>sites?.calls.some(call=>call.id===site&&call.operation==='part')??false,shown):undefined
+    const membership=tree??current.rangeMembership
+    ranges=membership?createCanvasRanges(membership,geometry,site=>(sites??current.readOnly?.sites)?.calls.some(call=>call.id===site&&call.operation==='part')??false,shown):undefined
     const pairedPaintBefore=pairedPaintSequence
     status.textContent=pointCreation?pointCreationText():current.name;diagnostic.textContent=current.result.offsetWarnings?.join('\n')??'';paint()
     const pairedDrawnAt=observePaired?performance.now():undefined
@@ -1630,7 +1632,7 @@ window.addEventListener('message',async event=>{
         // cannot become a future Pick predecessor, even if the completed
         // Worker result used its own validated snapshot.
         lastDisplay=undefined;previewWasm=undefined;previewArtifacts.retire()
-      }else if(navigationData)lastDisplay={generation,...(current.readOnly?{privateResult:current.result}:{}),artifact:current.artifact,geometry,data:navigationData,viewport,presentation,layer:layerFrame}
+      }else if(navigationData)lastDisplay={generation,...(current.readOnly?{privateResult:current.result}:{}),rangeMembership:current.rangeMembership,artifact:current.artifact,geometry,data:navigationData,viewport,presentation,layer:layerFrame}
       send({type:'acceptedDisplay',generation,sourceFingerprint:current.fingerprint,...(current.paintOnly?{paintOnly:true as const}:{}),...(artifactReceipt?{artifactReceipt}:{})})
       const pointer=drag,gesture=pointer?.paintMotion
       if(pointer&&gesture&&gesture.refreshGeneration===generation){

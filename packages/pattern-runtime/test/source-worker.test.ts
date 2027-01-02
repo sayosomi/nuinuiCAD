@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, selectiveCartesianRoster, selectiveCartesianTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, selectiveCartesianRoster, selectiveCartesianTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -7588,4 +7588,156 @@ export const view=canvas({draw:()=>Draw({})})`
     assert.equal(witness.absent.status,'error');assert.equal(witness.stale.status,'error')
     assert.equal(witness.frames[0]!.nav,undefined);assert.equal(witness.frames[0]!.style,undefined)
   }
+}))
+
+test('private closed drawing arrays preserve actual Part occurrences and public member identity',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{const a=point(0,0),b=point(4,0),line=segment(a,b);return {drawing:{a,line},refs:{a,line}}}})
+const Drawing=definePart({draw:()=>{
+  const first=Piece({}),second=Piece({}),unused=Piece({})
+  const box=[{panel:first},{panel:second}],tip=point(8,6)
+  const used=segment(second.a,tip),extra=segment(first.a,tip)
+  return {drawing:{box,used,extra}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-array-part',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  const eager=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const ordinary=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:eager,wasm:wasmBase64})
+  if(ordinary.result.status!=='success')assert.fail(JSON.stringify(ordinary.result))
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.deepEqual(result.value,ordinary.result.value);assert.deepEqual(result.canvasGeometry,ordinary.result.canvasGeometry)
+  assert.equal(result.demand!.counts.parts,3);assert.equal(result.demand!.counts.constructions,9)
+  const selected=observedSourceOutputs(result.demand!)!
+  const first=selected.find(o=>o.path.join('.')==='box.0.panel.a')!,second=selected.find(o=>o.path.join('.')==='box.1.panel.a')!
+  assert.notEqual(first.instance,second.instance)
+  const navigation=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['box','1','panel','a']}))
+  assert.ok(navigation);assert.deepEqual(navigation.selection.paths,[['box','1','panel','a']])
+  const sites=pattern.selective!.sourceObservationSites!,target=sites.calls.filter(c=>c.operation==='segment').at(-1)!
+  const scope=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),target.id,'start',pattern.selective)
+  assert.ok(scope?.([second],result.demand!.inputs)[0]?.choices.some(choice=>choice.expression==='second.a'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'start','second.a','2',pattern.selective)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['box','1','panel','a']})),undefined)
+  const next=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,result.demand!,next.demand!,proposal.edit,target,'start',second))
+  assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,result.demand!,next.demand!,proposal.edit,target,'start',first),false)
+  const unreadText=text.replace('const used=segment(second.a,tip),extra=','const extra=').replace('drawing:{box,used,extra}','drawing:{box,extra}')
+  const unread={...snapshot,revision:'3',files:[{path:'entry.ts',text:unreadText}]}
+  const unreadPattern=await preparePattern(unread,entry,auth(unread),opts)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(unread))
+  const unreadResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:unreadPattern,wasm:wasmBase64})
+  if(unreadResult.status!=='success')assert.fail(JSON.stringify(unreadResult))
+  assert.equal(unreadResult.demand!.counts.constructions,8)
+  const unreadSecond=observedSourceOutputs(unreadResult.demand!)!.find(row=>row.path.join('.')==='box.1.panel.a')!
+  const unreadSites=unreadPattern.selective!.sourceObservationSites!,unreadTarget=unreadSites.calls.filter(c=>c.operation==='segment').at(-1)!
+  assert.equal(prepareReferencePickResolver(unreadSites,unread,entry,auth(unread),unreadTarget.id,'start',unreadPattern.selective)?.([unreadSecond],unreadResult.demand!.inputs).length,0)
+  for(const invalid of [
+    text.replace('[{panel:first},{panel:second}]','[...[{panel:first}],{panel:second}]'),
+    text.replace('[{panel:first},{panel:second}]','[{panel:first},,{panel:second}]'),
+    text.replace('return {drawing:{box,used,extra}}','box.push({panel:unused});return {drawing:{box,used,extra}}'),
+  ]){
+    const changed={...snapshot,files:[{path:'entry.ts',text:invalid}]}
+    await assert.rejects(preparePattern(changed,entry,auth(changed),opts),/Unsupported selective Canvas/)
+  }
+}))
+
+test('private static Group captures exact drawn membership without additional native work',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,group,layer,inLayer} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{
+  const marks=layer('marks'),a=point(0,0),b=point(4,0),line=segment(a,b),other=point(0,0)
+  const cutting=group([{a,line},a])
+  return {drawing:{box:{a:inLayer(a,marks),line,cutting,alias:cutting,other}}}
+}})
+const Drawing=definePart({draw:()=>{const first=Piece({}),second=Piece({});return {drawing:{first,alias:first,second}}}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-static-groups',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  const eager=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const ordinary=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:eager,wasm:wasmBase64})
+  if(ordinary.result.status!=='success')assert.fail(JSON.stringify(ordinary.result))
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.deepEqual(result.value,ordinary.result.value);assert.deepEqual(result.canvasGeometry,ordinary.result.canvasGeometry)
+  assert.equal(result.demand!.counts.parts,3);assert.equal(result.demand!.counts.constructions,8)
+  assert.ok(ordinary.tree?.groups)
+  const groupTarget=observedSourceOutputs(result.demand!)!.find(row=>row.path.join('.')==='first.box.a')!
+  assert.equal(selectiveCartesianTarget(pattern.selective!,snapshot,entry,auth(snapshot),groupTarget),undefined)
+  await assert.rejects(prepareSelectiveMotion(pattern.selective!,snapshot,entry,auth(snapshot),{site:groupTarget.site,roles:['x','y'],path:groupTarget.path}),/Unproven selective/)
+  const packet=result.demand!.presentation!.returned as {groups:{aliases:{path:string[];id:number}[];members:number[][]}}
+  assert.deepEqual(packet.groups.aliases,ordinary.tree.groups.aliases)
+  assert.deepEqual(packet.groups.members.map(row=>[...row].sort((a,b)=>a-b)),ordinary.tree.groups.members)
+  const membership=await page.evaluate(()=>({ranges:window.patternTest.selectiveRanges(),ordinary:window.patternTest.membership()}))
+  assert.ok(membership.ranges);assert.equal(membership.ordinary,undefined)
+  assert.ok(membership.ranges.bodies.every(row=>!Object.hasOwn(row,'object')))
+  const choices=await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['first','box','line']))
+  assert.deepEqual(choices?.selection?.paths,[['first','box','a'],['first','box','line'],['alias','box','a'],['alias','box','line']])
+  const hidden=await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['second','box','line'],[['second','box','a']]))
+  assert.deepEqual(hidden?.selection?.paths,[['second','box','line']])
+  const missing=await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['second','box','a'],[['second','box','a']]))
+  assert.deepEqual(missing?.choices,[])
+  for(const mutate of [
+    (p:typeof packet)=>p.groups.members[0]!.push(2),
+    (p:typeof packet)=>p.groups.aliases[1]!.id=1,
+    (p:typeof packet)=>p.groups.aliases[0]!.path[0]='second',
+    (p:typeof packet)=>Reflect.deleteProperty(p,'groups'),
+  ]){
+    const changed:DemandReceipt=structuredClone(result.demand!)
+    mutate(changed.presentation!.returned as typeof packet)
+    assert.equal(validDemand(pattern.selective!,changed,changed.id,result.canvasGeometry!,result.value),false)
+  }
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth({...snapshot,revision:'2'}))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveRanges()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['first','box','line'])),undefined)
+  for(const bad of [
+    text.replace('const cutting=group([{a,line},a])','const cutting=group([{a,line},point(1/0,0)])'),
+    text.replace('const cutting=group([{a,line},a])','const cutting=group([{a,line},b])'),
+    text.replace('const cutting=group([{a,line},a])','const cutting=group([a,...[line]])'),
+  ]){
+    const next={...snapshot,files:[{path:'entry.ts',text:bad}]}
+    await assert.rejects(preparePattern(next,entry,auth(next),opts),/Unsupported selective Canvas/)
+  }
+}))
+
+test('explicit return authoring appends only chosen drawing member and refreshes private native authority',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(4,0),line=segment(a,b),cold=point(1/0,0)
+  const more=[{a:b},{line}]
+  return {drawing:{a},refs:{a}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-return-helper',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const before=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const old=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:before,wasm:wasmBase64})
+  if(old.status!=='success')assert.fail(JSON.stringify(old))
+  assert.equal(old.demand!.counts.constructions,1)
+  const offset=text.indexOf('drawing:{a}')+'drawing:{'.length
+  assert.ok(inspectReturnGeometry(snapshot,'entry.ts',offset)?.some(row=>row.name==='more'))
+  const edits=proposeReturnGeometry(snapshot,'entry.ts',offset,['more'])
+  assert.ok(edits)
+  const nextText=[...edits].reverse().reduce((source,edit)=>source.slice(0,edit.range.start)+edit.newText+source.slice(edit.range.end),text)
+  assert.equal(nextText,text.replace('drawing:{a}','drawing:{a, more}'))
+  const next={...snapshot,revision:'2',files:[{path:'entry.ts',text:nextText}]}
+  const after=await preparePattern(next,entry,auth(next),opts)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(next))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['a']})),undefined)
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:after,wasm:wasmBase64})
+  if(actual.status!=='success')assert.fail(JSON.stringify(actual))
+  assert.equal(actual.demand!.counts.constructions,3)
+  assert.deepEqual(actual.canvasGeometry!.map(row=>row.path),[['a'],['more','0','a'],['more','1','line'],['more','1','line','start'],['more','1','line','end']])
+  const fresh={...next,files:[{path:'entry.ts',text:nextText.replace(',cold=point(1/0,0)','')}]}
+  const ordinary=await preparePattern(fresh,entry,auth(fresh),{canvasPreview:true})
+  const oracle=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
+  if(oracle.result.status!=='success')assert.fail(JSON.stringify(oracle.result))
+  assert.deepEqual(actual.canvasGeometry,oracle.result.canvasGeometry)
 }))

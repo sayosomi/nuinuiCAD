@@ -764,7 +764,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       if(!candidates?.length){
         void vscode.window.showInformationMessage(msg('No eligible unreturned local geometry at this return.','このreturnに追加できる未記載の図形がありません。'));return
       }
-      const kinds={point:msg('Point','点'),path:msg('Path','線・曲線'),part:msg('Part','部品'),array:msg('Array','図形配列')}
+      const kinds={point:msg('Point','点'),path:msg('Path','線・曲線'),part:msg('Part','部品'),array:msg('Array','図形配列'),record:msg('Record','名前付き図形のまとまり')}
       const picked=await nativeShowQuickPick(candidates.map(candidate=>({label:candidate.name,description:kinds[candidate.kind]})),
         {canPickMany:true,matchOnDescription:true,placeHolder:msg('Select geometry to add to return','returnに追加する図形を選択')})
       returnObservation('selected '+(picked?.length??0)+' current '+selectedAt())
@@ -1832,7 +1832,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const target=compiler.selectedNumericDragLiteral(sites,file,text,selection)
           // Only direct point/offset literals on a statically unique current
           // source occurrence enter this experimental certified Step lane.
-          if(!target||target.literal.wrapper||!published.readPlan?.sourceUniquePaths?.some(row=>row.site===target.site)||!privateDemandCartesianMotionGraph(sites,!!published.readPlan?.styleRevision))return
+          if(!target||target.literal.wrapper||published.readPlan?.sourceGroups?.length||!published.readPlan?.sourceUniquePaths?.some(row=>row.site===target.site)||!privateDemandCartesianMotionGraph(sites,!!published.readPlan?.styleRevision))return
           return {target,curveSide:undefined,expressionStep:undefined}
         }
         const curveSide=compiler.selectedCurveSideStepLiteral(sites,file,text,selection)
@@ -2731,7 +2731,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             }
           }
         }else if(!disposed&&raw?.type==='chooseRange'){
-          const canChoose=()=>raw.generation===generation&&panel.active&&rangeSelectionAvailable&&current()
+          const canChoose=()=>raw.generation===generation&&panel.active&&rangeSelectionAvailable&&lastAccepted===published&&current(true,selectiveRead)
           if(!canChoose()||!Array.isArray(raw.labels)||!raw.labels.every(label=>typeof label==='string'))return
           const items=raw.labels.map((label,index)=>({label,index}))
           void nativeShowQuickPick(items,{placeHolder:vscode.env.language.startsWith('ja')?'所属範囲を選択':'Select Belonging Range'}).then(choice=>{

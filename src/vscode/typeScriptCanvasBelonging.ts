@@ -1,9 +1,9 @@
 import type { CanvasGeometry } from '@nuinuicad/sdk/development'
-import { returnedTargetIndex, type ReturnedParts } from '../../packages/pattern-runtime/src/returned-parts'
+import { returnedTargetIndex, type CanvasRangeMembership } from '../../packages/pattern-runtime/src/returned-parts'
 
 type Path=readonly string[]
 const key=(path:Path)=>JSON.stringify(path)
-export type LogicalRange=Readonly<{tree:ReturnedParts}&({part:number;group?:never}|{group:number;part?:never})>
+export type LogicalRange=Readonly<{tree:CanvasRangeMembership}&({part:number;group?:never}|{group:number;part?:never})>
 export type PartRangeSelection=Readonly<{paths:readonly Path[];range?:LogicalRange;instanceSite?:string}>
 type RangeResult=Readonly<{range:LogicalRange;path:Path;paths:readonly Path[]}>
 
@@ -20,7 +20,7 @@ export function logicalRangeChoiceLabels(choices:readonly Pick<RangeResult,'rang
 
 // One immutable current publication owns the structural body index. It is
 // never derived from a label, geometry coordinates or construction ancestry.
-export function createPartRangeResolver(tree:ReturnedParts,geometry:readonly CanvasGeometry[]){
+export function createPartRangeResolver(tree:CanvasRangeMembership,geometry:readonly CanvasGeometry[]){
   const bodyByPath=returnedTargetIndex(tree).bodyByKey
   const projections=new Map<string,string>()
   for(const item of geometry){

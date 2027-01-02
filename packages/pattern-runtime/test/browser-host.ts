@@ -2,6 +2,7 @@ import { captureParts } from './capture-parts.ts'
 // Trusted test fixture, loaded in the host page, never in the author's Worker.
 import { BrowserWorkerTransport } from '../src/browser.ts'
 import { PatternSession, claimSelectiveDraftPredecessor, retireSelectiveDraftPredecessor } from '../src/session.ts'
+import {createPartRangeResolver} from '../../../src/vscode/typeScriptCanvasBelonging.ts'
 import {TypeScriptSelectiveCartesianDrag} from '../../../src/vscode/typeScriptNumericDrag.ts'
 import type {CanvasGeometry,NumericDragValues} from '@nuinuicad/sdk/development'
 import type { ArgumentEdit } from '../src/source-sites.ts'
@@ -267,6 +268,19 @@ const host = {
   selectivePresentation:()=>session.result&&session.selectivePresentation(session.result),
   selectiveLayerPresentation:()=>session.result&&session.selectiveLayerPresentation(session.result),
   selectiveLayerOwners:()=>session.result&&session.selectiveLayerOwners(session.result),
+  selectiveRangeChoices:(path:readonly string[], hidden:readonly (readonly string[])[]=[])=>{
+    const current=session.result
+    if(current?.status!=='success'||!current.canvasGeometry)return
+    const membership=session.selectiveRangeMembership(current),read=session.selectiveReadContext(current)
+    if(!membership||!read)return
+    const excluded=new Set(hidden.map(p=>JSON.stringify(p)))
+    const visible=new Set(current.canvasGeometry.filter(g=>!excluded.has(JSON.stringify(g.path))).map(g=>JSON.stringify(g.path)))
+    const ranges=createPartRangeResolver(membership,current.canvasGeometry)
+    const choices=ranges.resolve({paths:[path]},visible)??[]
+    const group=choices.find(choice=>choice.range.group!==undefined)
+    return {choices:choices.map(choice=>({path:choice.path,paths:choice.paths})),selection:group&&{paths:group.paths}}
+  },
+  selectiveRanges:()=>session.result&&session.selectiveRangeMembership(session.result),
   membership:()=>session.result&&session.returnedParts(session.result),
   computedReveals:()=>session.result&&session.computedReveals(session.result),
   stop: () => session.stop(),

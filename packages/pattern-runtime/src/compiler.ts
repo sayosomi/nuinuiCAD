@@ -91,7 +91,7 @@ self.addEventListener('message', async (event) => {
       // promise/thenable assimilation after non-data proof fallback.
       const value = selective ? demand.project(evaluation.value) : await evaluation.value;
       const geometry = [];
-      const capture = recording && canvasPreview && !dragTarget && publication ? canvasGroupCapture() : undefined;
+      const capture = (recording || selectivePresentation) && canvasPreview && !dragTarget && publication ? canvasGroupCapture() : undefined;
       let geometryChars = 0;
       const collect = canvasPreview || dragTarget ? (object,path) => {
         capture?.observe(object,path);
@@ -431,7 +431,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
       :dragTarget.operation==='polar'
       ?',from:{x:'+numberLiteral(dragTarget.from.x)+',y:'+numberLiteral(dragTarget.from.y)+'},original:{angle:'+numberLiteral(dragTarget.original.angle)+',distance:'+numberLiteral(dragTarget.original.distance)
       :',original:{dx:'+numberLiteral(dragTarget.original.dx)+',dy:'+numberLiteral(dragTarget.original.dy))+'}})':'undefined'
-  const selectivePresentation=!!demandPlan&&(demandPlan.hasLayer||demandPlan.sites.calls.some(call=>call.operation==='style'))
+  const selectivePresentation=!!demandPlan&&(demandPlan.hasLayer||demandPlan.groupProofs.length||demandPlan.sites.calls.some(call=>call.operation==='style'))
   const motionAuthor=demandPlan?.motion?await selectiveAuthorFactory(entry,sources,demandPlan.files):undefined
   const bootstrap=WORKER_BOOTSTRAP
     .replace('__NUI_ENTRY_INITIALIZE__',motionAuthor?'':"const author = await import('nui:entry'); entry = author[exportName]; if (!canvasPreview && !dragTarget && typeof entry !== 'function') throw new Error('Selected export is not a callable entry');")
@@ -526,7 +526,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const executableInputs=motionAuthor?.executableInputs??new Set(Object.values(result.metafile?.outputs??{}).flatMap(output=>Object.entries(output.inputs).filter(([,entry])=>entry.bytesInOutput>0).map(([input])=>input)))
   const selectiveRootLayers=demandPlan?.sites.calls.filter(call=>call.operation==='layer'&&call.layerDeclaration&&!call.layerDeclaration.part&&executableInputs.has('pattern:'+call.file)).map(call=>call.id)
   const presentationSites=demandPlan&&selectivePresentation?{identity:demandPlan.sites.identity,...(selectiveRootLayers?.length?{rootLayerSites:Object.freeze(selectiveRootLayers)}:{}),...(demandPlan.sites.layerPublications?{layerPublications:demandPlan.sites.layerPublications}:{}),calls:demandPlan.sites.calls.map(({id,operation,file,call,presentation,definition,layerDeclaration,layerOperand})=>({id,operation,file,call,...(presentation?{presentation}:{}),...(definition?{definition}:{}),...(layerDeclaration?{layerDeclaration}:{}),...(layerOperand?{layerOperand}:{})}))}:undefined
-  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.motion?{motion:demandPlan.motion}:{}),...(options.selectiveObserveSource?{sourceObservationSites:demandPlan.sites,sourcePublicPaths:demandPlan.publicSourcePaths,sourceAliases:demandPlan.sourceAliases,sourceRecordPaths:demandPlan.sourceRecordPaths,sourceUniquePaths:[...demandPlan.uniqueSourceGeometryPaths].map(([site,frames])=>({site,frames}))}:{}),...(demandPlan.hasLayer?{layerPresentation:true as const}:{}),...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle,(demandPlan.hasLayer||options.selectiveObserveSource)?presentationSites:undefined)}:{}),...(presentationSites?{presentationSites}:{}),calls:demandPlan.sites.calls.map(
+  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.motion?{motion:demandPlan.motion}:{}),...(demandPlan.groupProofs.length?{sourceGroups:demandPlan.groupProofs}:{}),...(options.selectiveObserveSource?{sourceObservationSites:demandPlan.sites,sourcePublicPaths:demandPlan.publicSourcePaths,sourceAliases:demandPlan.sourceAliases,sourceRecordPaths:demandPlan.sourceRecordPaths,sourceUniquePaths:[...demandPlan.uniqueSourceGeometryPaths].map(([site,frames])=>({site,frames}))}:{}),...(demandPlan.hasLayer?{layerPresentation:true as const}:{}),...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle,(demandPlan.hasLayer||options.selectiveObserveSource)?presentationSites:undefined)}:{}),...(presentationSites?{presentationSites}:{}),calls:demandPlan.sites.calls.map(
     site=>{const {id,operation,definition}=site,transformRoles=demandTransformRoles(site),aggregateSource=demandPlan.aggregateTransforms.get(id);return {id,operation,...(definition?{definition}:{}),...(transformRoles?{transformRoles,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:aggregateSource?{aggregateSource,aggregateOptions:demandTransformOptions(site)!,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:{})}})}
   // A type-only import may be in the TS Program without executing its
   // module. The actual bundled input graph is the independent root Layer
@@ -546,7 +546,7 @@ type PrivateCartesianTarget={request:SelectiveMotionRequest;target:import('./dra
 function selectiveCartesianResolver(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,onlyRole?:'dx'|'dy'){
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   const sites=plan.sourceObservationSites
-  if(!sites||plan.motion||!privateDemandCartesianMotionGraph(sites,!!plan.styleRevision)||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
+  if(!sites||plan.motion||plan.sourceGroups?.length||!privateDemandCartesianMotionGraph(sites,!!plan.styleRevision)||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
   const paths=new Map(plan.sourceUniquePaths?.map(row=>[row.site,row.frames]))
   const calls=new Map(sites.calls.filter(call=>call.operation==='point'||call.operation==='offset').map(call=>[call.id,call]))
   const hashes=new Map<string,string>(),literalCache=new Map<string,ReturnType<typeof cartesianDragLiterals>>()

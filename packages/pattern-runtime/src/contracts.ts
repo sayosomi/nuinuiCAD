@@ -81,6 +81,7 @@ export type SelectivePlan = Readonly<{
   sourcePublicPaths?:readonly SelectiveSourcePublicPath[]
   sourceAliases?:readonly SelectiveSourceAlias[]
   sourceRecordPaths?:readonly SelectiveSourceRecordPath[]
+  sourceGroups?:readonly import('./demand-group-proof.ts').SelectiveGroupProof[]
   sourceUniquePaths?:readonly Readonly<{site:string;frames:readonly string[]}>[]
   motion?:SelectiveMotionPlan
   layerPresentation?:true

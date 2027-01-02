@@ -1,5 +1,5 @@
 import type { CanvasGeometry } from '@nuinuicad/sdk/development'
-import type { ReturnedParts } from '../../packages/pattern-runtime/src/returned-parts'
+import type { CanvasRangeMembership } from '../../packages/pattern-runtime/src/returned-parts'
 import { canvasPathSegmentsDrawingBounds } from '../geometry/canvasDrawingBounds'
 import { createPartRangeResolver } from './typeScriptCanvasBelonging'
 import { canvasSelection } from './typeScriptCanvasSelection'
@@ -36,7 +36,7 @@ export function drawingBounds(geometry:readonly CanvasGeometry[],fit?:{showPoint
 
 // One accepted publication. Pan, zoom, hover and label preferences change
 // neither structural ownership nor which bodies are visible.
-export function createCanvasRanges(tree:ReturnedParts,geometry:readonly CanvasGeometry[],isPartSite:(site:string)=>boolean,styleVisible?:ReadonlySet<string>){
+export function createCanvasRanges(tree:CanvasRangeMembership,geometry:readonly CanvasGeometry[],isPartSite:(site:string)=>boolean,styleVisible?:ReadonlySet<string>){
   const resolver=createPartRangeResolver(tree,geometry)
   let projected:{all:Set<string>;nonPoints:Set<string>;items:Map<string,CanvasGeometry>}|undefined
   function projection(){
