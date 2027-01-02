@@ -825,6 +825,10 @@ const testSelectiveMotion=async()=>{
       assert.equal(doc.getText(),original);assert.equal(doc.version,version)
       assert.deepEqual(await traffic(),before)
       write({step:'styled motion hidden Layer Source Step refused PASS'})
+      // A DOM focus alone does not return VS Code native editor-group
+      // ownership after Source Step. Acquire and prove actual Canvas focus.
+      await cmd('workbench.action.focusSecondEditorGroup')
+      await until(canvasActive,'native Canvas ownership restored after hidden Source Step')
     }
     write({step:'styled motion hidden refused'})
     const witness=await until(()=>{const file=path.join(root,'styled-motion-shown');if(fs.existsSync(file))return JSON.parse(fs.readFileSync(file,'utf8'))},'actual point Layer restored')
