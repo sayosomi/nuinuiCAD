@@ -5,7 +5,7 @@ export async function beginNativeSourceVisual(canvas,render,shapePath,statuses=[
   const shape=render.geometry.find(g=>g.path.join('.')===shapePath)
   assert(shape&&(shape.kind==='point'||shape.kind==='segment'),'exact independent probe shape')
   await canvas.waitFor({state:'visible',timeout:5000})
-  return canvas.evaluate((el,{viewport,size,shape,statuses})=>{
+  return canvas.evaluate((el,{viewport,size,shape,statuses,viewName})=>{
     if(!(el instanceof HTMLCanvasElement))throw Error('Missing actual Canvas')
     const view=el.ownerDocument.defaultView,ctx=el.getContext('2d')
     if(!view||!ctx||el.clientWidth!==size.width||el.clientHeight!==size.height)throw Error('Wrong actual Canvas dimensions')
@@ -19,14 +19,14 @@ export async function beginNativeSourceVisual(canvas,render,shapePath,statuses=[
     const brightness=(x,y)=>Math.max(...Array.from(ctx.getImageData(x-radius,y-radius,2*radius+1,2*radius+1).data).filter((_,i)=>i%4!==3))
     const sample=()=>({status:el.ownerDocument.querySelector('header [role=status]')?.textContent,line:brightness(x,y),background:Math.max(brightness(x-gx,y-gy),brightness(x+gx,y+gy))})
     const baseline=sample()
-    if(baseline.line<=baseline.background)throw Error('Independent rendered shape contrast not established')
+    if(baseline.status!==viewName||baseline.line<=baseline.background)throw Error('Current accepted Canvas baseline not established: '+JSON.stringify({baseline,viewName}))
     const rows=[];let tick
     const record=()=>{const frame=sample();if(statuses.includes(frame.status))rows.push(frame);tick=view.requestAnimationFrame(record)}
     tick=view.requestAnimationFrame(record)
     view.__nuiStepVisualCount=()=>rows.length
     view.__nuiStepVisualStop=()=>{view.cancelAnimationFrame(tick);delete view.__nuiStepVisualStop;delete view.__nuiStepVisualCount;return {baseline,rows}}
     return baseline
-  },{viewport:render.viewport,size:render.size,shape,statuses})
+  },{viewport:render.viewport,size:render.size,shape,statuses,viewName:render.viewName})
 }
 export async function finishNativeSourceVisual(canvas){
   return canvas.evaluate(async el=>{
@@ -42,6 +42,7 @@ export function assertNativeSourceVisual(evidence){
   // probe to stay on the shape side of the midpoint between the accepted
   // peak and adjacent background, in that same fixed viewport. Small
   // theme/focus raster changes are not disappearance.
+  assert(evidence.baseline.status&&!evidence.baseline.status.endsWith('…')&&evidence.baseline.status!=='Canvas unavailable','current accepted baseline required, not an earlier pending/terminal frame')
   const acceptedContrast=evidence.baseline.line-evidence.baseline.background
   assert(acceptedContrast>0&&evidence.rows.every(row=>2*(row.line-row.background)>acceptedContrast),'independent shape vanished during native Source update')
 }

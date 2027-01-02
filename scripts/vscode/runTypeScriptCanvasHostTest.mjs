@@ -1421,7 +1421,7 @@ try{
     for(const operation of ['undo','redo']){
       const id=tag+'-'+operation
       await waitCommandStep('TS visible native history '+id,30000)
-      const request=JSON.parse(readFileSync(join(workspace,'history-visual-'+id+'.json'),'utf8'));assert.equal(request.operation,operation)
+      const request=JSON.parse(readFileSync(join(workspace,'history-visual-'+id+'.json'),'utf8'));assert.equal(request.operation,operation);assert.equal(request.scope?.generation,request.prior.generation);assert.equal(request.scope?.revision,request.version)
       const canvas=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame').locator('canvas')
       await beginNativeSourceVisual(canvas,request.prior,request.shapePath)
       const focused=await window.evaluate(()=>!!document.activeElement?.closest('.monaco-editor'))

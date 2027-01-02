@@ -55,17 +55,26 @@ const sourceVisibleUndoOrRedo=async(doc,operation,expected,tag,prior,shapePath)=
   await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(editor.selection)===doc.getText(),'actual Source editor focus with Canvas visible')
   editor.selection=selection
   const before=doc.version,changes=[],id=tag+'-'+operation
+  // The matching historical drag render is not necessarily the current
+  // accepted frame after a held result, editor switch and save notification.
+  // Require the live observation and its exact accepted native revision.
+  const current=await until(async()=>{
+    if(doc.version!==before||vscode.window.activeTextEditor?.document!==doc||panels('nuinuiCAD.tsCanvas')!==1)return false
+    const observed=await observation(),history=await cmd('nuinuiCAD.testTsCanvasHistory'),state=history.filter(row=>row.type==='numericActivationHostState').at(-1)?.state
+    return observed?.type==='rendered'&&!observed.diagnostic&&observed.generation>=prior.generation&&state?.scope?.generation===observed.generation&&state.scope.revision===before&&
+      JSON.stringify(observed.geometry)===JSON.stringify(prior.geometry)?{render:observed,scope:state.scope}:false
+  },'actual current accepted history predecessor and exact Source revision')
   const listener=vscode.workspace.onDidChangeTextDocument(e=>{if(e.document===doc&&e.contentChanges.length)changes.push({version:doc.version,reason:e.reason})})
   try{
-    fs.writeFileSync(path.join(root,'history-visual-'+id+'.json'),JSON.stringify({operation,prior,shapePath,version:before}))
+    fs.writeFileSync(path.join(root,'history-visual-'+id+'.json'),JSON.stringify({operation,prior:current.render,expectedPrior:prior.generation,scope:current.scope,shapePath,version:before}))
     write({step:'TS visible native history '+id})
     await until(()=>fs.existsSync(path.join(root,'history-visual-'+id+'.keys')),'physical Source history')
     await until(expected,'actual native Source history content')
     assert.ok(changes.length&&changes.every((change,index)=>change.version===before+index+1&&change.reason===(operation==='undo'?vscode.TextDocumentChangeReason.Undo:vscode.TextDocumentChangeReason.Redo)))
-    const current=await renderedAfter(prior.generation);assert.deepEqual(current.geometry.find(g=>g.path.join('.')===shapePath),original)
-    write({step:'TS visible native history verified '+id,id,changes,prior,rendered:current})
+    const latest=await renderedAfter(current.render.generation);assert.deepEqual(latest.geometry.find(g=>g.path.join('.')===shapePath),original)
+    write({step:'TS visible native history verified '+id,id,changes,prior:current.render,scope:current.scope,rendered:latest})
     await until(()=>fs.existsSync(path.join(root,'history-visual-'+id+'.done')),'visual through actual current accepted Canvas')
-    return current
+    return latest
   }finally{listener.dispose()}
 };
 const open=async name=>{
