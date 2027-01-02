@@ -1,6 +1,7 @@
-const test=require('node:test')
-const assert=require('node:assert/strict')
-const {currentNativeHistoryFrame}=require('./nativeHistoryCurrentFrame.cjs')
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import nativeHistoryFrame from './nativeHistoryCurrentFrame.cjs'
+const {currentNativeHistoryFrame}=nativeHistoryFrame
 const geometry=[{kind:'point',path:['other'],point:{x:1,y:2}}]
 const prior={type:'rendered',generation:8,geometry}
 const scope={session:'same',generation:8,revision:7,fingerprint:'current'}
@@ -22,7 +23,7 @@ test('current newer accepted generation is required rather than old paint',()=>{
   assert.equal(currentNativeHistoryFrame({...input,history:[prior,newer,next],latest:{type:'selection',generation:9}}).render,newer)
 })
 
-const {createHistoryGeometry,dragHistoryGeometry,importedHistoryGeometry,conversionHistoryGeometry,foreignHistoryGeometry}=require('./nativeHistoryCurrentFrame.cjs')
+const {createHistoryGeometry,dragHistoryGeometry,importedHistoryGeometry,conversionHistoryGeometry,foreignHistoryGeometry}=nativeHistoryFrame
 test('full independent fixture roster detects stale dependent or missing/extra point rows',()=>{
   const undo=dragHistoryGeometry(-18,2),redo=dragHistoryGeometry(-14.25,-1.5)
   assert.equal(undo.length,6)
@@ -46,7 +47,7 @@ test('full independent fixture roster detects stale dependent or missing/extra p
   assert.deepEqual(child[0].path,['tip'])
 })
 
-const {nativeHistoryCreateCandidates,chooseNativeHistoryCreateSamples}=require('./nativeHistoryCurrentFrame.cjs')
+const {nativeHistoryCreateCandidates,chooseNativeHistoryCreateSamples}=nativeHistoryFrame
 test('rapid creation selects three separated physical hits before dispatch, never a covered or unobserved point',()=>{
   const regions=nativeHistoryCreateCandidates(393,750.625)
   const candidates=regions.flat()
