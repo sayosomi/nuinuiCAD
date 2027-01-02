@@ -229,11 +229,25 @@ function fieldRows(fields:readonly SequentialField[]){
   if(!rows){rows=fields.map(field=>({name:field.name.text,kind:field.kind,key:span(field.name),initializedAt:field.node.end}));queryFields.set(fields,rows)}
   return rows
 }
-function queryBodyEligible(callback:ts.ArrowFunction,proof:ReturnType<typeof proveSequentialRecordBody>){
+function queryBodyEligible(checker:ts.TypeChecker,callback:ts.ArrowFunction,proof:ReturnType<typeof proveSequentialRecordBody>){
   if(!ts.isBlock(callback.body))return false
   const statements=callback.body.statements,last=statements.at(-1)
-  return !!last&&ts.isReturnStatement(last)&&!!last.expression&&!statements.slice(0,-1).some(statement=>
-    !ts.isVariableStatement(statement)&&!(ts.isExpressionStatement(statement)&&proof.statements.has(statement)))
+  if(!last||!ts.isReturnStatement(last)||!last.expression||statements.slice(0,-1).some(statement=>
+    !ts.isVariableStatement(statement)&&!(ts.isExpressionStatement(statement)&&proof.statements.has(statement))))return false
+  // The eager source query deliberately tolerates unrelated TS diagnostics
+  // and a single incomplete read. Unlike executable demand, it does not
+  // reject an entire file for diagnostics. Still require the actual
+  // checked initializer and every admitted write to fit their own target
+  // types, so a wrong typed assignment never becomes a finite Named key.
+  const fits=(source:ts.Expression,target:ts.Expression)=>{
+    const actual=checker.getTypeAtLocation(source),expected=checker.getTypeAtLocation(target)
+    const unknown=ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never
+    return !((actual.flags|expected.flags)&unknown)&&checker.isTypeAssignableTo(actual,expected)
+  }
+  const fieldsFit=(fields:readonly SequentialField[]):boolean=>fields.every(field=>
+    (!ts.isBinaryExpression(field.node)||fits(field.value,field.node.left))&&(!field.children||fieldsFit(field.children)))
+  for(const root of proof.roots.values())if(!ts.isIdentifier(root.declaration.name)||!fits(root.initializer,root.declaration.name)||!fieldsFit(root.fields))return false
+  return true
 }
 function queryRow(checker:ts.TypeChecker,callback:ts.ArrowFunction,property:ts.PropertyAccessExpression,proof:ReturnType<typeof proveSequentialRecordBody>):QueryRow|undefined{
   if(property.questionDotToken||!ts.isIdentifier(property.name))return
@@ -271,7 +285,7 @@ export function discoverSequentialMemberRows(checker:ts.TypeChecker,callback:ts.
   const diagnostics:SequentialMemberDiscovery['diagnostics'][number][]=[]
   try{
     const proof=proveSequentialRecordBody(checker,callback,undefined,property=>{unresolved=property})
-    if(!proof.roots.size||!queryBodyEligible(callback,proof))return {rows,diagnostics}
+    if(!proof.roots.size||!queryBodyEligible(checker,callback,proof))return {rows,diagnostics}
     function visit(node:ts.Node){
       if(ts.isFunctionLike(node)&&node!==callback)return
       if(ts.isPropertyAccessExpression(node)){
@@ -286,7 +300,7 @@ export function discoverSequentialMemberRows(checker:ts.TypeChecker,callback:ts.
     if(unresolved){
       try{
         const proof=proveSequentialRecordBody(checker,callback,unresolved)
-        if(!queryBodyEligible(callback,proof))return {rows,diagnostics}
+        if(!queryBodyEligible(checker,callback,proof))return {rows,diagnostics}
         const row=queryRow(checker,callback,unresolved,proof)
         if(row&&(row.status==='unknown'||row.status==='not-initialized'||row.status==='incomplete')){
           rows.push(row)

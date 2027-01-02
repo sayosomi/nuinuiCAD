@@ -1278,3 +1278,21 @@ test('derived Named diagnostics admit only one exact unresolved direct read; inc
   inspectCanvasEntries(snapshot(twoUnknown),'entry.ts',undefined,members=>{refused=members})
   assert.equal(refused,undefined)
 })
+
+test('Named UI roster requires actual checked initializer and write compatibility, not just geometry kind',()=>{
+  const wrongWrite=header.replace('box:Named<Path>','box:Named<number>')+' const selected=box.side\n'+footer
+  const wrongLiteral=header.replace('box:Named<Path>={}','box:Named<Path>={hidden:12}')+' const selected=box.side\n'+footer
+  const wrongNested=header.replace('anchors:{} as Named<Point>','anchors:{} as Named<number>')+' const selected=box.side\n'+footer
+  for(const text of [wrongWrite,wrongLiteral,wrongNested]){
+    const current=snapshot(text)
+    assert.equal(inspectNamedMember(current,'entry.ts',text.indexOf('selected=box.side')+'selected=box.side'.length),undefined)
+    let discovered:SequentialMemberDiscovery|undefined
+    inspectCanvasEntries(current,'entry.ts',undefined,members=>{discovered=members})
+    assert.equal(discovered,undefined,'incompatible typed initialization must not earn a Named roster')
+  }
+  const valid=header.replace('const Draw=','type Shapes=Named<Point|Path>\nconst Draw=').replace('box:Named<Path>','box:Shapes')+
+    ' const unrelated:string=12\n box.marker=point(2,3)\n const selected=(box.)\n'+footer
+  const result=inspectNamedMember(snapshot(valid),'entry.ts',valid.indexOf('selected=(box.')+'selected=(box.'.length)
+  assert.equal(result?.status,'incomplete')
+  assert.deepEqual(result?.candidates.map(row=>[row.name,row.kind]),[['side','path'],['marker','point']])
+})
