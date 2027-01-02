@@ -743,6 +743,24 @@ authority require fresh evaluation or rejection. This exception provides
 neither a retained Worker nor general cross-generation dependency reuse,
 ordinary source-edit receipts or additional Host command.
 
+The internal TypeScript formal-output preparation boundary is distinct
+from Canvas discovery and permits no formal export yet. A trusted host
+designation selects an existing input-free explicit Part root; the
+compiler checks the original saved local graph and maps that one root
+through a compiler-owned private adapter to the same isolated, selective
+native drawing evaluator. The designation and original saved identity
+remain separate from the adapter execution identity. A private host
+preparation seal binds the complete canonical own-data handoff, including
+the bundle, selective proof, entry and both identities. The browser owns
+the received bytes before hashing and requires the independently issued
+current seal before dispatch and throughout execution. Static errors in
+the applicable graph, unsaved or changed dependencies, expired trust,
+permission or selection, stale execution and cancellation reject
+completion. Only the current required drawing can succeed, regardless
+of independent unexecuted dynamic failures. The physical plan and
+author-facing formal declaration syntax are not defined by this
+boundary; no author edit, outputCore plan or export grant is produced.
+
 The #3542 VS Code Canvas surface uses the existing registered `openCanvas`
 command for an explicitly selected named SDK `canvas({ draw })` declaration.
 Discovery is compiler-only, and the declaration is a lazy opaque identity;

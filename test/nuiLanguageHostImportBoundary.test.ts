@@ -79,22 +79,37 @@ const isWithin = (file: string, directory: string): boolean => {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 };
 
-const isForwardingOnlyLanguageCoreShim = (file: string, sourceRoot = rootSourceRoot): boolean => {
-  if (!isWithin(file, sourceRoot)) return false;
-  const sourceFile = ts.createSourceFile(
-    file,
-    readFileSync(file, "utf8"),
-    ts.ScriptTarget.Latest,
-    true,
-    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-  );
-  const statements = [...sourceFile.statements];
+const isForwardingOnlyLanguageCoreSource = (sourceText: string, file: string): boolean => {
+  const tsx = file.endsWith(".tsx");
+  // A normal import-declaration prefix necessarily introduces a non-export
+  // statement. Use TypeScript's trivia-aware scanner, not source spelling.
+  // Do NOT reject every other first token: its parser can recover a lone
+  // export declaration from malformed modifiers/decorators or punctuation.
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true,
+    tsx ? ts.LanguageVariant.JSX : ts.LanguageVariant.Standard, sourceText);
+  if (scanner.scan() === ts.SyntaxKind.ImportKeyword) {
+    const next = scanner.scan();
+    if (next === ts.SyntaxKind.Identifier || next === ts.SyntaxKind.StringLiteral ||
+        next === ts.SyntaxKind.OpenBraceToken || next === ts.SyntaxKind.AsteriskToken ||
+        next === ts.SyntaxKind.TypeKeyword) return false;
+  }
+  // The classification only inspects statement kinds and decoded module
+  // literals; parent links are unnecessary. Preserve parser recovery and
+  // escaped module paths for all remaining (including malformed) sources.
+  const sourceFile = ts.createSourceFile(file, sourceText, ts.ScriptTarget.Latest, false,
+    tsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const statements = sourceFile.statements;
   return statements.length > 0 && statements.every((statement) =>
     ts.isExportDeclaration(statement) &&
     statement.moduleSpecifier !== undefined &&
     ts.isStringLiteral(statement.moduleSpecifier) &&
     statement.moduleSpecifier.text.includes("packages/nui-language/src/")
   );
+};
+
+const isForwardingOnlyLanguageCoreShim = (file: string, sourceRoot = rootSourceRoot): boolean => {
+  if (!isWithin(file, sourceRoot)) return false;
+  return isForwardingOnlyLanguageCoreSource(readFileSync(file, "utf8"), file);
 };
 
 const boundaryViolationFor = (
@@ -146,6 +161,51 @@ describe("Language Core host import boundary", () => {
 
   it("has no forwarding-only Language Core root shim remaining", () => {
     expect(sourceFilesUnder(rootSourceRoot).filter((file) => isForwardingOnlyLanguageCoreShim(file))).toEqual([]);
+  });
+
+  it("keeps exact AST forwarding-shim classification for imports, trivia, escapes and parser recovery", () => {
+    const internal = "../packages/nui-language/src/dsl/dslDocument";
+    const forward = `export * from "${internal}";`;
+    const cases: readonly { text: string; expected: boolean }[] = [
+      { text: forward, expected: true },
+      { text: `export type { Document } from "${internal}";\n${forward}`, expected: true },
+      { text: "\uFEFF/* comment */\n" + forward, expected: true },
+      { text: "#!/usr/bin/env node\n" + forward, expected: true },
+      { text: String.raw`export * from "../packages/\u006eui-language/src/dsl/dslDocument";`, expected: true },
+      { text: String.raw`export * from "../packages/nui-language/s\x72c/dsl/dslDocument";`, expected: true },
+      // These malformed prefixes are intentionally still classified by the
+      // TypeScript recovery AST, just as before the fast negative gate.
+      { text: "@decorator " + forward, expected: true },
+      { text: "declare " + forward, expected: true },
+      { text: "} " + forward, expected: true },
+      { text: "/* empty */", expected: false },
+      { text: `import "${internal}";\n${forward}`, expected: false },
+      { text: "\uFEFF// comment\nimport type { Document } from 'other';\n" + forward, expected: false },
+      { text: `import { Document } from "other";\n${forward}`, expected: false },
+      { text: `import * as core from "other";\n${forward}`, expected: false },
+      { text: `import core from "other";\n${forward}`, expected: false },
+      { text: String.raw`\u0069mport core from "other";` + "\n" + forward, expected: false },
+      { text: "import { " + forward, expected: false },
+      { text: "import " + forward, expected: false },
+      { text: `void import("${internal}");\n${forward}`, expected: false },
+      { text: "export const genuine = true;\n" + forward, expected: false },
+      { text: forward + '\nexport * from "./other";', expected: false }
+    ];
+    for (const file of ["fixture.ts", "fixture.tsx", "fixture.mts", "fixture.cts"]) {
+      for (const { text, expected } of cases) {
+        // Independent original AST oracle, including decoded string values
+        // and recovered declarations, rather than testing only valid syntax.
+        const original = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true,
+          file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+        const statements = [...original.statements];
+        const baseline = statements.length > 0 && statements.every((statement) =>
+          ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined &&
+          ts.isStringLiteral(statement.moduleSpecifier) &&
+          statement.moduleSpecifier.text.includes("packages/nui-language/src/"));
+        expect(baseline, `${file}: ${text}`).toBe(expected);
+        expect(isForwardingOnlyLanguageCoreSource(text, file), `${file}: ${text}`).toBe(baseline);
+      }
+    }
   });
 
   it("classifies each resolved root file once per scan without hiding changed files on rescan", () => {
