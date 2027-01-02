@@ -40,8 +40,15 @@ async function main(){
   assert(existsSync(wasm)&&existsSync(nativeRelease)&&existsSync(vscodeExecutable),"Build exact extension and verified release runtime artifacts before smoke");
   const commit=execFileSync("git",["rev-parse","HEAD"],{cwd:root,encoding:"utf8"}).trim();
   assert.equal(execFileSync("git",["status","--porcelain"],{cwd:root,encoding:"utf8"}).trim(),"","Smoke must identify a clean exact source commit");
-  const codeVersion=execFileSync(vscodeExecutable,["--version"],{encoding:"utf8"}).trim().split(/\r?\n/);
-  assert(codeVersion.length>=2&&/^[a-f0-9]{40}$/.test(codeVersion[1]!));
+  // The macOS Electron executable is not the Code CLI wrapper. Read the
+  // installed bundle metadata directly; never launch the user's normal profile
+  // merely to discover the version.
+  assert.equal(process.platform,"darwin","This S1 smoke is calibrated for the approved Mac host");
+  const appResources=resolve(dirname(vscodeExecutable),"../Resources/app");
+  const product=JSON.parse(readFileSync(join(appResources,"product.json"),"utf8")) as {version?:string;commit?:string};
+  const packageVersion=(JSON.parse(readFileSync(join(appResources,"package.json"),"utf8")) as {version?:string}).version;
+  assert(product.version&&product.version===packageVersion&&product.commit&&/^[a-f0-9]{40}$/.test(product.commit));
+  const codeVersion=[product.version,product.commit];
   const pair=preparePair();
   const metadata={label:"correctness smoke, not representative latency",sourceCommitSha:commit,codeVersion,
     nativeReleaseSha256:fileHash(nativeRelease),wasmSha256:fileHash(wasm),
