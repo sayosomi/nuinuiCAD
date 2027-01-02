@@ -54,7 +54,7 @@ class ControlledInput extends Writable {
 type Fixture = ReturnType<typeof fixture>;
 const fixtures: Array<() => void> = [];
 const owners: RustEvaluationProcessOwner[] = [];
-const fixture = (backpressure = false, notify = vi.fn()) => {
+const fixture = (backpressure = false, notify = vi.fn(), labelPreviewSession = false) => {
   const stdin = new ControlledInput(backpressure);
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -64,13 +64,15 @@ const fixture = (backpressure = false, notify = vi.fn()) => {
   for (const stream of [stdin, stdout, stderr]) stream.on("error", observeStreamError);
   const child = Object.assign(new EventEmitter(), { stdin, stdout, stderr, kill: vi.fn(() => true) });
   const diagnostic = vi.fn();
+  const spawnProcess = vi.fn(() => child);
   const process = new RustEvaluationProcess("evaluation_stdio", {
-    spawnProcess: vi.fn(() => child) as unknown as typeof spawn,
+    spawnProcess: spawnProcess as unknown as typeof spawn,
+    ...(labelPreviewSession?{labelPreviewSession:true as const}:{}),
     onTerminated: notify,
     reportDiagnostic: diagnostic
   });
   const result = {
-    child, stdin, stdout, stderr, process, notify, diagnostic, streamErrors, observeStreamError,
+    child, stdin, stdout, stderr, process, spawnProcess, notify, diagnostic, streamErrors, observeStreamError,
     frame: (bytes: string) => stdout.write(bytes),
     evaluation: (kind = "E1") => observe(process.request({ kind })),
     output: () => observe(process.exportOutput({ kind: "X2" }))
@@ -607,4 +609,69 @@ it("uses the environment binary override before the repository debug fallback", 
   })).toBe("/custom/evaluation_stdio");
   expect(resolveRustEvaluationBinaryPath("/repo", {})).toContain("rust-evaluator");
   expect(resolveRustEvaluationBinaryPath("/repo", {})).toContain("evaluation_stdio");
+});
+
+
+const previewFace={family:"Fixture",postScriptName:"Fixture-Regular",fingerprint:"a".repeat(64)};
+const labelReply=(id:number,texts:string[],unsupported:string[]=[])=>JSON.stringify({id,payload:{kind:"preview-text-v1",policy:"native-label-preview-v1",qualification:"session-pinned",presentation:{
+  face:previewFace,texts:texts.map(text=>({text,lines:[[{text,advancesEm:[0.5]}]]})),unsupported,error:null,numericProjectionSafe:true}}})+"\n";
+
+it("explicit label preview session uses its own mode, native request IDs and receipt custody without ordinary traffic",async()=>{
+  const f=fixture(false,vi.fn(),true),ordinary=fixture();
+  expect(f.spawnProcess).toHaveBeenCalledWith("evaluation_stdio",["--label-presentation-v1"],{stdio:["pipe","pipe","pipe"]});
+  expect(ordinary.spawnProcess).toHaveBeenCalledWith("evaluation_stdio",[],{stdio:["pipe","pipe","pipe"]});
+  await expect(f.process.request({})).rejects.toThrow(/Ordinary evaluation/);
+  await expect(f.process.exportOutput({})).rejects.toThrow(/Output export/);
+  await expect(ordinary.process.requestLabelPreview(["A"],{})).rejects.toThrow(/not available/);
+  expect(f.stdin.writes).toHaveLength(0);expect(ordinary.stdin.writes).toHaveLength(0);
+  const firstInvocation={},first=f.process.requestLabelPreview(["A","A","B"],firstInvocation);
+  expect(f.stdin.writes).toEqual(['{"id":1,"labelPresentation":{"kind":"preview-text-v1","texts":["A","A","B"]}}\n']);
+  await expect(f.process.requestLabelPreview(["A"],{})).rejects.toThrow(/busy/);
+  f.frame(labelReply(1,["A"],["B"]));
+  const receipt=await first;
+  expect(f.process.verifyLabelPreviewWireReceipt(receipt,["A","A","B"],firstInvocation).status).toBe("correlated-native-response");
+  expect(f.process.verifyLabelPreviewWireReceipt(receipt,["A","B"],firstInvocation).status).toBe("request-mismatch");
+  expect(f.process.reusableEvaluationWireReceipt({})).toBeUndefined();
+  expect(ordinary.process.verifyLabelPreviewWireReceipt(receipt,["A","A","B"],firstInvocation).status).toBe("unknown-receipt");
+  const secondInvocation={},second=f.process.requestLabelPreview(["A"],secondInvocation);
+  expect(JSON.parse(f.stdin.writes[1]!)).toEqual({id:2,labelPresentation:{kind:"preview-text-v1",texts:["A"],expectedFace:previewFace}});
+  f.frame(labelReply(2,["A"]));const next=await second;
+  expect(next.payload.presentation.texts).toEqual(receipt.payload.presentation.texts);
+  expect(f.process.verifyLabelPreviewWireReceipt(next,["A"],secondInvocation).status).toBe("correlated-native-response");
+  f.process.dispose();
+  expect(f.process.verifyLabelPreviewWireReceipt(next,["A"],secondInvocation).status).toBe("retired-process");
+  const refreshed=fixture(false,vi.fn(),true);
+  expect(refreshed.process.verifyLabelPreviewWireReceipt(next,["A"],secondInvocation).status).toBe("unknown-receipt");
+  const fresh=refreshed.process.requestLabelPreview(["A"],{});
+  expect(JSON.parse(refreshed.stdin.writes[0]!)).toEqual({id:1,labelPresentation:{kind:"preview-text-v1",texts:["A"]}});
+  refreshed.frame(labelReply(1,["A"]));await fresh;
+});
+
+it("label preview native failure retires only its private process, leaving ordinary pending evaluation intact",async()=>{
+  const f=fixture(false,vi.fn(),true),ordinary=fixture(),normal=ordinary.process.request({kind:"normal"});
+  const pending=f.process.requestLabelPreview(["A"],{});
+  f.frame('{"id":1,"error":"qualified face changed"}\n');
+  await expect(pending).rejects.toThrow(/qualified face changed/);
+  expect(f.notify).toHaveBeenCalledTimes(1);
+  await expect(f.process.requestLabelPreview(["A"],{})).rejects.toThrow(/not available/);
+  expect(ordinary.notify).not.toHaveBeenCalled();
+  ordinary.frame('{"id":1,"payload":"normal"}\n');await expect(normal).resolves.toBe("normal");
+});
+
+it("label preview deadline retires its own child without automatic retry",async()=>{
+  vi.useFakeTimers();
+  try {
+    const f=fixture(false,vi.fn(),true);
+    const rejected=expect(f.process.requestLabelPreview(["A"],{})).rejects.toThrow(/deadline/);
+    await vi.advanceTimersByTimeAsync(30_000);await rejected;
+    expect(f.notify).toHaveBeenCalledTimes(1);expect(f.stdin.writes).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("label preview rejects incomplete selected text receipt and retires only the private session",async()=>{
+  const f=fixture(false,vi.fn(),true),pending=f.process.requestLabelPreview(["A","B"],{});
+  f.frame(labelReply(1,["A"]));
+  await expect(pending).rejects.toThrow(/missing or inconsistent/);
+  expect(f.notify).toHaveBeenCalledTimes(1);
+  await expect(f.process.requestLabelPreview(["A"],{})).rejects.toThrow(/not available/);
 });

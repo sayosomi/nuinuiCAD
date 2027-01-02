@@ -10,6 +10,14 @@ export type LabelPresentation = Readonly<{
   error: string | null;
   numericProjectionSafe?: boolean;
 }>;
+// Shared exact native receipt semantics. Wire consumers validate the
+// descriptor/array shapes before using this same text and advance check.
+export const matchesTextLayoutReceipt = (text: string, receipt: LabelTextReceipt): boolean =>
+  receipt.text === text &&
+  receipt.lines.map(line => line.map(cluster => cluster.text).join("")).join("\n") === text.replace(/\r\n?/g, "\n") &&
+  !receipt.lines.some(line => line.some(c => c.advancesEm.length !== [...c.text].length ||
+    c.advancesEm.some(a => ![0, 0.5, 1].includes(a))));
+
 const receiptIndexes = new WeakMap<LabelPresentation, ReadonlyMap<string, LabelTextReceipt>>();
 export const labelReceiptForText = (presentation: LabelPresentation | undefined, text: string): LabelTextReceipt | undefined => {
   if (!presentation) return undefined;
