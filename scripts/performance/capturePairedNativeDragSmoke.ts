@@ -67,7 +67,12 @@ async function main(){
       const canvas=window.frameLocator("iframe.webview").frameLocator("iframe#active-frame").locator("canvas");await canvas.waitFor({state:"visible",timeout:60000});
       readBrowser=()=>canvas.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.snapshot());
       const settled=()=>canvas.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.settled());
-      const current=async(version:number)=>wait(async()=>{const accepted=await settled();return accepted?.sourceVersion===version?accepted:undefined},"exact current formal next-rAF");
+      const current=async(version:number)=>wait(async()=>{
+        const observed=await canvas.evaluate(el=>{const capture=(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag;return {accepted:capture?.settled(),cancellation:capture?.diagnostics().lastNotifiedCancellation}});
+        if(observed.accepted?.sourceVersion===version)return observed.accepted;
+        if(observed.cancellation&&version>opened.version)throw Error(`actual native drag cancelled: ${JSON.stringify(observed.cancellation)}`);
+        return undefined;
+      },"exact current formal next-rAF");
       readDiagnostics=()=>canvas.evaluate(el=>({capture:(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.diagnostics(),status:el.ownerDocument.querySelector('[role="status"]')?.textContent,alert:el.ownerDocument.querySelector('[role="alert"]')?.textContent,visibility:el.ownerDocument.visibilityState}));
       let sequence=0;
       const command=async(action:"snapshot"|"undo"|"finish"|"diagnostics",payload:Record<string,unknown>={})=>{

@@ -20,6 +20,7 @@ export function pairedDragSourceReceipts(side:"legacy"|"typescript",before:DragH
   const write=after.changes.at(-1)!,undoWrite=reset.changes.at(-1)!;
   assert.equal(write.version,after.version);assert.equal(write.text,after.text);assert.equal(undoWrite.version,reset.version);assert.equal(undoWrite.text,reset.text);
   assert.equal(undoWrite.reason,1,"native VS Code Undo document event");
+  assert(!browser.cancellations.some(c=>c.notify),"native gesture was cancelled");
   assert.equal(browser.releases.length,1);const release=browser.releases[0]!;
   assert.equal(release.sourceVersion,before.version);assert.equal(release.producer,browser.admission?.producer);assert(browser.admission?.ordinary);
   const up=browser.pointers.at(-1);assert(up?.type==="pointerup"&&release.at>=up.at);

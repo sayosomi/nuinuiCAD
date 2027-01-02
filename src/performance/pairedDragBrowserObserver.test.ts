@@ -72,3 +72,10 @@ test("initial formal geometry without its ready Source notification is refused, 
   expect(observer.diagnostics().formalSourceRefusals).toBe(1);expect(observer.settled()).toBeUndefined();
   observer.source(1,"A");formal(1);flush();expect(observer.settled()?.sourceVersion).toBe(1);expect(observer.diagnostics().formalAccepted).toBe(1);
 });
+
+test("passive cancellation witnesses record actual focus and terminal notification without manufacturing Source events",()=>{
+  const {observer,setup,pointer}=harness();setup();pointer("pointermove",5);
+  const focus={documentFocused:false,visibility:"visible",activeElement:"iframe[hidden]",target:"window",relatedTarget:"iframe[hidden]",pointerCaptured:true};
+  observer.lifecycle({type:"blur",trusted:true,focus});observer.cancelled({producer:"p1",notify:true,cause:"blur",focus});
+  const snapshot=observer.snapshot()!;expect(snapshot.lifecycle[0]?.focus).toEqual(focus);expect(snapshot.cancellations[0]?.cause).toBe("blur");expect(observer.diagnostics().lastNotifiedCancellation?.notify).toBe(true);expect(snapshot.releases).toEqual([]);expect(snapshot.source).toEqual([]);
+});

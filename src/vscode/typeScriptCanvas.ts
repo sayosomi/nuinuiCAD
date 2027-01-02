@@ -1,5 +1,5 @@
 import type {ColdProbeIntent,ColdProbePreparation,ColdProbeReply} from '../../packages/pattern-runtime/src/cold-probe-contract'
-import { installPairedDragBrowserObserver } from "../performance/pairedDragBrowserInstall";
+import { installPairedDragBrowserObserver,pairedDragFocusEvidence } from "../performance/pairedDragBrowserInstall";
 import { typescriptPairedDragPaintGeometry } from "../performance/pairedDragGeometry";
 import {typescriptPairedCanvasGeometry,type PairedCanvasGeometry} from "../performance/pairedCanvasGeometry";
 import type {BenchmarkRenderSurface} from "../performance/benchmarkResultSchema";
@@ -446,9 +446,10 @@ function cancelCreationPointer(){
   delete pointCreation!.pointer
   if(canvas.hasPointerCapture(pointer.id))canvas.releasePointerCapture(pointer.id)
 }
-function resetNumericDrag(restore:boolean,notify=false,diagnostic?:string){
+function resetNumericDrag(restore:boolean,notify=false,diagnostic?:string,pairedCause?:Event){
   const drag=activeDrag
   if(!drag)return
+  if(pairedDragObserver)pairedDragObserver.cancelled({producer:String(drag.request),notify,diagnostic,cause:pairedCause?.type,focus:pairedDragFocusEvidence(canvas,pairedCause)})
   clearDragCursor()
   activeDrag=undefined;drag.runner?.cancel();drag.proof?.stop();dragFeedbackRoot.render(null)
   if(restore){geometry=drag.originalGeometry;navigationData=drag.normal;navigation=undefined;selection=canvasSelection([drag.selected.path]);status.textContent=drag.selected.path.join('.');paint()}
@@ -2500,7 +2501,7 @@ const cancelPointer=(event:PointerEvent)=>{
   if(drag?.id!==event.pointerId)return
   const mode=drag.mode
   clearPendingPointer()
-  if(activeDrag&&!activeDrag.released)resetNumericDrag(true,true)
+  if(activeDrag&&!activeDrag.released)resetNumericDrag(true,true,undefined,event)
   spaceInput.cancelTap()
   if(mode!=='ordinary')reportInteraction()
 }
@@ -2619,7 +2620,7 @@ window.addEventListener('keyup',event=>{
   if(pending.menu)stageReference(activePick,pending.menu.choices[pending.menu.active]!)
   else requestKeyboardPick('apply')
 },{capture:true})
-const cancelFocusedGesture=()=>{
+const cancelFocusedGesture=(event?:Event)=>{
   retirePaintLayer();cancelCreationPointer();hover.clear()
   overlap.cancel()
   const interrupted=activePick?.keyboard&&!activePick.keyboard.items?activePick:undefined
@@ -2634,15 +2635,15 @@ const cancelFocusedGesture=()=>{
   if(interrupted)requestAnimationFrame(()=>{
     if(activePick===interrupted&&!interrupted.claimed&&!interrupted.keyboard)requestKeyboardPick('prime')
   })
-  if(drag){clearPendingPointer();if(activeDrag&&!activeDrag.released)resetNumericDrag(true,true)}
+  if(drag){clearPendingPointer();if(activeDrag&&!activeDrag.released)resetNumericDrag(true,true,undefined,event)}
 }
 viewportElement.addEventListener('focusout',event=>{
   if(event.target!==canvas&&!(event.target instanceof Element&&event.target.closest('.canvas-overlap-candidate-menu--ordinary')))return
   if(event.relatedTarget instanceof Element&&(event.relatedTarget===canvas||event.relatedTarget.closest('.canvas-overlap-candidate-menu--ordinary')))return
-  cancelFocusedGesture()
+  cancelFocusedGesture(event)
 })
-window.addEventListener('blur',()=>{awaitingCanvasOwner=true;cancelFocusedGesture()})
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')cancelFocusedGesture();else{bezierRosterKey='';paint()}})
+window.addEventListener('blur',event=>{awaitingCanvasOwner=true;cancelFocusedGesture(event)})
+document.addEventListener('visibilitychange',event=>{if(document.visibilityState==='hidden')cancelFocusedGesture(event);else{bezierRosterKey='';paint()}})
 canvas.addEventListener('focus',()=>{
   if(drag?.activationIntent)tryActivatePointer(drag)
   if(activePick&&!activePick.keyboard)requestKeyboardPick('prime')
@@ -2676,7 +2677,7 @@ canvas.addEventListener('keydown',event=>{
     if(event.key==='Enter'){event.preventDefault();event.stopPropagation();spaceInput.cancelTap();if(!event.repeat)confirmReferencePick(activePick);return}
   }
   if(event.key==='Escape'){clearSpacePan();cancelQueuedKeyboardPick();if(awaitingPaintSource){awaitingPaintSource=false;retirePaintLayer();if(drag?.paintMotion)clearPendingPointer();send({type:'paintSourceCancelled',generation});event.preventDefault();event.stopPropagation();return}}
-  if(event.key==='Escape'&&activeDrag){clearPendingPointer();resetNumericDrag(true,true);event.preventDefault();return}
+  if(event.key==='Escape'&&activeDrag){clearPendingPointer();resetNumericDrag(true,true,undefined,event);event.preventDefault();return}
   if(event.key==='Escape'&&drag){
     clearPendingPointer()
     if(!activePick&&!activeCopy){event.preventDefault();return}
