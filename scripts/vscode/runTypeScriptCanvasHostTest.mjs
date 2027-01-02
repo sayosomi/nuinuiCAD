@@ -1678,7 +1678,18 @@ try{
     await waitCommandStep('entry choose beta');await choose('beta')
     await waitCommandStep('entry beta ready')
     await visibleHistoryPair('entry-switch')
-    if(process.env.NUI_TS_ENTRY_MOVE==='1'){await waitCommandStep('entry moved ready');await visibleHistoryPair('entry-move');await waitCommandStep('native editor group move preserved exact history and renderer')}
+    if(process.env.NUI_TS_ENTRY_MOVE==='1'){
+      for(const operation of ['undo','redo']){
+        await waitCommandStep('entry moved '+operation)
+        await waitForCanvasInput(canvas)
+        const movedOuter=window.locator('iframe.webview:visible'),movedInner=movedOuter.contentFrame().locator('iframe#active-frame')
+        const owner=el=>el.ownerDocument.activeElement===el&&el.ownerDocument.hasFocus()
+        assert.ok((await Promise.all([movedOuter.evaluate(owner),movedInner.evaluate(owner),canvas.evaluate(owner)])).every(Boolean),'moved actual Canvas owns keyboard focus')
+        await window.keyboard.press(process.platform==='darwin'?(operation==='undo'?'Meta+z':'Meta+Shift+z'):(operation==='undo'?'Control+z':'Control+y'))
+        writeFileSync(join(workspace,'entry-moved-'+operation),'ok')
+      }
+      await waitCommandStep('native editor group move preserved exact history and renderer')
+    }
     if(process.env.NUI_TS_ENTRY_HOLD_WRITE==='1'){
       await waitCommandStep('entry held write ready')
       const held=JSON.parse(readFileSync(join(workspace,'entry-held-target.json'),'utf8'))

@@ -4821,9 +4821,17 @@ const testNativeEntryHistory=async()=>{
       assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
       assert.equal(panels('nuinuiCAD.tsCanvas'),1)
       view=current.render
-      write({step:'entry moved ready',beforeColumn,afterColumn:vscode.window.tabGroups.activeTabGroup.viewColumn})
-      view=await sourceVisibleUndoOrRedo(doc,'undo',()=>doc.getText()===initial,'entry-move',view,'guide',{beforeText:changed,afterText:initial,beforeGeometry:geom(...xy,true),afterGeometry:geom(12,10,true)},true)
-      view=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===changed,'entry-move',view,'guide',{beforeText:initial,afterText:changed,beforeGeometry:geom(12,10,true),afterGeometry:geom(...xy,true)},true)
+      // Resizing changes viewport pixels but not geometry or native history;
+      // the last accepted render's size is not a new paint-size observation.
+      // Verify physical keys in the moved group and exact newly accepted frames.
+      for(const [operation,text,geometry,reason] of [['undo',initial,geom(12,10,true),vscode.TextDocumentChangeReason.Undo],['redo',changed,geom(...xy,true),vscode.TextDocumentChangeReason.Redo]]){
+        const previous=doc.version,previousGeometry=view.generation
+        write({step:'entry moved '+operation,beforeColumn,afterColumn:vscode.window.tabGroups.activeTabGroup.viewColumn})
+        await until(()=>fs.existsSync(path.join(root,'entry-moved-'+operation))&&own()&&doc.getText()===text,'actual native moved Canvas '+operation)
+        assert.equal(doc.version,previous+1);assert.equal(changes.at(-1).reason,reason)
+        view=await sameDocumentRenderedAfter(doc,previousGeometry);assert.deepEqual(view.geometry,geometry)
+        assert.equal((await sameDocumentNativeFrame(doc)).scope.session,betaScope.session)
+      }
       assert.equal((await sameDocumentNativeFrame(doc)).scope.session,betaScope.session)
       assert.equal(panels('nuinuiCAD.tsCanvas'),1);assert.equal(doc.version,beforeVersion+2);assert.ok(doc.isDirty)
       assert.deepEqual(changes.map(event=>event.reason),[undefined,vscode.TextDocumentChangeReason.Undo,vscode.TextDocumentChangeReason.Redo,vscode.TextDocumentChangeReason.Undo,vscode.TextDocumentChangeReason.Redo])
