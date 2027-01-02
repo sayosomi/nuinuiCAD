@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, consumePrivatePolarFinalPreparation, consumePrivateBetweenFinalPreparation, consumePrivateWrappedFinalPreparation, selectiveCartesianRoster, selectiveCartesianTarget, selectivePolarRoster, selectivePolarTarget, selectiveBetweenTarget, selectiveBetweenRoster, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectNumericDragRoster,inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, consumePrivatePolarFinalPreparation, consumePrivateBetweenFinalPreparation, consumePrivateWrappedFinalPreparation, selectiveCartesianRoster, selectiveCartesianTarget, selectivePolarRoster, selectivePolarTarget, selectiveBetweenTarget, selectiveBetweenRoster, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -9391,4 +9391,129 @@ export const view=canvas({draw:()=>Draw({})})`
   assert.deepEqual(membership.parts[owned.owner]?.path,['child'])
   assert.deepEqual(result.canvasGeometry!.find(g=>g.path.join('.')==='borrowed'),{kind:'segment',path:['borrowed'],start:{x:0,y:0},end:{x:40,y:0}})
   assert.deepEqual(result.canvasGeometry!.find(g=>g.path.join('.')==='child.cutting.side'),{kind:'segment',path:['child','cutting','side'],start:{x:0,y:0},end:{x:40,y:0}})
+}))
+
+test('ordinary hidden points expose only actual proved draggable rings in the real TS browser Canvas',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,layer,inLayer} from '@nuinuicad/sdk'
+const Draw=definePart((_:object)=>{
+ const a=point(0,0),b=point(70,0),tip=point(25,55),other=point(45,55),onEdge=point(35,0)
+ const fixed=point(15+5,20+5),twin=point(60,35),blocked=point(30+30,30+5)
+ const hidden=point(10,45)
+ const guide=layer('guide')
+ inLayer(hidden,guide)
+ const edge=segment(a,b)
+ return {edge,tip,other,fixed,twin,blocked,hidden,onEdge}
+})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'hidden-draggable-view',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const authority=auth(snapshot),pattern=await preparePattern(snapshot,entry,authority,{canvasPreview:true})
+  assert.ok(pattern.sourceSites)
+  const compiled=await build({entryPoints:[join(root,'src/vscode/typeScriptCanvas.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022',jsx:'automatic',outfile:'canvas.js',define:{'process.env.NODE_ENV':'"production"','import.meta.env.VITE_EVALUATION_ENGINE':'"rust"','import.meta.env.DEV':'false','import.meta.hot':'undefined'}})
+  await page.setViewportSize({width:1000,height:760})
+  await page.setContent(`<!doctype html><html data-preview-nonce="trustedCanvasFixture123" data-preview-observation="true"><body class="vscode-canvas-webview"><header><span role="status"></span></header><div role="alert"></div><div class="canvas-viewport" data-preview-viewport><canvas aria-label="Canvas" tabindex="0"></canvas><div data-display-root></div><div data-ribbon-root></div></div></body></html>`)
+  // Browser-owned fixture setup must not depend on TSX's Node-only
+  // inferred function-name helper when Playwright serializes callbacks.
+  await page.addScriptTag({content:'window.fixtureMessages=[];window.acquireVsCodeApi=()=>({postMessage:message=>window.fixtureMessages.push(message)})'})
+  await page.addStyleTag({content:compiled.outputFiles.find(file=>file.path.endsWith('.css'))!.text})
+  await page.addScriptTag({content:compiled.outputFiles.find(file=>file.path.endsWith('.js'))!.text})
+  // A test-only observation projection; do not bring the app's JSX/DOM
+  // ownership graph into the strict pattern-runtime compiler project.
+  type Message={type:'ready';documentId:string}|{type:'candidate'}|{type:'rendered';geometry?:readonly CanvasGeometry[];diagnostic?:string;viewport:{zoom:number;panX:number;panY:number};size:{width:number;height:number}}|
+    {type:'draggableRosterRequest';request:number;outputs:readonly SourceOutput[]}|
+    {type:'selection';path:readonly string[]|null;paths?:readonly (readonly string[])[]}|
+    {type:'numericDragStart';request:number;selected:SourceOutput}|{type:'numericDragCancelled';request:number}|{type:'numericDragCommit'}|
+    {type:'previewArtifactObserved';phase:string}
+  const messages=()=>page.evaluate(()=>(window as unknown as {fixtureMessages:Message[]}).fixtureMessages)
+  const wait=async <T extends Message['type']>(type:T,after=0)=>{
+    await page.waitForFunction(({type,after})=>(window as unknown as {fixtureMessages:Message[]}).fixtureMessages.slice(after).some(row=>row.type===type),{type,after})
+    return (await messages()).slice(after).find((row):row is Extract<Message,{type:T}>=>row.type===type)!
+  }
+  const post=(message:unknown)=>page.evaluate(detail=>window.postMessage(detail,'*'),message)
+  const ready=await wait('ready')
+  await post({type:'invalidate',generation:1})
+  await post({type:'preview',generation:1,pattern,authority,artifact:{key:{documentId:ready.documentId,sha256:createHash('sha256').update(Buffer.from(wasm)).digest('hex')},seed:wasm}})
+  await wait('candidate');await post({type:'accept',generation:1});const rendered=await wait('rendered')
+  assert.ok(rendered.geometry&&!rendered.diagnostic,JSON.stringify(rendered))
+  const view=page.locator('canvas'),ring=page.locator('[data-draggable-point]')
+  const rings=()=>ring.evaluateAll(rows=>rows.map(row=>row.getAttribute('data-draggable-point')).sort())
+  const invoke=(commandId:string)=>post({type:'canvasCommand',generation:1,commandId})
+  const pointPosition=async(name:string)=>{
+    const shape=rendered.geometry!.find(row=>row.path.join('.')===name)
+    assert.ok(shape?.kind==='point')
+    const {worldToScreen}=await import('../../../src/geometry/viewport.ts')
+    return worldToScreen(shape.point,rendered.size,rendered.viewport)
+  }
+  await invoke('toggleCanvasPoints')
+  await page.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+  const offOffset=(await messages()).length
+  await view.click({position:await pointPosition('tip')})
+  assert.equal((await wait('selection',offOffset)).path,null,'without explicit aid a suppressed point is never an ordinary hit')
+  const before=(await messages()).length
+  await invoke('toggleCanvasDraggableTargets')
+  const request=await wait('draggableRosterRequest',before)
+  const paths=inspectNumericDragRoster(pattern.sourceSites!,snapshot,entry,authority,request.outputs)
+  assert.ok(paths.some(path=>path.join('.')==='tip'))
+  assert.ok(!paths.some(path=>path.join('.')==='fixed'||path.join('.')==='blocked'))
+  await post({type:'draggableRoster',generation:1,request:request.request,paths})
+  await page.locator('svg[data-draggable-roster-generation="1"]').waitFor()
+  const actual=await rings()
+  assert.ok(actual.includes('["tip"]')&&actual.includes('["other"]')&&actual.includes('["onEdge"]'),JSON.stringify(actual))
+  assert.ok(!actual.includes('["twin"]')&&!actual.includes('["fixed"]')&&!actual.includes('["blocked"]'),JSON.stringify(actual))
+  for(const name of ['fixed','twin']){
+    const rejected=(await messages()).length,position=await pointPosition(name)
+    await view.click({position})
+    assert.equal((await wait('selection',rejected)).path,null,'noneligible or ambiguous coincident points remain unselectable')
+  }
+  const center=async(id:string)=>{
+    return page.locator(`[data-draggable-point='${JSON.stringify([id])}']`).evaluate(row=>({x:Number(row.getAttribute('cx')),y:Number(row.getAttribute('cy'))}))
+  }
+  const tip=await center('tip'),other=await center('other'),hidden=await center('hidden')
+  assert.ok(tip.x>0&&tip.y>0)
+  const layer=page.getByRole('checkbox',{name:/Show (?:all layers named|layer) guide$/})
+  assert.equal(await layer.count(),1)
+  const layerOffset=(await messages()).length
+  await layer.uncheck()
+  const nextRequest=await wait('draggableRosterRequest',layerOffset)
+  await post({type:'draggableRoster',generation:1,request:request.request,paths})
+  await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+  assert.equal(await ring.count(),0,'retired roster does not restore overlay after Layer visibility changes')
+  const currentPaths=inspectNumericDragRoster(pattern.sourceSites!,snapshot,entry,authority,nextRequest.outputs)
+  await post({type:'draggableRoster',generation:1,request:nextRequest.request,paths:currentPaths})
+  await page.locator('svg[data-draggable-roster-generation="1"]').waitFor()
+  assert.deepEqual(await rings(),actual.filter(id=>id!=='["hidden"]'))
+  const rejectedOffset=(await messages()).length
+  await view.click({position:hidden})
+  assert.equal((await wait('selection',rejectedOffset)).path,null,'Layer-hidden point does not become an explicit hit')
+  await view.hover({position:tip});await page.waitForFunction(()=>document.querySelector('canvas')?.dataset.pointCursor==='grab')
+  let offset=(await messages()).length;await view.click({position:tip});assert.deepEqual((await wait('selection',offset)).path,['tip'])
+  offset=(await messages()).length;await view.click({position:other,modifiers:['Shift']});assert.deepEqual((await wait('selection',offset)).paths,[['tip'],['other']])
+  offset=(await messages()).length
+  await view.dragTo(view,{sourcePosition:{x:tip.x-20,y:tip.y-20},targetPosition:{x:other.x+20,y:other.y+20}})
+  assert.deepEqual((await wait('selection',offset)).paths,[['tip'],['other']],'only actual drawn and explicit ring bodies enter the range')
+  await post({type:'numericInteraction',generation:1,epoch:1,enabled:true})
+  const box=await view.boundingBox();assert.ok(box)
+  offset=(await messages()).length
+  await page.mouse.move(box.x+tip.x,box.y+tip.y);await page.mouse.down();await page.mouse.move(box.x+tip.x+15,box.y+tip.y)
+  const started=await wait('numericDragStart',offset)
+  assert.deepEqual(started.selected.path,['tip'])
+  await page.keyboard.press('Escape');await page.mouse.up()
+  const cancelled=await wait('numericDragCancelled',offset)
+  assert.equal(cancelled.request,started.request)
+  assert.equal((await messages()).filter(row=>row.type==='numericDragCommit').length,0)
+  const onEdge=await center('onEdge')
+  await view.click({position:onEdge})
+  const chooser=page.getByRole('listbox')
+  await chooser.waitFor({state:'visible'})
+  assert.ok((await chooser.getByRole('option').allTextContents()).some(text=>text.includes('onEdge')))
+  assert.ok((await chooser.getByRole('option').allTextContents()).some(text=>text.includes('edge')))
+  const selectionsBefore=(await messages()).filter(row=>row.type==='selection').length
+  await invoke('toggleCanvasDraggableTargets');await ring.first().waitFor({state:'detached'})
+  await chooser.waitFor({state:'detached'})
+  await page.keyboard.press('Enter')
+  await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+  assert.equal((await messages()).filter(row=>row.type==='selection').length,selectionsBefore,'retired overlap is not a hidden point selection permit')
+  offset=(await messages()).length;await view.click({position:onEdge});assert.deepEqual((await wait('selection',offset)).path,['edge'])
+  offset=(await messages()).length;await view.click({position:tip});assert.equal((await wait('selection',offset)).path,null)
+  assert.equal((await messages()).filter(row=>row.type==='previewArtifactObserved'&&row.phase==='workerStart').length,1,'view-only overlay uses the original Worker')
+  assert.equal((await messages()).filter(row=>row.type==='numericDragStart').length,1,'only explicit held movement dispatches a drag request')
 }))

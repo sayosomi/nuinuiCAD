@@ -1818,6 +1818,19 @@ const testBlankMenu=async()=>{
   assert.equal(requests.length,9,'only explicit enabling (including element menu once) and accepted source changes request the proof, never ordinary render/viewport toggles')
   const all=['base','loner','tip'],fixed=['base','loner']
   assert.deepEqual(rosters.map(row=>row.paths.map(p=>p.join('.')).sort()),[all,all,all,all,fixed,all,all,all,all])
+  const hiddenStart=await cmd('nuinuiCAD.testTsCanvasHistory'),hiddenVersion=doc.version
+  write({step:'TS hidden draggable overlay ready'});await barrier('ts-hidden-draggable-selected')
+  const explicit=await until(async()=>{const row=await observation();return row?.type==='selection'&&row.path?.join('.')==='loner'?row:undefined},'exact selected hidden draggable occurrence')
+  assert.deepEqual(explicit.path,['loner'])
+  const hiddenSelected=await cmd('nuinuiCAD.testTsCanvasHistory'),additional=hiddenSelected.slice(hiddenStart.length)
+  assert.equal(additional.filter(row=>row.type==='draggableRosterRequest').length,1,'only explicit aid enabling requests the roster')
+  assert.ok(!additional.some(row=>row.type==='rendered'||row.type==='previewArtifactObserved'&&row.phase==='workerStart'||row.type==='numericDragStart'),'display-only + short selection no geometry execution or drag')
+  write({step:'TS hidden draggable selected verified'});await barrier('ts-hidden-draggable-moved')
+  const started=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(hiddenSelected.length).find(row=>row.type==='numericDragStart'&&row.selected.path.join('.')==='loner'),'actual hidden explicit point drag admitted')
+  write({step:'TS hidden draggable native drag admitted'});await barrier('ts-hidden-draggable-done')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(hiddenSelected.length).some(row=>row.type==='numericDragCancelled'&&row.request===started.request),'actual hidden point native drag cancelled')
+  assert.equal(doc.version,hiddenVersion);assert.equal(doc.getText(),original)
+  write({step:'TS hidden draggable no reevaluation and exact Source unchanged PASS'})
   await cmd('workbench.action.closeAllEditors')
   const navDoc=await open('navigation.ts'),navText=navDoc.getText(),navVersion=navDoc.version
   await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'navigation Canvas rendered')

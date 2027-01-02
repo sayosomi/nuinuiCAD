@@ -4734,6 +4734,38 @@ try{
       await menu.first().waitFor({state:'hidden',timeout:10000})
       writeFileSync(join(workspace,menuLane+'-menu-'+(++menuIndex)),'ok')
     }
+    // Both native surfaces use the actual shared ribbon and its rendered
+    // marker position rather than coordinate/name guesses or test commands.
+    const hiddenDraggable=async(viewport,ts)=>{
+      const command=id=>frame.locator(`[data-command-id="${id}"]`)
+      const points=command('toggleCanvasPoints'),aid=command('toggleCanvasDraggableTargets')
+      const loner=frame.locator('text[data-element-identity]').filter({hasText:/^loner$/})
+      const position=await loner.evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+      assert.equal(await points.getAttribute('aria-pressed'),'true')
+      assert.equal(await aid.getAttribute('aria-pressed'),'false')
+      await points.click();await frame.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+      const selected=frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^loner$/})
+      await viewport.click({position});await selected.waitFor({state:'detached'})
+      await aid.click();await frame.locator('[data-command-id="toggleCanvasDraggableTargets"][aria-pressed="true"]').waitFor()
+      const id=ts?JSON.stringify(['loner']):await loner.getAttribute('data-element-identity')
+      const ring=frame.locator(`[data-draggable-point='${id}']`)
+      await ring.waitFor({state:'visible'})
+      const actual=await ring.evaluate(el=>({x:Number(el.getAttribute('cx')),y:Number(el.getAttribute('cy'))}))
+      await viewport.hover({position:actual})
+      await viewport.click({position:actual});await selected.waitFor({state:'visible'})
+      if(ts){
+        writeFileSync(join(workspace,'ts-hidden-draggable-selected'),'ok');await waitCommandStep('TS hidden draggable selected verified')
+        const box=await viewport.boundingBox()
+        await window.mouse.move(box.x+actual.x,box.y+actual.y);await window.mouse.down();await window.mouse.move(box.x+actual.x+15,box.y+actual.y)
+        writeFileSync(join(workspace,'ts-hidden-draggable-moved'),'ok');await waitCommandStep('TS hidden draggable native drag admitted')
+        await window.keyboard.press('Escape');await window.mouse.up()
+        await ring.waitFor({state:'visible'})
+      }
+      await aid.click();await ring.waitFor({state:'detached'})
+      await viewport.click({position:actual});await selected.waitFor({state:'detached'})
+      await points.click();await frame.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="true"]').waitFor()
+      if(ts)writeFileSync(join(workspace,'ts-hidden-draggable-done'),'ok')
+    }
     const exercise=async(viewport,ts)=>{
       menuLane=ts?'ts':'legacy';menuIndex=0
       const pressed=(id,state)=>frame.locator(`[data-command-id="${id}"][aria-pressed="${state}"]`).waitFor()
@@ -4778,7 +4810,8 @@ try{
         await toggle.click();await pressed('toggleCanvasDraggableTargets','true')
         await markers.first().waitFor({state:'visible'})
         await frame.locator('[data-command-id="toggleCanvasPoints"]').click()
-        await pressed('toggleCanvasPoints','false');await markers.first().waitFor({state:'detached'})
+        await pressed('toggleCanvasPoints','false');await markers.first().waitFor({state:'visible'})
+        assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort()),['base','loner','tip'].map(name=>JSON.stringify([name])).sort(),'explicit draggable aids remain visible when ordinary points are hidden')
         await frame.locator('[data-command-id="toggleCanvasPoints"]').click()
         await pressed('toggleCanvasPoints','true');await markers.first().waitFor({state:'visible'})
         await toggle.click();await pressed('toggleCanvasDraggableTargets','false')
@@ -4841,6 +4874,7 @@ try{
     }
     await waitCommandStep('legacy blank menu')
     await exercise(frame.locator('[data-canvas-viewport]'),false)
+    await hiddenDraggable(frame.locator('[data-canvas-viewport]'),false)
     writeFileSync(join(workspace,'legacy-blank-menu-done'),'ok')
     await waitCommandStep('TS blank menu')
     await exercise(frame.locator('canvas'),true)
@@ -4888,6 +4922,9 @@ try{
     await waitCommandStep('TS draggable stale roster refused')
     assert.equal(await markers.count(),0)
     writeFileSync(join(workspace,'ts-draggable-refresh-done'),'ok')
+    await waitCommandStep('TS hidden draggable overlay ready')
+    await hiddenDraggable(draggableCanvas,true)
+    await waitCommandStep('TS hidden draggable no reevaluation and exact Source unchanged PASS')
     await waitCommandStep('TS selected blank menu negative')
     const selectedCanvas=frame.locator('canvas'),selectedBox=await selectedCanvas.boundingBox()
     await selectedCanvas.click({button:'right',position:{x:selectedBox.width*.5,y:selectedBox.height*.82}})
