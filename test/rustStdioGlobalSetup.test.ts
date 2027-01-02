@@ -37,6 +37,8 @@ const migratedTargetFiles = [
   targetFile("test/issue1426MutationSensitiveRust.integration.test.ts"),
   targetFile("test/issue1428TargetedStage7Rust.integration.test.ts"),
   targetFile("test/issue1515PatternEvaluation.integration.test.ts"),
+  targetFile("src/output/outputCore.issue1458.test.ts"),
+  targetFile("src/output/outputCore.issue1509.integration.test.ts"),
   targetFile("src/output/outputCore.issue1748.integration.test.ts"),
   targetFile("test/issue1493ModuleEvaluation.integration.test.ts"),
   targetFile("test/scalarInspectionRust.integration.test.ts"),
@@ -232,6 +234,21 @@ describe("Rust stdio global prebuild selection", () => {
     expect(dependencies.createSnapshot).not.toHaveBeenCalled();
     expect(project.provide).not.toHaveBeenCalled();
     expect(cleanup).toBeUndefined();
+  });
+
+  it("keeps #1509 compile-only selection free of native setup", async () => {
+    vi.stubEnv("ISSUE1509_VALIDATE_ONLY", "1");
+    try {
+      const dependencies = createDependencies();
+      const { project } = createProject([targetFile("src/output/outputCore.issue1509.integration.test.ts")]);
+      const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
+      expect(dependencies.runCargoBuild).not.toHaveBeenCalled();
+      expect(dependencies.createSnapshot).not.toHaveBeenCalled();
+      expect(project.provide).not.toHaveBeenCalled();
+      expect(cleanup).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("uses one global prebuild for the combined selected suites", async () => {
