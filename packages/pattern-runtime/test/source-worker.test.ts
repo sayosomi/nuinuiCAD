@@ -9396,13 +9396,13 @@ export const view=canvas({draw:()=>Draw({})})`
 test('ordinary hidden points expose only actual proved draggable rings in the real TS browser Canvas',()=>withSourceWorker(async page=>{
   const text=`import {canvas,definePart,point,segment,layer,inLayer} from '@nuinuicad/sdk'
 const Draw=definePart((_:object)=>{
- const a=point(0,0),b=point(70,0),tip=point(25,55),other=point(45,55)
+ const a=point(0,0),b=point(70,0),tip=point(25,55),other=point(45,55),onEdge=point(35,0)
  const fixed=point(15+5,20+5),twin=point(60,35),blocked=point(30+30,30+5)
  const hidden=point(10,45)
  const guide=layer('guide')
  inLayer(hidden,guide)
  const edge=segment(a,b)
- return {edge,tip,other,fixed,twin,blocked,hidden}
+ return {edge,tip,other,fixed,twin,blocked,hidden,onEdge}
 })
 export const view=canvas({draw:()=>Draw({})})`
   const snapshot:PatternSnapshot={projectId:'hidden-draggable-view',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
@@ -9457,7 +9457,7 @@ export const view=canvas({draw:()=>Draw({})})`
   await post({type:'draggableRoster',generation:1,request:request.request,paths})
   await page.locator('svg[data-draggable-roster-generation="1"]').waitFor()
   const actual=await rings()
-  assert.ok(actual.includes('["tip"]')&&actual.includes('["other"]'),JSON.stringify(actual))
+  assert.ok(actual.includes('["tip"]')&&actual.includes('["other"]')&&actual.includes('["onEdge"]'),JSON.stringify(actual))
   assert.ok(!actual.includes('["twin"]')&&!actual.includes('["fixed"]')&&!actual.includes('["blocked"]'),JSON.stringify(actual))
   for(const name of ['fixed','twin']){
     const rejected=(await messages()).length,position=await pointPosition(name)
@@ -9500,7 +9500,19 @@ export const view=canvas({draw:()=>Draw({})})`
   const cancelled=await wait('numericDragCancelled',offset)
   assert.equal(cancelled.request,started.request)
   assert.equal((await messages()).filter(row=>row.type==='numericDragCommit').length,0)
+  const onEdge=await center('onEdge')
+  await view.click({position:onEdge})
+  const chooser=page.getByRole('listbox')
+  await chooser.waitFor({state:'visible'})
+  assert.ok((await chooser.getByRole('option').allTextContents()).some(text=>text.includes('onEdge')))
+  assert.ok((await chooser.getByRole('option').allTextContents()).some(text=>text.includes('edge')))
+  const selectionsBefore=(await messages()).filter(row=>row.type==='selection').length
   await invoke('toggleCanvasDraggableTargets');await ring.first().waitFor({state:'detached'})
+  await chooser.waitFor({state:'detached'})
+  await page.keyboard.press('Enter')
+  await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+  assert.equal((await messages()).filter(row=>row.type==='selection').length,selectionsBefore,'retired overlap is not a hidden point selection permit')
+  offset=(await messages()).length;await view.click({position:onEdge});assert.deepEqual((await wait('selection',offset)).path,['edge'])
   offset=(await messages()).length;await view.click({position:tip});assert.equal((await wait('selection',offset)).path,null)
   assert.equal((await messages()).filter(row=>row.type==='previewArtifactObserved'&&row.phase==='workerStart').length,1,'view-only overlay uses the original Worker')
   assert.equal((await messages()).filter(row=>row.type==='numericDragStart').length,1,'only explicit held movement dispatches a drag request')

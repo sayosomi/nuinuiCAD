@@ -273,7 +273,7 @@ function requestDraggableRoster(){
 }
 function toggleDraggableTargets(){
   if(activeDrag)return
-  retireTemporaryReveal();clearPendingPointer()
+  retireTemporaryReveal();clearPendingPointer();overlap.cancel()
   showDraggableTargets=!showDraggableTargets
   requestDraggableRoster()
   paint()
@@ -845,11 +845,12 @@ const previewSelection=()=>{
   const path=keyboard?.items&&keyboard.index>=0?keyboard.items[keyboard.index]?.selected.path:undefined
   return path?canvasSelection([path]):undefined
 }
-const committedInputs=()=>({generation,geometry,viewport,display,selection,authority,navigationData,presentation,layerFrame})
+const committedInputs=()=>({generation,geometry,viewport,display,selection,authority,navigationData,presentation,layerFrame,showDraggableTargets,draggableRoster})
 function isCommitted(frame:ReturnType<typeof committedInputs>,bounds:ViewportSize){
   return generation===frame.generation&&geometry===frame.geometry&&viewport===frame.viewport&&
     display===frame.display&&selection===frame.selection&&authority===frame.authority&&navigationData===frame.navigationData&&
     presentation===frame.presentation&&layerFrame===frame.layerFrame&&
+    showDraggableTargets===frame.showDraggableTargets&&draggableRoster===frame.draggableRoster&&
     bounds.width===canvas.clientWidth&&bounds.height===canvas.clientHeight
 }
 let displayFrame:ReturnType<typeof createDisplayFrame>|undefined
