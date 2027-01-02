@@ -3,7 +3,7 @@ import type * as vscode from 'vscode'
 import {createTypeScriptCanvasNativeHistory} from './typeScriptCanvasNativeHistory'
 const fake=vi.hoisted(()=>{
   class TabInputCustom {constructor(readonly uri:{toString:()=>string},readonly viewType:string){}}
-  return {TabInputCustom,window:{state:{focused:true},registerCustomEditorProvider:vi.fn()},workspace:{isTrusted:true,textDocuments:[] as unknown[],onDidCloseTextDocument:vi.fn()},commands:{executeCommand:vi.fn()}}
+  return {TabInputCustom,env:{language:'en'},window:{state:{focused:true},registerCustomEditorProvider:vi.fn()},workspace:{isTrusted:true,textDocuments:[] as unknown[],onDidCloseTextDocument:vi.fn()},commands:{executeCommand:vi.fn()}}
 })
 vi.mock('vscode',()=>({...fake,ExtensionMode:{Test:3,Production:1},ViewColumn:{Beside:-2}}))
 const document=(path='file:///pattern.ts')=>({uri:{scheme:'file',toString:()=>path},isClosed:false,version:1})

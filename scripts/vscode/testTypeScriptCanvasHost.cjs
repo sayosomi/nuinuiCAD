@@ -7508,6 +7508,10 @@ const testSourceVisualOpen=async extension=>{
   // Native Source history, not Canvas-focused native history (#3852).
   await sourceUndoOrRedo(pick,'undo',()=>pick.getText()===original)
   await sourceUndoOrRedo(pick,'redo',()=>pick.getText()===expected)
+  // Native Canvas shares the dirty document. Save the disposable fixture
+  // explicitly before closing so the test host cannot silently discard it.
+  assert.ok(await pick.save());assert.equal(pick.getText(),expected);assert.equal(pick.isDirty,false)
+  await closeCanvases()
   assert.equal(panels('nuinuiCAD.tsCanvas'),0)
   // Cold native Source context menu invokes exact same owner.
   await select(doc,'point(24,14)',2)
