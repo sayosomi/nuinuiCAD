@@ -1,7 +1,4 @@
-// The #3848 public alias is exactly Record<string,T>. This fixture uses that
-// same type before the independently staged Named export is integrated.
-import { definePart, point, segment, arc, polyline, extendTrim, type Path } from '@nuinuicad/sdk'
-export type Named<T> = Record<string,T>
+import { definePart, point, segment, arc, polyline, extendTrim, type Path, type Named } from '@nuinuicad/sdk'
 export const PublishedPathBox = definePart({draw:()=>{
   const a=point(0,0),b=point(10,0)
   const cutting:Named<Path>={}

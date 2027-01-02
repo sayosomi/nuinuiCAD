@@ -292,6 +292,12 @@ the request fails and the original geometry remains unchanged.
 
 Use `Path` for a value that may be any supported path kind, and `Point` for
 a point. Concrete constructor results still infer their concrete types.
+`Path.length` is the geometric path length in mm, not the number of
+segments or named members. Use `Named<Path>` for a string-keyed record of
+paths and `Named<number>` for ordinary numeric values. `Object.keys(cutting).length`
+counts the names in a record; an unknown key may be undefined under strict
+TypeScript checking. Measurements remain plain `number` values (mm for
+lengths and degrees for angles), without mandatory unit wrapper types.
 Ordinary TypeScript can narrow a `Path` by `kind` when a kind-specific
 property is needed (for example, `path.kind === 'arc'` exposes `radius`).
 The explicit `EndpointPath` roster currently contains all six supported

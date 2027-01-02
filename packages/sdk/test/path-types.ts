@@ -1,6 +1,6 @@
 import { arc,bezier,edge,extendTrim,join,mirrorMove,offsetLine,point,polyline,segment,split,transform,reverse,corner,
-  type Arc,type Bezier,type EndpointPath,type JoinedPath,type OffsetPath,type Path,type Point,type Polyline,type Segment } from '@nuinuicad/sdk'
-import {PublishedPathBox,type Named} from './path-types-fixture.ts'
+  type Arc,type Bezier,type EndpointPath,type JoinedPath,type Named,type OffsetPath,type Path,type Point,type Polyline,type Segment } from '@nuinuicad/sdk'
+import {PublishedPathBox} from './path-types-fixture.ts'
 
 type Equal<A,B>=(<T>()=>T extends A?1:2) extends (<T>()=>T extends B?1:2)?true:false
 type Assert<T extends true>=T
@@ -22,6 +22,12 @@ function typeOnlyPathConsumer(path:Path,mixed:Segment|Polyline,roundedInput:Segm
 
   const cutting:Named<Path>={}
   cutting.side=side
+  const lengthMm:number=path.length
+  const memberCount:number=Object.keys(cutting).length
+  const quantities:Named<number>={lengthMm,memberCount}
+  // @ts-expect-error A named record's "length" is an ordinary key, not a numeric count
+  const wrongCount:number=cutting.length
+  void [quantities,wrongCount]
   const sequential=extendTrim(cutting.side,'end',a)
   const exactSequential:Assert<Equal<typeof sequential,Segment>>=true
   cutting.curve=circle
