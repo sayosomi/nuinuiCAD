@@ -2738,7 +2738,16 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               pendingPreview=undefined
             }
             lastAccepted=published;privateDraft=undefined
-            numericPublication=numericSession&&published.sites&&!published.readPlan&&!published.paintOnly?{prior:published,scope:{session:numericSession,generation,revision:document.version,fingerprint:published.sourceFingerprint},buffers:new Map([...privateBufferPaths(published)].map(([file,doc])=>[file,{doc,version:doc.version}]))}:undefined
+            numericPublication=undefined
+            if(numericSession&&published.sites&&!published.readPlan&&!published.paintOnly){
+              const buffers=privateBufferPaths(published),sources=new Map(published.snapshot.files.map(source=>[source.path,source.text]))
+              // Capture actual matching open-buffer bytes and revisions at
+              // admission, not a new graph or Worker evaluation. The offer
+              // can only mint a pointer request; requestDrag still checks
+              // actual confined disk/source identity before any preparation.
+              if(buffers.get(entry.file)===document&&[...buffers].every(([file,doc])=>sources.get(file)===doc.getText()))
+                numericPublication={prior:published,scope:{session:numericSession,generation,revision:document.version,fingerprint:published.sourceFingerprint},buffers:new Map([...buffers].map(([file,doc])=>[file,{doc,version:doc.version}]))}
+            }
             publishNumericCanvasState()
             if(pairedCapture&&published.sites&&!published.readPlan)pairedAccepted={generation:published.generation,fingerprint:published.sourceFingerprint,version:document.version,
               buffers:new Map([...privateBufferPaths(published)].map(([file,doc])=>[file,{doc,version:doc.version}]))}
