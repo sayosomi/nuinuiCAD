@@ -2159,8 +2159,34 @@ test('corner prerequisite polyline custody originates in the native constructor 
   run({op:'ordinaryVerifyDerived',operation:extractOperation,...extracted,legacy:extractRaw})
   const guide=run({op:'certifiedPrimitive',construction:{op:'segment',start:[5,-5],end:[5,5]}})
   const count=stats()
-  reject({op:'retainedEdge',operation:{sources:[source,guide],endpoints:['end','start'],intersectionIndex:0}})
-  reject({op:'ordinaryExtendTrim',...source,endpoint:'end',target:[10,9]})
+  const edgeOperation={sources:[source,guide],endpoints:['end','start'],intersectionIndex:0}
+  const edge=run({op:'retainedEdge',operation:edgeOperation})
+  assert.deepEqual(edge.target,[5,0])
+  assert.deepEqual(edge.outputs.map(o=>[o.path.kind,o.path.start,o.path.end,o.path.length]),[
+    ['polyline',{x:0,y:0},{x:5,y:0},5],['line',{x:5,y:0},{x:5,y:5},5]
+  ])
+  assert.deepEqual(edge.outputs[0].path.segments.map(s=>[s.start,s.end]),[[{x:0,y:0},{x:5,y:0}]])
+  assert.equal(edge.outputs[0].path.closed,false)
+  const edgeProof={op:'verifyRetainedEdge',operation:edgeOperation,target:edge.target,outputs:edge.outputs}
+  run(edgeProof)
+  reject({...edgeProof,target:[5,1]})
+  reject({...edgeProof,outputs:[{...edge.outputs[0],path:{...edge.outputs[0].path,length:6}},edge.outputs[1]]})
+  const extend=run({op:'ordinaryExtendTrim',...source,endpoint:'end',target:[10,9]})
+  assert.deepEqual([extend.path.kind,extend.path.start,extend.path.end,extend.path.length,extend.path.closed],
+    ['polyline',{x:0,y:0},{x:10,y:9},19,false])
+  assert.deepEqual(extend.path.segments.map(s=>[s.start,s.end]),[
+    [{x:0,y:0},{x:10,y:0}],[{x:10,y:0},{x:10,y:9}]
+  ])
+  const extendProof={op:'ordinaryVerifyEndpoint',source:source.certificate,endpoint:'end',target:[10,9],...extend}
+  run(extendProof)
+  reject({...extendProof,target:[10,9.5]})
+  reject({...extendProof,source:closed.certificate})
+  assert.deepEqual(run({op:'ordinaryPresentation',...source}),raw)
+  assert.equal(stats(),count+3)
+  for(const output of [...edge.outputs,extend])run({op:'ordinaryRelease',certificate:output.certificate})
+  reject({op:'retainedEdge',operation:{...edgeOperation,sources:[closed,guide]}})
+  reject({op:'ordinaryExtendTrim',...closed,endpoint:'end',target:[10,9]})
+  reject({op:'ordinaryExtendTrim',...source,endpoint:'end',target:[11,9]})
   assert.equal(stats(),count)
   run({op:'ordinaryRelease',certificate:source.certificate})
   reject({op:'ordinaryVerifyDerived',operation:reverseOperation,...reversed,legacy:reversedRaw})
