@@ -2289,6 +2289,68 @@ const testFillDisplay=async()=>{
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
 }
 
+const testNumericActivation=async()=>{
+  const doc=await open('drag-positional.ts'),initial=doc.getText()
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  const nativeChanges=[]
+  const listener=vscode.workspace.onDidChangeTextDocument(event=>{if(event.document===doc&&event.contentChanges.length)nativeChanges.push({version:doc.version,text:doc.getText(),reason:event.reason})})
+  const nativeSource=async(operation,expected)=>{
+    const prior=doc.version,view=(await history()).filter(o=>o.type==='rendered').at(-1)
+    await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
+    await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&panels('nuinuiCAD.tsCanvas')===1,'native Source focus while same visible Canvas retained')
+    await cmd(operation)
+    await until(()=>doc.version===prior+1&&doc.getText()===expected,'exact native '+operation)
+    const restored=await renderedAfter(view.generation)
+    await until(async()=>{const state=(await history()).filter(o=>o.type==='numericActivationHostState').at(-1)?.state;return state?.scope?.generation===restored.generation&&state.scope.revision===doc.version&&!state.active},'current accepted Source generation and actual inactive Canvas state')
+    return restored
+  }
+  try{
+    await cmd('nuinuiCAD.openCanvas')
+    let view=await renderedAfter(0)
+    await until(canvasActive,'native seed Canvas active')
+    for(const kind of ['seed','direct','blank-control']){
+      const label='TS activation '+kind
+      const point=view.geometry.find(g=>g.path.join('.')==='hand.tip').point
+      const origin={x:view.size.width/2+view.viewport.panX+point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-point.y*view.viewport.zoom}
+      const delta={x:12,y:-8}
+      const start=(await history()).length,version=doc.version,changedCount=nativeChanges.length
+      const inactive=(await history()).filter(o=>o.type==='numericActivationHostState').at(-1)?.state
+      assert.equal(inactive.scope.generation,view.generation);assert.equal(inactive.scope.revision,version);assert.equal(inactive.active,kind==='seed')
+      write({step:label+' ready',origin,delta,viewport:view.viewport,size:view.size,geometry:view.geometry,inactive})
+      if(kind==='blank-control'){
+        const activation=await until(async()=>(await history()).slice(start).find(o=>o.type==='numericActivationHostState'&&o.activationFrom?.epoch===inactive.epoch&&o.state.active===true),'native blank point activates ordinary current Canvas')
+        assert.equal(activation.state.scope.revision,version)
+        write({step:label+' activated',activation})
+      }
+      const frame=await until(async()=>(await history()).slice(start).findLast(o=>o.type==='numericDragFrame'&&o.generation===view.generation&&Math.abs(o.geometry?.find(g=>g.path.join('.')==='hand.tip')?.point.x-point.x-delta.x/view.viewport.zoom)<.05&&Math.abs(o.geometry?.find(g=>g.path.join('.')==='hand.tip')?.point.y-point.y+delta.y/view.viewport.zoom)<.05),'actual held first gesture frame '+kind)
+      const rows=(await history()).slice(start),starts=rows.filter(o=>o.type==='numericDragStart')
+      assert.equal(starts.length,1);assert.equal(starts[0].request,frame.request);assert.equal(starts[0].selected.path.join('.'),'hand.tip')
+      assert.ok(!rows.some(o=>o.type==='numericDragRefused'))
+      const traces=rows.filter(o=>o.type==='numericActivationTrace'),activation=rows.find(o=>o.type==='numericActivationHostState'&&o.activationFrom?.epoch===inactive.epoch)
+      if(kind==='direct'){
+        assert.equal(starts[0].epoch,inactive.epoch+1)
+        assert.ok(activation?.state.active&&activation.state.scope.revision===version)
+        // If the native event loop delivered the offer before pointerdown,
+        // the already-active route is valid; when down won, prove the exact
+        // pending -> grant -> consumed lifecycle (not a stale retry).
+        if(traces.length){assert.deepEqual(traces.map(t=>t.stage),['pending','offer','consumed']);assert.equal(traces[0].epoch,inactive.epoch);assert.equal(traces[2].epoch,starts[0].epoch);assert.equal(traces[0].pointerId,traces[2].pointerId)}
+      }else assert.equal(traces.length,0)
+      assert.equal(doc.version,version);assert.equal(nativeChanges.length,changedCount)
+      write({step:label+' frame',request:starts[0],activation,traces,actualPoint:frame.geometry.find(g=>g.path.join('.')==='hand.tip').point})
+      await until(()=>doc.version===version+1,'one exact native Source write '+kind)
+      const edited=doc.getText(),match=/offset\(base, ([^,]+), \/\* dy \*\/ ([^)]+)\)/.exec(edited)
+      assert.ok(match);assert.equal(edited,initial.replace('offset(base, -18, /* dy */ 2)',match[0]))
+      assert.ok(Math.abs(Number(match[1])-point.x-delta.x/view.viewport.zoom)<.05&&Math.abs(Number(match[2])-point.y+delta.y/view.viewport.zoom)<.05)
+      assert.equal(nativeChanges.length,changedCount+1)
+      const current=await renderedAfter(view.generation);assert.deepEqual(current.geometry,frame.geometry)
+      view=await nativeSource('undo',initial)
+      if(kind==='direct'){await nativeSource('redo',edited);view=await nativeSource('undo',initial)}
+      assert.equal(doc.getText(),initial);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+      write({step:label+' complete',version:doc.version,request:starts[0].request,source:edited,nativeChanges:nativeChanges.slice(changedCount),restoredGeneration:view.generation})
+    }
+    write({step:'TS direct first native ordinary drag, blank activation and active control exact Source/write/Undo/Redo PASS'})
+  }finally{listener.dispose()}
+}
 const testNumericEpoch=async()=>{
   const doc=await open('drag-positional.ts'),initial=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0)
@@ -6847,6 +6909,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='expressionStep'){await testExpressionStep();await testNoncartExpressionStep();await testTangentBezierExpressionStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericActivation'){await testNumericActivation();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericEpoch'){await testNumericEpoch();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='freshPick'){await testFreshPick();write({pass:true});return}

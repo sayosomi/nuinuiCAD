@@ -8,6 +8,7 @@ import {executeNativeSourceValueStep} from './sourceValueStepCommandFeature'
 import {steppedNumberWithinBounds} from '@nuinuicad/nui-language'
 import {nativeCanvasWritePermissionIsCurrent} from './canvasNativeWritePermission'
 import {nextNumericInteraction,admitsNumericStart,matchesNumericDrag,typeScriptCanvasWindowBlurActions} from './typeScriptCanvasWindowBlur'
+import {sameNumericCanvasScope,type NumericCanvasScope,type NumericCanvasState} from '../../src/vscode/typeScriptCanvasActivation'
 import type {WebviewEditableFocusContext} from './webviewEditableFocusContext'
 import * as vscode from 'vscode'
 import type {PointConversionOffer} from './typeScriptPointConversionRefactor'
@@ -874,6 +875,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       let selectedTargets:Extract<PreviewViewMessage,{type:'selectionAvailability'}>['targets']=[]
       let selectionAvailable=false,instanceSelectionAvailable=false,rangeSelectionAvailable=false
       let lastAccepted:typeof admitted
+      let numericSession:string|undefined,numericPublication:{prior:NonNullable<typeof published>;scope:NumericCanvasScope;buffers:Map<string,{doc:vscode.TextDocument;version:number}>}|undefined
+      let numericCanvasState:NumericCanvasState|undefined
       type PrivateDraftRecord={scope:PrivateDraftScope;editor:vscode.TextEditor;document:vscode.TextDocument;prior:NonNullable<typeof admitted>;buffers:ReadonlyMap<string,{doc:vscode.TextDocument;version:number}>}
       let privateDraft:PrivateDraftRecord|undefined
       let acceptedPrivateBuffers:{prior:NonNullable<typeof admitted>;buffers:ReadonlyMap<string,{doc:vscode.TextDocument;version:number}>}|undefined
@@ -1025,7 +1028,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'finished',...(diagnostic?{diagnostic}:{})})
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
       }
-      const invalidate=(retainNumericDrag?:number,retainPointCreation?:number,retainPick?:{request:number;sourceFingerprint:string},reusePointCreation?:{run:number;request:number;sourceFingerprint:string},reuseSelectiveDrag?:{request:number;sourceFingerprint:string},retainPrivateDraft?:PrivateDraftRecord,paintRefresh=false,paintMotion?:number)=>{privateDraft=retainPrivateDraft;finishPointConversion();if(pointCreation?.run!==retainPointCreation)finishPointCreation();if(expectedPointCommit?.observed&&!reusePointCreation)expectedPointCommit=undefined;clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;retirePaintSourceIntent();paintSourceRefresh=undefined;rootDiscovery=undefined;previewArtifacts.invalidate();pendingPreview=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);cachedDraft=undefined;admitted=undefined;published=undefined;selectedTargets=[];selectionAvailable=false;instanceSelectionAvailable=false;rangeSelectionAvailable=false;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;refreshContext();pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;privateDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(pairedCapture&&pairedSourceChange?.version===document.version?{pairedSourceVersion:document.version}:{}),...(paintRefresh?{paintRefresh:true as const}:{}),...(paintMotion===undefined?{}:{paintMotion}),...(retainPrivateDraft?{retainPrivateDraft:retainPrivateDraft.scope}:{}),...(reuseSelectiveDrag?{reuseSelectiveDrag}:{}),...(retainPick?{retainPick}:{}),...(reusePointCreation?{reusePointCreation}:{}),...(retainNumericDrag===undefined?{}:{retainNumericDrag}),...(retainPointCreation===undefined?{}:{retainPointCreation})});clearTimeout(timer);timer=undefined}
+      const invalidate=(retainNumericDrag?:number,retainPointCreation?:number,retainPick?:{request:number;sourceFingerprint:string},reusePointCreation?:{run:number;request:number;sourceFingerprint:string},reuseSelectiveDrag?:{request:number;sourceFingerprint:string},retainPrivateDraft?:PrivateDraftRecord,paintRefresh=false,paintMotion?:number)=>{privateDraft=retainPrivateDraft;finishPointConversion();if(pointCreation?.run!==retainPointCreation)finishPointCreation();if(expectedPointCommit?.observed&&!reusePointCreation)expectedPointCommit=undefined;clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;numericPublication=undefined;numericCanvasState=undefined;retirePaintSourceIntent();paintSourceRefresh=undefined;rootDiscovery=undefined;previewArtifacts.invalidate();pendingPreview=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);cachedDraft=undefined;admitted=undefined;published=undefined;selectedTargets=[];selectionAvailable=false;instanceSelectionAvailable=false;rangeSelectionAvailable=false;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;refreshContext();pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;privateDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(pairedCapture&&pairedSourceChange?.version===document.version?{pairedSourceVersion:document.version}:{}),...(paintRefresh?{paintRefresh:true as const}:{}),...(paintMotion===undefined?{}:{paintMotion}),...(retainPrivateDraft?{retainPrivateDraft:retainPrivateDraft.scope}:{}),...(reuseSelectiveDrag?{reuseSelectiveDrag}:{}),...(retainPick?{retainPick}:{}),...(reusePointCreation?{reusePointCreation}:{}),...(retainNumericDrag===undefined?{}:{retainNumericDrag}),...(retainPointCreation===undefined?{}:{retainPointCreation})});clearTimeout(timer);timer=undefined}
       const privateBufferPaths=(prior:NonNullable<typeof admitted>)=>{
         const paths=new Set(prior.snapshot.files.map(file=>file.path))
         return new Map(vscode.workspace.textDocuments.filter(doc=>!doc.isClosed&&doc.uri.scheme==='file')
@@ -1937,6 +1940,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const requestDrag=async(raw:Extract<PreviewViewMessage,{type:'numericDragStart'}>)=>{
         if(pendingDrag)return
         if(!admitsNumericStart(raw,generation,numericEpoch,pendingStep?.id)){
+          if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericDragRefused',generation,epoch:numericEpoch,request:raw.request,reason:'epoch-or-step'})
           if(raw.generation===generation&&raw.epoch===numericEpoch&&Number.isSafeInteger(raw.request))
             post({type:'finishNumericDrag',generation,epoch:raw.epoch,request:raw.request})
           return
@@ -1944,6 +1948,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const step=pendingStep
         if(!vscode.window.state.focused||pointCreation||expectedDragCommit||pendingPick
           ||(step?(!stepCurrent(step)||raw.selected.site!==step.site):!panel.active||!numericActive||activeCanvas()!==sessions.get(key)||!current(true,selectiveRead))){
+          if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericDragRefused',generation,epoch:numericEpoch,request:raw.request,reason:!panel.active?'panel-inactive':!numericActive?'activation-not-observed':'current-owner-or-mode'})
           post({type:'finishNumericDrag',generation,epoch:raw.epoch,request:raw.request});return
         }
         finishPointConversion()
@@ -2493,7 +2498,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           await vscode.window.showTextDocument(document,{viewColumn:column,selection:range,preview:false})
         }catch(error){if(requestCurrent(request))void vscode.window.showErrorMessage('Canvas definition: '+message(error))}
       }
-      const sessionDispose=()=>{if(disposed)return;retirePaintSourceIntent();paintSourceRefresh=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);finishPointConversion();disposed=true;rootDiscovery=undefined;if(barrier?.owner.dispose===sessionDispose)setHoldNativeResult(false);finishPointCreation();expectedPointCommit=undefined;sourcePositions.disposeSession(creationAnchorSession,document);generation++;clearTimeout(timer);clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);retireStepContinuation();if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose();refreshPickSources();refreshContext()}
+      const sessionDispose=()=>{if(disposed)return;retirePaintSourceIntent();paintSourceRefresh=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);finishPointConversion();disposed=true;numericPublication=undefined;numericCanvasState=undefined;rootDiscovery=undefined;if(barrier?.owner.dispose===sessionDispose)setHoldNativeResult(false);finishPointCreation();expectedPointCommit=undefined;sourcePositions.disposeSession(creationAnchorSession,document);generation++;clearTimeout(timer);clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);retireStepContinuation();if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose();refreshPickSources();refreshContext()}
       let gridPending=false
       const grid=(settings:CanvasGridSettings)=>{
         gridPending=!ready||!panel.visible
@@ -2568,18 +2573,36 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
       let numericVisible=panel.visible,numericActive=panel.active,numericFocused=vscode.window.state.focused
-      const syncNumericInteraction=(focused:boolean,retireUnclaimed=false)=>{
+      const numericCanvasScope=()=>{
+        const captured=numericPublication
+        if(!captured||captured.prior!==published||published!==lastAccepted||published.generation!==generation||document.version!==captured.scope.revision||
+          captured.scope.session!==numericSession||!panel.visible||disposed||retired||!vscode.workspace.isTrusted||!vscode.window.state.focused)return undefined
+        const buffers=privateBufferPaths(published)
+        return buffers.size===captured.buffers.size&&[...captured.buffers].every(([file,b])=>buffers.get(file)===b.doc&&!b.doc.isClosed&&b.doc.version===b.version)?captured.scope:undefined
+      }
+      const publishNumericCanvasState=()=>{
+        numericCanvasState={epoch:numericEpoch,active:numericActive&&panel.active,scope:numericCanvasScope()}
+        if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericActivationHostState',generation,state:numericCanvasState})
+        post({type:'numericCanvasState',generation,state:numericCanvasState})
+      }
+      const syncNumericInteraction=(focused:boolean,retireUnclaimed=false,activationOnly=false)=>{
+        const previous=numericCanvasState,scope=numericCanvasScope()
+        const eligible=activationOnly&&!!scope&&!pendingDrag&&!pendingStep&&!pendingPick&&!pendingCopy&&!pointCreation&&!pendingPointConversion&&!paintSourceIntent&&!expectedDragCommit&&!nativeEditPending()&&
+          previous?.active===false&&previous.epoch===numericEpoch&&sameNumericCanvasScope(previous.scope,scope)
         numericVisible=panel.visible
         numericActive=panel.active
         numericFocused=focused
         const interaction=nextNumericInteraction(numericEpoch,focused,numericVisible)
         numericEpoch=interaction.epoch
+        numericCanvasState={epoch:numericEpoch,active:numericActive&&panel.active,scope:focused?scope:undefined}
         const step=pendingStep??pendingDrag?.step,pointer=pendingDrag&&!pendingDrag.step?pendingDrag:undefined
         const actions=typeScriptCanvasWindowBlurActions(interaction.enabled&&!retireUnclaimed,{stepPending:!!step,stepContinuation:!!stepContinuation,pointer:pointer?.state})
         if(actions.recoverStep&&step)recoverStep(step)
         if(actions.retireContinuation)retireStepContinuation()
         if(actions.finishPointer&&pointer)finishDrag(pointer)
-        post({type:'numericInteraction',generation,...interaction,
+        const activationFrom=eligible&&interaction.enabled&&numericCanvasState.active?previous:undefined
+        if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericActivationHostState',generation,state:numericCanvasState,...(activationFrom?{activationFrom}:{})})
+        post({type:'numericInteraction',generation,...interaction,canvasState:numericCanvasState,...(activationFrom?{activationFrom}:{}),
           claimed:pendingDrag?.state==='claimed'?pendingDrag.id:expectedDragCommit?.request})
       }
       subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc=>{refreshPickSources();if(privateDraft&&relevant(doc.uri)&&!privateDraftBuffersCurrent(privateDraft)){privateDraft=undefined;schedule()}}),
@@ -2588,13 +2611,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         refreshPickSources()
         if(pendingPointConversion&&(!panel.visible||pendingPointConversion.canvasFocus&&!panel.active&&!pendingPointConversion.transition))finishPointConversion()
         if(pointCreation&&(!panel.visible||!panel.active&&(pointCreation.privateRead||pointCreation.inFlight||pointCreation.waiting)))finishPointCreation()
-        refreshContext()
         if(numericVisible!==panel.visible)syncNumericInteraction(vscode.window.state.focused)
         // A visible Canvas can lose activation to the Source editor and
         // regain it before an old pointer start is delivered. Synchronize on
         // reactivation; no geometry evaluation is required for that gesture.
-        else if(!numericActive&&panel.active)syncNumericInteraction(vscode.window.state.focused,true)
-        else numericActive=panel.active
+        else if(!numericActive&&panel.active)syncNumericInteraction(vscode.window.state.focused,true,numericFocused&&vscode.window.state.focused)
+        else if(numericActive!==panel.active){numericActive=panel.active;publishNumericCanvasState()}
+        refreshContext()
         if(panel.visible&&stepResyncOnShow){stepResyncOnShow=false;schedule()}
         if(gridPending&&ready&&panel.visible)grid(getGrid())
         ribbon()
@@ -2612,6 +2635,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           pendingPreview=undefined
           const recreated=ready,priorGeneration=generation
           ready=true
+          numericSession=raw.documentId;numericPublication=undefined
           syncNumericInteraction(vscode.window.state.focused,recreated)
           if(!expectedDragCommit&&generation===priorGeneration)schedule()
           grid(getGrid());ribbon()
@@ -2707,6 +2731,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               pendingPreview=undefined
             }
             lastAccepted=published;privateDraft=undefined
+            numericPublication=numericSession&&published.sites&&!published.readPlan&&!published.paintOnly?{prior:published,scope:{session:numericSession,generation,revision:document.version,fingerprint:published.sourceFingerprint},buffers:new Map([...privateBufferPaths(published)].map(([file,doc])=>[file,{doc,version:doc.version}]))}:undefined
+            publishNumericCanvasState()
             if(pairedCapture&&published.sites&&!published.readPlan)pairedAccepted={generation:published.generation,fingerprint:published.sourceFingerprint,version:document.version,
               buffers:new Map([...privateBufferPaths(published)].map(([file,doc])=>[file,{doc,version:doc.version}]))}
             acceptedPrivateBuffers=published.readPlan?{prior:published,buffers:new Map([...privateBufferPaths(published)].flatMap(([file,doc])=>
@@ -2867,6 +2893,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         else if(!disposed&&raw?.type==='numericDragBusy'){
           if(pendingDrag&&!pendingDrag.step&&matchesNumericDrag(raw,pendingDrag)&&
             activeCanvas()===sessions.get(key)&&panel.active)reportBusy('capture')
+        }else if(!disposed&&raw?.type==='numericActivationTrace'&&context.extensionMode===vscode.ExtensionMode.Test){
+          pickHistory.push(raw)
         }else if(!disposed&&raw?.type==='numericDragStart'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
           const deliver=async()=>{
