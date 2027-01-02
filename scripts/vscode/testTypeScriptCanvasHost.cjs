@@ -4825,7 +4825,21 @@ const testForeignHistory=async()=>{
     const shape=view.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name);assert.ok(shape)
     fs.writeFileSync(path.join(root,'foreign-'+tag+'.json'),JSON.stringify({point:shape.point,size:view.size,viewport:view.viewport}))
   }
+  const existingRequested=process.env.NUI_TS_FOREIGN_HISTORY_EXISTING==='1'
+  const childTab=()=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).find(t=>t.input instanceof vscode.TabInputCustom&&t.input.uri.toString()===child.uri.toString()&&t.input.viewType==='nuinuiCAD.tsCanvas')
+  let priorChildTab,priorChildScope
   try{
+    if(existingRequested){
+      assert.ok(!process.env.NUI_TS_FOREIGN_HISTORY_HOLD,'existing target uses a distinct lifecycle control')
+      await vscode.window.showTextDocument(child,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+      await cmd('nuinuiCAD.openCanvas')
+      const existing=await sameDocumentRenderedAfter(child,0)
+      assert.deepEqual(existing.geometry,foreignHistoryGeometry(12,10))
+      priorChildTab=childTab();priorChildScope=(await sameDocumentNativeFrame(child)).scope
+      assert.ok(priorChildTab&&priorChildScope)
+      await vscode.window.showTextDocument(rootDoc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+      assert.equal(vscode.window.activeTextEditor.document,rootDoc)
+    }
     await cmd('nuinuiCAD.openCanvas');let view=await sameDocumentRenderedAfter(rootDoc,0);assert.ok(activeOwner(rootDoc))
     target('root',view,'item.tip');write({step:'foreign root ready'})
     await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='item.tip'},'actual selected imported point')
@@ -4863,6 +4877,11 @@ const testForeignHistory=async()=>{
     }
     await until(()=>activeOwner(child),'destination native Canvas is exact imported document')
     view=await sameDocumentRenderedAfter(child,0);assert.ok(view.geometry.some(g=>g.path.join('.')==='tip'),'destination own entry current')
+    if(existingRequested){
+      assert.equal(childTab(),priorChildTab,'existing native target tab is reused')
+      assert.notEqual((await sameDocumentNativeFrame(child)).scope.session,priorChildScope.session,'destination owns a fresh renderer')
+      write({step:'foreign existing target native tab reused without close',owner:child.uri.toString()})
+    }
     assert.equal(rootDoc.getText(),original);assert.equal(child.getText(),childText);assert.equal(writes.length,0)
     write({step:'foreign destination opened with zero writes'})
     await until(()=>fs.existsSync(path.join(root,'foreign-old-released')),'old native pointer released')
