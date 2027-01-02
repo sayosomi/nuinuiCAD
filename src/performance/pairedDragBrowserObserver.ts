@@ -8,32 +8,36 @@ export type BrowserPairedDragPointer=Readonly<{sequence:number;at:number;pointer
 export type BrowserPairedDragPaint=Readonly<{paintId:string;at:number;gesture:string;inputSequence:number;kind:"projected"|"preview"|"formal";sourceVersion:number;geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;current:true;producer:string}>;
 export type BrowserPairedDragUnboundFormalPaint=Readonly<Omit<BrowserPairedDragPaint,"inputSequence"|"producer"|"kind">&{kind:"formal"}>;
 export type BrowserPairedDragAdmission=Readonly<{pointerId:number;targetPath:string;producer:string;ordinary:boolean}>;
+export type BrowserPairedDragInteraction=Readonly<{generation:number;epoch:number;enabled:boolean;at:number}>;
+export type BrowserPairedDragPointerPlan=Readonly<{generation:number;epoch:number;enabled:boolean;pointerId:number;targetPath?:string;rectangle:boolean;at:number}>;
+export type BrowserPairedDragPointerRetirement=Readonly<{generation:number;epoch:number;pointerId:number;candidatePath?:string;moved:boolean;reason:string;at:number}>;
 export type BrowserPairedDragWorkerObservation=Readonly<{producer:string;at:number;phase:"motion-frame"|"release";partEvaluations:number;partReuses:number;workerStarts:number;workerRequests:number;workerResponses:number}>;
 export type BrowserPairedDragRelease=Readonly<{producer:string;operationId:number;sourceVersion:number;at:number}>;
 export type BrowserPairedDragSource=Readonly<{version:number;text:string;receivedAt:number}>;
-export type BrowserPairedDragSnapshot=Readonly<{gesture:string;admission?:BrowserPairedDragAdmission;releases:readonly BrowserPairedDragRelease[];lifecycle:readonly BrowserPairedDragLifecycle[];cancellations:readonly BrowserPairedDragCancellation[];worker:readonly BrowserPairedDragWorkerObservation[];pointers:readonly BrowserPairedDragPointer[];inputs:readonly {producer:string;key:string;sequence:number}[];paints:readonly BrowserPairedDragPaint[];unboundFormalPaints:readonly BrowserPairedDragUnboundFormalPaint[];discardedPaints:number;source:readonly BrowserPairedDragSource[];unmatchedPaints:number}>;
+export type BrowserPairedDragSnapshot=Readonly<{gesture:string;admission?:BrowserPairedDragAdmission;releases:readonly BrowserPairedDragRelease[];lifecycle:readonly BrowserPairedDragLifecycle[];cancellations:readonly BrowserPairedDragCancellation[];worker:readonly BrowserPairedDragWorkerObservation[];interactions:readonly BrowserPairedDragInteraction[];pointerPlans:readonly BrowserPairedDragPointerPlan[];pointerRetirements:readonly BrowserPairedDragPointerRetirement[];pointers:readonly BrowserPairedDragPointer[];inputs:readonly {producer:string;key:string;sequence:number}[];paints:readonly BrowserPairedDragPaint[];unboundFormalPaints:readonly BrowserPairedDragUnboundFormalPaint[];discardedPaints:number;source:readonly BrowserPairedDragSource[];unmatchedPaints:number}>;
 export type BrowserPairedDragArm=Readonly<{gesture:string;targetPath:string;sourceVersion:number}>;
 
 /** Test-only passive observer. Actual native producer values bind each paint
  * to an observed move. No geometry equality is used to infer input identity,
  * and a later pointer event cannot retag an earlier in-flight result. */
 export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:()=>void)=>void){
-  type State={arm:BrowserPairedDragArm;version:number;admission?:BrowserPairedDragAdmission;releases:BrowserPairedDragRelease[];lifecycle:BrowserPairedDragLifecycle[];cancellations:BrowserPairedDragCancellation[];worker:BrowserPairedDragWorkerObservation[];pointers:BrowserPairedDragPointer[];inputs:{producer:string;key:string;sequence:number}[];paints:BrowserPairedDragPaint[];unboundFormalPaints:BrowserPairedDragUnboundFormalPaint[];discardedPaints:number;source:BrowserPairedDragSource[];unmatchedPaints:number;keys:Map<string,number>};
+  type State={arm:BrowserPairedDragArm;version:number;admission?:BrowserPairedDragAdmission;releases:BrowserPairedDragRelease[];lifecycle:BrowserPairedDragLifecycle[];cancellations:BrowserPairedDragCancellation[];worker:BrowserPairedDragWorkerObservation[];interactions:BrowserPairedDragInteraction[];pointerPlans:BrowserPairedDragPointerPlan[];pointerRetirements:BrowserPairedDragPointerRetirement[];pointers:BrowserPairedDragPointer[];inputs:{producer:string;key:string;sequence:number}[];paints:BrowserPairedDragPaint[];unboundFormalPaints:BrowserPairedDragUnboundFormalPaint[];discardedPaints:number;source:BrowserPairedDragSource[];unmatchedPaints:number;keys:Map<string,number>};
   let state:State|undefined;
   let paintSequence=0,formalAttempts=0,formalSourceRefusals=0,formalDiscarded=0,formalAccepted=0,formalNormalizationRefusals=0;
   let latestSource:BrowserPairedDragSource|undefined;
+  let latestNumericInteraction:BrowserPairedDragInteraction|undefined;
   let contradictoryVersion:number|undefined;
   let latestFormal:Readonly<{geometry:PairedCanvasGeometry;surface:BenchmarkRenderSurface;sourceVersion:number;zoom:number;viewport:{panX:number;panY:number};at:number}>|undefined;
   const binding=(producer:string,key:string)=>JSON.stringify([producer,key]);
   const snapshot=():BrowserPairedDragSnapshot|undefined=>state&&({gesture:state.arm.gesture,admission:state.admission,
-    releases:[...state.releases],lifecycle:[...state.lifecycle],cancellations:[...state.cancellations],worker:[...state.worker],pointers:[...state.pointers],inputs:[...state.inputs],paints:[...state.paints],unboundFormalPaints:[...state.unboundFormalPaints],discardedPaints:state.discardedPaints,source:[...state.source],unmatchedPaints:state.unmatchedPaints});
+    releases:[...state.releases],lifecycle:[...state.lifecycle],cancellations:[...state.cancellations],worker:[...state.worker],interactions:[...state.interactions],pointerPlans:[...state.pointerPlans],pointerRetirements:[...state.pointerRetirements],pointers:[...state.pointers],inputs:[...state.inputs],paints:[...state.paints],unboundFormalPaints:[...state.unboundFormalPaints],discardedPaints:state.discardedPaints,source:[...state.source],unmatchedPaints:state.unmatchedPaints});
   return {
     arm(arm:BrowserPairedDragArm){
       if(!arm.gesture||!arm.targetPath||latestFormal?.sourceVersion!==arm.sourceVersion||latestSource?.version!==arm.sourceVersion||contradictoryVersion===arm.sourceVersion)return false;
-      state={arm:{...arm},version:arm.sourceVersion,releases:[],lifecycle:[],cancellations:[],worker:[],pointers:[],inputs:[],paints:[],unboundFormalPaints:[],discardedPaints:0,source:[],unmatchedPaints:0,keys:new Map()};return true;
+      state={arm:{...arm},version:arm.sourceVersion,releases:[],lifecycle:[],cancellations:[],worker:[],interactions:[],pointerPlans:[],pointerRetirements:[],pointers:[],inputs:[],paints:[],unboundFormalPaints:[],discardedPaints:0,source:[],unmatchedPaints:0,keys:new Map()};return true;
     },
     snapshot,
-    diagnostics:()=>({paintSequence,formalAttempts,formalSourceRefusals,formalDiscarded,formalAccepted,formalNormalizationRefusals,latestSourceVersion:latestSource?.version,latestFormalSourceVersion:latestFormal?.sourceVersion,lastNotifiedCancellation:state?.cancellations.find(c=>c.notify),lastNativeEscape:state?.lifecycle.find(e=>e.type==="key:Escape"&&e.trusted),lastUnboundFormalAt:state?.unboundFormalPaints.at(-1)?.at}),
+    diagnostics:()=>({paintSequence,formalAttempts,formalSourceRefusals,formalDiscarded,formalAccepted,formalNormalizationRefusals,latestSourceVersion:latestSource?.version,latestFormalSourceVersion:latestFormal?.sourceVersion,lastNotifiedCancellation:state?.cancellations.find(c=>c.notify),lastNativeEscape:state?.lifecycle.find(e=>e.type==="key:Escape"&&e.trusted),lastUnboundFormalAt:state?.unboundFormalPaints.at(-1)?.at,latestNumericInteraction}),
     noteFormalNormalizationRefusal(){formalNormalizationRefusals++},
     settled:()=>latestFormal&&latestSource?.version===latestFormal.sourceVersion&&contradictoryVersion!==latestFormal.sourceVersion?latestFormal:undefined,
     disarm(){state=undefined},
@@ -53,6 +57,9 @@ export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:(
     },
     lifecycle(event:Omit<BrowserPairedDragLifecycle,"at">){if(state)state.lifecycle.push({...event,at:clock()})},
     cancelled(event:Omit<BrowserPairedDragCancellation,"at">){if(state)state.cancellations.push({...event,at:clock()})},
+    interaction(event:Omit<BrowserPairedDragInteraction,"at">){latestNumericInteraction={...event,at:clock()};if(state)state.interactions.push(latestNumericInteraction)},
+    pointerPlan(event:Omit<BrowserPairedDragPointerPlan,"at">){if(state)state.pointerPlans.push({...event,at:clock()})},
+    pointerRetirement(event:Omit<BrowserPairedDragPointerRetirement,"at">){if(state)state.pointerRetirements.push({...event,at:clock()})},
     worker(event:Omit<BrowserPairedDragWorkerObservation,"at">){if(state?.admission?.producer===event.producer)state.worker.push({...event,at:clock()})},
     admit(admission:BrowserPairedDragAdmission){
       const s=state,down=s?.pointers[0];

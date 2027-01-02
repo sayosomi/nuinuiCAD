@@ -1,7 +1,7 @@
 import type {ColdProbeIntent,ColdProbePreparation} from '../../packages/pattern-runtime/src/cold-probe-contract'
 import type {ComputedReveal} from '../../packages/pattern-runtime/src/computed-reveal'
 import {privateCreationPlan} from '../../packages/pattern-runtime/src/selective-point-creation'
-import type { PairedNativeDragHostRequestInput } from "./pairedNativeDragHostObservation";
+import type { PairedNativeDragHostRequestInput,PairedNativeDragHostInteractionStatus } from "./pairedNativeDragHostObservation";
 import {privateDemandCartesianMotionGraph} from '../../packages/pattern-runtime/src/source-operation'
 import {cartesianRole,motionNumber,selectiveMotionValues} from '../../packages/pattern-runtime/src/contracts'
 import type {SelectivePlan,SelectiveMotionRequest,PrivateDraftScope} from '../../packages/pattern-runtime/src/contracts'
@@ -328,6 +328,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   type RootDiscoveryReceipt=Readonly<{generation:number;version:number;data:CanvasSourceDiscovery}>
   type PreviewSession={
     nativeEditPending:()=>boolean
+    pairedDragStatus?:()=>PairedNativeDragHostInteractionStatus
     discoveryFor:(document:vscode.TextDocument,source:PatternSnapshot,file:string)=>RootDiscoveryReceipt|undefined
     live:()=>boolean
     command:(commandId:PreviewCanvasCommand)=>void
@@ -2570,6 +2571,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         post({type:'canvasRibbonPresentation',generation,...data})
       }
       sessions.set(key,{nativeEditPending,discoveryFor,
+        ...(pairedDragCapture?{pairedDragStatus:()=>({documentUri:document.uri.toString(),documentVersion:document.version,generation,numericEpoch,focused:vscode.window.state.focused,visible:panel.visible,active:panel.active,numericActive,ordinaryCurrent:!!published?.sites&&published.generation===generation&&lastAccepted===published&&!published.paintOnly&&!retired&&!disposed,pendingNativeEdit:nativeEditPending()||!!expectedDragCommit})}:{}),
         live:()=>ready&&!retired&&panel.visible&&vscode.workspace.isTrusted,
         command:commandId=>post({type:'canvasCommand',generation,commandId}),
         canClearSelection:()=>selectionAvailable&&!!published&&published.generation===generation,canConvertPoints,canStep,
@@ -3230,7 +3232,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {cancelPaintSourceIntent,testPaintRefreshFailure:(kind:unknown)=>{if(context.extensionMode===vscode.ExtensionMode.Test&&(kind==='compiler'||kind==='worker'))testFailPaintRefresh=kind},reportBusy,setHoldNativeResult,setHoldNativeSourceStep,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,paintSourceIntentPending:!!cancelActivePaintSourceIntent,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,entrySources:[...entrySources],pickSources:[...pickSources],reveal:revealContextAvailable,step:stepContextAvailable,nativeStep:nativeStepContextAvailable,nativeStepSources:nativeStepSource?[nativeStepSource]:[],stepSources:[...stepSources],nativeSourcePending:!!nativeFlight,nativeSourceHeld:!!nativeSourceHold?.release,numericStepCounts:{compile:numericCompileCount,native:numericNativeCount,busyRejected:numericBusyRejectedCount,bounded:numericBoundedCount,boundary:numericBoundaryCount,refused:numericRefusedCount,entryPrograms:entryProgramCount},clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents],entryDiscoveryCounts:{shared:sharedDiscoveryCount,independent:independentDiscoveryCount,lastShared:lastSharedDiscovery}}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),testSelectiveRead:(enabled:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test)testSelectiveRead=enabled===true},testCertifiedStep:(direction:1|-1)=>{
+  return {pairedDragStatus:()=>activeCanvas()?.pairedDragStatus?.(),cancelPaintSourceIntent,testPaintRefreshFailure:(kind:unknown)=>{if(context.extensionMode===vscode.ExtensionMode.Test&&(kind==='compiler'||kind==='worker'))testFailPaintRefresh=kind},reportBusy,setHoldNativeResult,setHoldNativeSourceStep,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,paintSourceIntentPending:!!cancelActivePaintSourceIntent,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,entrySources:[...entrySources],pickSources:[...pickSources],reveal:revealContextAvailable,step:stepContextAvailable,nativeStep:nativeStepContextAvailable,nativeStepSources:nativeStepSource?[nativeStepSource]:[],stepSources:[...stepSources],nativeSourcePending:!!nativeFlight,nativeSourceHeld:!!nativeSourceHold?.release,numericStepCounts:{compile:numericCompileCount,native:numericNativeCount,busyRejected:numericBusyRejectedCount,bounded:numericBoundedCount,boundary:numericBoundaryCount,refused:numericRefusedCount,entryPrograms:entryProgramCount},clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents],entryDiscoveryCounts:{shared:sharedDiscoveryCount,independent:independentDiscoveryCount,lastShared:lastSharedDiscovery}}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),testSelectiveRead:(enabled:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test)testSelectiveRead=enabled===true},testCertifiedStep:(direction:1|-1)=>{
       if(context.extensionMode!==vscode.ExtensionMode.Test||(direction!==1&&direction!==-1))return
       const editor=vscode.window.activeTextEditor
       if(editor)stepGeometry(editor,direction)

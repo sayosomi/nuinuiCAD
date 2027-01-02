@@ -860,7 +860,7 @@ export const activate = (
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasKeyboardRoster", typeScriptCanvas.testKeyboardRoster),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasDraggableRoster", typeScriptCanvas.testDraggableRoster));
   }
-  if(pairedDragHost)context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testPairedNativeDragHostRequests",pairedDragHost.read));
+  if(pairedDragHost)context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testPairedNativeDragHostRequests",(kind?:unknown)=>kind==="interaction"?typeScriptCanvas.pairedDragStatus():pairedDragHost.read()));
   const openDocumentAnalysis = sharedOpenDocumentAnalysis ?? createOpenDocumentAnalysisRegistry();
   // The Host registry owns interpretation for the entire session, including
   // provisional/fatal Source. The Webview never infers a mode from syntax.

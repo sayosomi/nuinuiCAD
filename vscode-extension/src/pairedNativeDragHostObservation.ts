@@ -12,3 +12,5 @@ export function createPairedNativeDragHostObservation(now:()=>number){
     read(){return requests.map(request=>({...request}))}
   };
 }
+
+export type PairedNativeDragHostInteractionStatus=Readonly<{documentUri:string;documentVersion:number;generation:number;numericEpoch:number;focused:boolean;visible:boolean;active:boolean;numericActive:boolean;ordinaryCurrent:boolean;pendingNativeEdit:boolean}>;

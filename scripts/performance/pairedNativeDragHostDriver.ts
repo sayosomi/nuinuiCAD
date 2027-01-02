@@ -4,13 +4,14 @@ import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,renameSync,r
 import {join,basename} from "node:path";
 import {_electron,type Locator} from "playwright";
 import {sourceFingerprint} from "../../packages/pattern-runtime/src/source-fingerprint";
+import type {PairedNativeDragHostInteractionStatus} from "../../vscode-extension/src/pairedNativeDragHostObservation";
 import type {PairedDragBrowserCaptureReader} from "../../src/performance/pairedDragBrowserObserver";
 import {preparePairedDragFixture,verifyPairedDragReleaseSource,PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA} from "./preparePairedDragFixture";
 import {analyzeNativeDrag,verifyPairedDragRows,verifyCancelledNativeDrag,type NativeDragRaw,type UnboundFormalDragFrame} from "./pairedNativeDragProtocol";
 import {installPairedOuterFocusTrace} from "./pairedOuterFocusTrace";
 import {calibrateNativeDragPointer} from "./pairedNativeDragCalibration";
 import {streamNativeDragPointer,streamOfferedNativeDragPointer,cdpNativePointerTransport,type PointerDispatchReceipt,type PointerStreamAbortReceipt} from "./pairedNativePointerStream";
-import {browserPaintFrame,pairedDragSourceReceipts,firstCurrentFormalDragFrame,type DragHostSnapshot} from "./pairedNativeDragReceipt";
+import {browserPaintFrame,pairedDragSourceReceipts,firstCurrentFormalDragFrame,pairedNativeDragInteractionReady,type DragHostSnapshot} from "./pairedNativeDragReceipt";
 import {packDragEvidence,type PairedDragGeometryArchive} from "./pairedDragGeometryArchive";
 import type {DragCohortSide,DragCohortSlot,DragCohortResult,DragBackendCounters} from "./pairedNativeDragCohort";
 
@@ -43,6 +44,9 @@ export async function openPairedNativeDragHost(options:Options):Promise<PairedNa
   const wait=async<T>(probe:()=>Promise<T|undefined>,label:string,timeout=60000):Promise<T>=>{const deadline=performance.now()+timeout;while(performance.now()<deadline){if(existsSync(config.failurePath))throw Error(JSON.stringify(json(config.failurePath)));const value=await probe();if(value!==undefined)return value;await delay(50);}throw Error(label);};
   let sequence=0;
   const command=async(action:"snapshot"|"undo"|"finish"|"diagnostics",payload:Record<string,unknown>={})=>{const id=++sequence;atomic(config.requestPath,{sequence:id,action,...payload});return wait(async()=>{if(!existsSync(config.responsePath))return;const result=json<DragHostSnapshot&{sequence:number}>(config.responsePath);return result.sequence===id?result:undefined},`native Host ${action}`,action==="diagnostics"?5000:60000);};
+  const readHostInteraction=async()=>{
+    const id=++sequence;atomic(config.requestPath,{sequence:id,action:"interaction"});const response=await wait(async()=>{if(!existsSync(config.responsePath))return;const value=json<{sequence:number;status?:PairedNativeDragHostInteractionStatus}>(config.responsePath);return value.sequence===id?value:undefined},"actual Host interaction status",5000);return response.status;
+  };
   try{
     verifyBuild();
     app=await _electron.launch({executablePath:executable,args:["--new-window","--user-data-dir",profile,"--extensions-dir",extensions,"--extensionDevelopmentPath",extension,"--extensionTestsPath",join(root,"scripts/performance/pairedNativeDragHost.cjs"),"--skip-welcome","--skip-sessions-welcome","--skip-release-notes","--disable-workspace-trust",workspace],timeout:30000,env:{...process.env,NUINUICAD_RUST_EVALUATION_BINARY:nativeRelease,NUINUICAD_VSCODE_PAIRED_DRAG_CAPTURE:"1",NUINUICAD_VSCODE_PAIRED_DRAG_LEAN_CAPTURE:persistent?"1":"0",NUINUICAD_VSCODE_PAIRED_DRAG_HOST_CONFIG:hostConfig}});
@@ -89,6 +93,18 @@ export async function openPairedNativeDragHost(options:Options):Promise<PairedNa
           const canvasBox=await canvas.boundingBox(),localBox=await canvas.evaluate(el=>{const b=el.getBoundingClientRect(),bitmap=el as unknown as {width:number;height:number};return {x:b.x,y:b.y,width:b.width,height:b.height,clientWidth:el.clientWidth,clientHeight:el.clientHeight,backingWidth:bitmap.width,backingHeight:bitmap.height}});partial.pointerCalibration={canvasBox,localBox};assert(canvasBox);
           const {driverPageOrigin,start,end}=calibrateNativeDragPointer(canvasBox,localBox,initial.surface,{zoom:initial.zoom,...initial.viewport},PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA);partial.pointerCalibration={canvasBox,localBox,start,end,driverPageOrigin};
           const outerTrace=await installOuterFocusTrace(workbenchFrame),wrapperTrace=await installOuterFocusTrace(wrapperFrame);readOuterFocus=async()=>({workbench:await outerTrace(),wrapper:await wrapperTrace()});
+          if(side==="typescript"){
+            // Native editor Undo can leave the Canvas activation IPC pending.
+            // Prove actual Host and Webview agree on the current ordinary
+            // interaction epoch before down; never restore focus once held.
+            const observations:unknown[]=[];partial.interactionPreflight=observations;
+            await wait(async()=>{
+              const host=await readHostInteraction(),browser=await canvas.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.diagnostics().latestNumericInteraction);
+              observations.push({host,browser});
+              return pairedNativeDragInteractionReady(host,browser,before)?{host,browser}:undefined;
+            },"actual Host and Webview current numeric interaction epoch",5000);
+          }
+          const finalFocus={outer:await focusOwner(workbenchFrame),wrapper:await focusOwner(wrapperFrame),inner:await focusOwner(focusSurface)};assert(finalFocus.outer.active&&finalFocus.outer.focused&&finalFocus.wrapper.active&&finalFocus.inner.active&&finalFocus.inner.focused);partial.focusChain=finalFocus;
           const gesture=randomUUID(),armed=await canvas.evaluate((el,arm)=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.arm(arm),{gesture,targetPath:"Motion.A",sourceVersion:before.version});assert(armed);
           const streamOptions={terminal:slot.operation==="cancel"?"native-cancel" as const:"native-release" as const,cancelBeforeRelease:()=>window.keyboard.press("Escape"),onDispatch:(d:PointerDispatchReceipt)=>dispatches.push(d),onAbort:(a:PointerStreamAbortReceipt)=>{abort=a}};
           const driver=persistent?await streamOfferedNativeDragPointer(cdpNativePointerTransport(cdp),start,end,streamOptions):await streamNativeDragPointer(window.mouse,start,end,streamOptions);partial.driver=driver;
@@ -120,7 +136,7 @@ export async function openPairedNativeDragHost(options:Options):Promise<PairedNa
             if(side==="typescript")assert.equal(releaseWork.length,1,"actual retained Worker release observation");
             const releaseCounts=releaseWork[0];backendCounters={motionPartEvaluations:side==="typescript"?frameWork.reduce((n,w)=>n+w.partEvaluations,0):null,motionPartReuses:side==="typescript"?frameWork.reduce((n,w)=>n+w.partReuses,0):null,retainedWorkerStarts:releaseCounts?.workerStarts??null,retainedWorkerRequests:releaseCounts?.workerRequests??null,retainedWorkerResponses:releaseCounts?.workerResponses??null,legacyRustEvaluations:null,nativeConstructions:null,ipcBytes:null};
           }
-          put("setup.json",{initialBeforeCalibration,initial,pointerCalibration:partial.pointerCalibration,focusChain:partial.focusChain,focusOwner:partial.focusOwner,identity});if(readOuterFocus)put("outer-focus.json",await readOuterFocus());
+          put("setup.json",{initialBeforeCalibration,initial,pointerCalibration:partial.pointerCalibration,focusChain:partial.focusChain,focusOwner:partial.focusOwner,interactionPreflight:partial.interactionPreflight,identity});if(readOuterFocus)put("outer-focus.json",await readOuterFocus());
           assert(!expected.dirty);for(const [name,text] of files)assert.equal(readFileSync(join(workspace,name),"utf8"),text,"no disk mutation");await checkIdentity();verifyBuild();
           const evidenceBytes=JSON.stringify(evidenceFiles,null,2);writeFileSync(join(evidence,"evidence.json"),evidenceBytes);
           return {slot,hostId:`${opened.hostPid}:${opened.documentUri}`,documentId:identity.documentId,beforeVersion:before.version,afterVersion:expected.version,evidenceSha256:sha(evidenceBytes),valid:true,...(metrics?{metrics,backendCounters}:{})};

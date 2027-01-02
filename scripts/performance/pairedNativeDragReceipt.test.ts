@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "vitest";
-import {pairedDragSourceReceipts,firstCurrentFormalDragFrame,type DragHostSnapshot} from "./pairedNativeDragReceipt";
+import {pairedDragSourceReceipts,firstCurrentFormalDragFrame,pairedNativeDragInteractionReady,type DragHostSnapshot} from "./pairedNativeDragReceipt";
 import type {BrowserPairedDragSnapshot} from "../../src/performance/pairedDragBrowserObserver";
 
 const documentUri="file:///synthetic/root.ts";
@@ -8,7 +8,7 @@ function fixture(){
   const before:DragHostSnapshot={hostPid:4,documentUri,version:1,text:"A",dirty:false,physicalRootDocuments:[{documentUri,version:1,text:"A",dirty:false}],aliasChanges:[],changes:[],requests:[],undos:[]};
   const after:DragHostSnapshot={...before,version:2,text:"B",dirty:true,physicalRootDocuments:[{documentUri,version:2,text:"B",dirty:true}],changes:[{version:2,text:"B",sourceWrittenAt:102,changes:[{rangeOffset:0,rangeLength:1,text:"B"}]}],requests:[{side:"typescript",documentUri,version:1,operationId:7,requestReceivedAt:100}]};
   const reset:DragHostSnapshot={...after,version:3,text:"A",dirty:false,physicalRootDocuments:[{documentUri,version:3,text:"A",dirty:false}],changes:[...after.changes,{version:3,text:"A",reason:1,sourceWrittenAt:201,changes:[{rangeOffset:0,rangeLength:1,text:"A"}]}],undos:[{beforeVersion:2,requestReceivedAt:200,commandReturnedAt:202}]};
-  const browser:BrowserPairedDragSnapshot={gesture:"g",admission:{ordinary:true,pointerId:1,producer:"7",targetPath:"Motion.A"},pointers:[{sequence:0,at:500,gesture:"g",pointerId:1,type:"pointerdown",buttons:1,client:{x:0,y:0},trusted:true,sourceVersion:1},{sequence:1,at:510,gesture:"g",pointerId:1,type:"pointerup",buttons:0,client:{x:1,y:1},trusted:true,sourceVersion:1}],releases:[{producer:"7",operationId:7,sourceVersion:1,at:511}],lifecycle:[],cancellations:[],worker:[],source:[{version:2,text:"B",receivedAt:520},{version:2,text:"B",receivedAt:525},{version:3,text:"A",receivedAt:650}],inputs:[],paints:[],unboundFormalPaints:[],discardedPaints:0,unmatchedPaints:0};
+  const browser:BrowserPairedDragSnapshot={gesture:"g",admission:{ordinary:true,pointerId:1,producer:"7",targetPath:"Motion.A"},pointers:[{sequence:0,at:500,gesture:"g",pointerId:1,type:"pointerdown",buttons:1,client:{x:0,y:0},trusted:true,sourceVersion:1},{sequence:1,at:510,gesture:"g",pointerId:1,type:"pointerup",buttons:0,client:{x:1,y:1},trusted:true,sourceVersion:1}],releases:[{producer:"7",operationId:7,sourceVersion:1,at:511}],lifecycle:[],cancellations:[],worker:[],interactions:[],pointerPlans:[],pointerRetirements:[],source:[{version:2,text:"B",receivedAt:520},{version:2,text:"B",receivedAt:525},{version:3,text:"A",receivedAt:650}],inputs:[],paints:[],unboundFormalPaints:[],discardedPaints:0,unmatchedPaints:0};
   return {before,after,reset,browser};
 }
 const hash=(value:string)=>`hash:${value}`;
@@ -38,4 +38,9 @@ test("first actual accepted current frame, not latest duplicate, is the response
   const later={...frame,paintId:"p2",at:550};
   const observed={...browser,paints:[frame,later]};assert.equal(firstCurrentFormalDragFrame(observed,2,rows,surface).paintId,"p1");
   assert.throws(()=>firstCurrentFormalDragFrame({...observed,paints:[frame,{...later,geometry:{...frame.geometry,rows:[{...rows[0]!,coordinates:[3,4]}]}}]},2,rows,surface));
+});
+
+test("native activation requires exact current Host and delivered renderer epoch, not DOM focus alone",()=>{
+  const {before}=fixture(),host={documentUri,documentVersion:1,generation:3,numericEpoch:7,focused:true,visible:true,active:true,numericActive:true,ordinaryCurrent:true,pendingNativeEdit:false},browser={generation:3,epoch:7,enabled:true,at:123};
+  assert(pairedNativeDragInteractionReady(host,browser,before));assert(!pairedNativeDragInteractionReady(host,{...browser,epoch:6},before));assert(!pairedNativeDragInteractionReady({...host,active:false},browser,before));assert(!pairedNativeDragInteractionReady({...host,documentVersion:2},browser,before));assert(!pairedNativeDragInteractionReady({...host,ordinaryCurrent:false},browser,before));assert(!pairedNativeDragInteractionReady({...host,pendingNativeEdit:true},browser,before));assert(!pairedNativeDragInteractionReady(host,{...browser,enabled:false},before));assert(!pairedNativeDragInteractionReady(undefined,browser,before));
 });

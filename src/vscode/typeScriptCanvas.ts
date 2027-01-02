@@ -1123,11 +1123,12 @@ window.addEventListener('message',async event=>{
     numericEpoch=nextEpoch;numericEnabled=message.enabled
     numericCanvasState=laterState??(message.generation===generation?message.canvasState:message.canvasState?{epoch:nextEpoch,active:message.canvasState.active,enabled:message.canvasState.enabled}:undefined)
     awaitingCanvasOwner=numericCanvasState?.active===false
+    pairedDragObserver?.interaction({generation,epoch:numericEpoch,enabled:numericEnabled})
     // A pending activation is not an old candidate or issued request. Only
     // the exact ordinary activation offer may mint a new current candidate.
     if(intent&&pointer&&granted&&drag===pointer){noteActivationPointer(pointer,'offer');tryActivatePointer(pointer)}
     else{
-      if(drag?.activationIntent||drag?.candidate||drag?.paintMotion)clearPendingPointer()
+      if(drag?.activationIntent||drag?.candidate||drag?.paintMotion)clearPendingPointer(true,"numericInteraction")
       if(activeDrag&&activeDrag.request!==message.claimed)resetNumericDrag(true)
     }
     return
@@ -2126,10 +2127,11 @@ function tryActivatePointer(pointer:NonNullable<typeof drag>){
     else clearPendingPointer()
   }
 }
-function clearPendingPointer(publish=true){
+function clearPendingPointer(publish=true,pairedReason="other"){
   clearDragCursor()
   const pointer=drag
   if(pointer?.activationIntent){noteActivationPointer(pointer,'retired');pointer.activationIntent.lane.retire()}
+  if(pointer&&pairedDragObserver)pairedDragObserver.pointerRetirement({generation,epoch:numericEpoch,pointerId:pointer.id,candidatePath:pointer.candidate?.output.path.join("."),moved:pointer.moved,reason:pairedReason})
   if(pointer?.rectangle)rectangleRoot.render(null)
   dragFeedbackRoot.render(null)
   drag=undefined
@@ -2433,6 +2435,7 @@ canvas.addEventListener('pointerdown',event=>{
   }
   const stationCandidate=candidate&&navigationData?.sites.calls.some(call=>call.id===candidate!.output.site&&(call.operation==='between'||call.operation==='onLine'))
   drag={rectangle,dismissedOverlap,clickMode,id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,shiftKey:event.shiftKey,mode,...(activationIntent?{activationIntent}:{}),...(paintMotion?{paintMotion}:{}),...(candidate?{candidate}:{}),...(stationCandidate?{stationSamples:[]}:{})}
+  pairedDragObserver?.pointerPlan({generation,epoch:numericEpoch,enabled:numericEnabled,pointerId:event.pointerId,targetPath:candidate?.output.path.join("."),rectangle:!!rectangle})
   publishCurrentContext()
   if(mode!=='ordinary')viewportElement.classList.add('is-panning')
   if(event.isTrusted)canvas.setPointerCapture(event.pointerId)
@@ -2471,7 +2474,7 @@ canvas.addEventListener('pointermove',event=>{
     return
   }
   if(drag.rectangle){
-    if(!drag.rectangle.current()){clearPendingPointer();return}
+    if(!drag.rectangle.current()){clearPendingPointer(true,"rectangle-current-refused");return}
     drag.moved ||= Math.hypot(delta.x,delta.y)>=RECTANGLE_DRAG_THRESHOLD_PX
     if(drag.moved)rectangleRoot.render(createElement(CanvasSelectionRectangle,rectangleAt(drag.start,p)))
     return
