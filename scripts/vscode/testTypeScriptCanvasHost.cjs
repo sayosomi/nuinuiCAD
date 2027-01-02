@@ -7047,6 +7047,27 @@ const testCommandBoundary=async()=>{
   write({step:'actual Source shortcut initial Open then Reveal, ordinary TS refusal, no duplicate Canvas',revealed,passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testRestrictedSourceVisual=async()=>{
+  assert.equal(vscode.workspace.isTrusted,false,'actual restricted workspace required')
+  const doc=await open('hand.ts'),version=doc.version,text=doc.getText()
+  const extension=vscode.extensions.getExtension('yosomi.nuinuicad')
+  const editor=vscode.window.activeTextEditor,at=text.indexOf('point(24,14)')+2
+  editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at))
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  write({step:'Visual restricted Source ready',trusted:vscode.workspace.isTrusted,extensionActive:extension?.isActive??false})
+  await until(()=>fs.existsSync(path.join(root,'visual-restricted-keys')),'actual restricted Source visual chords')
+  // If the extension was admitted by VS Code's own trust policy, a direct
+  // registered dispatch must still refuse. If disabled by the Host, record
+  // that stronger boundary rather than forcing activation.
+  const registered=await vscode.commands.getCommands(true)
+  for(const id of ['nuinuiCAD.revealInCanvas','nuinuiCAD.pickReferenceFromCanvas']){
+    if(registered.includes(id)&&extension?.isActive)await cmd(id)
+  }
+  assert.equal(vscode.workspace.isTrusted,false)
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  assert.equal(doc.version,version);assert.equal(doc.getText(),text)
+  write({step:'Actual restricted Source visual keys no Canvas or write',trusted:false,extensionActive:extension?.isActive??false})
+}
 const testSourceVisualOpen=async extension=>{
   const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext'),history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
   const started=extension.isActive
@@ -7413,6 +7434,7 @@ const testOnLine=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 exports.run=async()=>{try{
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceVisualOpen'&&process.env.NUI_TS_VISUAL_UNTRUSTED==='1'){await testRestrictedSourceVisual();write({pass:true});return}
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);
   if(process.env.NUI_TS_FINITE_COLD_TEST==='1'&&process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideStep'){await testFiniteChoiceCold(extension);write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceVisualOpen'){await testSourceVisualOpen(extension);write({pass:true});return}

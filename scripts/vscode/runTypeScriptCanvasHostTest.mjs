@@ -17,6 +17,7 @@ const selectedScenario=scenario[0]==='--source-visual-open'?'sourceVisualOpen':s
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
 const native=process.env.NUINUICAD_RUST_EVALUATION_BINARY;
+const restrictedVisual=selectedScenario==='sourceVisualOpen'&&process.env.NUI_TS_VISUAL_UNTRUSTED==='1';
 for(const file of [executable,native,join(extension,'dist/pattern-runtime/geometry.wasm'),join(extension,'dist/pattern-webview/webview.js')]){
   if(!file||!existsSync(file))throw Error('Build packaged VS Code, locked geometry WASM and actual native evaluator before the test: '+file);
 }
@@ -166,7 +167,7 @@ if(testScenario==='sourceVisualOpen'||testScenario==='projectionNames'||testScen
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...(testScenario==='sourceVisualOpen'?{'workbench.startupEditor':'none'}:{}),...((testScenario==='sourceVisualOpen'||testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...(testScenario==='sourceVisualOpen'?{'workbench.startupEditor':'none',...(restrictedVisual?{'security.workspace.trust.enabled':true,'security.workspace.trust.startupPrompt':'never','security.workspace.trust.banner':'never'}:{})}:{}),...((testScenario==='sourceVisualOpen'||testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     ...(testScenario==='projectionNames'?{'nuinuiCAD.canvas.display.showPointNames':true,'nuinuiCAD.canvas.display.showGeometryNames':true}:{}),
@@ -1388,7 +1389,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `)
 }
 const fenceDiagnostic=testScenario==='numericDrag'&&process.env.NUI_TS_FENCE_DIAGNOSTIC==='1'
-const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'||finiteChoice?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:testScenario==='sourceVisualOpen'?['--locale='+String(process.env.NUI_TS_VISUAL_LOCALE??'en')]:testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1'?['--locale=en']:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'||finiteChoice?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:testScenario==='sourceVisualOpen'?['--locale='+String(process.env.NUI_TS_VISUAL_LOCALE??'en')]:testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1'?['--locale=en']:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes',...(restrictedVisual?[]:['--disable-workspace-trust']),workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
 // Use the actual Electron test window's focus emulation instead of
@@ -1487,7 +1488,13 @@ try{
     writeFileSync(join(workspace,'certified-expression-visual-done'),'ok')
     await visibleHistoryPair('expression')
   }
-  if(testScenario==='sourceVisualOpen'){
+  if(testScenario==='sourceVisualOpen'&&restrictedVisual){
+    await waitCommandStep('Visual restricted Source ready')
+    await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
+    await window.keyboard.press(process.platform==='darwin'?'Control+Shift+C':'Control+Shift+Alt+C')
+    await window.keyboard.press('Alt+Enter')
+    writeFileSync(join(workspace,'visual-restricted-keys'),'ok')
+  }else if(testScenario==='sourceVisualOpen'){
     const locale=process.env.NUI_TS_VISUAL_LOCALE??'en',ja=locale==='ja'
     const revealLabel=ja?'Canvasで表示':'Reveal in Canvas'
     const focusSource=async()=>window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
