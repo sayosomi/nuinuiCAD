@@ -49,3 +49,20 @@ test("offered transport refusal stops further sends and cancels only after all s
     {x:0,y:0},{x:20,y:20},{clock:{now:()=>time,wait:async ms=>{time+=ms}},cancelBeforeRelease:async()=>{terminal.push("Escape")},onAbort:r=>{aborted=r}}),/refused native dispatch/);
   assert.equal(moves,5);assert.deepEqual(terminal,["Escape","up"]);assert.equal(aborted?.attemptedDispatches?.length,5);assert.equal(aborted?.completedDispatches.length,4);assert.equal(aborted?.cleanup,"cancelled-and-lifted");
 });
+
+
+test.each(["sequential","offered"] as const)("deadline crossings never wait a negative interval and already-passed $0 dispatch stays immediate",async mode=>{
+  let time=0,reads=0,moves=0;const events:string[]=[];
+  const clock={now:()=>{reads++;if(reads===2)time=49.9;if(reads===3)time=50.1;return time},wait:async(ms:number)=>{
+    assert(ms>0,"one sampled positive wait; old double read crosses deadline and passes negative wait");
+    events.push("wait");time+=ms;
+  }};
+  const move=async()=>{moves++;events.push("move");if(moves===1)time+=120};
+  const options={clock,cancelBeforeRelease:async()=>{}};
+  const receipt=mode==="offered"
+    ?await streamOfferedNativeDragPointer({position:async()=>{},down:async()=>{},move,up:async()=>{}},{x:0,y:0},{x:32,y:24},options)
+    :await streamNativeDragPointer({move:async(_x,_y,step)=>{if(step)await move()},down:async()=>{},up:async()=>{}},{x:0,y:0},{x:32,y:24},options);
+  const first=events.indexOf("move");assert(first>=0);assert.equal(events[first+1],"move","already-passed next deadline sends immediately, no artificial wait");
+  assert.equal(receipt.dispatches.length,60);assert(receipt.dispatches[1]!.sentAt>receipt.dispatches[1]!.plannedAt);
+  assert(receipt.upSentAt>=Math.max(...receipt.dispatches.map(r=>r.transportReturnedAt))+1000);
+});

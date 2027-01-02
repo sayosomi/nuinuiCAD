@@ -24,7 +24,9 @@ export async function streamNativeDragPointer(mouse:Pick<Mouse,"move"|"down"|"up
   try{
     for(let sequence=1;sequence<=PAIRED_NATIVE_DRAG_PLAN.moves;sequence++){
       const plannedAt=plannedStartAt+sequence*PAIRED_NATIVE_DRAG_PLAN.intervalMs;
-      while(clock.now()<plannedAt)await clock.wait(plannedAt-clock.now());
+      // One monotonic sample per remaining wait; a deadline that passed
+      // between samples must not become a negative timer or extra delay.
+      for(let remaining=plannedAt-clock.now();remaining>0;remaining=plannedAt-clock.now())await clock.wait(remaining);
       const ratio=sequence/PAIRED_NATIVE_DRAG_PLAN.moves,client={x:start.x+(end.x-start.x)*ratio,y:start.y+(end.y-start.y)*ratio};
       const sentAt=clock.now();attemptedSequence=sequence;attemptedAt=sentAt;await mouse.move(client.x,client.y,{steps:1});
       const receipt={sequence,plannedAt,sentAt,transportReturnedAt:clock.now(),client};
@@ -33,7 +35,7 @@ export async function streamNativeDragPointer(mouse:Pick<Mouse,"move"|"down"|"up
     // Fixed predeclared hold, not a latency gate. Release even when the
     // latest matching geometry has not arrived; that absence is evidence.
     const releaseAt=clock.now()+PAIRED_NATIVE_DRAG_PLAN.settleMs;
-    while(clock.now()<releaseAt)await clock.wait(releaseAt-clock.now());
+    for(let remaining=releaseAt-clock.now();remaining>0;remaining=releaseAt-clock.now())await clock.wait(remaining);
     const terminal=options.terminal??"native-release";attemptedSequence=null;attemptedAt=null;releaseAttempted=true;
     let escapeSentAt:number|undefined,escapeReturnedAt:number|undefined;
     if(terminal==="native-cancel"){escapeSentAt=clock.now();await options.cancelBeforeRelease();escapeReturnedAt=clock.now();}
@@ -80,13 +82,13 @@ export async function streamOfferedNativeDragPointer(transport:OfferedNativePoin
     const downReturnedAt=clock.now(),plannedStartAt=downReturnedAt;
     for(let sequence=1;sequence<=PAIRED_NATIVE_DRAG_PLAN.moves;sequence++){
       const plannedAt=plannedStartAt+sequence*PAIRED_NATIVE_DRAG_PLAN.intervalMs;
-      while(clock.now()<plannedAt)await clock.wait(plannedAt-clock.now());if(failed)break;
+      for(let remaining=plannedAt-clock.now();remaining>0;remaining=plannedAt-clock.now())await clock.wait(remaining);if(failed)break;
       const ratio=sequence/PAIRED_NATIVE_DRAG_PLAN.moves,client={x:start.x+(end.x-start.x)*ratio,y:start.y+(end.y-start.y)*ratio};
       const attempt={sequence,plannedAt,sentAt:clock.now(),client};attempts.push(attempt);lastPosition=client;
       try{pending.push(transport.move(client).then(()=>{const receipt={...attempt,transportReturnedAt:clock.now()};dispatches.push(receipt);try{options.onDispatch?.(receipt)}catch(error){remember(error)}},remember));}catch(error){remember(error);break;}
     }
     await drain();if(failed)throw failure;assert.equal(dispatches.length,PAIRED_NATIVE_DRAG_PLAN.moves);
-    const releaseAt=clock.now()+PAIRED_NATIVE_DRAG_PLAN.settleMs;while(clock.now()<releaseAt)await clock.wait(releaseAt-clock.now());
+    const releaseAt=clock.now()+PAIRED_NATIVE_DRAG_PLAN.settleMs;for(let remaining=releaseAt-clock.now();remaining>0;remaining=releaseAt-clock.now())await clock.wait(remaining);
     const terminal=options.terminal??"native-release";terminalAttempted=true;
     let escapeSentAt:number|undefined,escapeReturnedAt:number|undefined;if(terminal==="native-cancel"){escapeSentAt=clock.now();await bounded(options.cancelBeforeRelease());escapeReturnedAt=clock.now();}
     const upSentAt=clock.now();await bounded(transport.up(end));
