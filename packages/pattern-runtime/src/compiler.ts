@@ -3,7 +3,8 @@ import {consumedPolar} from './polar-motion-evidence.ts'
 import {privateComputedCandidates} from './computed-reveal.ts'
 import { proveDemand } from './demand-proof.ts'
 import {plainPartRangeScope} from './demand-part-ranges.ts'
-import { inspectFormalPartRoot } from './formal-source.ts'
+import { inspectFormalPartRoot, inspectFormalLayoutSelection } from './formal-source.ts'
+import type { FormalLayoutDescriptor } from './formal-layout.ts'
 import {sealStyleRevision} from './style-revision.ts'
 import { demandTransformRoles,demandTransformOptions } from './demand-operands.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -266,6 +267,11 @@ export function collectCanvasSources(entry:string,read:(file:string)=>string):re
 export function inspectFormalOutputRoot(snapshot:PatternSnapshot,entry:Entry):void{
   if(snapshot.dependencies.length)throw Error('External formal output dependencies are not admitted')
   inspectFormalPartRoot(fileMap(snapshot.files),readSdk(),entry)
+}
+
+export function inspectFormalLayoutRoot(snapshot:PatternSnapshot,entry:Entry,layout:FormalLayoutDescriptor){
+  if(snapshot.dependencies.length)throw Error('External formal output dependencies are not admitted')
+  return inspectFormalLayoutSelection(fileMap(snapshot.files),readSdk(),entry,layout)
 }
 
 export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMarkers?:Parameters<typeof discoverCanvasEntries>[3]):readonly string[] {

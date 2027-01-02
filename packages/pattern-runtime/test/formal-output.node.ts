@@ -14,6 +14,10 @@ import {discoverFormalOutput,prepareFormalComputation,currentFormalComputation,f
 import type {FormalHostState,FormalOutputDeclaration,PreparedFormalComputation} from '../src/formal-output.ts'
 import type {FormalDrawingResult} from '../src/formal-execution.ts'
 import {captureFormalPreparation,formalPreparationSeal} from '../src/formal-preparation-seal.ts'
+import {layoutSource,assertLayoutPhysicalOracle} from './formal-layout-oracle.ts'
+import {createHash} from 'node:crypto'
+import {MAX_CANVAS_GEOMETRY_ITEMS} from '../src/canvas-geometry.ts'
+import {formalLayoutInputs} from '../src/formal-layout-evidence.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
 const root=fileURLToPath(new URL('../../../',import.meta.url))
@@ -116,16 +120,26 @@ test('formal selection refuses applicable static errors, unresolved or unsaved d
   await assert.rejects(pending,/saved source/)
 })
 
-async function actualBrowser(check:(run:(prepared:PreparedFormalComputation,authority:ReturnType<typeof formalComputationAuthority>,mode?:'cancel'|'stale'|'cloned'|'abort'|'no-dispatch'|'revoke-seal'|'mutate-candidate'|'mutate-wasm')=>Promise<FormalDrawingResult>)=>Promise<void>){
+type BrowserMode='cancel'|'stale'|'cloned'|'abort'|'no-dispatch'|'revoke-seal'|'mutate-candidate'|'mutate-wasm'|'mutate-layout'|'mutate-layout-shared'|'changed-layout-authority'
+type PhysicalMode='normal'|'stale-after'|'stale-during'|'abort-after'
+type PhysicalWitness=Readonly<{drawing:FormalDrawingResult;copied:unknown;physical:unknown;repeated:unknown}>
+type BrowserRun=(prepared:PreparedFormalComputation,authority:ReturnType<typeof formalComputationAuthority>,mode?:BrowserMode)=>Promise<FormalDrawingResult>
+type PhysicalRun=(prepared:PreparedFormalComputation,authority:ReturnType<typeof formalComputationAuthority>,mode?:BrowserMode,project?:PhysicalMode)=>Promise<PhysicalWitness>
+async function actualBrowser(check:(run:BrowserRun,physical:PhysicalRun)=>Promise<void>){
   const js=(await build({stdin:{contents:`
     import { runFormalDrawing } from './packages/pattern-runtime/src/formal-execution.ts'
     import { BrowserWorkerTransport } from './packages/pattern-runtime/src/browser.ts'
-    globalThis.formalRun=async (prepared,initial,encoded,mode)=>{
-      let authority=initial
+    import { computeFormalPhysicalSvg } from './src/output/formalPhysicalSvg.ts'
+    globalThis.formalRun=async (prepared,initial,encoded,mode,project)=>{
+      let authority=initial,projecting=false,projectionChecks=0
+      // A caller-only mutation differs from changing the live authority's
+      // aliased descriptor. The page bridge preserves shared references.
+      if(mode==='mutate-layout')prepared=structuredClone(prepared)
+      if(mode==='mutate-layout-shared'&&prepared.declaration.layout!==authority.declaration.layout)throw Error('Expected actual aliased handoff')
       const signal=new AbortController()
       const wasm=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))
       if(mode==='cancel')signal.abort()
-      const pending=runFormalDrawing(prepared,()=>authority,()=>{
+      const pending=runFormalDrawing(prepared,()=>project==='stale-during'&&projecting&&++projectionChecks>1?undefined:authority,()=>{
         if(mode==='no-dispatch')throw Error('Unexpected altered preparation dispatch')
         const transport=new BrowserWorkerTransport(document)
         if(mode==='revoke-seal')return {run:(...args)=>{
@@ -138,14 +152,24 @@ async function actualBrowser(check:(run:(prepared:PreparedFormalComputation,auth
       if(mode==='stale')authority=undefined
       if(mode==='abort')signal.abort()
       if(mode==='mutate-candidate')prepared.execution.bundle+=' // later caller mutation'
+      if(mode==='mutate-layout'||mode==='mutate-layout-shared')prepared.declaration.layout.placements[0].at.x=999
+      if(mode==='changed-layout-authority')authority={...authority,declaration:{...authority.declaration,layout:{...authority.declaration.layout,marginMm:99}}}
       // Byte 7 is the final byte of the actual WASM version header. Change
       // it only after invocation, before the asynchronous seal resolves.
       if(mode==='mutate-wasm'){
         if(wasm[7]!==0)throw Error('Expected real WebAssembly version header')
         wasm[7]=255
       }
-      return pending
-    }`,resolveDir:root,loader:'ts'},bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+      const drawing=await pending
+      if(!project)return drawing
+      if(project==='stale-after')authority=undefined
+      if(project==='abort-after')signal.abort()
+      const copied=computeFormalPhysicalSvg({...drawing})
+      projecting=true
+      const physical=computeFormalPhysicalSvg(drawing)
+      const repeated=computeFormalPhysicalSvg(drawing)
+      return {drawing,copied,physical,repeated}
+    }`,resolveDir:root,loader:'ts'},bundle:true,write:false,platform:'browser',format:'iife',target:'es2022',define:{'import.meta.env.VITE_EVALUATION_ENGINE':'undefined'}})).outputFiles[0]!.text
   const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
   if(!executable)throw Error('Sandbox-enabled Chromium required')
   const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
@@ -157,14 +181,17 @@ async function actualBrowser(check:(run:(prepared:PreparedFormalComputation,auth
     const page=await browser.newPage();await page.goto('http://127.0.0.1:'+addr.port);await page.addScriptTag({content:js})
     await check((prepared,authority,mode)=>page.evaluate(({prepared,authority,encoded,mode})=>
       (globalThis as unknown as {formalRun:(p:PreparedFormalComputation,a:typeof authority,w:string,m:typeof mode)=>Promise<FormalDrawingResult>}).formalRun(prepared,authority,encoded,mode),
-      {prepared,authority,encoded:wasm.toString('base64'),mode}))
+      {prepared,authority,encoded:wasm.toString('base64'),mode}),
+      (prepared,authority,mode,project='normal')=>page.evaluate(({prepared,authority,encoded,mode,project})=>
+      (globalThis as unknown as {formalRun:(p:PreparedFormalComputation,a:typeof authority,w:string,m:typeof mode,x:typeof project)=>Promise<PhysicalWitness>}).formalRun(prepared,authority,encoded,mode,project),
+      {prepared,authority,encoded:wasm.toString('base64'),mode,project}))
   }finally{
     await browser?.close()
     await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))
   }
 }
 
-test('formal required drawing runs only selected native closure, rejects required failure and stale/cancelled result',()=>actualBrowser(async run=>{
+test('formal required drawing runs only selected native closure, rejects required failure and stale/cancelled result',()=>actualBrowser(async(run,project)=>{
   const h=host(),discovered=discoverFormalOutput(declaration,h.state()),prepared=await prepareFormalComputation(discovered,h.state)
   const authority=formalComputationAuthority(prepared,h.state())
   const started=performance.now(),result=await run(prepared,authority),ms=performance.now()-started
@@ -176,6 +203,7 @@ test('formal required drawing runs only selected native closure, rejects require
   assert.equal(result.drawing.demand?.counts.dispatches,3)
   assert.equal(result.drawing.demand?.counts.constructions,3)
   assert.equal(result.drawing.canvasGeometry?.length,3)
+  assert.deepEqual((await project(prepared,authority)).physical,{status:'cancelled',exportEligible:false},'whole formal drawing is not a Layout projection')
   const line=result.drawing.canvasGeometry?.find(item=>item.kind==='segment')
   assert.ok(line&&line.kind==='segment')
   assert.deepEqual([line.start,line.end],[{x:2,y:5},{x:6,y:5}])
@@ -376,3 +404,200 @@ test('formal saved-source bytes belong to one opened inode under deterministic t
     rmSync(task,{recursive:true,force:true})
   }
 })
+
+const layoutDeclaration:FormalOutputDeclaration={...declaration,layout:{kind:'private-svg-layout',selection:['cutting'],origin:['origin'],placements:[
+  {id:'one',at:{x:40,y:226},scale:2,angleDeg:90,mirror:'both'},
+  {id:'two',at:{x:400,y:30},scale:1,angleDeg:0,mirror:true}
+],marginMm:4}}
+function layoutHost(text=layoutSource,selected=layoutDeclaration){
+  const contents=new Map([['entry.ts',text]])
+  let state:FormalHostState={projectId:'private-layout',revision:'1',trusted:true,permitted:true,selectedOutput:selected,read:file=>{
+    const source=contents.get(file);if(source===undefined)throw Error('Missing saved file')
+    return {saved:true,text:source}
+  }}
+  return {current:()=>state,contents,update:(patch:Partial<FormalHostState>)=>{state={...state,...patch}}}
+}
+test('private saved formal SVG selects one actual public drawing box, skips cold drawn sibling and consumes physical evidence once',()=>actualBrowser(async(_run,project)=>{
+  const projectRoot=mkdtempSync(join(tmpdir(),'nui-formal-layout-saved-')),entry=join(projectRoot,'entry.ts')
+  try{
+    writeFileSync(entry,layoutSource)
+    let selectedOutput=layoutDeclaration,revision='layout-saved-1'
+    const buffer={uri:{scheme:'file',fsPath:entry},isClosed:false,isDirty:false,getText:()=>layoutSource}
+    const workspace={isTrusted:true,textDocuments:[buffer]}
+    const owner={projectRoot,workspace,selection:()=>({revision,permitted:true,selectedOutput})}
+    const saved=await prepareSavedFormalSelection(owner,compiler)
+    const {prepared}=saved
+    assert.ok(prepared.layoutProof)
+    assert.equal(prepared.layoutProof.leaves.length,6)
+    assert.deepEqual(prepared.layoutProof.leaves.map(l=>l.publicPath[1]),['line','same','curve','sweep','open','joined'])
+    const authority=saved.authority()
+    const result=await project(prepared,authority)
+    assert.equal(result.drawing.status,'drawing-computed',JSON.stringify(result.drawing))
+    if(result.drawing.status!=='drawing-computed')throw Error('Expected formal Layout drawing')
+    console.log('formal selected box native work',result.drawing.drawing.demand?.counts)
+    assert.equal(result.drawing.drawing.demand?.counts.dispatches,13)
+    assert.equal(result.drawing.drawing.demand?.frames.filter(f=>f.site===prepared.layoutProof?.rootCallSite).length,1)
+    for(const cold of ['segment(point(1/0,0)','point(1/0,0)','segment(a,c)'])assert.equal(result.drawing.drawing.demand?.work.some(w=>w.site==='entry.ts:'+layoutSource.indexOf(cold)),false)
+    assert.deepEqual(result.copied,{status:'cancelled',exportEligible:false})
+    assert.deepEqual(result.repeated,{status:'cancelled',exportEligible:false})
+    const physical=result.physical as {status:string;exportEligible:boolean;placements:{id:string;drawables:{name:string;elementId:string;kind:string;start?:{x:number;y:number}}[]}[];physical:{svg:{widthMm:number;heightMm:number};renderedBounds:unknown;bounds:unknown};artifactFingerprint:string;preparationSeal:string;origin:{position:{x:number;y:number};occurrence:{site:string}}}
+    assert.equal(physical.status,'physical-computed',JSON.stringify(physical))
+    assert.equal(physical.exportEligible,false)
+    assertLayoutPhysicalOracle(physical.placements,physical.physical)
+    assert.equal(physical.artifactFingerprint,createHash('sha256').update(wasm).digest('hex'))
+    assert.equal(physical.preparationSeal,authority?.preparationSeal)
+    assert.deepEqual(physical.origin.position,{x:2,y:3})
+    const twinSite='entry.ts:'+layoutSource.indexOf('point(2,3)')
+    assert.ok(result.drawing.drawing.demand?.work.some(w=>w.site===twinSite))
+    assert.equal(physical.origin.occurrence.site,'entry.ts:'+layoutSource.indexOf('point(2,3)',layoutSource.indexOf('const origin=')))
+    assert.notEqual(physical.origin.occurrence.site,twinSite)
+    // Pure roster validator negative from the actual publication's rows.
+    // It does not itself authenticate raw data or mint a physical lease.
+    const drawing=result.drawing.drawing,demand=drawing.demand!,geometry=drawing.canvasGeometry!
+    const originIndex=geometry.findIndex(r=>r.path.length===1&&r.path[0]==='origin')
+    assert.ok(originIndex>=0)
+    const alteredOrigin=demand.outputs.map((o,i)=>i===originIndex?{...o,site:twinSite}:o)
+    assert.throws(()=>formalLayoutInputs(prepared.declaration,prepared.identity,prepared.layoutProof!,
+      {...drawing,demand:{...demand,outputs:alteredOrigin}},physical.preparationSeal,physical.artifactFingerprint),/Unproven current/)
+    const retainedGeometry=geometry.filter((_,i)=>i!==originIndex),retainedOutputs=demand.outputs.filter((_,i)=>i!==originIndex)
+    assert.throws(()=>formalLayoutInputs(prepared.declaration,prepared.identity,prepared.layoutProof!,
+      {...drawing,canvasGeometry:retainedGeometry,demand:{...demand,outputs:retainedOutputs}},physical.preparationSeal,physical.artifactFingerprint),/Unproven current/)
+    assert.deepEqual(physical.placements.map(p=>[p.id,p.drawables.length]),[['one',12],['two',6]])
+    assert.notEqual(physical.placements[0]!.drawables[0]!.elementId,physical.placements[0]!.drawables[1]!.elementId)
+    assert.deepEqual(physical.placements[0]!.drawables[0]!.start,{x:34,y:236})
+    assert.deepEqual(physical.placements[0]!.drawables[6]!.start,{x:34,y:216})
+    assert.deepEqual(physical.placements[1]!.drawables[0]!.start,{x:395,y:33})
+    assert.equal(physical.placements[0]!.drawables[0]!.elementId,physical.placements[1]!.drawables[0]!.elementId)
+    assert.deepEqual((await project(prepared,authority,undefined,'stale-after')).physical,{status:'cancelled',exportEligible:false})
+    assert.deepEqual((await project(prepared,authority,undefined,'stale-during')).physical,{status:'cancelled',exportEligible:false})
+    assert.deepEqual((await project(prepared,authority,undefined,'abort-after')).physical,{status:'cancelled',exportEligible:false})
+    assert.equal((await project({...prepared,layoutProof:{...prepared.layoutProof,leaves:prepared.layoutProof.leaves.slice(1)}},authority,'no-dispatch')).drawing.status,'cancelled')
+    assert.equal((await project(prepared,authority,'cloned')).drawing.status,'error')
+    const altered={...prepared,declaration:{...prepared.declaration,layout:{...prepared.declaration.layout!,marginMm:99}}}
+    assert.equal((await project(altered,authority,'no-dispatch')).drawing.status,'cancelled')
+    assert.equal((await project(prepared,authority,'changed-layout-authority')).drawing.status,'cancelled')
+    assert.equal((await project(prepared,authority,'mutate-layout-shared')).drawing.status,'cancelled')
+    for(const mode of ['mutate-layout','mutate-wasm'] as const){
+      const owned=await project(prepared,authority,mode)
+      const actual=owned.physical as typeof physical
+      assert.equal(actual.status,'physical-computed')
+      assert.deepEqual(actual.physical,physical.physical)
+      assert.equal(actual.artifactFingerprint,physical.artifactFingerprint)
+    }
+    const hardAlias=join(projectRoot,'hard-alias.ts');linkSync(entry,hardAlias)
+    workspace.textDocuments.push({...buffer,uri:{scheme:'file',fsPath:hardAlias},isDirty:true})
+    assert.equal(saved.authority(),undefined,'same-inode dirty alias revokes even same text')
+    assert.equal((await project(prepared,saved.authority(),'no-dispatch')).drawing.status,'cancelled')
+    await assert.rejects(prepareSavedFormalSelection(owner,compiler),/saved source/)
+    workspace.textDocuments.pop()
+    assert.equal(saved.authority(),undefined,'observed stale saved projection never revives')
+    const clean=await prepareSavedFormalSelection(owner,compiler)
+    const changed={...layoutDeclaration,layout:{...layoutDeclaration.layout!,marginMm:5}}
+    selectedOutput=changed
+    assert.equal(clean.authority(),undefined,'changed private descriptor under same revision')
+    assert.equal((await project(clean.prepared,clean.authority(),'no-dispatch')).drawing.status,'cancelled')
+    selectedOutput=layoutDeclaration;revision='layout-saved-2'
+    const fresh=await prepareSavedFormalSelection(owner,compiler)
+    writeFileSync(entry,layoutSource+'\n// changed saved root')
+    assert.equal(fresh.authority(),undefined)
+    assert.equal((await project(fresh.prepared,fresh.authority(),'no-dispatch')).drawing.status,'cancelled')
+    const invalid=layoutHost(layoutSource.replace('const origin=point(2,3)','const origin=point(1/0,3)'))
+    const needed=await prepareFormalComputation(discoverFormalOutput(layoutDeclaration,invalid.current()),invalid.current)
+    assert.equal((await project(needed,formalComputationAuthority(needed,invalid.current()))).drawing.status,'error')
+    const operand=layoutHost(layoutSource.replace('point(17,6)','point(1/0,6)'))
+    const required=await prepareFormalComputation(discoverFormalOutput(layoutDeclaration,operand.current()),operand.current)
+    assert.equal((await project(required,formalComputationAuthority(required,operand.current()))).drawing.status,'error')
+    const overflowSelection={...layoutDeclaration,layout:{...layoutDeclaration.layout!,placements:[{...layoutDeclaration.layout!.placements[0]!,scale:Number.MAX_VALUE}]}}
+    const overflow=layoutHost(layoutSource,overflowSelection)
+    const overflowPrepared=await prepareFormalComputation(discoverFormalOutput(overflowSelection,overflow.current()),overflow.current)
+    const impossible=await project(overflowPrepared,formalComputationAuthority(overflowPrepared,overflow.current()))
+    assert.equal(impossible.drawing.status,'drawing-computed')
+    assert.equal((impossible.physical as {status:string}).status,'error')
+    // Six path rows contain eight primitives. Repeated sides exceed the
+    // existing native receipt budget without duplicating native computation.
+    const manySelection={...layoutDeclaration,layout:{...layoutDeclaration.layout!,placements:Array.from({
+      length:Math.floor(MAX_CANVAS_GEOMETRY_ITEMS/8)+1
+    },(_,i)=>({id:'repeat'+i,at:{x:0,y:0},scale:1,angleDeg:0,mirror:false}))}}
+    const many=layoutHost(layoutSource,manySelection)
+    const manyPrepared=await prepareFormalComputation(discoverFormalOutput(manySelection,many.current()),many.current)
+    const over=await project(manyPrepared,formalComputationAuthority(manyPrepared,many.current()))
+    assert.equal(over.drawing.status,'drawing-computed')
+    if(over.drawing.status!=='drawing-computed')throw Error('Expected actual required box before projection budget')
+    assert.equal(over.drawing.drawing.demand?.counts.dispatches,13)
+    assert.deepEqual(over.physical,{status:'error',diagnostic:'Formal SVG projection exceeds the private geometry receipt budget.',exportEligible:false})
+  }finally{rmSync(projectRoot,{recursive:true,force:true})}
+}))
+
+test('private formal SVG discovery refuses missing, refs-only, mismatched drawing and unproved origin before dispatch',async()=>{
+  for(const layout of [
+    {...layoutDeclaration.layout!,selection:['missing']},
+    {...layoutDeclaration.layout!,selection:['notDrawn']},
+    {...layoutDeclaration.layout!,origin:['cutting','line']},
+    {...layoutDeclaration.layout!,selection:[]},
+    {...layoutDeclaration.layout!,placements:[]},
+    {...layoutDeclaration.layout!,marginMm:Infinity},
+    {...layoutDeclaration.layout!,kind:'private-print-layout' as 'private-svg-layout'}
+  ]){
+    const selected={...layoutDeclaration,layout},h=layoutHost(layoutSource,selected)
+    assert.throws(()=>discoverFormalOutput(selected,h.current()))
+  }
+  const bad=layoutHost(layoutSource.replace('drawing:{cutting,cold}','drawing:{only:same,cold}'))
+  assert.throws(()=>discoverFormalOutput(layoutDeclaration,bad.current()),/Unproven formal public drawing/)
+  const empty=layoutHost(layoutSource.replace('const cutting={line,same,alias:line,curve,sweep,open,joined}','const cutting={}'))
+  assert.throws(()=>discoverFormalOutput(layoutDeclaration,empty.current()),/Unproven formal public drawing/)
+  const styled=layoutHost(layoutSource.replace('polyline,join}', 'polyline,join,style}').replace('const cutting=', 'const paint=style(line,{widthPx:2});const cutting='))
+  assert.throws(()=>discoverFormalOutput(layoutDeclaration,styled.current()),/Unproven formal public drawing/)
+  const derivedJoin=layoutHost(layoutSource.replace('polyline,join}', 'polyline,join,offsetLine}').replace('join([line,tail],false)','join([offsetLine([line],2),tail],false)'))
+  assert.throws(()=>discoverFormalOutput(layoutDeclaration,derivedJoin.current()),/Unproven formal public drawing/)
+  const mutable=structuredClone(layoutDeclaration),mutableHost=layoutHost(layoutSource,mutable)
+  const pending=prepareFormalComputation(discoverFormalOutput(mutable,mutableHost.current()),mutableHost.current)
+  mutableHost.update({selectedOutput:{...mutable,layout:{...mutable.layout!,marginMm:99}}})
+  await assert.rejects(pending,/selection changed/)
+  const staticError=layoutHost(layoutSource+'\nconst wrong:number="bad"')
+  assert.throws(()=>discoverFormalOutput(layoutDeclaration,staticError.current()),/static errors/)
+})
+
+test('actual formal SVG refuses unrepresentable cubic and arc extrema before union, but preserves finite large geometry',()=>actualBrowser(async(_run,project)=>{
+  const sourceFor=(body:string)=>`import {definePart,point,segment,bezier,arc} from '@nuinuicad/sdk'
+export const Selected=definePart({draw:()=>{
+  const origin=point(0,0)
+  ${body}
+  return {drawing:{cutting},refs:{cutting,origin}}
+}})`
+  const cubic=sourceFor('const a=point(0,0),b=point(0,0.1);const curve=bezier(a,b,{startAngle:0,startLength:1,endAngle:180,endLength:1});const cutting={curve}')
+  const mixedArc=sourceFor("const curve=arc(point(1,0),1,0,10,'counterclockwise');const line=segment(point(0,0),point(0,0.1));const cutting={curve,line}")
+  const hugeLine=sourceFor('const line=segment(point(1,0),point(1,1));const cutting={line}')
+  const tinyLine=sourceFor('const line=segment(point(0,0),point(0.1,0));const cutting={line}')
+  async function placed(text:string,scale:number,marginMm=4){
+    const selected:FormalOutputDeclaration={...layoutDeclaration,layout:{...layoutDeclaration.layout!,marginMm,
+      placements:[{id:'p',at:{x:0,y:0},scale,angleDeg:0,mirror:false}]}}
+    const h=layoutHost(text,selected)
+    const prepared=await prepareFormalComputation(discoverFormalOutput(selected,h.current()),h.current)
+    const result=await project(prepared,formalComputationAuthority(prepared,h.current()))
+    assert.equal(result.drawing.status,'drawing-computed',JSON.stringify(result.drawing))
+    return result.physical as {status:string;diagnostic?:string;exportEligible:false;physical?:{svg:{widthMm:number;heightMm:number}}}
+  }
+  // Actual local cubic has x(0.5)=0.75. The placed controls are finite at
+  // 1e308, but the ordinary analytic coefficient arithmetic can overflow.
+  const largeCubic=await placed(cubic,1e308)
+  assert.equal(largeCubic.status,'error')
+  assert.match(largeCubic.diagnostic!,/cubic coefficient/)
+  // Arc endpoints overflow even though center, radius and sweep are finite;
+  // the following valid line must not hide that invalid selected primitive.
+  const largeArc=await placed(mixedArc,1e308)
+  assert.equal(largeArc.status,'error')
+  assert.match(largeArc.diagnostic!,/arc bounds/)
+  const moderate=await placed(cubic,1e6)
+  assert.equal(moderate.status,'physical-computed',JSON.stringify(moderate))
+  assert.ok(Math.abs(moderate.physical!.svg.widthMm-(750000+25.4/96+8))<1e-8)
+  const stroke=await placed(hugeLine,1e16)
+  assert.equal(stroke.status,'error')
+  assert.match(stroke.diagnostic!,/stroke expansion/)
+  const collapse=await placed(tinyLine,Number.MIN_VALUE)
+  assert.equal(collapse.status,'error')
+  assert.match(collapse.diagnostic!,/placement collapse/)
+  const margin=await placed(cubic,1e6,Number.MIN_VALUE)
+  assert.equal(margin.status,'error')
+  assert.match(margin.diagnostic!,/margin expansion/)
+  for(const outcome of [largeCubic,largeArc,moderate,stroke,collapse,margin])assert.equal(outcome.exportEligible,false)
+}))

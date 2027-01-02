@@ -589,37 +589,70 @@ const expandBounds = (bounds: OutputBounds, amount: number): OutputBounds => {
   };
 };
 
+// The private formal SVG boundary cannot accept a finite-looking union
+// after a primitive lost its analytic extents. Legacy callers retain their
+// original calculation; strict SVG callers validate the same intermediates.
+const representableBounds = (bounds: OutputBounds, label: string): OutputBounds => {
+  if (!Object.values(bounds).every(Number.isFinite) || bounds.minX > bounds.maxX || bounds.minY > bounds.maxY ||
+      bounds.width < 0 || bounds.height < 0) {
+    throw new OutputPlanError(`Unrepresentable formal SVG ${label} bounds.`);
+  }
+  return bounds;
+};
+
+const representableExpansion = (bounds: OutputBounds, amount: number, label: string): OutputBounds => {
+  finiteNonNegative(amount, `formal SVG ${label}`);
+  const expanded = representableBounds(expandBounds(bounds, amount), label);
+  if (amount > 0 && !(expanded.minX < bounds.minX && expanded.minY < bounds.minY &&
+      expanded.maxX > bounds.maxX && expanded.maxY > bounds.maxY &&
+      expanded.width > bounds.width && expanded.height > bounds.height)) {
+    throw new OutputPlanError(`Unrepresentable formal SVG ${label} expansion.`);
+  }
+  return expanded;
+};
+
 const cubicAt = (p0: number, p1: number, p2: number, p3: number, t: number) => {
   const one = 1 - t;
   return one ** 3 * p0 + 3 * one ** 2 * t * p1 + 3 * one * t ** 2 * p2 + t ** 3 * p3;
 };
 
-const cubicExtrema = (p0: number, p1: number, p2: number, p3: number) => {
+const cubicExtrema = (p0: number, p1: number, p2: number, p3: number, strict = false) => {
   const a = -p0 + 3 * p1 - 3 * p2 + p3;
   const b = 2 * (p0 - 2 * p1 + p2);
   const c = p1 - p0;
   const roots: number[] = [];
+  if (strict) for (const coefficient of [a, b, c]) finite(coefficient, "formal SVG cubic coefficient");
   if (Math.abs(a) < 1e-12) {
     if (Math.abs(b) >= 1e-12) roots.push(-c / b);
   } else {
     const discriminant = b * b - 4 * a * c;
+    if (strict) finite(discriminant, "formal SVG cubic discriminant");
     if (discriminant >= 0) {
-      roots.push((-b + Math.sqrt(discriminant)) / (2 * a), (-b - Math.sqrt(discriminant)) / (2 * a));
+      const divisor = 2 * a;
+      if (strict) finite(divisor, "formal SVG cubic root divisor");
+      roots.push((-b + Math.sqrt(discriminant)) / divisor, (-b - Math.sqrt(discriminant)) / divisor);
     }
   }
+  // A NaN or infinite root must not disappear through the ordinary filter.
+  if (strict) for (const root of roots) finite(root, "formal SVG cubic root");
   return roots.filter((root) => root > 0 && root < 1);
 };
 
-const segmentBounds = (segment: OutputPathSegment): OutputBounds => {
-  if (segment.kind === "line") return boundsFromPoints([segment.start, segment.end]);
+const pathBoundsFromPoints = (points: readonly OutputPoint[], strict: boolean, kind: OutputPathSegment["kind"]) => {
+  const result = boundsFromPoints(points);
+  return strict ? representableBounds(result, kind) : result;
+};
+
+const segmentBounds = (segment: OutputPathSegment, strict = false): OutputBounds => {
+  if (segment.kind === "line") return pathBoundsFromPoints([segment.start, segment.end], strict, segment.kind);
   if (segment.kind === "bezier") {
-    const xs = [0, 1, ...cubicExtrema(segment.start.x, segment.control1.x, segment.control2.x, segment.end.x)];
-    const ys = [0, 1, ...cubicExtrema(segment.start.y, segment.control1.y, segment.control2.y, segment.end.y)];
+    const xs = [0, 1, ...cubicExtrema(segment.start.x, segment.control1.x, segment.control2.x, segment.end.x, strict)];
+    const ys = [0, 1, ...cubicExtrema(segment.start.y, segment.control1.y, segment.control2.y, segment.end.y, strict)];
     const parameters = [...new Set([...xs, ...ys])];
-    return boundsFromPoints(parameters.map((t) => ({
+    return pathBoundsFromPoints(parameters.map((t) => ({
       x: cubicAt(segment.start.x, segment.control1.x, segment.control2.x, segment.end.x, t),
       y: cubicAt(segment.start.y, segment.control1.y, segment.control2.y, segment.end.y, t)
-    })));
+    })), strict, segment.kind);
   }
   const angles = [segment.startAngleDeg, segment.startAngleDeg + segment.sweepAngleDeg];
   const sweep = Math.abs(segment.sweepAngleDeg);
@@ -628,13 +661,17 @@ const segmentBounds = (segment: OutputPathSegment): OutputBounds => {
     const delta = ((candidate - segment.startAngleDeg) % 360 + 360) % 360;
     if (segment.sweepAngleDeg >= 0 ? delta <= sweep : delta === 0 || 360 - delta <= sweep) angles.push(candidate);
   }
-  return boundsFromPoints(angles.map((angle) => ({
+  const bounds = pathBoundsFromPoints(angles.map((angle) => ({
     x: segment.center.x + segment.radius * Math.cos(degToRad(angle)),
     y: segment.center.y + segment.radius * Math.sin(degToRad(angle))
-  })));
+  })), strict, segment.kind);
+  if (strict && segment.sweepAngleDeg !== 0 && bounds.width === 0 && bounds.height === 0) {
+    throw new OutputPlanError("Unrepresentable formal SVG arc bounds collapse.");
+  }
+  return bounds;
 };
 
-const drawableBoundsParts = (drawable: OutputDrawable): { geometryBounds: OutputBounds; renderedBounds: OutputBounds } => {
+const drawableBoundsParts = (drawable: OutputDrawable, strict = false): { geometryBounds: OutputBounds; renderedBounds: OutputBounds } => {
   if (drawable.kind === "text") {
     const bounds = textBounds(drawable);
     const background = drawable.background?.bounds;
@@ -646,10 +683,23 @@ const drawableBoundsParts = (drawable: OutputDrawable): { geometryBounds: Output
   }
   const paths = drawable.kind === "offsetLine" || drawable.kind === "joinedPath" || drawable.kind === "polyline" ? drawable.segments : [drawable];
   let geometryBounds = emptyBounds();
-  for (const path of paths) geometryBounds = mergeBounds(geometryBounds, segmentBounds(path));
+  for (const path of paths) {
+    geometryBounds = mergeBounds(geometryBounds, segmentBounds(path, strict));
+    if (strict) representableBounds(geometryBounds, "drawable union");
+  }
+  const halfStroke = drawable.stroke.widthMm / 2;
+  if (strict) {
+    representableBounds(geometryBounds, "drawable geometry");
+    finiteNonNegative(drawable.stroke.widthMm, "formal SVG stroke width");
+    if (drawable.stroke.widthMm > 0 && halfStroke === 0) {
+      throw new OutputPlanError("Unrepresentable formal SVG stroke expansion.");
+    }
+  }
   return {
     geometryBounds,
-    renderedBounds: expandBounds(geometryBounds, drawable.stroke.widthMm / 2)
+    renderedBounds: strict
+      ? representableExpansion(geometryBounds, halfStroke, "stroke")
+      : expandBounds(geometryBounds, halfStroke)
   };
 };
 
@@ -666,6 +716,25 @@ export type ResolvedPathRecipe =
 
 type PlacementTransform = { origin: OutputPoint; at: OutputPoint; scale: number; angleDeg: number; mirror: boolean };
 
+// A positive affine scale cannot identify two previously distinct points.
+// In a strict private projection, exact coordinate collapse means the
+// representation lost part of the selected primitive. Already coincident
+// authored points are not an error.
+const requireRepresentablePlacement = (source: OutputPathSegment, placed: OutputPathSegment) => {
+  if (source.kind === "arc" || placed.kind === "arc") return;
+  const points = (segment: Exclude<OutputPathSegment, { kind: "arc" }>) =>
+    segment.kind === "line" ? [segment.start, segment.end] : [segment.start, segment.control1, segment.control2, segment.end];
+  const local = points(source), transformed = points(placed);
+  const same = (a: OutputPoint, b: OutputPoint) => a.x === b.x && a.y === b.y;
+  for (let i = 0; i < local.length; i++) {
+    for (let j = 0; j < i; j++) {
+      if (!same(local[i], local[j]) && same(transformed[i], transformed[j])) {
+        throw new OutputPlanError(`Unrepresentable formal SVG ${source.kind} placement collapse.`);
+      }
+    }
+  }
+};
+
 /** Canonical physical transform of resolved paths, independent of the input
  * evaluator. No selection, public source authority or output admission. */
 export function placeResolvedPathRecipe(
@@ -674,15 +743,19 @@ export function placeResolvedPathRecipe(
   name: string,
   stroke: OutputStroke,
   fill: OutputFill | undefined,
-  transform: PlacementTransform
+  transform: PlacementTransform,
+  representableSvg?: true
 ): OutputDrawable[] {
   // A selected resolved path must have actual drawable segments. A valid
   // empty selection is represented by no recipes, never an empty placeholder.
   if (!recipe.segments.length) throw new OutputPlanError(`Selected path ${name} has no resolved segments.`);
   const finalStroke = { ...stroke };
   const presentation = fill ? { fill } : {};
-  const segments = recipe.segments.map((segment) => transformSegment(segment,
-    transform.origin, transform.at, transform.scale, transform.angleDeg, transform.mirror));
+  const segments = recipe.segments.map((segment) => {
+    const placed = transformSegment(segment, transform.origin, transform.at, transform.scale, transform.angleDeg, transform.mirror);
+    if (representableSvg) requireRepresentablePlacement(segment, placed);
+    return placed;
+  });
   if (recipe.kind === "paths") {
     return segments.map((segment) => ({ ...segment, elementId, name, stroke: finalStroke, ...presentation }));
   }
@@ -1667,8 +1740,14 @@ type ResolvedPhysicalOutput = Pick<OutputPlan, "drawables" | "empty" | "rendered
  * Callers own complete selection, geometry, paint and settings validation. */
 export const resolvePhysicalOutput = (
   metadata: ResolvedPhysicalOutputSettings,
-  drawables: OutputDrawable[]
+  drawables: OutputDrawable[],
+  representableSvg?: true
 ): ResolvedPhysicalOutput => {
+  // Explicit private geometry-only SVG preflight, not a legacy behavior
+  // change or a new print/font admission path.
+  if (representableSvg && (metadata.kind !== "svg" || drawables.some(d => d.kind === "text"))) {
+    throw new OutputPlanError("Strict physical representability requires geometry-only SVG.");
+  }
   const empty = drawables.length === 0;
   let renderedBounds = empty
     ? { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 }
@@ -1677,9 +1756,13 @@ export const resolvePhysicalOutput = (
     ? { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 }
     : emptyBounds();
   for (const drawable of drawables) {
-    const bounds = drawableBoundsParts(drawable);
+    const bounds = drawableBoundsParts(drawable, representableSvg);
     renderedBounds = mergeBounds(renderedBounds, bounds.renderedBounds);
     geometryBounds = mergeBounds(geometryBounds, bounds.geometryBounds);
+    if (representableSvg) {
+      representableBounds(renderedBounds, "rendered union");
+      representableBounds(geometryBounds, "geometry union");
+    }
   }
   if (!Number.isFinite(renderedBounds.minX) || !Number.isFinite(renderedBounds.minY)) {
     throw new OutputPlanError("Output has invalid rendered bounds.");
@@ -1692,7 +1775,9 @@ export const resolvePhysicalOutput = (
       if (Number.isFinite(protection.minX)) renderedBounds = mergeBounds(renderedBounds, protection);
     }
     const marginMm = finiteNonNegative(metadata.marginMm, "svg margin");
-    const bounds = empty ? renderedBounds : expandBounds(renderedBounds, marginMm);
+    const bounds = empty ? renderedBounds : representableSvg
+      ? representableExpansion(renderedBounds, marginMm, "margin")
+      : expandBounds(renderedBounds, marginMm);
     const rustPayload: RustSvgOutputPayload = {
       version: 1,
       kind: "svg",

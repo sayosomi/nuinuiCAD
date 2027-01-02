@@ -16,10 +16,14 @@ const nativePolylineClosureEpsilon=1e-9
 export const polylineClosureUpper=nativePolylineClosureEpsilon*(1+8*Number.EPSILON)
 export const polylineClosureLower=nativePolylineClosureEpsilon*(1-8*Number.EPSILON)
 
+// Shared native geometry receipt item budget. Private repeated physical
+// projections use the same bound before allocating expanded geometry.
+export const MAX_CANVAS_GEOMETRY_ITEMS=10_000
+
 // Validate the data plane, including the relation to the actually serialized
 // selected result. Geometry alone is never permission to edit Source.
 export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly CanvasGeometry[] {
-  if(!Array.isArray(raw)||raw.length>10000)return false
+  if(!Array.isArray(raw)||raw.length>MAX_CANVAS_GEOMETRY_ITEMS)return false
   let totalSegments=0,totalPathChars=0
   const seen=new Set<string>()
   for(const row of raw){
@@ -53,7 +57,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         ||(row.startTangentAngleDeg!==null&&!finite(row.startTangentAngleDeg))||(row.endTangentAngleDeg!==null&&!finite(row.endTangentAngleDeg))
         ||(selected.startAngleDeg??null)!==row.startTangentAngleDeg||(selected.endAngleDeg??null)!==row.endTangentAngleDeg)return false
       totalSegments+=row.segments.length
-      if(totalSegments>10000)return false
+      if(totalSegments>MAX_CANVAS_GEOMETRY_ITEMS)return false
       let previous:CanvasPosition=row.start,totalLength=0
       for(const segment of row.segments){
         if(!isRecord(segment)||!point(segment.start)||!point(segment.end)||!samePoint(segment.start,previous)||!finite(segment.length)||segment.length<0)return false
@@ -73,7 +77,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         ||!finite(row.length)||row.length<0||selected.length!==row.length||!Array.isArray(row.segments)||!row.segments.length
         ||(row.startTangentAngleDeg!==null&&!finite(row.startTangentAngleDeg))||(row.endTangentAngleDeg!==null&&!finite(row.endTangentAngleDeg))
         ||(selected.startAngleDeg??null)!==row.startTangentAngleDeg||(selected.endAngleDeg??null)!==row.endTangentAngleDeg)return false
-      totalSegments+=row.segments.length;if(totalSegments>10000)return false
+      totalSegments+=row.segments.length;if(totalSegments>MAX_CANVAS_GEOMETRY_ITEMS)return false
       const near=(a:CanvasPosition,b:CanvasPosition)=>Math.hypot(a.x-b.x,a.y-b.y)<=1e-9*(1+8*Number.EPSILON)
       // Transport consistency only: native exact geometry remains authoritative.
       // Account for the small binary64 difference between Rust hypot/radians
@@ -112,7 +116,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
     }else if(row.kind==='bezier'){
       if(selected.kind!=='bezier'||!Array.isArray(row.segments)||row.segments.length===0)return false
       totalSegments+=row.segments.length
-      if(totalSegments>10000)return false
+      if(totalSegments>MAX_CANVAS_GEOMETRY_ITEMS)return false
       let previous:CanvasPosition|undefined
       for(const segment of row.segments){
         if(!isRecord(segment)||!point(segment.start)||!point(segment.control1)||!point(segment.control2)||!point(segment.end))return false
