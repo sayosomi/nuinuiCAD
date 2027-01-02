@@ -131,7 +131,7 @@ const host = {
     }finally{a.stop();b.stop()}
   },
   styledCartesianFrames:async(before:PreparedPattern,motion:PreparedPattern,wasm:FixtureArtifact,vectors:readonly unknown[],altered?:PreparedPattern)=>{
-    let current={...before.selective!.identity,trusted:true}
+    const current={...before.selective!.identity,trusted:true}
     const make=()=>new PatternSession(()=>current,()=>new BrowserWorkerTransport(document),5000)
     const base=make(),transient=make(),artifact=decodeFixtureArtifact(wasm)
     try{
