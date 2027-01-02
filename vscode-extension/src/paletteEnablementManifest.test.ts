@@ -32,12 +32,13 @@ const sourceWhen = "editorLangId == nui && resourceScheme == file && resourceExt
 const canvasWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
 const tsCanvasWhen = "activeWebviewPanelId == 'nuinuiCAD.tsCanvas'";
 const tsSourceWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)";
-const tsPickWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasPickSources)";
+const tsPickWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasVisualSources)";
 const tsConversionWhen = "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly";
 const canvasDefinitionWhen = `${canvasWhen} || ${tsCanvasWhen}`;
 const sourceRevealWhen = `(${sourceWhen}) || ${tsSourceWhen}`;
+const sourceVisualWhen=sourceRevealWhen.replace("tsCanvasRevealAvailable","tsCanvasVisualAvailable");
 const sourceStepPaletteWhen = sourceRevealWhen.replace("nuinuiCAD.tsCanvasRevealAvailable)", "(nuinuiCAD.tsCanvasRevealAvailable || nuinuiCAD.tsCanvasEntryAvailable || nuinuiCAD.tsSourceValueStepTarget))");
-const sourceRevealEnablement = `(${sourceWhen} && nuinuiCAD.revealInCanvasSourceTarget) || ${tsSourceWhen}`;
+const sourceRevealEnablement = `(${sourceWhen} && nuinuiCAD.revealInCanvasSourceTarget) || ${tsSourceWhen.replace("tsCanvasRevealAvailable","tsCanvasVisualAvailable")}`;
 const outputPreviewWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const activeCanvasTabWhen = "nuinuiCAD.activeCanvasTab";
 const coordinatePointCreationPaletteWhen = "(nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive) || (nuinuiCAD.tsCanvasCoordinatePointCreationAvailable && !nuinuiCAD.tsCanvasCoordinatePointCreationActive)";
@@ -82,7 +83,7 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.extractModule", sourceOrCanvasWhen],
   ["nuinuiCAD.copyCanvasReference", canvasDefinitionWhen],
   ["nuinuiCAD.goToSourceDefinition", canvasDefinitionWhen],
-  ["nuinuiCAD.revealInCanvas", sourceRevealWhen],
+  ["nuinuiCAD.revealInCanvas", sourceVisualWhen],
   ["nuinuiCAD.revealInOutputPreview", sourceWhen],
   ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} || ${tsPickWhen}`],
   ["nuinuiCAD.convertPointToXYOffset", `(${sourceOrCanvasWhen}) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas')`],
@@ -214,23 +215,24 @@ describe("VS Code contextual Command Palette enablement", () => {
     const bindings=manifest.contributes?.keybindings?.filter(k=>ids.includes(k.command))??[]
     const menus=manifest.contributes?.menus?.["nuinuiCAD.sourceContext"]?.filter(k=>k.command&&ids.includes(k.command))??[]
     const match=(when:string,entry:boolean,reveal:boolean,focus=true,resourceExtname=".ts",activeEntry=entry,activeReveal=reveal)=>runInNewContext(
-      when.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"').replace("resource not in nuinuiCAD.tsCanvasPickSources","!(resource in nuinuiCAD.tsCanvasPickSources)"),{
+      when.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"').replace("resource not in nuinuiCAD.tsCanvasVisualSources","!(resource in nuinuiCAD.tsCanvasVisualSources)"),{
       editorLangId:"typescript",typescript:"typescript",nui:"nui",resourceScheme:"file",file:"file",resourceExtname,
       resource:"file:///pattern"+resourceExtname,
       editorTextFocus:focus,activeWebviewPanelId:undefined,inputFocus:!focus,terminalFocus:!focus,
       nuinuiCAD:{revealInCanvasSourceTarget:false,tsCanvasEntryAvailable:activeEntry,tsCanvasRevealAvailable:activeReveal,
         tsCanvasEntrySources:{[entry?"file:///pattern"+resourceExtname:"file:///unrelated.ts"]:true},
-        tsCanvasPickSources:{[reveal?"file:///pattern"+resourceExtname:"file:///unrelated.ts"]:true},webviewEditableFocus:false}
+        tsCanvasPickSources:{[reveal?"file:///pattern"+resourceExtname:"file:///unrelated.ts"]:true},
+        tsCanvasVisualAvailable:activeEntry||activeReveal,tsCanvasVisualSources:{[entry||reveal?"file:///pattern"+resourceExtname:"file:///unrelated.ts"]:true},webviewEditableFocus:false}
     })
     for(const ext of [".ts",".mts"]){
-      assertRoutes(true,false,"nuinuiCAD.openCanvas",ext)
+      assertRoutes(true,false,"nuinuiCAD.revealInCanvas",ext)
       assertRoutes(true,true,"nuinuiCAD.revealInCanvas",ext)
       assertRoutes(false,true,"nuinuiCAD.revealInCanvas",ext)
       assertRoutes(false,false,undefined,ext)
       assertRoutes(true,false,undefined,ext,false)
       // A workbench resource switch can precede both extension-host active
       // booleans. Key routing must follow the exact resource, not stale focus.
-      expect(bindings.filter(k=>match(k.when,true,false,true,ext,false,true)).map(k=>k.command)).toEqual(["nuinuiCAD.openCanvas"])
+      expect(bindings.filter(k=>match(k.when,true,false,true,ext,false,true)).map(k=>k.command)).toEqual(["nuinuiCAD.revealInCanvas"])
       expect(bindings.filter(k=>match(k.when,false,true,true,ext,true,false)).map(k=>k.command)).toEqual(["nuinuiCAD.revealInCanvas"])
       expect(bindings.filter(k=>match(k.when,false,false,true,ext,true,true)).map(k=>k.command)).toEqual([])
     }
@@ -281,7 +283,7 @@ describe("VS Code contextual Command Palette enablement", () => {
     const source=(available:boolean,editorReadonly=false,resourceExtname=".ts",resourceScheme="file")=>({
       editorLangId:"typescript",resourceExtname,resourceScheme,editorReadonly,nui:"nui",typescript:"typescript",file:"file",
       resource:"file:///pattern.ts",
-      nuinuiCAD:{tsCanvasPickSources:{[available?"file:///pattern.ts":"file:///unrelated.ts"]:true},tsCanvasRevealAvailable:!available}
+      nuinuiCAD:{tsCanvasVisualSources:{[available?"file:///pattern.ts":"file:///unrelated.ts"]:true},tsCanvasRevealAvailable:!available}
     });
     const condition=pick.enablement!.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"');
     expect(runInNewContext(condition,source(true))).toBe(true);
