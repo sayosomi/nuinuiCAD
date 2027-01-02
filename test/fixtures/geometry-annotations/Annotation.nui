@@ -1,0 +1,41 @@
+nui 1
+
+module Marks() {
+  layer Markers
+  layer Guides
+  style MarkStyle {
+    color: #b02030,
+    width: 2px
+  }
+  style GuideStyle {
+    color: #2060b0,
+    lineType: dashed
+  }
+  line Base = segment(start:(0,0),end:(100,0))
+  point StartMark[MarkStyle] in Markers = onLine(from:Base#start,distance:30)
+  point EndMark[MarkStyle] in Markers = onLine(from:Base#end,distance:30)
+  point RatioMark[MarkStyle] in Markers = onLine(from:Base#start,ratio:0.3)
+  arc Curve = arc(center:(20,30),radius:10,start:0,end:90)
+  point ArcMark[MarkStyle] in Markers = onLine(from:Curve#start,ratio:0.5)
+  point ArcFromStart[MarkStyle] in Markers = onLine(from:Curve#start,distance:5*pi/2)
+  point ArcFromEnd[MarkStyle] in Markers = onLine(from:Curve#end,distance:5*pi/2)
+  line StartTick[MarkStyle] in Markers = polar(start:StartMark,angle:tangentAngle(path:Base,point:StartMark)+90,length:2)
+  line EndTick[MarkStyle] in Markers = polar(start:EndMark,angle:tangentAngle(path:Base,point:EndMark)+90,length:2)
+  line ArcTick[MarkStyle] in Markers = polar(start:ArcMark,angle:tangentAngle(path:Curve,point:ArcMark)+90,length:2)
+  const Width:number = distance(Base#start,Base#end)
+  const BetweenMarks:number = pathDistance(path:Base,point1:StartMark,point2:EndMark)
+  const ReverseBetween:number = pathDistance(path:Base,point1:EndMark,point2:StartMark)
+  const ArcInterval:number = pathDistance(path:Curve,point1:Curve#start,point2:ArcMark)
+  const Angle:number = lineAngle(Base#start,StartTick#start)
+  line Dimension[GuideStyle] in Guides = segment(start:(0,12),end:(Width,12))
+  line DimensionStart[GuideStyle] in Guides = polar(start:Dimension#start,angle:90,length:2)
+  line DimensionEnd[GuideStyle] in Guides = polar(start:Dimension#end,angle:90,length:2)
+  point Measurement[GuideStyle] in Guides = coordinate(x:BetweenMarks,y:ReverseBetween)
+  point AngleMeasure[GuideStyle] in Guides = coordinate(x:ArcInterval,y:Angle)
+  export { StartMark, EndMark }
+}
+instance left = Marks()
+instance right = Marks()
+point Moving = coordinate(x:76,y:30)
+point Fixed = coordinate(x:65,y:40)
+line Indicator = segment(start:Moving,end:Fixed)

@@ -166,6 +166,102 @@ const testSelectiveMultifile=async()=>{
   await cmd('workbench.action.closeAllEditors');await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
 
+const testGeometryAnnotations=async()=>{
+  const doc=await open('Annotation.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0)
+  assert.ok(!first.diagnostic,first.diagnostic)
+  assert.equal(first.selectiveNativeCalls,undefined,'ordinary registered path')
+  await until(canvasActive,'annotation Canvas active')
+  const body=(view,name)=>view.geometry.find(row=>row.path.join('.')===name)
+  const point=(view,name)=>{const row=body(view,name);assert.equal(row?.kind,'point');return row.point}
+  const segment=(view,name)=>{const row=body(view,name);assert.equal(row?.kind,'segment');return row}
+  const screen=(view,name)=>{const p=point(view,name);return {x:view.size.width/2+view.viewport.panX+p.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-p.y*view.viewport.zoom}}
+  for(const side of ['left','right']){
+    assert.deepEqual(point(first,side+'.MarksDrawing.StartMark'),{x:30,y:0})
+    assert.deepEqual(point(first,side+'.MarksDrawing.EndMark'),{x:70,y:0})
+    assert.deepEqual(point(first,side+'.Dimensions.Measurement'),{x:40,y:40})
+    const arc=point(first,side+'.MarksDrawing.ArcMark')
+    assert.ok(Math.abs(arc.x-20-Math.sqrt(50))<1e-8&&Math.abs(arc.y-30-Math.sqrt(50))<1e-8)
+    assert.deepEqual(point(first,side+'.MarksDrawing.ArcFromStart'),arc)
+    assert.deepEqual(point(first,side+'.MarksDrawing.ArcFromEnd'),arc)
+    assert.deepEqual(segment(first,side+'.MarksDrawing.StartTick').end,{x:30,y:2})
+  }
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  const select=async side=>{
+    const name=side+'.MarksDrawing.StartMark'
+    write({step:'annotation select '+side,...screen(first,name)})
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name},'actual exact '+name+' selected')
+    const before=(await history()).length
+    write({step:'annotation copy '+side})
+    const copy=await until(async()=>(await history()).slice(before).find(row=>row.type==='referenceCopyResult'),'actual named annotation Copy')
+    assert.equal(copy.expression,side+'.StartMark')
+  }
+  await select('left')
+  const renders=(await history()).filter(row=>row.type==='rendered').length
+  write({step:'annotation hide left'})
+  await until(()=>fs.existsSync(path.join(root,'annotation-left-hidden')),'actual Layer control toggled')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection===false,'hidden selected marker cleared')
+  assert.equal((await history()).filter(row=>row.type==='rendered').length,renders,'view-only Layer occlusion has no Worker preview')
+  assert.equal(doc.version,version)
+  await select('right')
+  write({step:'annotation definition right'})
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==="onLine(Base,30,'start')",'F12 exact existing annotation constructor')
+  write({step:'annotation reveal right'})
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='right.MarksDrawing.StartMark')?o:undefined},'actual Reveal exact current right occurrence')
+  assert.deepEqual(revealed.paths,[['right','MarksDrawing','StartMark']]);assert.equal(revealed.generation,first.generation)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+  const offset=original.indexOf('segment(Moving,Fixed)')+'segment('.length
+  assert.ok(offset>8);editor.selection=new vscode.Selection(doc.positionAt(offset),doc.positionAt(offset+'Moving'.length))
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pickSources.includes(doc.uri.toString()),'actual complete reference Pick context')
+  write({step:'annotation pick'})
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'registered annotation Pick ready')
+  await until(canvasActive,'annotation Pick Canvas active')
+  const p=point(first,'right.MarksDrawing.EndMark')
+  write({step:'annotation pick right end',x:ready.size.width/2+ready.viewport.panX+p.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-p.y*ready.viewport.zoom})
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='staged'},'exact right annotation staged')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  write({step:'annotation pick confirm'})
+  const picked=original.replace('segment(Moving,Fixed)','segment(right.EndMark,Fixed)')
+  await until(()=>doc.getText()===picked,'native reference edit')
+  assert.equal(doc.version,version+1)
+  const chosen=await renderedAfter(first.generation)
+  assert.deepEqual(segment(chosen,'Indicator').start,{x:70,y:0});assert.deepEqual(segment(chosen,'Indicator').end,{x:65,y:40})
+  const reopen=async()=>{
+    await cmd('nuinuiCAD.openCanvas')
+    return renderedAfter(0)
+  }
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  const undone=await reopen()
+  assert.deepEqual(undone.geometry,first.geometry,'actual native Pick Undo restores the original full drawing')
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===picked)
+  const redone=await reopen()
+  assert.deepEqual(redone.geometry,chosen.geometry)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  const restored=await reopen()
+  assert.deepEqual(restored.geometry,first.geometry)
+  // Existing public native Source Step on the unique direct root coordinate.
+  const sourceEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+  const literal=original.indexOf('point(76,30)')+'point('.length
+  assert.ok(literal>6);sourceEditor.selection=new vscode.Selection(doc.positionAt(literal),doc.positionAt(literal+2))
+  const beforeStep=doc.version
+  await cmd('nuinuiCAD.stepSourceValueForward')
+  const stepped=original.replace('point(76,30)','point(77,30)')
+  await until(()=>doc.getText()===stepped,'one ordinary native direct-coordinate Step')
+  assert.equal(doc.version,beforeStep+1)
+  const changed=await renderedAfter(restored.generation)
+  assert.deepEqual(point(changed,'Moving'),{x:77,y:30});assert.deepEqual(point(changed,'Fixed'),{x:65,y:40})
+  assert.deepEqual(segment(changed,'Indicator').start,{x:77,y:30});assert.deepEqual(segment(changed,'Indicator').end,{x:65,y:40})
+  assert.deepEqual(changed.geometry.filter(g=>!['Moving','Indicator'].includes(g.path[0])),first.geometry.filter(g=>!['Moving','Indicator'].includes(g.path[0])))
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  assert.deepEqual((await reopen()).geometry,first.geometry)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===stepped)
+  assert.deepEqual((await reopen()).geometry,changed.geometry)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  assert.deepEqual((await reopen()).geometry,first.geometry)
+  write({step:'ordinary geometric annotation exact overlap, Layer, Copy/F12/Reveal, Pick and source Step plus native Undo/Redo PASS'})
+}
+
 const testSelectivePairCenter=async()=>{
   await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('selective-read.ts'),original=doc.getText(),version=doc.version
@@ -6727,6 +6823,7 @@ exports.run=async()=>{try{
     write({pass:true});return
   }
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='styleVisibility'){await testStyleVisibility();await testGlobalHiddenPointReveal();await testFillDisplay();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='geometryAnnotations'){await testGeometryAnnotations();write({pass:true});return}
   if(['nestedRecord','styleNested','layerNested'].includes(process.env.NUI_TS_CANVAS_TEST_SCENARIO)){await testNestedRecord();if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='layerNested')await testLayerPanel();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
