@@ -657,6 +657,60 @@ const drawableBounds = (drawable: OutputDrawable): OutputBounds => drawableBound
 
 export const outputDrawableBounds = drawableBounds;
 
+/** Already-selected local geometry. The caller owns selection, native
+ * occurrence custody and paint eligibility; this data does not prove them. */
+export type ResolvedPathRecipe =
+  | { kind: "paths"; segments: readonly OutputPathSegment[] }
+  | { kind: "offsetLine" | "joinedPath"; segments: readonly OutputPathSegment[] }
+  | { kind: "polyline"; segments: readonly OutputPathSegment[]; closed: boolean };
+
+type PlacementTransform = { origin: OutputPoint; at: OutputPoint; scale: number; angleDeg: number; mirror: boolean };
+
+/** Canonical physical transform of resolved paths, independent of the input
+ * evaluator. No selection, public source authority or output admission. */
+export function placeResolvedPathRecipe(
+  recipe: ResolvedPathRecipe,
+  elementId: ElementId,
+  name: string,
+  stroke: OutputStroke,
+  fill: OutputFill | undefined,
+  transform: PlacementTransform
+): OutputDrawable[] {
+  const finalStroke = { ...stroke };
+  const presentation = fill ? { fill } : {};
+  const segments = recipe.segments.map((segment) => transformSegment(segment,
+    transform.origin, transform.at, transform.scale, transform.angleDeg, transform.mirror));
+  if (recipe.kind === "paths") {
+    return segments.map((segment) => ({ ...segment, elementId, name, stroke: finalStroke, ...presentation }));
+  }
+  if (recipe.kind === "polyline") {
+    return [{ kind: "polyline", elementId, name, segments, closed: recipe.closed, stroke: finalStroke, ...presentation }];
+  }
+  return segments.length ? [{ kind: recipe.kind, elementId, name, segments, stroke: finalStroke, ...presentation }] : [];
+}
+
+/** Both sides retain authored order; text is omitted only on the reflected
+ * side of an explicit "both" placement, not for mirror:true alone. */
+export const placementSides = (
+  mirror: boolean | "both",
+  drawablesForSide: (mirrored: boolean, omitText: boolean) => OutputDrawable[]
+): OutputDrawable[] => mirror === "both"
+  ? [...drawablesForSide(false, false), ...drawablesForSide(true, true)]
+  : drawablesForSide(mirror, false);
+
+const resolvedGeometryRecipe = (geometry: ComputedGeometry): ResolvedPathRecipe | undefined => {
+  if (geometry.kind === "line" || geometry.kind === "arcLine") {
+    const path = geometryPath(geometry);
+    return path ? { kind: "paths", segments: [path] } : undefined;
+  }
+  if (geometry.kind === "bezierCurve") return { kind: "paths", segments: bezierSegments(geometry) };
+  if (geometry.kind === "offsetLine" || geometry.kind === "joinedPath") {
+    return { kind: geometry.kind, segments: offsetSegments(geometry) };
+  }
+  if (geometry.kind === "polyline") return { kind: "polyline", segments: polylineSegments(geometry), closed: geometry.closed };
+  return undefined;
+};
+
 const outputGeometryFor = (
   geometry: ComputedGeometry,
   elementId: ElementId,
@@ -664,32 +718,12 @@ const outputGeometryFor = (
   stroke: OutputStroke,
   fill: OutputFill | undefined,
   backgroundPaint: DrawingModifierBackground | undefined,
-  transform: { origin: OutputPoint; at: OutputPoint; scale: number; angleDeg: number; mirror: boolean },
+  transform: PlacementTransform,
   labelPresentation?: LabelPresentation
 ): OutputDrawable[] => {
+  const recipe = resolvedGeometryRecipe(geometry);
+  if (recipe) return placeResolvedPathRecipe(recipe, elementId, name, stroke, fill, transform);
   const finalStroke = { ...stroke };
-  const presentation = fill ? { fill } : {};
-  if (geometry.kind === "line" || geometry.kind === "arcLine") {
-    const path = geometryPath(geometry);
-    if (!path) return [];
-    return [{ ...transformSegment(path, transform.origin, transform.at, transform.scale, transform.angleDeg, transform.mirror), elementId, name, stroke: finalStroke, ...presentation } as OutputPath];
-  }
-  if (geometry.kind === "bezierCurve") {
-    const segments = bezierSegments(geometry).map((segment) => transformSegment(segment, transform.origin, transform.at, transform.scale, transform.angleDeg, transform.mirror));
-    return segments.map((segment) => ({ ...segment, elementId, name, stroke: finalStroke, ...presentation } as OutputPath));
-  }
-  if (geometry.kind === "offsetLine") {
-    const segments = offsetSegments(geometry).map((segment) => transformSegment(segment, transform.origin, transform.at, transform.scale, transform.angleDeg, transform.mirror));
-    return segments.length ? [{ kind: "offsetLine", elementId, name, segments, stroke: finalStroke, ...presentation }] : [];
-  }
-  if (geometry.kind === "joinedPath") {
-    const segments = offsetSegments(geometry).map((segment) => transformSegment(segment, transform.origin, transform.at, transform.scale, transform.angleDeg, transform.mirror));
-    return segments.length ? [{ kind: "joinedPath", elementId, name, segments, stroke: finalStroke, ...presentation }] : [];
-  }
-  if (geometry.kind === "polyline") {
-    const segments = polylineSegments(geometry).map((segment) => transformSegment(segment, transform.origin, transform.at, transform.scale, transform.angleDeg, transform.mirror));
-    return segments.length ? [{ kind: "polyline", elementId, name, segments, closed: geometry.closed, stroke: finalStroke, ...presentation }] : [];
-  }
   if (geometry.kind === "text" && geometry.anchor) {
     const authoredFontSizeMm = finitePositive(geometry.fontSize, `font size for ${elementId}`);
     const fontSizeMm = authoredFontSizeMm * transform.scale;
@@ -1432,10 +1466,7 @@ function selectionDrawables(
     }
     return side;
   };
-  const drawables: OutputDrawable[] = placement.mirror === "both"
-    ? [...drawablesForSide(false, false), ...drawablesForSide(true, true)]
-    : drawablesForSide(placement.mirror, false);
-  return drawables;
+  return placementSides(placement.mirror, drawablesForSide);
 }
 
 const labelForIndex = (index: number) => {
@@ -1600,12 +1631,9 @@ const outputLayout = (compiledDocument: LastGoodDslDocument, layoutId: string) =
   return layout;
 };
 
-type ResolvedOutputPlanMetadata = {
-  generatedTemplateEntries?: readonly (readonly [ElementId, ElementId])[];
+/** Resolved physical settings, with no document or export identity. */
+export type ResolvedPhysicalOutputSettings = {
   labelFont?: LabelFontIdentity | null;
-  outputId: string;
-  outputName: string;
-  layoutId: string;
 } & (
   | { kind: "svg"; marginMm: number }
   | {
@@ -1618,12 +1646,22 @@ type ResolvedOutputPlanMetadata = {
     }
 );
 
-/** Rebuild physical output extents from already-resolved placement geometry. */
-const outputPlanFromResolvedPlacements = (
-  metadata: ResolvedOutputPlanMetadata,
-  placements: readonly OutputPlacementPlan[]
-): OutputPlan => {
-  const drawables = placements.flatMap((placement) => placement.drawables);
+type ResolvedOutputPlanMetadata = ResolvedPhysicalOutputSettings & {
+  generatedTemplateEntries?: readonly (readonly [ElementId, ElementId])[];
+  outputId: string;
+  outputName: string;
+  layoutId: string;
+};
+
+type ResolvedPhysicalOutput = Pick<OutputPlan, "drawables" | "empty" | "renderedBounds" | "bounds" | "rustPayload" | "svg" | "print">;
+
+/** Calculate physical extents from already-resolved and placed drawables.
+ * This is a geometry calculation, not an accepted plan or export permit.
+ * Callers own complete selection, geometry, paint and settings validation. */
+export const resolvePhysicalOutput = (
+  metadata: ResolvedPhysicalOutputSettings,
+  drawables: OutputDrawable[]
+): ResolvedPhysicalOutput => {
   const empty = drawables.length === 0;
   let renderedBounds = empty
     ? { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 }
@@ -1659,8 +1697,6 @@ const outputPlanFromResolvedPlacements = (
       drawables
     };
     return {
-      ...metadata,
-      placements: [...placements],
       drawables,
       empty,
       renderedBounds,
@@ -1708,8 +1744,6 @@ const outputPlanFromResolvedPlacements = (
     renderedBounds.maxY > physicalPaperBounds.maxY + roundingToleranceMm(renderedBounds.maxY, physicalPaperBounds.maxY)
   );
   return {
-    ...metadata,
-    placements: [...placements],
     drawables,
     empty,
     renderedBounds,
@@ -1726,6 +1760,16 @@ const outputPlanFromResolvedPlacements = (
     }
   };
 };
+
+/** Preserve the legacy identity and placement roster around the shared calculation. */
+const outputPlanFromResolvedPlacements = (
+  metadata: ResolvedOutputPlanMetadata,
+  placements: readonly OutputPlacementPlan[]
+): OutputPlan => ({
+  ...metadata,
+  placements: [...placements],
+  ...resolvePhysicalOutput(metadata, placements.flatMap((placement) => placement.drawables))
+});
 
 /** Reuses the canonical physical-output bounds, SVG-margin, and page planners. */
 export const rebuildOutputPlanFromResolvedPlacements = (
