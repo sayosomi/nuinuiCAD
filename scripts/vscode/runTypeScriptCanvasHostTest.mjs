@@ -1590,23 +1590,48 @@ try{
       }
     }
     const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1'
-    const pixel=()=>canvas.evaluate(el=>Array.from(el.getContext('2d').getImageData(1,1,1,1).data))
-    const initialPixel=switchTheme?await pixel():undefined
-    const theme=async(name,kind,previous)=>{
-      if(!switchTheme)return previous
-      await waitCommandStep('selective same-window '+name)
+    // Palette is the actual resolved Canvas CSS, not a guessed theme color.
+    // Grid/paths can cross arbitrary pixels as the viewport and geometry move.
+    // Require the resolved background to dominate the real bitmap in this
+    // sparse fixture; never infer a theme switch from a changed single pixel.
+    const palette=()=>canvas.evaluate(el=>{
+      const css=getComputedStyle(el),background=css.getPropertyValue('--canvas-background').trim()
+      const probe=el.ownerDocument.createElement('canvas');probe.width=probe.height=1
+      const p=probe.getContext('2d');p.fillStyle=background;p.fillRect(0,0,1,1)
+      const rgba=Array.from(p.getImageData(0,0,1,1).data)
+      const data=el.getContext('2d').getImageData(0,0,el.width,el.height).data
+      let equal=0;for(let i=0;i<data.length;i+=4)if(rgba.every((n,j)=>data[i+j]===n))equal++
+      return {background,rgba,foreground:css.getPropertyValue('--canvas-foreground').trim(),coverage:equal/(data.length/4)}
+    })
+    const stablePalette=async(previous,restored)=>{
       const deadline=Date.now()+7000
       let result
-      do{result=await pixel();if(JSON.stringify(result)!==JSON.stringify(previous))break;await new Promise(r=>setTimeout(r,30))}while(Date.now()<deadline)
-      assert.notDeepEqual(result,previous,'actual canvas palette changed in same webview '+name)
+      do{
+        result=await palette()
+        if(result.background&&result.foreground&&result.coverage>.5&&(!previous||result.background!==previous.background)&&(!restored||result.background===restored.background&&result.foreground===restored.foreground))return result
+        await new Promise(r=>setTimeout(r,30))
+      }while(Date.now()<deadline)
+      assert.fail('Resolved Canvas palette and actual background paint not synchronized: '+JSON.stringify({result,previous,restored}))
+    }
+    let initialTheme,initialPalette
+    if(switchTheme){
+      await waitCommandStep('selective initial native theme')
+      initialTheme=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='selective initial native theme').name
+      initialPalette=await stablePalette()
+      console.log('selective resolved initial theme',initialTheme,JSON.stringify(initialPalette))
+    }
+    const theme=async(name,kind,previous,restored)=>{
+      if(!switchTheme)return previous
+      await waitCommandStep('selective same-window '+name)
+      const result=await stablePalette(previous,restored)
+      console.log('selective resolved theme',name,JSON.stringify(result))
       writeFileSync(join(workspace,'selective-theme-'+kind),'ok')
       return result
     }
     await drag('selective motion commit',false)
-    const light=await theme('Default Light+',1,initialPixel)
+    const light=await theme('Default Light+',1,initialPalette)
     await drag('selective offset commit',false)
-    const dark=await theme('Default Dark+',2,light)
-    if(switchTheme)assert.deepEqual(dark,initialPixel,'actual palette restored after same-window switch')
+    await theme(initialTheme,2,light,initialPalette)
     if(process.env.NUI_TS_MOTION_VECTOR==='1')await drag('selective vector no-op',false,false)
     await drag('selective motion cancel',true,switchTheme)
     await drag('selective motion stale',false,false)

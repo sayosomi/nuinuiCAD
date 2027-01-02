@@ -784,6 +784,8 @@ const testSelectiveRead=async()=>{
 const testSelectiveMotion=async()=>{
   const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1',vector=process.env.NUI_TS_MOTION_VECTOR==='1',grid=vector&&process.env.NUI_TS_MOTION_VECTOR_GRID==='1'
   const mixed=process.env.NUI_TS_MOTION_MIXED==='1',expectedCalls=mixed?12:3
+  const initialTheme=vscode.workspace.getConfiguration('workbench').get('colorTheme')
+  if(switchTheme){assert.equal(vscode.window.activeColorTheme.kind,vscode.ColorThemeKind.Dark);assert.equal(typeof initialTheme,'string');write({step:'selective initial native theme',name:initialTheme})}
   const checkMixed=rows=>{
     if(!mixed)return
     const get=name=>rows.find(g=>g.path.join('.')===name)
@@ -928,7 +930,7 @@ const testSelectiveMotion=async()=>{
   await theme('Default Light+',vscode.ColorThemeKind.Light)
   await run('selective offset commit','tip',pointEdited,doc.version,false)
   const edited=doc.getText()
-  await theme('Default Dark+',vscode.ColorThemeKind.Dark)
+  await theme(initialTheme,vscode.ColorThemeKind.Dark)
   if(vector)await run('selective vector no-op','base',edited,doc.version,false,false,true)
   await run('selective motion cancel','tip',edited,doc.version,true)
   await run('selective motion stale','tip',edited,doc.version,false,true)
