@@ -42,7 +42,7 @@ type AdmittedKind=(origin:SourceOccurrence)=>'point'|'path'|undefined
 function validObservedOrigin(value:unknown,admittedKind?:AdmittedKind):value is SourceOccurrence{
   if(validTarget(value))return true
   if(!admittedKind||!record(value)||value.projection!=='center'||value.pathKind!=='arc'||!ordinal(value.splitId)||!ordinal(value.member))return false
-  const {splitId,member,...base}=value
+  const base={...value};delete base.splitId;delete base.member
   return validTarget(base)&&admittedKind(value as SourceOccurrence)==='point'
 }
 export function validSpreadAngleCensus(values:unknown):values is readonly SpreadAngleInvocation[]{
