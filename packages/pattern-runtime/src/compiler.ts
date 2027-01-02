@@ -299,9 +299,9 @@ export function inspectFormalOutputRoot(snapshot:PatternSnapshot,entry:Entry):vo
   inspectFormalPartRoot(fileMap(snapshot.files),readSdk(),entry)
 }
 
-export function inspectFormalLayoutRoot(snapshot:PatternSnapshot,entry:Entry,layout:FormalLayoutDescriptor){
+export function inspectFormalLayoutRoot(snapshot:PatternSnapshot,entry:Entry,layout:FormalLayoutDescriptor,identity:ExecutionIdentity){
   if(snapshot.dependencies.length)throw Error('External formal output dependencies are not admitted')
-  return inspectFormalLayoutSelection(fileMap(snapshot.files),readSdk(),entry,layout)
+  return inspectFormalLayoutSelection(fileMap(snapshot.files),readSdk(),entry,layout,identity)
 }
 
 export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMarkers?:Parameters<typeof discoverCanvasEntries>[3]):readonly string[] {
