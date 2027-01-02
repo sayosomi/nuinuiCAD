@@ -1,4 +1,4 @@
-import type { SourceSites } from './source-sites.ts'
+import type { SourceSites, Span } from './source-sites.ts'
 import type { CertifiedCurveSideStepTarget, CertifiedTangentDragTarget, CertifiedStationDragTarget, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget } from './drag-target.ts'
 import type { PolarEvidence, BezierEvidence, PartTrace, SpreadAngleInvocation, SourceOutput, SourceUse, SourceInspection, SourceOccurrence, BindingInspection, CanvasGeometry } from '@nuinuicad/sdk/development'
 // The host owns these snapshots and receipts. The author runs in a separate
@@ -80,6 +80,9 @@ export function selectiveMotionValues(input:unknown,count:number):number[]|undef
     return values
   }catch{return undefined}
 }
+// Private checked count of a local dense literal array, separate from
+// ordinary binding sites where TypeScript can mutate arrays.
+export type SelectiveArrayLength = Readonly<{binding:string;count:number;access:Span;receiver:Span;producer:Span;reads:readonly Span[]}>
 export type SelectivePlan = Readonly<{
   identity:ExecutionIdentity
   calls:readonly (Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>&{transformRoles?:import('./demand-operands.ts').DemandRoles;aggregateSource?:readonly import('@nuinuicad/sdk/development').AggregateSourceLeaf[];aggregateOptions?:import('./demand-operands.ts').DemandRoles;transformLocalSources?:Readonly<Record<string,string>>})[]
@@ -92,6 +95,7 @@ export type SelectivePlan = Readonly<{
   sourcePublicPaths?:readonly SelectiveSourcePublicPath[]
   sourceAliases?:readonly SelectiveSourceAlias[]
   sourceRecordPaths?:readonly SelectiveSourceRecordPath[]
+  sourceArrayLengths?:readonly SelectiveArrayLength[]
   sequentialMembers?:readonly SequentialSourceMember[]
   strictNamedDrawing?:true
   sourceGroups?:readonly import('./demand-group-proof.ts').SelectiveGroupProof[]

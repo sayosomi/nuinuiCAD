@@ -80,10 +80,13 @@ export function checkTypes() {
   corner(edge,poly,{endpoint1:'end',endpoint2:'start'})
   // @ts-expect-error invalid endpoint
   corner(edge,'left',poly,'start',1)
-  // @ts-expect-error edge still excludes standalone polylines
-  connect(poly,'end',edge,'start')
-  // @ts-expect-error extendTrim still excludes standalone polylines
-  extendTrim(poly,'end',a)
+  const connected:Polyline=connect(poly,'end',edge,'start').first
+  const trimmed:Polyline=extendTrim(poly,'end',a)
+  void connected;void trimmed
+  // @ts-expect-error Point is not an endpoint path
+  extendTrim(a,'end',a)
+  // @ts-expect-error Point cannot be the second edge path
+  connect(poly,'end',a,'start')
   const h = Hand({ notch: a, width: 12 })
   const numericLength: Assert<IsNumber<typeof h.curve.length>> = true
   const numericX: Assert<IsNumber<typeof h.curve.start.x>> = true
@@ -470,8 +473,8 @@ export function checkNamedTypes() {
   dimensions.bad=cutting.side
   // @ts-expect-error explicit geometry union rejects numeric data
   mixed.bad=dimensions.width
-  // @ts-expect-error broad Path does not preserve the assigned Segment subtype
-  extendTrim(cutting.side,'end',target)
+  const sequential=extendTrim(cutting.side,'end',target)
+  const exactSequential:Assert<Equal<typeof sequential,Segment>>=true
   const precise={side:segment(a,b)} satisfies Named<Path>
   const exact:Assert<Equal<typeof precise.side,Segment>>=true
   const refined=extendTrim(precise.side,'end',target)
@@ -489,11 +492,19 @@ export function checkNamedTypes() {
   const typo:Path|undefined=part.box.typo
   // @ts-expect-error finite external index keys are not inferred
   const notOptional:Path=external
-  // @ts-expect-error checking existence does not restore a concrete subtype
-  const broad=external&&extendTrim(external,'end',target)
-  // @ts-expect-error Path is not a discriminated union of concrete subtypes
-  const kindGuard=external?.kind==='segment'&&extendTrim(external,'end',target)
+  // The public record remains open-keyed, but the discriminated Path union
+  // permits endpoint operations after proving the member exists.
+  if(external){
+    const broad=extendTrim(external,'end',target)
+    const exactBroad:Assert<Equal<typeof broad,Path>>=true
+    void [broad,exactBroad]
+  }
+  if(external?.kind==='segment'){
+    const kindGuard=extendTrim(external,'end',target)
+    const exactKind:Assert<Equal<typeof kindGuard,Segment>>=true
+    void [kindGuard,exactKind]
+  }
   const exactPublic:Assert<Equal<typeof part.inferred.side,Segment>>=true
   const publicTrim=extendTrim(part.inferred.side,'end',target)
-  void [exact,refined,narrow,nested,typo,notOptional,broad,kindGuard,exactPublic,publicTrim]
+  void [exact,sequential,exactSequential,refined,narrow,nested,typo,notOptional,exactPublic,publicTrim]
 }

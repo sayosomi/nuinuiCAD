@@ -1,3 +1,4 @@
+import {inspectSourceEvaluation} from '../src/source-inspection.ts'
 import {observedSourceOutputs} from '../src/demand-source-observation.ts'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
@@ -1452,6 +1453,115 @@ export const view=canvas({draw:()=>Hand({})})`))
   const forged=structuredClone(r.demand),target=forged.work.filter(row=>row.aggregate)[1]!
   target.aggregate={...target.aggregate!,leaves:target.aggregate!.leaves.map((leaf,i)=>i===1?{...leaf,source:rows[0]!.aggregate!.leaves[1]!.output}:leaf)}
   assert.equal(validDemand(r.plan,forged,'test',r.canvasGeometry,JSON.parse(r.json)),false)
+})
+
+test('dense array length is a generation-owned count without demanding any element geometry',async()=>{
+  const source=`
+const Hand=definePart({draw:()=>{
+ const items:readonly [Point,Point]=[point(1,1),point(2,2)], alias=items, count=alias.length
+ const empty:Point[]=[], zero=empty.length
+ return {drawing:count===2&&zero===0?{}:{unexpected:point(99,99)}}
+}})
+export const view=canvas({draw:()=>Hand({})})`
+  const files=hand(source),ordinary=await compare('Hand.ts',files)
+  assert.equal(ordinary.eagerCalls.filter(c=>c.op==='point').length,2)
+  assert.equal(ordinary.demand.counts.dispatches,0)
+  assert.deepEqual(ordinary.canvasGeometry,[])
+  const pattern=await fixture('Hand.ts',true,files,true),observed=await run(pattern)
+  assert.equal(observed.status,'success',observed.diagnostic)
+  assert.ok(pattern.selective&&observed.demand?.sourceObservation)
+  const plan=pattern.selective,receipt=observed.demand,packet=receipt.sourceObservation!
+  assert.equal(receipt.counts.dispatches,0)
+  assert.ok(validDemand(plan,receipt,'test',observed.canvasGeometry,JSON.parse(observed.json)))
+  const sites=plan.sourceObservationSites!
+  const count=sites.bindings!.find(b=>b.inspectionName==='count')!,zero=sites.bindings!.find(b=>b.inspectionName==='zero')!
+  const proof=plan.sourceArrayLengths!.find(row=>row.binding===count.id)!
+  assert.equal(proof.count,2);assert.equal(proof.reads.length,2)
+  assert.equal(plan.sourceArrayLengths!.find(row=>row.binding===zero.id)?.count,0)
+  for(const [binding,value] of [[count,'2'],[zero,'0']] as const){
+    assert.deepEqual(inspectSourceEvaluation(sites,packet.inspections,{file:binding.file,offset:binding.name.start,start:binding.name.start,end:binding.name.start},[],undefined,packet.bindingInspections),{status:'ok',rows:[{role:binding.inspectionName,value,unit:'none',copy:value}]})
+  }
+  const changed={...receipt,sourceObservation:{...packet,bindingInspections:packet.bindingInspections.map(row=>row.binding===count.id?{...row,value:{kind:'number' as const,value:3}}:row)}}
+  assert.equal(validDemand(plan,changed,'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  const signed={...receipt,sourceObservation:{...packet,bindingInspections:packet.bindingInspections.map(row=>row.binding===zero.id?{...row,value:{kind:'number' as const,value:-0}}:row)}}
+  assert.equal(validDemand(plan,signed,'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  const wrongPlan={...plan,sourceArrayLengths:plan.sourceArrayLengths!.map(row=>row===proof?{...row,count:3}:row)}
+  assert.equal(validDemand(wrongPlan,receipt,'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  const {sourceArrayLengths:omitted,...missingProof}=plan;assert.ok(omitted?.length)
+  assert.equal(validDemand(missingProof,receipt,'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  const first=receipt.reads.find(row=>row.slot===count.file+':'+proof.reads[0]!.start+'-'+proof.reads[0]!.end)!
+  assert.ok(first.consumer>0)
+  const missingEdge={...receipt,reads:receipt.reads.map(row=>row===first?{...row,consumer:0}:row)}
+  assert.equal(validDemand(plan,missingEdge,'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  const invalidFiles=hand(source.replace('point(2,2)','point(1/0,2)'))
+  const cold=await run(await fixture('Hand.ts',true,invalidFiles,true)),eager=await run(await fixture('Hand.ts',false,invalidFiles))
+  assert.equal(cold.status,'success',cold.diagnostic);assert.equal(cold.demand!.counts.dispatches,0)
+  assert.equal(eager.status,'error','ordinary array construction really executes its invalid member')
+})
+
+test('array count and actual Path length stay distinct with existing record and index semantics',async()=>{
+  const files=hand(`
+const Hand=definePart({draw:()=>{
+ const a=point(0,0),b=point(2,0),line=segment(a,b)
+ const items=[point(99,0),point(5,4)],count=items.length,selected=items[1]
+ const measured=line.length,record={length:41},data=record.length
+ const inline=([1,2]).length
+ return {drawing:{line,selected,result:point(count,measured),other:point(data,inline)}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+  const ordinary=await compare('Hand.ts',files)
+  assert.equal(ordinary.eagerCalls.filter(c=>c.op==='point').length-ordinary.calls.filter(c=>c.op==='point').length,1)
+  assert.deepEqual(JSON.parse(ordinary.json).result,{x:2,y:2})
+  assert.deepEqual(JSON.parse(ordinary.json).other,{x:41,y:2})
+  const pattern=await fixture('Hand.ts',true,files,true),actual=await run(pattern)
+  assert.equal(actual.status,'success',actual.diagnostic)
+  assert.ok(actual.demand?.sourceObservation&&pattern.selective)
+  const receipt=actual.demand,packet=receipt.sourceObservation!,plan=pattern.selective,sites=plan.sourceObservationSites!
+  assert.ok(validDemand(plan,receipt,'test',actual.canvasGeometry,JSON.parse(actual.json)))
+  const count=sites.bindings!.find(b=>b.inspectionName==='count')!,line=sites.bindings!.find(b=>b.id.includes(':binding:')&&sites.calls.some(c=>c.operation==='segment'&&c.call.start===b.initializer.start))!
+  const outputs=observedSourceOutputs(receipt)!
+  const inspect=(binding:typeof count)=>inspectSourceEvaluation(sites,packet.inspections,{file:binding.file,offset:binding.name.start,start:binding.name.start,end:binding.name.start},outputs,undefined,packet.bindingInspections)
+  assert.deepEqual(inspect(count),{status:'ok',rows:[{role:'count',value:'2',unit:'none',copy:'2'}]})
+  const path=inspect(line);assert.equal(path.status,'ok');if(path.status==='ok')assert.ok(path.rows.some(row=>row.role==='length'&&row.unit==='mm'&&row.value==='2'))
+  assert.equal(plan.sourceArrayLengths!.length,2,'only checked actual array length, not Path or record property')
+  for(const expr of ['items?.length','record.length as number','(items as unknown as Path[]).length','unknownItems.length','moved.length','record.items.length']){
+    const unsupported=hand(`
+import {transform} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const items=[point(1,2),point(3,4)],record={length:3,items},unknownItems:unknown=items,moved=transform(items,{from:point(0,0)})
+ const count=${expr};return {drawing:{result:point(count,0)}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+    await assert.rejects(fixture('Hand.ts',true,unsupported),/Unsupported selective Canvas/,expr)
+  }
+  const textLength=await run(await fixture('Hand.ts',true,hand(`
+const Hand=definePart({draw:()=>{const count='abc'.length;return {drawing:{p:point(count,0)}}}})
+export const view=canvas({draw:()=>Hand({})})`)))
+  assert.equal(textLength.status,'error','string length remains outside selective member admission')
+  for(const elements of ['point(1,2),,point(3,4)','...other','point(1,2),point(3,4)']){
+    const mutate=elements==='point(1,2),point(3,4)'?'items.push(point(5,6));':''
+    await assert.rejects(fixture('Hand.ts',true,hand(`
+const Hand=definePart({draw:()=>{const other=[point(1,2)],items=[${elements}];${mutate}return {drawing:{p:point(items.length,0)}}}})
+export const view=canvas({draw:()=>Hand({})})`)),/Unsupported selective Canvas/,elements)
+  }
+})
+
+test('array length refuses another current literal, wrong count, fake object and stale generation',()=>{
+  beginSourceEvaluation(true);demand.begin()
+  let reads=0
+  const element=demand.memo('unused',()=>{reads++;throw Error('unexpected read')})
+  const first=demand.array('first',[element]),second=demand.array('second',[element])
+  try{
+    assert.equal(demand.arrayLength(first,'first',1),1)
+    assert.equal(demand.arrayLength(second,'second',1),1)
+    assert.throws(()=>demand.arrayLength(first,'second',1),/Unproven/)
+    assert.throws(()=>demand.arrayLength(first,'first',2),/Unproven/)
+    assert.throws(()=>demand.arrayLength({length:1},'first',1),/Unproven/)
+    assert.equal(reads,0)
+  }finally{demand.end();endSourceEvaluation()}
+  beginSourceEvaluation(true);demand.begin()
+  try{assert.throws(()=>demand.arrayLength(first,'first',1),/Unproven/);assert.equal(reads,0)}
+  finally{demand.end();endSourceEvaluation()}
 })
 
 test('bounded literal array access forces only selected lazy cells and retains aggregate member identity',async()=>{

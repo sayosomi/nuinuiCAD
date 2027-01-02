@@ -16,8 +16,9 @@ type ScalarSelectors=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end'}>
 type ConstructionNumber=Readonly<{role:string;value:number}>
 type ConstructionChoice=Readonly<{role:string;value:string|boolean}>
 type ReversePolylineSeam=Readonly<{closed:boolean;sourceEnd:Readonly<{x:number;y:number}>;resultEnd:Readonly<{x:number;y:number}>}>
+type EndpointPolylineContour=Readonly<{projection:'result'|'first'|'second';source:readonly Readonly<{x:number;y:number}>[];result:readonly Readonly<{x:number;y:number}>[]}>
 type TransformPolylineTerminal=Readonly<{closed:boolean;end:Readonly<{x:number;y:number}>}>
-type Work = {aggregatePolylineTerminals?:readonly Readonly<{member:number;terminal:TransformPolylineTerminal}>[];transformPolylineTerminal?:TransformPolylineTerminal;reversePolylineSeam?:ReversePolylineSeam;extractionStations?:ExtractionStations;constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
+type Work = {endpointPolylineContours?:readonly EndpointPolylineContour[];aggregatePolylineTerminals?:readonly Readonly<{member:number;terminal:TransformPolylineTerminal}>[];transformPolylineTerminal?:TransformPolylineTerminal;reversePolylineSeam?:ReversePolylineSeam;extractionStations?:ExtractionStations;constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
 type MotionLiteral=Readonly<{site:string;operands:readonly Readonly<{role:string;original:number;value:number}>[]}>
@@ -57,6 +58,7 @@ export function createDemand(context:{
   pathParts:(value:object)=>readonly (readonly ['start'|'end'|'center',object])[]|undefined
   layer:(value:object)=>boolean
   group:(value:object)=>boolean
+  endpointPolylineContours?:(fn:(...args:never[])=>unknown,value:unknown)=>readonly EndpointPolylineContour[]|undefined
   transformPolylineTerminal?:(fn:(...args:never[])=>unknown,value:unknown)=>TransformPolylineTerminal|undefined
   reversePolylineSeam?:(fn:(...args:never[])=>unknown,values:unknown[],value:unknown)=>ReversePolylineSeam|undefined
   extractionStations?:(fn:(...args:never[])=>unknown,value:unknown)=>ExtractionStations|undefined
@@ -69,7 +71,7 @@ export function createDemand(context:{
   const observedRecords=new WeakSet<object>()
   const pairs=new WeakSet<object>()
   const aggregateRecords=new WeakSet<object>()
-  const arrays=new WeakMap<object,readonly Cell[]>()
+  const arrays=new WeakMap<object,{owner:object;site:string;instance:string;cells:readonly Cell[]}>()
   const records=new WeakMap<object,Fields>()
   const parts=new WeakMap<object,Fields>()
   const publicRecords=new WeakSet<object>()
@@ -79,7 +81,7 @@ export function createDemand(context:{
     work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[];probe?:ProbeState
     next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number;observeSource:boolean
     attempts:number;dispatches:number;disposals:number;native:string[]|undefined;motion?:MotionLiteral;motionReads:Set<string>
-    presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>
+    presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>;openPolylineContours:WeakSet<object>
   }|undefined
   // Charge repeated strings before serialization. Deep frames and repeated
   // reads can exceed the wire limit long before the operation limit.
@@ -145,7 +147,7 @@ export function createDemand(context:{
     throw Error('Unsupported selective member: '+key)
   }
   function materialize(value:unknown,drawing:boolean,depth=0,strictPath?:readonly string[]):unknown{
-    current()
+    const owner=current()
     if(depth>128)throw Error('Selective drawing depth exceeded')
     // Validate the actual selected explicit drawing subtree, not every
     // declared/public data field. This is independent of the authored
@@ -159,8 +161,10 @@ export function createDemand(context:{
     // author scalar drawing leaves or synthetic geometry.
     if(context.layer(value))return value
     if(context.group(value))return value
-    const elements=arrays.get(value)
-    if(elements){
+    const array=arrays.get(value)
+    if(array){
+      if(array.owner!==owner)throw Error('Stale selective array')
+      const elements=array.cells
       if(!drawing)return Object.freeze(elements.map(item=>materialize(item.read(),false,depth+1)))
       // A drawn dense literal array is the same closed container model as a
       // named record. Read every displayed member in authored order; reuse
@@ -280,22 +284,30 @@ export function createDemand(context:{
       return value
     },
     index(value:object,index:number){
-      current()
+      const owner=current()
       if(!Number.isSafeInteger(index)||index<0||index>=256)throw Error('Invalid selective array index')
-      const cells=arrays.get(value)
-      if(cells&&Object.hasOwn(cells,index))return cells[index]!.read()
+      const array=arrays.get(value)
+      if(array&&array.owner!==owner)throw Error('Stale selective array')
+      if(array&&Object.hasOwn(array.cells,index))return array.cells[index]!.read()
       if(aggregateRecords.has(value)&&Array.isArray(value)&&Object.hasOwn(value,index))return value[index]
       throw Error('Unsupported selective array index')
     },
-    array(elements:Cell[]){
-      const value=Object.freeze({})
-      arrays.set(value,Object.freeze(elements))
+    array(site:string,elements:Cell[]){
+      const owner=current(),value=Object.freeze({})
+      arrays.set(value,{owner,site,instance:selectiveInstance(),cells:Object.freeze(elements)})
       return value
+    },
+    arrayLength(value:object,site:string,expected:number){
+      const owner=current(),array=arrays.get(value)
+      if(!array||array.owner!==owner||array.site!==site||array.instance!==selectiveInstance()||
+        !Number.isSafeInteger(expected)||expected<0||expected>256||array.cells.length!==expected)throw Error('Unproven selective array length')
+      // No element cell is read: the actual immutable container owns its count.
+      return array.cells.length
     },
     begin(observeSource=false,motion?:MotionLiteral,probeTarget?:ColdProbeTarget){
       if(probeTarget&&(!observeSource||motion||!probeTarget.slots.includes(probeTarget.slot)||!probeTarget.producers.includes(probeTarget.site)))throw Error('Invalid cold probe target')
       if(state||!sourceRecordingActive()||motion&&(!observeSource||motion.operands.length<1||motion.operands.length>2||new Set(motion.operands.map(o=>o.role)).size!==motion.operands.length||motion.operands.some(o=>!Number.isFinite(o.original)||!Number.isFinite(o.value))))throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set(),...(probeTarget?{probe:{target:probeTarget,phase:'registration' as const}}:{})}
+      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),openPolylineContours:new WeakSet(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set(),...(probeTarget?{probe:{target:probeTarget,phase:'registration' as const}}:{})}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
@@ -313,6 +325,10 @@ export function createDemand(context:{
     // motion authority. Ordinary recording retains full optional path
     // evidence. A future station-motion lane needs its own explicit proof.
     privateDemandActive(){return state!==undefined},
+    // Actual private native producers own this generation's complete
+    // contour roster. Ordinary execution has no private capability.
+    rememberOpenPolylineContour(path:object){if(state?.observeSource&&sourceRecordingActive())state.openPolylineContours.add(path)},
+    hasOpenPolylineContour(path:object){return !!state?.observeSource&&sourceRecordingActive()&&state.openPolylineContours.has(path)},
     motionLiteral(site:string,role:string,original:number){
       const owner=current(),motion=owner.motion
       const operand=motion?.operands.find(o=>o.role===role)
@@ -429,10 +445,12 @@ export function createDemand(context:{
         if(extractionStations)current(96)
         const reversePolylineSeam=owner.observeSource?context.reversePolylineSeam?.(fn,values,value):undefined
         if(reversePolylineSeam)current(112)
+        const endpointPolylineContours=owner.observeSource?context.endpointPolylineContours?.(fn,value):undefined
+        if(endpointPolylineContours)current(endpointPolylineContours.reduce((n,row)=>n+96+(row.source.length+row.result.length)*64,0))
         const transformPolylineTerminal=owner.observeSource?context.transformPolylineTerminal?.(fn,value):undefined
         if(transformPolylineTerminal)current(80)
         if(constructionInputs)current(constructionInputs.numbers.reduce((n,row)=>n+row.role.length+32,0)+(constructionInputs.choices?.reduce((n,row)=>n+row.role.length+(typeof row.value==='string'?row.value.length:5)+32,0)??0))
-        owner.work.push({site,instance,native,operands,origin,...(transformPolylineTerminal?{transformPolylineTerminal}:{}),...(reversePolylineSeam?{reversePolylineSeam}:{}),...(extractionStations?{extractionStations}:{}),...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
+        owner.work.push({site,instance,native,operands,origin,...(endpointPolylineContours?{endpointPolylineContours}:{}),...(transformPolylineTerminal?{transformPolylineTerminal}:{}),...(reversePolylineSeam?{reversePolylineSeam}:{}),...(extractionStations?{extractionStations}:{}),...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },

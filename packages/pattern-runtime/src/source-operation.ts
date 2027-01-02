@@ -12,7 +12,6 @@ function canProducePath(operation:string):boolean{return !!sourcePathKind(operat
 export function sourceProducesPath(operation:string):boolean{return canProducePath(operation)&&!isTransform(operation)}
 export function sourceMatchesPathKind(operation:string,kind:unknown):boolean{
   if(operation==='corner')return kind==='segment'||kind==='offsetLine'||kind==='arc'
-  if(isEndpointOperation(operation)&&kind==='polyline')return false
   return hasDynamicPathKind(operation)?kind==='segment'||kind==='bezier'||kind==='arc'||kind==='polyline'||kind==='joinedPath'||kind==='offsetLine':sourcePathKind(operation)===kind&&kind!==undefined
 }
 

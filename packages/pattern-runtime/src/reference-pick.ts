@@ -123,7 +123,6 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
     }
   }
   if(isEndpointOperation(target.operation)&&(!endpointReferenceReady(table,target,role,uses)
-    ||target.operation!=='corner'&&argument.referenceKind==='path'&&(selected.pathKind==='polyline'||table.calls.find(c=>c.id===selected.site)?.operation==='polyline')
     ||(target.operation==='edge'||target.operation==='corner')&&uses.some(u=>u.target.site===target.id&&u.role!==role&&u.input&&sameReferenceOccurrence(selected,u.input))))return []
   if(sourceProducesScalar(target.operation)&&!scalarOperandAcceptsProducer(target.operation,role,table.calls.find(c=>c.id===selected.site)?.operation??'',selected))return []
   const slots=uses.filter(use=>use.target.site===target.id&&use.role===role)

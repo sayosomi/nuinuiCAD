@@ -14,7 +14,7 @@ export const pick = Object.freeze({
   point(): Point { throw new Error('Unassigned point reference. Select pick.point() on Canvas.') },
   path(): Path { throw new Error('Unassigned path reference. Select pick.path() on Canvas.') }
 })
-export type Path = Readonly<{
+type PathBase<K extends string> = Readonly<{
   start: Point
   end: Point
   length: number
@@ -22,15 +22,16 @@ export type Path = Readonly<{
   // segment has no direction, not a fabricated zero.
   startAngleDeg: number | undefined
   endAngleDeg: number | undefined
-  kind: 'segment' | 'bezier' | 'arc' | 'polyline' | 'joinedPath' | 'offsetLine'
+  kind: K
 }>
-export type Segment = Path & Readonly<{ kind: 'segment' }>
-export type Bezier = Path & Readonly<{ kind: 'bezier' }>
-export type Polyline = Path & Readonly<{kind:'polyline';closed:boolean}>
+export type Segment = PathBase<'segment'>
+export type Bezier = PathBase<'bezier'>
+export type Polyline = PathBase<'polyline'> & Readonly<{closed:boolean}>
 export type PolylineOptions = Readonly<{closed?:boolean}>
 export type PolylineInput = Readonly<{points:readonly Point[]}> & PolylineOptions
-export type JoinedPath = Path & Readonly<{kind:'joinedPath';closed:boolean}>
-export type OffsetPath = Path & Readonly<{kind:'offsetLine';closed:boolean;warnings:readonly string[]}>
+export type JoinedPath = PathBase<'joinedPath'> & Readonly<{closed:boolean}>
+export type OffsetPath = PathBase<'offsetLine'> & Readonly<{closed:boolean;warnings:readonly string[]}>
+export type Path = Segment | Bezier | Arc | Polyline | JoinedPath | OffsetPath
 export type OffsetLineOptions = Readonly<{side?:'right'|'left';closed?:boolean;suppressTrimWarnings?:boolean}>
 export type OffsetLineInput = Readonly<{sources:readonly Path[];distance:number}> & OffsetLineOptions
 export type JoinOptions = Readonly<{closed?:boolean}>
@@ -60,8 +61,8 @@ export type TangentSide = 'left' | 'right'
 export type CommonTangentOptions = Readonly<{kind:TangentKind;side:TangentSide}>
 export type CommonTangentInput = Readonly<{first:Path;second:Path}> & CommonTangentOptions
 export type ArcDirection = 'counterclockwise' | 'clockwise'
-export type Arc = Path & Readonly<{
-  kind:'arc';center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
+export type Arc = PathBase<'arc'> & Readonly<{
+  center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
   startRadiusAngleDeg:number|undefined;endRadiusAngleDeg:number|undefined
 }>
 export type ArcOptions = Readonly<{startAngle?:number;endAngle?:number;direction?:ArcDirection}>
@@ -159,6 +160,7 @@ type ConsumedInput={role:string;value:Point|Path|number|boolean|ArcDirection|Pat
 const tangentDirections=new WeakMap<object,number>()
 const polarInputs=new WeakMap<object,import('./part-reuse.ts').PolarEvidence>()
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
+const endpointPolylineInputs=new WeakMap<object,readonly Path[]>()
 function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
 function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
   if(inputs?.length)consumedInputs.set(result,inputs)
@@ -202,7 +204,7 @@ function pointResult(value: unknown): Point {
 function direction(value: unknown): number | undefined {
   return value === null ? undefined : finite(value, 'tangent direction')
 }
-function pathResult<K extends Path['kind']>(kind: K, value: Record<string, unknown>) {
+function pathResult<K extends Segment['kind']|Bezier['kind']>(kind: K, value: Record<string, unknown>) {
   const path = Object.freeze({
     kind,
     start: pointFromPair(value.start),
@@ -591,7 +593,9 @@ export function polyline(input:unknown,...rest:unknown[]):Polyline{
   })
   const args={points,closed:closed??false}
   if(inputs&&sourceInspectionActive())inputs.push({role:'closed',value:args.closed})
-  return retainInputs(recordDirectOrdinaryOrigin(polylineResult(construct('polyline',args)),{kind:'primitive',construction:{op:'polyline',...args}}),inputs)
+  const result=recordDirectOrdinaryOrigin(polylineResult(construct('polyline',args)),{kind:'primitive',construction:{op:'polyline',...args}})
+  if(!result.closed)demand.rememberOpenPolylineContour(result)
+  return retainInputs(result,inputs)
 }
 
 type JoinedPrimitive = Readonly<{kind:'line';start:Point;end:Point;length:number}
@@ -866,7 +870,7 @@ function canonicalPath(path:Path):object{
   }
   throw new TypeError('Expected a constructed Path')
 }
-export type EndpointPath = Segment|Arc|Bezier|JoinedPath|OffsetPath
+export type EndpointPath = Segment|Arc|Bezier|Polyline|JoinedPath|OffsetPath
 export type ExtendTrimOptions=Readonly<{endpoint:PathEndpoint;target:Point}>
 export type ExtendTrimInput<P extends EndpointPath=EndpointPath>=Readonly<{source:P}>&ExtendTrimOptions
 export type EdgeOptions=Readonly<{endpoint1:PathEndpoint;endpoint2:PathEndpoint;intersectionIndex?:number}>
@@ -956,7 +960,6 @@ function requiredPathReference(path:Path):object|undefined{
   return source
 }
 function endpointOperand(path:Path,issueReversal=false):object{
-  if(path.kind==='polyline')throw new TypeError('Polyline endpoint processing is unavailable')
   if(isRetainedPath(path)){
     const reference=issueReversal?requiredPathReference(path):nativePathReference(path)
     if(!reference)throw Error('Native offset endpoint reference unavailable')
@@ -990,6 +993,7 @@ function decodeOrdinaryEndpoint(value:unknown,kind:Path['kind']):EndpointPath{
         exactOrdinaryContours.set(owner,contour)
       return owner
     }
+    case 'polyline':owner=polylineResult(presentation);break
     case 'arc':owner=arcResult(presentation);break
     case 'bezier':owner=bezierResult(presentation);break
     case 'joinedPath':owner=segmentedPathResult(presentation,'joinedPath',undefined,'certifiedOrdinary');break
@@ -1014,6 +1018,10 @@ function discardEndpointResult(value:unknown,source:Path):void{
     else discardUnownedOrdinaryCertificate((value as Record<string,unknown>).certificate)
   }catch{/* Original verification failure remains authoritative; never revoke a live owner. */}
 }
+function requirePrivateEndpointContour(path:Path){
+  if(path.kind==='polyline'&&!path.closed&&demand.privateDemandActive()&&sourceInspectionActive()&&!demand.hasOpenPolylineContour(path))
+    throw Error('Unsupported private polyline endpoint: complete input contour proof unavailable')
+}
 function endpointArguments(input:unknown,rest:unknown[]){
   return rest.length===1?{source:input,...objectRecord(rest[0],['endpoint','target'])}:namedOrPositional(input,rest,['source','endpoint','target'])
 }
@@ -1025,6 +1033,7 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
   const o=endpointArguments(input,rest),inputs=captureInputs()
   const source=consumePath(o.source,inputs,'source'),endpoint=checkedEndpoint(o.endpoint),target=tuple(o.target,inputs,'target')
   if(inputs&&sourceInspectionActive())inputs.push({role:'endpoint',value:endpoint})
+  requirePrivateEndpointContour(source)
   const operand=endpointOperand(source,true)
   let raw:unknown
   try{
@@ -1054,6 +1063,10 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
     }
     const result=decodeOrdinaryEndpoint(raw,source.kind)
     bindOrdinaryPathCertificate(result,objectRecord(raw,['path','certificate']).certificate)
+    if(source.kind==='polyline'&&demand.privateDemandActive()&&sourceInspectionActive()){
+      endpointPolylineInputs.set(result,[source])
+      demand.rememberOpenPolylineContour(result)
+    }
     return retainInputs(result,inputs)
   }catch(error){discardEndpointResult(raw,source);throw error}
 }
@@ -1073,6 +1086,7 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
   const endpoint1=checkedEndpoint(o.endpoint1),endpoint2=checkedEndpoint(o.endpoint2),intersectionIndex=measuredNumber(o.intersectionIndex??0,'intersectionIndex',inputs)
   if(!Number.isSafeInteger(intersectionIndex)||intersectionIndex<0)throw new TypeError('Expected a non-negative intersection index')
   if(inputs&&sourceInspectionActive())inputs.push({role:'endpoint1',value:endpoint1},{role:'endpoint2',value:endpoint2})
+  requirePrivateEndpointContour(line1);requirePrivateEndpointContour(line2)
   const operation={sources:[endpointOperand(line1),endpointOperand(line2)],endpoints:[endpoint1,endpoint2],intersectionIndex}
   let raw:unknown
   const source=[line1,line2] as const
@@ -1091,12 +1105,16 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
     for(let i=0;i<owners.length;i++)if(isRetainedPath(source[i]!))exactRetainedPaths.add(owners[i]!)
     const pair=Object.freeze({first:owners[0]!,second:owners[1]!,intersection})
     edgePairs.add(pair)
+    if(source.some(path=>path.kind==='polyline')&&demand.privateDemandActive()&&sourceInspectionActive()){
+      endpointPolylineInputs.set(pair,source)
+      for(const owner of owners)if(owner.kind==='polyline'&&!owner.closed)demand.rememberOpenPolylineContour(owner)
+    }
     return retainInputs(pair,inputs)
   }catch(error){discardEndpointResult(peer(0),line1);discardEndpointResult(peer(1),line2);throw error}
 }
 export type CornerOptions=EdgeOptions & Readonly<{radius:number}>
 export type CornerInput<A extends Path=Path,B extends Path=Path>=Readonly<{line1:A;line2:B}>&CornerOptions
-export type CornerTrim<P extends Path>=P extends Segment?Segment:'segment' extends P['kind']?Segment|OffsetPath:OffsetPath
+export type CornerTrim<P extends Path>=P extends Segment?Segment:OffsetPath
 export type CornerResult<A extends Path=Path,B extends Path=Path>=Readonly<{first:CornerTrim<A>;second:CornerTrim<B>;arc:Arc}>
 
 function cornerOperand(path:Path):object{
@@ -1205,7 +1223,9 @@ export function split(input:unknown,...rest:unknown[]):SplitResult {
   }
   const raw=objectRecord(result,['near','far'])
   const shape=(value:unknown):Path=>{
-    switch(path.kind){
+    // Keep the runtime defensive offset rejection even though the preceding
+    // retained branch now narrows the declared union for ordinary callers.
+    switch(path.kind as Path['kind']){
       case 'segment':return pathResult('segment',objectRecord(value,pathFields))
       case 'arc':return arcResult(value,(path as Arc).center)
       case 'bezier':return bezierResult(value)
@@ -1838,6 +1858,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
       objectRecord(construct(derived.verify,{operation:derived.operation,...receipt}),[])
       const result=decodeOrdinaryDerived(raw,path,true)
       bindOrdinaryPathCertificate(result,receipt.certificate)
+      if(result.kind==='polyline'&&!result.closed&&demand.hasOpenPolylineContour(path))demand.rememberOpenPolylineContour(result)
       return retainInputs(result,inputs)
     }catch(error){discardOrdinaryPeer(raw);throw error}
   }
@@ -1866,6 +1887,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
       break
   }
   if(!isRetainedPath(path))recordDirectOrdinaryOrigin(result,{kind:'reverse',source:path})
+  if(result.kind==='polyline'&&!result.closed&&demand.hasOpenPolylineContour(path))demand.rememberOpenPolylineContour(result)
   return retainInputs(result,inputs)
 }
 
@@ -2279,6 +2301,24 @@ export const demand=createDemand({
   group:value=>groups.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
+  endpointPolylineContours(fn,value){
+    if(!value||typeof value!=='object'||(fn!==extendTrim&&fn!==edge))return
+    const inputs=endpointPolylineInputs.get(value)
+    endpointPolylineInputs.delete(value)
+    const vertices=(path:Polyline)=>{
+      const edges=polylineEvidence.get(path)!
+      return [inspectionPoint(edges[0]!.start),...edges.map(edge=>inspectionPoint(edge.end))]
+    }
+    const row=(projection:'result'|'first'|'second',index:number,result:unknown)=>{
+      if(!result||typeof result!=='object'||!paths.has(result)||(result as Path).kind!=='polyline')return
+      const source=inputs?.[index] as Polyline|undefined
+      if(!source||source.kind!=='polyline'||source.closed||(result as Polyline).closed)throw Error('Missing open polyline endpoint evidence')
+      return {projection,source:vertices(source),result:vertices(result as Polyline)}
+    }
+    const rows=fn===extendTrim?[row('result',0,value)]:[row('first',0,(value as EdgeResult).first),row('second',1,(value as EdgeResult).second)]
+    const contours=rows.filter(candidate=>candidate!==undefined)
+    return contours.length?contours:undefined
+  },
   transformPolylineTerminal(fn,value){
     if((fn!==transform&&fn!==mirrorMove)||!value||typeof value!=='object'||!paths.has(value)||(value as Path).kind!=='polyline')return
     const path=value as Polyline

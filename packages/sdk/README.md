@@ -288,6 +288,38 @@ reversal must match the verified native path and warnings exactly. If raw
 arc normalization changes a start angle, even by rounding or a full turn,
 the request fails and the original geometry remains unchanged.
 
+### Common path types
+
+Use `Path` for a value that may be any supported path kind, and `Point` for
+a point. Concrete constructor results still infer their concrete types.
+`Path.length` is the geometric path length in mm, not the number of
+segments or named members. Use `Named<Path>` for a string-keyed record of
+paths and `Named<number>` for ordinary numeric values. `Object.keys(cutting).length`
+counts the names in a record; an unknown key may be undefined under strict
+TypeScript checking. Measurements remain plain `number` values (mm for
+lengths and degrees for angles), without mandatory unit wrapper types.
+Ordinary TypeScript can narrow a `Path` by `kind` when a kind-specific
+property is needed (for example, `path.kind === 'arc'` exposes `radius`).
+The explicit `EndpointPath` roster currently contains all six supported
+path kinds. Value-dependent restrictions, such as a closed or ambiguous
+polyline, remain native runtime diagnostics.
+
+### Open polyline endpoint processing
+
+`extendTrim(polylinePath, 'end', target)` and `edge(polylinePath, 'end',
+otherPath, 'start')` accept an open `Polyline` and return a new `Polyline`
+without changing its input or converting it into a joined path. Shortening
+removes only the portion between the selected endpoint and a unique target
+station; extension follows that endpoint's outward straight tangent. Retained
+vertices stay in traversal order. Adjacent coincident vertices share one
+station; distinct repeated stations, overlapping intersections, closed paths,
+zero-length results and targets off the path or outward tangent are errors.
+The private selected-computation experiment additionally requires independent
+ordered input-vertex proof. Direct polyline constructions, previously proved
+endpoint results and their open reversals have that proof; transformed or
+split polylines without it are not admitted for private endpoint processing,
+even if displayed. Ordinary SDK/native endpoint processing is unaffected.
+
 ### Single-target transformations
 
 Each call returns a fresh point or path of the same concrete kind and leaves

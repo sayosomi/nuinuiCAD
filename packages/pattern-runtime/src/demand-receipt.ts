@@ -4,13 +4,14 @@ import {canvasValueAtPath,polylineClosureLower,polylineClosureUpper} from './can
 import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
-import { demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
+import { arrayLimit, demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
 import {validSelectiveGroups} from './demand-group-membership.ts'
 import {admittedDemandPartTree,plainPartRangeScope,privatePlainPartRanges} from './demand-part-ranges.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 import {matchesDemandPathData} from './demand-path-data.ts'
 import {validPrivateConstructionInputs} from './demand-construction-inputs.ts'
 import { nativeSequence } from './demand-native.ts'
+import {endpointPolylineRoster,endpointPolylineMatches,samePolylineVertices} from './demand-polyline-endpoint.ts'
 import {validateAggregateDemandRow} from './demand-aggregate-receipt.ts'
 import { validScalarUse,matchingScalarLedgers,matchingSpreadAngles,completeScalarRosters,sameSummary } from './scalar-invocation.ts'
 import { completeConstructionUseRosters } from './split-invocation.ts'
@@ -141,6 +142,7 @@ function validateDemandWork(plan:SelectivePlan,receipt:import('@nuinuicad/sdk/de
     }else if(Object.hasOwn(row,'extractionStations'))return false
     const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
     if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
+    if((!plan.sourceObservationSites||!['extendTrim','edge'].includes(operation??''))&&Object.hasOwn(row,'endpointPolylineContours'))return false
     const data=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null)&&Reflect.ownKeys(value).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(value,key);return !!d&&'value' in d&&d.enumerable})
     if(plan.sourceObservationSites&&operation&&isTransform(operation)&&origin.pathKind==='polyline'&&!row.aggregate){
       const slot=Object.getOwnPropertyDescriptor(row,'transformPolylineTerminal')
@@ -224,6 +226,10 @@ function validateDemandWork(plan:SelectivePlan,receipt:import('@nuinuicad/sdk/de
       }
       if(members.length!==end)return false
     }else if(members!==undefined)return false
+    const endpointPoly=plan.sourceObservationSites?(operation==='extendTrim'&&origin.pathKind==='polyline'?['result']:
+      operation==='edge'?(members??[]).filter(m=>['first','second'].includes(m.projection)&&m.pathKind==='polyline').map(m=>m.projection):[]):[]
+    if(endpointPoly.length){if(!endpointPolylineRoster(row.endpointPolylineContours,endpointPoly))return false}
+    else if(Object.hasOwn(row,'endpointPolylineContours'))return false
     let parent='entry'
     for(const frame of origin.frames){
       const observed=frames.get(frame.instance)
@@ -488,7 +494,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   // PatternSession.sourceContext or treat it as an ordinary Source receipt.
   function validObservationStructure(){
     const sites=plan.sourceObservationSites,packet=receipt.sourceObservation
-    if(!sites||!packet)return !sites&&!packet
+    if(!sites||!packet)return !sites&&!packet&&plan.sourceArrayLengths===undefined
     if(JSON.stringify(sites.identity)!==JSON.stringify(plan.identity)||sites.calls.length!==plan.calls.length
       ||sites.calls.some(site=>!privateDemandSourceOperation(site.operation)||calls.get(site.id)?.operation!==site.operation)
       ||!Array.isArray(packet.bindings)||packet.bindings.length>10000)return false
@@ -524,8 +530,26 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const declared=new Map(sites.bindings?.map(binding=>[binding.id,binding])??[])
     const span=(file:string,start:number,end:number)=>JSON.stringify([file,start,end])
     const definitions=new Map(sites.calls.map(call=>[span(call.file,call.call.start,call.call.end),call]))
+    const arrayLengths=new Map<string,import('./contracts.ts').SelectiveArrayLength>()
+    const validRange=(value:import('./source-sites.ts').Span)=>!!value&&Number.isSafeInteger(value.start)&&Number.isSafeInteger(value.end)&&value.start>=0&&value.end>value.start
+    const contains=(outer:import('./source-sites.ts').Span,inner:import('./source-sites.ts').Span)=>outer.start<=inner.start&&inner.end<=outer.end
+    const slotFor=(file:string,value:import('./source-sites.ts').Span)=>file+':'+value.start+'-'+value.end
+    if(!Array.isArray(plan.sourceArrayLengths)||plan.sourceArrayLengths.length>10000)return false
+    for(const proof of plan.sourceArrayLengths??[]){
+      const binding=proof&&declared.get(proof.binding)
+      if(!binding||binding.inspection!=='number'||arrayLengths.has(proof.binding)||!Number.isSafeInteger(proof.count)||proof.count<0||proof.count>arrayLimit||
+        !validRange(proof.access)||!validRange(proof.receiver)||!validRange(proof.producer)||!contains(binding.initializer,proof.access)||!contains(proof.access,proof.receiver)||
+        !Array.isArray(proof.reads)||proof.reads.length>32||proof.reads.some((read:import('./source-sites.ts').Span)=>!validRange(read)||!slots.has(slotFor(binding.file,read)))||
+        new Set(proof.reads.map((read:import('./source-sites.ts').Span)=>slotFor(binding.file,read))).size!==proof.reads.length||!slots.has(slotFor(binding.file,proof.producer))||
+        !contains(proof.reads.at(-1)??proof.receiver,proof.producer))return false
+      arrayLengths.set(proof.binding,proof)
+    }
+    const arrayReceiverSlots=new Set<string>()
+    for(const proof of arrayLengths.values()){const binding=declared.get(proof.binding)!;for(const read of proof.reads)arrayReceiverSlots.add(slotFor(binding.file,read))}
+    const arrayReadEdges=new Set<string>()
     const readSlots=new Map<string,{cells:Set<number>;instances:Map<string,number>}>()
     for(const read of receipt.reads){
+      if(arrayReceiverSlots.has(read.slot))arrayReadEdges.add(read.consumer+':'+read.cell)
       const group=readSlots.get(read.slot)??{cells:new Set<number>(),instances:new Map<string,number>()}
       // This static observation lane has one lexical memo cell per slot and
       // concrete Part frame. A second ID cannot inflate binding counts.
@@ -758,13 +782,29 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const polylines=new Map<string,{points:readonly {x:number;y:number}[];closed:boolean}>()
     const beziers=new Map<string,readonly {x:number;y:number}[]>()
     const reverseSources=new Map<string,SourceOccurrence>(),transformSources=new Map<string,SourceOccurrence>()
+    const endpointSources=new Map<string,SourceOccurrence>()
     for(const use of receipt.inputs)if(use.input){
       const operation=calls.get(use.target.site)?.operation
+      if((operation==='extendTrim'&&use.role==='source')||(operation==='edge'&&['line1','line2'].includes(use.role)))endpointSources.set(originKey(use.target),use.input)
       if(operation==='reverse'&&use.role==='path')reverseSources.set(originKey(use.target),use.input)
       if(operation&&isTransform(operation)&&use.role==='source')transformSources.set(originKey(use.target),use.input)
     }
     const transformedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>>()
     const reversedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['reversePolylineSeam']>>()
+    function checkEndpointPolyline(row:DemandReceipt['work'][number],origin:SourceOccurrence,source:InspectionValue|undefined,result:InspectionValue|undefined,endpoint:InspectionValue|undefined,target:InspectionValue|undefined){
+      const witness=row.endpointPolylineContours?.find(w=>w.projection===origin.projection)
+      const sourceOrigin=endpointSources.get(originKey(origin))
+      if(!witness||!sourceOrigin||!endpointPolylineMatches(witness,source,result,endpoint,target))return false
+      // The operand contour must already be proved independently from the
+      // actual source occurrence, not inferred from this operation's own
+      // witness or summary. Transform/split only carry terminal evidence today; even a
+      // displayed contour and its worker digest are not independently
+      // derived from the consumed operand. Their admission fails closed.
+      const known=polylines.get(originKey(sourceOrigin))
+      if(!known||known.closed||!samePolylineVertices(witness.source,known.points))return false
+      polylines.set(originKey(origin),{points:witness.result,closed:false})
+      return true
+    }
     function checkTransformedTerminal(origin:SourceOccurrence,terminal:NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>|undefined,result:import('@nuinuicad/sdk/development').InspectionValue){
       if(result.kind!=='path'||result.pathKind!=='polyline')return false
       const sourceOrigin=transformSources.get(originKey(origin))
@@ -821,6 +861,11 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
         const extra=last.get('result')
         if(corner?(extra?.kind!=='path'||extra.pathKind!=='arc'):extra?.kind!=='point')return false
+        if(!corner){
+          for(const [member,map,role,choice] of [[first,one,'line1','endpoint1'],[second,two,'line2','endpoint2']] as const){
+            if(member.pathKind==='polyline'&&!checkEndpointPolyline(row,member,map.get(role),map.get('result'),map.get(choice),extra))return false
+          }
+        }
         continue
       }
       if(operation==='split'){
@@ -899,10 +944,15 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           }else return false
           if(!samePoint(seam.resultEnd,input.start)||!samePoint(result.start,seam.sourceEnd)||!samePoint(result.end,seam.closed?result.start:seam.resultEnd))return false
           reversedPolylines.set(originKey(row.origin),seam)
+          // Open reverse preserves the complete ordered native vertex
+          // sequence. Propagate only independently known contours (including
+          // previous endpoint results), not an unproved terminal summary.
+          if(direct&&!direct.closed)polylines.set(originKey(row.origin),{points:[...direct.points].reverse(),closed:false})
         }else if(!samePoint(input.start,result.end)||!samePoint(input.end,result.start))return false
       }else if(operation==='extendTrim'){
         const source=roles.get('source'),target=roles.get('target'),endpoint=roles.get('endpoint')
         if(source?.kind!=='path'||target?.kind!=='point'||endpoint?.kind!=='choice'||result?.kind!=='path'||source.pathKind!==result.pathKind)return false
+        if(result.pathKind==='polyline'&&!checkEndpointPolyline(row,row.origin,source,result,endpoint,target))return false
       }else if(operation==='join'||operation==='extract'||operation==='offsetLine'){
         if(result?.kind!=='path'||result.pathKind!==(operation==='offsetLine'?'offsetLine':'joinedPath')||operation==='join'&&roles.get('closed')?.kind!=='boolean')return false
       }else if(operation==='commonTangent'){
@@ -1007,6 +1057,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         if(reversed){
           const seam=reversedPolylines.get(id)
           if(!seam||item.closed!==seam.closed||!item.segments.length||!samePoint(item.segments.at(-1)!.end,seam.resultEnd))return false
+          if(witness&&(witness.closed||!samePolylineVertices(witness.points,[item.start,...item.segments.map(edge=>edge.end)])))return false
           continue
         }
         if(split){if(item.closed)return false;continue}
@@ -1091,6 +1142,17 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
       }else{
         if(binding.geometry)return false
+        const arrayLength=arrayLengths.get(binding.binding)
+        if(arrayLength){
+          if(binding.value.kind!=='number'||!Object.is(binding.value.value,arrayLength.count))return false
+          let parent=readSlots.get(slotFor(site.file,site.initializer))?.instances.get(binding.instance)
+          if(parent===undefined)return false
+          for(const read of arrayLength.reads){
+            const child=readSlots.get(slotFor(site.file,read))?.instances.get(binding.instance)
+            if(child===undefined||!arrayReadEdges.has(parent+':'+child))return false
+            parent=child
+          }
+        }
         const call=definitions.get(span(site.file,site.initializer.start,site.initializer.end))
         if(call&&sourceProducesScalar(call.operation)){
           const producer=work.get(JSON.stringify([binding.instance,call.id]))

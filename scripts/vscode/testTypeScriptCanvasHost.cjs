@@ -921,6 +921,7 @@ const testSelectiveRead=async()=>{
   if(['aggregateTransform','aggregateMirror'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX))return testSelectiveAggregateMember()
   if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter')return testSelectivePairCenter()
   const complex=process.env.NUI_TS_SELECTIVE_COMPLEX,joining=complex==='join',reversing=complex==='reverse',offsetting=complex==='offset',extracting=complex==='extract',trimming=complex==='extend',centering=complex==='center',splitting=complex==='split',edging=complex==='edge',cornering=complex==='corner',feature=process.env.NUI_TS_SELECTIVE_FEATURE==='1',station=process.env.NUI_TS_SELECTIVE_STATION,tangent=station==='tangent',derived=process.env.NUI_TS_SELECTIVE_DERIVED==='1',scalar=process.env.NUI_TS_SELECTIVE_SCALAR==='1',polyline=process.env.NUI_TS_SELECTIVE_POLYLINE==='1',bezier=process.env.NUI_TS_SELECTIVE_BEZIER==='1',arc=process.env.NUI_TS_SELECTIVE_ARC==='1',through=process.env.NUI_TS_SELECTIVE_THROUGH==='1'
+  const endpointPolyline=process.env.NUI_TS_SELECTIVE_POLYLINE_ENDPOINT==='1'
   const transformed=complex==='transform'||complex==='mirrorMove',mirrored=complex==='mirrorMove'
   const call=transformed?(mirrored?'mirrorMove(initial,axis1,axis2)':'transform(initial,{from:base,to:dest})'):splitting?'split(initial,cut)':edging?"edge(initial,side,{endpoint1:'end',endpoint2:'start'})":cornering?"corner(initial,side,{endpoint1:'end',endpoint2:'start',radius:5})":joining?'join([initial,second])':reversing?'reverse(initial)':offsetting?'offsetLine([initial],5)':centering?"extendTrim(circle,'end',arcTarget)":trimming?"extendTrim(initial,'end',cut)":extracting?"extract(rail,'start',cut)":arc?'arc({center:base,radius:20,startAngle:0,endAngle:180})':through?'through(base,tip,knot,{startAngle:0,endAngle:180})':bezier?'bezier(base,tip,{startAngle:0,startLength:10,endAngle:0,endLength:10})':polyline?'polyline([base,tip])':'segment(base,tip)'
   const targetCall=centering?'between(line.center,tip,{ratio:.5})':feature?'intersection(line,crossLine,{index:0})':station?(tangent?'tangentOffset(line,stationBase,10,90)':'onLine(line,10)'):derived?'between(base,tip,{distance:10})':scalar?'distance(base,tip)':call
@@ -937,10 +938,15 @@ const testSelectiveRead=async()=>{
   const first=await renderedAfter(0)
   assert.ok(!first.diagnostic,first.diagnostic)
   assert.deepEqual(first.paths.map(p=>p.join('.')).sort(),['alt','base','line','line.end','line.start','tip',...(transformed?['initial','initial.start','initial.end','alternative','alternative.start','alternative.end']:[]),...(arc||through||centering?['line.center']:[]),...(through?['knot']:[]),...(scalar||centering?['measured']:[]),...(derived?['measured','polarPoint','ray','ray.start','ray.end']:[]),...(station?['lower','alternative','alternative.start','alternative.end','measured',...(tangent?['stationBase']:[])]:[]),...(joining||reversing||offsetting?['far','second','second.start','second.end','alternative','alternative.start','alternative.end']:[]),...(extracting||trimming||splitting?['cut','alternative','upper']:[]),...(edging||cornering?['side','side.start','side.end','alternative','alternative.start','alternative.end','stale','stale.start','stale.end']:[]),...(feature?['lower','alternative','alternative.start','alternative.end','rightBottom','rightTop','crossLine','crossLine.start','crossLine.end','measured','curve','curve.start','curve.end','extreme','bulge','arc1','arc1.start','arc1.end','arc1.center','arc2','arc2.start','arc2.end','arc2.center','tangent','tangent.start','tangent.end']:[])].sort())
-  assert.equal(first.selectiveNativeCalls,transformed?(mirrored?8:7):edging||cornering?11:splitting?8:centering?7:joining||reversing||offsetting?8:trimming?8:extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4,'unused point must never be evaluated')
+  assert.equal(first.selectiveNativeCalls,transformed?(mirrored?8:7):edging||cornering?(endpointPolyline?12:11):splitting?8:centering?7:joining||reversing||offsetting?8:trimming?(endpointPolyline?9:8):extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4,'unused point must never be evaluated')
   await until(canvasActive,'selective Canvas active')
   const {viewport,size}=first
   const curve=first.geometry.find(g=>g.path.join('.')==='line')
+  if(endpointPolyline){
+    assert.equal(curve.kind,'polyline')
+    assert.deepEqual(curve.segments.map(s=>s.end),[{x:10,y:0},{x:trimming?20:40,y:0}])
+    assert.equal(curve.closed,false)
+  }
   const theta=curve.kind==='arc'?(curve.presentationStartAngleDeg+curve.sweepAngleDeg*.37)*Math.PI/180:0
   const body=curve.kind==='arc'?{x:curve.center.x+curve.radius*Math.cos(theta),y:curve.center.y+curve.radius*Math.sin(theta)}:{x:extracting||trimming||splitting||edging||cornering||feature?10:station?30:20,y:transformed?-20:offsetting?-5:0}
   write({step:'selective native line',x:size.width/2+viewport.panX+body.x*viewport.zoom,y:size.height/2+viewport.panY-body.y*viewport.zoom})
@@ -992,7 +998,14 @@ const testSelectiveRead=async()=>{
   else if(scalar){const point=second.geometry.find(g=>g.path.join('.')==='measured').point;assert.ok(Math.abs(point.x-Math.hypot(20,20))<1e-9&&point.y===10);assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='line'),first.geometry.find(g=>g.path.join('.')==='line'))}
   else if(cornering){const line=second.geometry.find(g=>g.path.join('.')==='line');assert.deepEqual(line.start,{x:20,y:20});assert.notDeepEqual(line,first.geometry.find(g=>g.path.join('.')==='line'))}
   else{const line=second.geometry.find(g=>g.path.join('.')==='line');expectPoint(endpoint(line));if(transformed)assert.deepEqual(line.start,{x:40,y:-20});if(edging)assert.deepEqual(line.start,{x:20,y:20});if(reversing)assert.deepEqual(line.start,{x:20,y:20})}
-  assert.equal(second.selectiveNativeCalls,transformed?(mirrored?8:7):edging||cornering?10:splitting?8:centering?7:offsetting?7:reversing?7:joining?8:trimming?8:extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4)
+  if(endpointPolyline){
+    const row=second.geometry.find(g=>g.path.join('.')==='line')
+    assert.equal(row.kind,'polyline')
+    assert.equal(row.closed,false)
+    if(trimming)assert.deepEqual(row.segments.map(s=>s.end),[{x:10,y:0},{x:19,y:0}])
+    else assert.deepEqual(row.segments.map(s=>s.end),[{x:40,y:0}])
+  }
+  assert.equal(second.selectiveNativeCalls,transformed?(mirrored?8:7):edging||cornering?10:splitting?8:centering?7:offsetting?7:reversing?7:joining?8:trimming?(endpointPolyline?9:8):extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4)
   const proof=(await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='referencePickVerified'&&o.request===ready.request)
   assert.equal(proof?.selectiveVerified,true,'actual private two-session proof required')
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
@@ -1026,7 +1039,7 @@ const testSelectiveRead=async()=>{
   else if(scalar){const point=fresh.geometry.find(g=>g.path.join('.')==='measured').point;assert.ok(Math.abs(point.x-Math.hypot(20,20))<1e-9&&point.y===10)}
   else if(cornering){const line=fresh.geometry.find(g=>g.path.join('.')==='line');assert.deepEqual(line.start,{x:20,y:20})}
   else{const line=fresh.geometry.find(g=>g.path.join('.')==='line');expectPoint(endpoint(line));if(transformed)assert.deepEqual(line.start,{x:40,y:-20});if(edging)assert.deepEqual(line.start,{x:20,y:20});if(reversing)assert.deepEqual(line.start,{x:20,y:20})}
-  assert.equal(fresh.selectiveNativeCalls,transformed?(mirrored?8:7):edging||cornering?10:splitting?8:centering?7:offsetting?7:reversing?7:joining?8:trimming?8:extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4)
+  assert.equal(fresh.selectiveNativeCalls,transformed?(mirrored?8:7):edging||cornering?10:splitting?8:centering?7:offsetting?7:reversing?7:joining?8:trimming?(endpointPolyline?9:8):extracting?10:feature?18:station?(tangent?8:7):derived?7:scalar?6:through?5:4)
   write({step:'selective authority invalidated by external edit, held proof cannot write PASS'})
   await cmd('workbench.action.closeAllEditors')
   await cmd('nuinuiCAD.testTsSelectiveRead',false)

@@ -62,6 +62,14 @@ const Drawing=definePart({draw:()=>{
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+if(process.env.NUI_TS_SELECTIVE_POLYLINE_ENDPOINT==='1'){
+  assert.ok(['extend','edge'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX),'polyline endpoint fixture requires extend or edge')
+  const file=join(workspace,'selective-read.ts'),original=readFileSync(file,'utf8')
+  let source=original.replace('initial=segment(base,tip)','initial=polyline([base,point(10,0),tip])')
+  if(process.env.NUI_TS_SELECTIVE_COMPLEX==='edge')source=source.replace('alternative=segment(alt,tip)','alternative=polyline([alt,tip])').replace('stale=segment(point(0,10),tip)','stale=polyline([point(0,10),tip])')
+  assert.notEqual(source,original)
+  writeFileSync(file,source)
+}
 if(process.env.NUI_TS_SELECTIVE_COMPLEX==='presentation')writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,offset,segment,layer,style,inLayer,type Point} from '@nuinuicad/sdk'
 const Piece=definePart({draw:({base}:{base:Point})=>{
  const cut=layer("cut"),edge=segment(base,offset(base,20,0))

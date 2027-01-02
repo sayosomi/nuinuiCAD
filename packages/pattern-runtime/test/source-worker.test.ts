@@ -1,3 +1,4 @@
+import {endpointPolylineMatches} from '../src/demand-polyline-endpoint.ts'
 import {privateBetweenEvidence} from '../src/between-motion-evidence.ts'
 import {privatePolarEvidence} from '../src/polar-motion-evidence.ts'
 import {validCanvasGeometry} from '../src/canvas-geometry.ts'
@@ -6,7 +7,7 @@ import {observedSourceOutputs,observedCenterPaths} from '../src/demand-source-ob
 import { checkReturnedParts } from './returned-parts.ts'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import type { SourceOutput, DemandReceipt } from '@nuinuicad/sdk/development'
+import {demandPathDataDigest,type SourceOutput, type DemandReceipt } from '@nuinuicad/sdk/development'
 import { createServer } from 'node:http'
 import { Worker } from 'node:worker_threads'
 import { existsSync, readFileSync } from 'node:fs'
@@ -8594,5 +8595,204 @@ export const view=canvas({draw:()=>Drawing({})})`
     assert.deepEqual(selected.canvasGeometry,[{kind:'point',path:['selected'],point:{x:12,y:0}}])
     assert.equal(selected.demand?.counts.dispatches,1)
     assert.ok(validDemand(pattern.selective!,selected.demand!,selected.demand!.id,selected.canvasGeometry!,selected.value))
+  }
+}))
+
+test('private open polyline endpoint processing preserves geometry, exact source slots and excludes cold work',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polyline,segment,extendTrim,edge,reverse} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(10,10),target=point(10,6)
+  const duplicate=point(10,-0)
+  const original=polyline([a,b,duplicate,c]),twin=polyline([a,b,duplicate,c])
+  const guide=segment(point(4,6),point(14,6))
+  const shortened=extendTrim(original,'end',target),connected=edge(original,'end',guide,'start')
+  const reversed=reverse(shortened),again=extendTrim(reversed,'start',point(10,8)),atJoint=extendTrim(original,'end',b)
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const cold=polyline([point(99,99),point(100,100)])
+  return {drawing:{original,twin,target,guide,shortened,connected,reversed,again,atJoint}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-polyline-endpoint',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const joint=result.canvasGeometry!.find(item=>item.path.join('.')==='atJoint')
+  assert.ok(joint?.kind==='polyline'&&joint.segments.length===2&&joint.length===10)
+  assert.ok(Object.is(joint.segments[1]!.end.y,-0))
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!
+  const cold=sites.calls.filter(call=>['polyline([point(99','point(99,99)','point(100,100)'].some(prefix=>text.slice(call.call.start,call.call.end).startsWith(prefix)))
+  assert.equal(cold.length,3)
+  assert.ok(cold.every(call=>!receipt.work.some(row=>row.site===call.id)))
+  for(const mutate of [
+    (row:DemandReceipt['work'][number])=>{delete row.endpointPolylineContours},
+    (row:DemandReceipt['work'][number])=>{Object.assign(row.endpointPolylineContours![0]!.source[1]!,{x:11})},
+    (row:DemandReceipt['work'][number])=>{Object.assign(row.endpointPolylineContours![0]!.result[1]!,{x:9})},
+  ]){
+    const forged=structuredClone(receipt)
+    mutate(forged.work.find(row=>row.endpointPolylineContours?.length)!)
+    assert.equal(validDemand(pattern.selective!,forged,forged.id,result.canvasGeometry!,result.value),false)
+  }
+  const outputs=observedSourceOutputs(receipt)!,original=outputs.find(row=>row.path.join('.')==='original')!,twin=outputs.find(row=>row.path.join('.')==='twin')!
+  for(const [operation,role] of [['extendTrim','source'],['edge','line1']] as const){
+    const call=sites.calls.find(call=>call.operation===operation)!
+    assert.ok(call)
+    const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),call.id,role,'twin','2-'+operation,pattern.selective)
+    assert.ok(proposal?.pattern.selective)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),proposal.authority)
+    const next=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:proposal.pattern,wasm:wasmBase64})
+    if(next.status!=='success')assert.fail(JSON.stringify(next))
+    assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,call,role,twin))
+    assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,call,role,original),false)
+    const contours=(geometry:typeof result.canvasGeometry)=>geometry?.map(item=>
+      Object.fromEntries(Object.entries(item).filter(([key])=>key!=='pairOccurrence')))
+    assert.deepEqual(contours(next.canvasGeometry),contours(result.canvasGeometry))
+  }
+}))
+
+
+test('private polyline endpoint receipt retains complete equal-coordinate station ordinals in both directions',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polyline,extendTrim} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(10,0),c=point(10,10)
+  const original=polyline([a,a,b,b,c,c])
+  const jointEnd=extendTrim(original,'end',b),jointStart=extendTrim(original,'start',b)
+  const innerEnd=extendTrim(original,'end',point(10,6)),innerStart=extendTrim(original,'start',point(4,0))
+  const outerEnd=extendTrim(original,'end',point(10,14)),outerStart=extendTrim(original,'start',point(-4,0))
+  return {drawing:{original,jointEnd,jointStart,innerEnd,innerStart,outerEnd,outerStart}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-polyline-station-ordinals',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,sites=pattern.selective!.sourceObservationSites!
+  assert.equal(validDemand(pattern.selective!,receipt,receipt.id,result.canvasGeometry!,result.value),true)
+  const a={x:0,y:0},b={x:10,y:0},c={x:10,y:10}
+  const cases=[
+    {name:'jointEnd',vertices:[a,a,b,b],remove:2},
+    {name:'jointStart',vertices:[b,b,c,c],remove:1},
+    {name:'innerEnd',vertices:[a,a,b,b,{x:10,y:6}],remove:2},
+    {name:'innerStart',vertices:[{x:4,y:0},b,b,c,c],remove:1},
+    {name:'outerEnd',vertices:[a,a,b,b,{x:10,y:14},{x:10,y:14}],remove:4},
+    {name:'outerStart',vertices:[{x:-4,y:0},{x:-4,y:0},b,b,c,c],remove:1},
+  ]
+  for(const item of cases){
+    const output=observedSourceOutputs(receipt)!.find(row=>row.path.join('.')===item.name)!
+    const row=receipt.work.find(work=>work.origin.site===output.site&&work.origin.instance===output.instance)!
+    assert.equal(sites.calls.find(call=>call.id===row.site)?.operation,'extendTrim')
+    const witness=row.endpointPolylineContours![0]!
+    assert.deepEqual(witness.source,[a,a,b,b,c,c],item.name)
+    assert.deepEqual(witness.result,item.vertices,item.name)
+    const roles=new Map(receipt.sourceObservation!.inspections.filter(i=>i.target.site===row.site&&i.target.instance===row.instance).map(i=>[i.role,i.value]))
+    const matches=(contour:typeof witness)=>endpointPolylineMatches(contour,roles.get('source'),roles.get('result'),roles.get('endpoint'),roles.get('target'))
+    assert.equal(matches(witness),true,item.name)
+    // Omitting just one member of a repeated equal-coordinate run leaves
+    // endpoint and length summaries unchanged; the ordinal proof must reject
+    // independently of the outer visible geometry correspondence check.
+    const truncated={...witness,result:witness.result.filter((_,i)=>i!==item.remove)}
+    assert.equal(matches(truncated),false,item.name)
+    const forged=structuredClone(receipt)
+    const altered=forged.work.find(work=>work.site===row.site&&work.instance===row.instance)!
+    altered.endpointPolylineContours=[truncated]
+    assert.equal(validDemand(pattern.selective!,forged,forged.id,result.canvasGeometry!,result.value),false,item.name)
+  }
+}))
+
+test('private polyline endpoint proof rejects a target with an alternate finite station or terminal ray',()=>withSourceWorker(async page=>{
+  // Native controls differ only at the target. The projected result itself
+  // cannot detect either a competing ray or a tolerance-overlapping segment.
+  const fixtures=[
+    {name:'ray',points:[[0,0],[10,0],[10,10],[5,10],[5,5]],valid:[4,0],invalid:[5,0],forgedEnd:{x:5,y:0}},
+    {name:'near',points:[[0,0],[10,0],[10,.0015],[0,.0015],[0,10]],valid:[5,.00025],invalid:[5,.00075],forgedEnd:{x:5,y:0}},
+  ]
+  for(const fixture of fixtures)for(const endpoint of ['end','start'] as const){
+    const vertices=endpoint==='start'?[...fixture.points].reverse():fixture.points
+    const source=(target:number[])=>`import {canvas,definePart,point,polyline,extendTrim} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const original=polyline([${vertices.map(p=>'point('+p.join(',')+')').join(',')}])
+ const moved=extendTrim(original,'${endpoint}',point(${target.join(',')}))
+ return {drawing:{original,moved}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+    const snap=(target:number[],revision:string):PatternSnapshot=>({projectId:'polyline-ambiguity-'+fixture.name+'-'+endpoint,revision,dependencies:[],files:[{path:'entry.ts',text:source(target)}]})
+    const run=async(snapshot:PatternSnapshot,selective:boolean)=>{
+      const authority=auth(snapshot),pattern=await preparePattern(snapshot,entry,authority,{canvasPreview:true,...(selective?{selective:true,selectiveObserveSource:true}:{})})
+      await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+      return {pattern,result:await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+    }
+    const label=fixture.name+' '+endpoint,snapshot=snap(fixture.valid,'1')
+    const {pattern,result}=await run(snapshot,true),ordinary=(await run(snapshot,false)).result
+    if(result.status!=='success')assert.fail(label+' '+JSON.stringify(result))
+    if(ordinary.status!=='success')assert.fail(label+' '+JSON.stringify(ordinary))
+    assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+    const receipt=result.demand!,row=receipt.work.find(work=>work.endpointPolylineContours?.length)!,witness=row.endpointPolylineContours![0]!
+    const roles=new Map(receipt.sourceObservation!.inspections.filter(i=>i.target.site===row.site&&i.target.instance===row.instance).map(i=>[i.role,i.value]))
+    const observed=roles.get('result')!
+    if(observed.kind!=='path')assert.fail(label)
+    assert.equal(endpointPolylineMatches(witness,roles.get('source'),observed,roles.get('endpoint'),roles.get('target')),true,label)
+    const forgedPoint={x:fixture.invalid[0]!,y:fixture.invalid[1]!},end=fixture.forgedEnd
+    const forged={...witness,result:endpoint==='end'?[{x:0,y:0},end]:[end,{x:0,y:0}]}
+    const summary={...observed,...(endpoint==='end'?{end}:{start:end}),length:end.x}
+    assert.equal(endpointPolylineMatches(forged,roles.get('source'),summary,roles.get('endpoint'),{kind:'point',point:forgedPoint}),false,label)
+    const altered=structuredClone(receipt)
+    altered.work.find(work=>work.site===row.site&&work.instance===row.instance)!.endpointPolylineContours=[forged]
+    altered.sourceObservation={...altered.sourceObservation!,inspections:altered.sourceObservation!.inspections.map(i=>
+      i.target.site===row.site&&i.target.instance===row.instance?
+        i.role==='target'?{...i,value:{kind:'point' as const,point:forgedPoint}}:i.role==='result'?{...i,value:summary}:i:i)}
+    assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false,label)
+    const invalid=snap(fixture.invalid,'2')
+    for(const privateRoute of [false,true]){
+      const rejected=(await run(invalid,privateRoute)).result
+      assert.equal(rejected.status,'error',label)
+      if(rejected.status==='error')assert.match(rejected.diagnostic,/Ambiguous polyline target station/i,label)
+    }
+  }
+}))
+
+test('private polyline endpoint custody requires independent full operand vertices including a hidden open reversal',()=>withSourceWorker(async page=>{
+  const make=(kind:'reverse'|'transform'|'split',visible=false)=>`import {canvas,definePart,point,polyline,extendTrim,${kind}} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const a=point(0,0),original=polyline([a,point(10,0),point(15,5),point(20,0),point(30,0)])
+ const derived=${kind==='reverse'?'reverse(original)':kind==='transform'?'transform(original,{from:a,to:point(5,0)})':'split(original,point(25,0)).near'}
+ const moved=extendTrim(derived,'end',point(${kind==='reverse'?25:kind==='transform'?32:23},0))
+ return {drawing:{${visible?'derived,':''}moved}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const run=async(text:string,selective:boolean)=>{
+    const snapshot:PatternSnapshot={projectId:'polyline-input-contour',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,...(selective?{selective:true,selectiveObserveSource:true}:{})})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    return {pattern,result:await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  }
+  const {pattern,result}=await run(make('reverse'),true),ordinary=(await run(make('reverse'),false)).result
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  assert.deepEqual(result.canvasGeometry!.map(item=>item.path.join('.')).sort(),['moved','moved.end','moved.start'])
+  assert.equal(result.canvasGeometry!.filter(item=>item.kind==='polyline').length,1)
+  const receipt=result.demand!,row=receipt.work.find(work=>work.endpointPolylineContours?.length)!,witness=row.endpointPolylineContours![0]!
+  assert.deepEqual(witness.source,[{x:30,y:0},{x:20,y:0},{x:15,y:5},{x:10,y:0},{x:0,y:0}])
+  const roles=new Map(receipt.sourceObservation!.inspections.filter(i=>i.target.site===row.site&&i.target.instance===row.instance).map(i=>[i.role,i.value]))
+  const counterfeit={...witness,source:witness.source.map((v,i)=>i===2?{x:15,y:-5}:v)}
+  // The reflected hidden middle vertex leaves summary endpoints, tangents,
+  // length and the retained result untouched. Local station proof alone
+  // accepts it; the independent consumed reversal must reject it.
+  assert.equal(endpointPolylineMatches(counterfeit,roles.get('source'),roles.get('result'),roles.get('endpoint'),roles.get('target')),true)
+  const forged=structuredClone(receipt)
+  forged.work.find(work=>work.site===row.site&&work.instance===row.instance)!.endpointPolylineContours=[counterfeit]
+  forged.sourceObservation={...forged.sourceObservation!,pathDataDigest:demandPathDataDigest(forged,result.canvasGeometry!)}
+  assert.equal(validDemand(pattern.selective!,forged,forged.id,result.canvasGeometry!,result.value),false)
+  for(const kind of ['transform','split'] as const)for(const visible of [false,true]){
+    const text=make(kind,visible),eager=(await run(text,false)).result
+    assert.equal(eager.status,'success',kind)
+    const rejected=(await run(text,true)).result
+    assert.equal(rejected.status,'error',kind)
+    if(rejected.status==='error')assert.match(rejected.diagnostic,/Unsupported private polyline endpoint: complete input contour proof unavailable/,kind)
   }
 }))
