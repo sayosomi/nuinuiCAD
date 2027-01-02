@@ -8183,3 +8183,62 @@ export const view=canvas({draw:()=>Draw({})})`
   const alias={...snapshot,revision:'alias',files:[{path:'entry.ts',text:source.replace('const base=point','const fake=n; const base=point').replace('dx:n(','dx:fake(')}]}
   await assert.rejects(preparePattern(alias,entry,auth(alias),opts),/Unsupported selective Canvas/)
 }))
+
+test('private plain nested Part belonging ranges use current actual emitted occurrences without cold work or ordinary authority',()=>withSourceWorker(async page=>{
+  const {canvasRangeMembership}=await import('../src/returned-parts.ts')
+  const text=`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{const a=point(0,0),b=offset(a,4,0),line=segment(a,b),cold=point(97,98);return {drawing:{a,line},refs:{a}}}})
+const Wrapper=definePart({draw:()=>{const panel=Piece({}),mark=point(2,3);return {drawing:{panel,mark}}}})
+const Drawing=definePart({draw:()=>{const left=Wrapper({}),right=Wrapper({}),unused=Wrapper({});return {drawing:{box:{left,right},alias:left}}}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'plain-part-ranges',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  assert.equal(pattern.selective?.partRanges,true)
+  assert.equal(pattern.selective?.presentationSites,undefined)
+  assert.equal(pattern.sourceSites,undefined)
+  const eager=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const ordinary=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:eager,wasm:wasmBase64})
+  if(ordinary.result.status!=='success'||!ordinary.tree)assert.fail(JSON.stringify(ordinary.result))
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const observed=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(observed.status!=='success'||!observed.demand)assert.fail(JSON.stringify(observed))
+  assert.deepEqual(observed.canvasGeometry,ordinary.result.canvasGeometry)
+  assert.equal(observed.demand.counts.parts,5)
+  assert.equal(observed.demand.counts.constructions,8)
+  assert.equal(observed.demand.presentation,undefined)
+  assert.ok(observed.demand.partRanges)
+  const range=await page.evaluate(()=>({private:window.patternTest.selectiveRanges(),ordinary:window.patternTest.membership()}))
+  assert.deepEqual(range.private,canvasRangeMembership(ordinary.tree));assert.equal(range.ordinary,undefined)
+  assert.notEqual(range.private!.parts.find(p=>p.path.join('.')==='box.left.panel')!.frames.at(-1)!.instance,range.private!.parts.find(p=>p.path.join('.')==='box.right.panel')!.frames.at(-1)!.instance)
+  assert.equal(range.private!.parts.find(p=>p.path.join('.')==='box.left.panel')!.frames.at(-1)!.instance,range.private!.parts.find(p=>p.path.join('.')==='alias.panel')!.frames.at(-1)!.instance)
+  const left=await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['box','left','panel','line']))
+  assert.ok(left?.choices.some(choice=>JSON.stringify(choice.paths)===JSON.stringify([['box','left','panel','a'],['box','left','panel','line']])))
+  const alias=await page.evaluate(()=>window.patternTest.selectivePartRangeSequence(['alias','panel','line']))
+  assert.deepEqual(alias?.first,{path:['alias','panel'],paths:[['alias','panel','a'],['alias','panel','line']]})
+  assert.deepEqual(alias?.next,[{path:['alias'],paths:[['alias','panel','a'],['alias','panel','line'],['alias','mark']]}])
+  const hidden=await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['box','right','panel','line'],[['box','right','panel','a']]))
+  assert.ok(hidden?.choices.some(choice=>JSON.stringify(choice.paths)===JSON.stringify([['box','right','panel','line']])))
+  assert.deepEqual((await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['box','right','panel','a'],[['box','right','panel','a']])))?.choices,[])
+  assert.deepEqual((await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['unused','panel','line'])))?.choices,[])
+  const receipt=observed.demand
+  const check=(bad:DemandReceipt)=>validDemand(pattern.selective!,bad,bad.id,observed.canvasGeometry!,observed.value)
+  const missing=structuredClone(receipt);delete missing.partRanges;assert.equal(check(missing),false)
+  const missingPlan={...pattern.selective!};delete missingPlan.partRanges
+  assert.equal(validDemand(missingPlan,missing,missing.id,observed.canvasGeometry!,observed.value),false)
+  const wrong=structuredClone(receipt);const rows=wrong.partRanges!.parts as {path:readonly string[];frame:DemandReceipt['frames'][number]}[]
+  const l=rows.find(row=>row.path.join('.')==='box.left.panel')!,r=rows.find(row=>row.path.join('.')==='box.right.panel')!;l.frame=r.frame
+  assert.equal(check(wrong),false)
+  const extra=structuredClone(receipt);(extra.partRanges!.parts as typeof rows).push({...rows[0]!,path:['unsupported']});assert.equal(check(extra),false)
+  const wrongLane=structuredClone(receipt);wrongLane.presentation=wrongLane.partRanges!;delete wrongLane.partRanges;assert.equal(check(wrongLane),false)
+  const unobserved=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true})
+  assert.equal(unobserved.selective?.partRanges,undefined)
+  const other=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:unobserved,wasm:wasmBase64})
+  if(other.status!=='success')assert.fail(JSON.stringify(other))
+  assert.deepEqual(other.canvasGeometry,observed.canvasGeometry)
+  assert.deepEqual(other.demand!.counts,receipt.counts)
+  assert.deepEqual(other.demand!.work.map(row=>[row.site,row.instance,row.native]),receipt.work.map(row=>[row.site,row.instance,row.native]))
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth({...snapshot,revision:'2'}))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveRanges()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['box','left','panel','line'])),undefined)
+}))

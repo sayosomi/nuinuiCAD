@@ -333,6 +333,19 @@ const host = {
     const group=choices.find(choice=>choice.range.group!==undefined)
     return {choices:choices.map(choice=>({path:choice.path,paths:choice.paths})),selection:group&&{paths:group.paths}}
   },
+  selectivePartRangeSequence:(path:readonly string[])=>{
+    const current=session.result
+    if(current?.status!=='success'||!current.canvasGeometry)return
+    const membership=session.selectiveRangeMembership(current)
+    if(!membership||!session.hasCurrentSelectiveRead(current))return
+    const visible=new Set(current.canvasGeometry.map(g=>JSON.stringify(g.path)))
+    const ranges=createPartRangeResolver(membership,current.canvasGeometry)
+    const first=ranges.resolve({paths:[path]},visible)
+    if(first?.length!==1)return
+    const initial=first[0]!
+    const next=ranges.resolve({paths:initial.paths,range:initial.range},visible)
+    return {first:{path:initial.path,paths:initial.paths},next:next?.map(row=>({path:row.path,paths:row.paths}))}
+  },
   selectiveCreationWitness:async (before:PreparedPattern,after:PreparedPattern,scope:import('../src/coordinate-point-evidence.ts').CoordinateCreationScope,wasm:FixtureArtifact)=>{
     const oldAuthority:ExecutionAuthority={...before,trusted:true}
     let staleAuthority=oldAuthority

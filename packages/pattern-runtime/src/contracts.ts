@@ -80,6 +80,8 @@ export type SelectivePlan = Readonly<{
   calls:readonly (Pick<SourceSites['calls'][number],'id'|'operation'|'definition'>&{transformRoles?:import('./demand-operands.ts').DemandRoles;aggregateSource?:readonly import('@nuinuicad/sdk/development').AggregateSourceLeaf[];aggregateOptions?:import('./demand-operands.ts').DemandRoles;transformLocalSources?:Readonly<Record<string,string>>})[]
   slots:readonly string[]
   presentationSites?:import('./returned-parts.ts').ReturnedPartSites
+  // Independent normal private plain-Part membership, never presentation or motion authority.
+  partRanges?:true
   // Private incomplete Source observation; never ordinary Source authority.
   sourceObservationSites?:SourceSites
   sourcePublicPaths?:readonly SelectiveSourcePublicPath[]

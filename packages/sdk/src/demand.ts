@@ -31,6 +31,7 @@ export type DemandReceipt = {
   id:string;identity:string;root:string
   frames:SourceFrame[];work:Work[];reads:Read[];branches:Branch[]
   presentation?:{returned:unknown;parts:readonly EmittedPart[]}
+  partRanges?:{returned:unknown;parts:readonly EmittedPart[]}
   pairPaths:readonly string[]
   aggregateOutputs?:readonly Readonly<{path:readonly string[];output:SourceOccurrence}>[]
   outputs:readonly SourceOutput[];inputs:readonly SourceUse[]
@@ -492,7 +493,7 @@ export function createDemand(context:{
         return result
       }finally{owner.native=undefined}
     },
-    receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown,sourceObservation?:DemandSourceObservation):DemandReceipt{
+    receipt(id:string,identity:string,outputs:readonly SourceOutput[],inputs:readonly SourceUse[],pairPaths:readonly string[],returned?:unknown,sourceObservation?:DemandSourceObservation,rangeOnly=false):DemandReceipt{
       const {root,work,reads,frames,branches,attempts,dispatches,disposals,declaredLayers}=current()
       if(!root||!id||!partDrawings.has(root)||state?.motion&&state.motionReads.size!==state.motion.operands.length)throw Error('Missing selective root or motion operand')
       const {angles,parts:partCount,constructions,layerDeclarations,collectionExtra}=selectiveCensus()
@@ -527,7 +528,7 @@ export function createDemand(context:{
         for(const [key,item] of Object.entries(value as object))collect(item,[...path,key],depth+1)
       }
       if(returned!==undefined||aggregateCalls.size)collect(root,[])
-      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths,...(aggregateCalls.size?{aggregateOutputs}:{}),...(returned!==undefined?{presentation:{returned,parts:emitted}}:{}),...(sourceObservation?{sourceObservation}:{})}
+      const receipt={id,identity,counts,angles,root:selectiveFrame(root).instance,frames,work,reads,branches,outputs,inputs,pairPaths,...(aggregateCalls.size?{aggregateOutputs}:{}),...(returned!==undefined?(rangeOnly?{partRanges:{returned,parts:emitted}}:{presentation:{returned,parts:emitted}}):{}),...(sourceObservation?{sourceObservation}:{})}
       return receipt
     },
   }

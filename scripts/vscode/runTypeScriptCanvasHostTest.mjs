@@ -962,6 +962,14 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
+if(process.env.NUI_TS_PLAIN_RANGE){
+writeFileSync(join(workspace,'private-plain-range.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Leaf=definePart({draw:()=>{const mark=point(10,0),end=offset(mark,20,3),stroke=segment(mark,end),cold=point(97,98);return {drawing:{mark,stroke}}}})
+const Parent=definePart({draw:()=>{const leaf=Leaf({}),extra=point(10,15);return {drawing:{leaf,extra}}}})
+const Drawing=definePart({draw:()=>{const first=Parent({}),second=Parent({}),unused=Parent({});return {drawing:{first,second,alias:first}}}})
+export const view=canvas({draw:()=>Drawing({})})
+`)
+}
 if(process.env.NUI_TS_PRIVATE_GROUP==='1'){
 writeFileSync(join(workspace,'private-group.ts'),`import {canvas,definePart,point,segment,group,layer,inLayer} from '@nuinuicad/sdk'
 const Piece=definePart({draw:()=>{
@@ -3377,7 +3385,46 @@ try{
     await cold.locator('.monaco-checkbox[role=checkbox]').click()
     await palette.locator('.quick-input-box input').first().press('Enter')
   }
-  if(testScenario==='belongingRange'&&process.env.NUI_TS_PRIVATE_GROUP!=='1'){
+  if(testScenario==='belongingRange'&&process.env.NUI_TS_PLAIN_RANGE){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas'),outline=frame.locator('[data-belonging-range-frame]')
+    const overlap=frame.locator('.canvas-overlap-candidate-menu--ordinary')
+    const points=frame.locator('[data-command-id="toggleCanvasPoints"]')
+    const center=async name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name.replaceAll('.','\\.')+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+    const pick=async(name,position)=>{
+      await canvas.click({position:position??await center(name)})
+      await overlap.getByText(name,{exact:true}).waitFor()
+      await overlap.getByText(name,{exact:true}).click()
+    }
+    const range=async(name)=>{
+      await canvas.focus()
+      await window.keyboard.press(process.platform==='darwin'?'Control+Shift+u':'Control+Shift+Alt+u')
+      await outline.getByText(name,{exact:true}).waitFor()
+    }
+    await waitCommandStep('plain range ready')
+    const a=await center('second.leaf.mark'),b=await center('second.leaf.stroke.end')
+    await pick('second.leaf.mark')
+    await waitCommandStep('plain range selected body')
+    await range('second.leaf')
+    await waitCommandStep('plain range leaf')
+    await range('second')
+    await waitCommandStep('plain range parent')
+    await canvas.focus();await window.keyboard.press('Escape');await outline.waitFor({state:'detached'})
+    await points.click();await frame.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+    await pick('alias.leaf.stroke',{x:(a.x+b.x)/2,y:(a.y+b.y)/2})
+    await waitCommandStep('plain range hidden body')
+    await range('alias.leaf')
+    await waitCommandStep('plain range hidden leaf')
+    await range('alias')
+    await waitCommandStep('plain range hidden parent')
+    // Native source edit invalidates the old logical range while it is selected.
+    await waitCommandStep('plain range revision changed')
+    await outline.waitFor({state:'detached'})
+    await canvas.focus();await window.keyboard.press(process.platform==='darwin'?'Control+Shift+u':'Control+Shift+Alt+u')
+    writeFileSync(join(workspace,'plain-range-stale-done'),'ok')
+    await waitCommandStep('plain range stale retired')
+  }
+  if(testScenario==='belongingRange'&&process.env.NUI_TS_PRIVATE_GROUP!=='1'&&!process.env.NUI_TS_PLAIN_RANGE){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas'),menu=window.locator('.monaco-menu:visible')
     const outline=frame.locator('[data-belonging-range-frame]')

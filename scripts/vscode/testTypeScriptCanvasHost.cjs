@@ -1381,7 +1381,47 @@ const testPrivateGroup=async()=>{
   write({step:'actual private range, overlap, hidden, explicit Return helper, native Undo/Redo and cancellation PASS'})
   await cmd('workbench.action.closeAllEditors');await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
+const testPlainRange=async()=>{
+  const privateRead=process.env.NUI_TS_PLAIN_RANGE==='private'
+  await cmd('nuinuiCAD.testTsSelectiveRead',privateRead)
+  const doc=await open('private-plain-range.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');const accepted=await renderedAfter(0)
+  assert.ok(!accepted.diagnostic,accepted.diagnostic)
+  if(privateRead){assert.equal(accepted.selectiveParts,5);assert.equal(accepted.selectiveNativeCalls,8)}
+  await until(canvasActive,'plain current Canvas active')
+  const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  const selected=async(name)=>{
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name},name)
+    await until(async()=>(await context()).selectParentGroup===true,'current plain range available')
+  }
+  const range=async(name,paths,next)=>{
+    const result=await until(async()=>{const o=await observation();return o?.type==='rangeSelection'&&o.part?.join('.')===name?o:undefined},name)
+    assert.equal(result.generation,accepted.generation)
+    assert.deepEqual(result.paths.map(p=>p.join('.')),paths)
+    await until(async()=>{const c=await context();return c.selectParentGroup===next&&c.selectInstance===false},'logical range '+name)
+  }
+  write({step:'plain range ready'});await selected('second.leaf.mark')
+  write({step:'plain range selected body'});await range('second.leaf',['second.leaf.mark','second.leaf.stroke'],true)
+  write({step:'plain range leaf'});await range('second',['second.leaf.mark','second.leaf.stroke','second.extra'],false)
+  write({step:'plain range parent'});await selected('alias.leaf.stroke')
+  write({step:'plain range hidden body'});await range('alias.leaf',['alias.leaf.stroke'],true)
+  write({step:'plain range hidden leaf'});await range('alias',['alias.leaf.stroke'],false)
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,1,'plain range/visibility never starts a new evaluation')
+  write({step:'plain range hidden parent'})
+  const changed=original+'// new revision retires old range\n',history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await replace(doc,changed);write({step:'plain range revision changed'})
+  await until(()=>fs.existsSync(path.join(root,'plain-range-stale-done')),'old range command input settled')
+  const fresh=await renderedAfter(accepted.generation)
+  if(privateRead){assert.equal(fresh.selectiveParts,5);assert.equal(fresh.selectiveNativeCalls,8)}
+  assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='rangeSelection'))
+  assert.equal(doc.getText(),changed);assert.equal(doc.version,version+1)
+  write({step:'plain range stale retired'})
+  write({step:'actual nested plain Part range, coincident alias, hidden point and retired revision PASS',privateRead})
+  await cmd('workbench.action.closeAllEditors');await cmd('nuinuiCAD.testTsSelectiveRead',false)
+}
 const testBelongingRange=async()=>{
+  if(process.env.NUI_TS_PLAIN_RANGE)return testPlainRange()
   if(process.env.NUI_TS_PRIVATE_GROUP==='1')return testPrivateGroup()
   const doc=await open('select-instance.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas')
