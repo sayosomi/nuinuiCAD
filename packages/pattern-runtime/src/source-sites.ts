@@ -6,7 +6,7 @@ import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
 import { isEndpointChoice, isTransform } from './source-operation.ts'
 import {nameIsSafe} from './source-names.ts'
-import {SDK,SDK_GEOMETRY,SDK_INDEX,referenceType} from './sdk-source-types.ts'
+import {SDK,SDK_GEOMETRY,SDK_INDEX,referenceType,isSdkNamedType} from './sdk-source-types.ts'
 export {referenceType,isSdkNamedType} from './sdk-source-types.ts'
 import {localNamedSourceBindings,type LocalNamedBinding,type FiniteNamedBinding,type PublishedNamedPart} from './local-sequential-source.ts'
 import {publicNamedCallerBindings,type PublicNamedBinding} from './public-named-source.ts'
@@ -1599,12 +1599,55 @@ function geometryCandidateKind(checker:ts.TypeChecker,type:ts.Type,depth=0):Retu
   }
   return referenceContainer(checker,type)?'part':undefined
 }
+type NamedObjectTarget=Readonly<{callback:ts.ArrowFunction|ts.FunctionExpression;object:ts.ObjectLiteralExpression;statement:ts.VariableStatement;declaration:ts.VariableDeclaration;annotation:ts.TypeReferenceNode;range:Span}>
+function namedObjectTargets(source:ts.SourceFile){
+  const targets:NamedObjectTarget[]=[]
+  function visit(node:ts.Node){
+    if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer&&ts.isSatisfiesExpression(node.initializer)&&
+      ts.isObjectLiteralExpression(node.initializer.expression)&&ts.isTypeReferenceNode(node.initializer.type)&&ts.isIdentifier(node.initializer.type.typeName)&&
+      node.initializer.type.typeArguments?.length===1&&ts.isVariableDeclarationList(node.parent)&&node.parent.flags&ts.NodeFlags.Const&&
+      ts.isVariableStatement(node.parent.parent)&&ts.isBlock(node.parent.parent.parent)){
+      const block=node.parent.parent.parent,callback=block.parent
+      if((ts.isArrowFunction(callback)||ts.isFunctionExpression(callback))&&returnPartCall(callback)?.explicit&&syntacticPartCallee(source,callback))
+        targets.push({callback,object:node.initializer.expression,statement:node.parent.parent,declaration:node,annotation:node.initializer.type,range:range(node.initializer.expression)})
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(source);return targets
+}
+export function namedObjectContextSpans(text:string):readonly Span[]{
+  const source=ts.createSourceFile('named.ts',text,ts.ScriptTarget.Latest,true)
+  const targets=namedObjectTargets(source),spans:Span[]=[]
+  for(const target of targets){
+    spans.push(target.range)
+    if(!ts.isBlock(target.callback.body))continue
+    for(const statement of target.callback.body.statements){
+      if(statement===target.statement)break
+      if(ts.isVariableStatement(statement)&&statement.declarationList.flags&ts.NodeFlags.Const)spans.push(range(statement))
+    }
+  }
+  return spans
+}
+function checkedNamedLeaf(checker:ts.TypeChecker,target:NamedObjectTarget){
+  const reference=target.annotation
+  let symbol=checker.getSymbolAtLocation(reference.typeName)
+  if(symbol?.flags&&symbol.flags&ts.SymbolFlags.Alias)symbol=checker.getAliasedSymbol(symbol)
+  if(symbol?.declarations?.length!==1||!isSdkNamedType(symbol.declarations[0]!))return
+  const expected=checker.getTypeFromTypeNode(reference.typeArguments![0]!)
+  if(!(expected.isUnion()?expected.types:[expected]).every(type=>!!referenceType(checker,type)))return
+  return expected
+}
+type GeometryAuthoringTarget={callback:ReturnGeometryTarget['callback'];object:ts.ObjectLiteralExpression;statement?:ts.Statement}
 function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number){
   if(!sources.has(file))return undefined
-  const program=createProgram(sources,sdk,file),checker=program.getTypeChecker(),source=program.getSourceFile(AUTHOR+file)
+  const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file)
   if(!source||program.getSyntacticDiagnostics(source).length)return undefined
   const target=returnGeometryTarget(source,offset)
   if(!target)return undefined
+  return geometryAuthoringAnalysis(program,source,target)
+}
+function geometryAuthoringAnalysis(program:ts.Program,source:ts.SourceFile,target:GeometryAuthoringTarget,expected?:ts.Type){
+  const checker=program.getTypeChecker()
   const {callback,object,statement}=target
   const owner=returnPartCall(callback)
   if(!owner||!sdkValue(checker,owner.call.expression,'definePart'))return undefined
@@ -1785,28 +1828,34 @@ function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyM
     if(evidence)for(const leaf of evidence.leaves)explicitReturned.add(leaf)
     else opaqueDrawing=true
   }
+  if(expected&&opaqueDrawing)return undefined
   const selectedLeaves=new Map<string,ReadonlySet<ts.Expression>>()
+  const declarations=new Map<string,ts.VariableDeclaration>()
   const candidates:ReturnGeometryCandidate[]=[]
   const listed=new Set<ts.Symbol>()
   for(const [symbol,declaration] of local){
     if(!ts.isIdentifier(declaration.name))continue
     const name=declaration.name.text,origin=canonical(symbol)
-    if(!origin||existing.has(name)||returned.has(symbol)||returned.has(origin)||listed.has(origin)||name==='__proto__')continue
+    if(!origin||existing.has(name)||returned.has(symbol)||returned.has(origin)||listed.has(origin)||name==='__proto__'||expected&&(!nameIsSafe(name)||Object.hasOwn(Object.prototype,name)))continue
     if(checker.resolveName(name,object,ts.SymbolFlags.Value,false)!==symbol)continue
     const explicit=owner.explicit?explicitGeometry(declaration.name):undefined
     const kind=owner.explicit?explicit?.kind:geometryCandidateKind(checker,checker.getTypeOfSymbolAtLocation(symbol,object))
+    if(expected&&(kind!=='point'&&kind!=='path'||!checker.isTypeAssignableTo(checker.getTypeOfSymbolAtLocation(symbol,object),expected)))continue
     if(kind&&(!explicit||(!opaqueDrawing||kind!=='record'&&kind!=='array')&&![...explicit.leaves].some(leaf=>explicitReturned.has(leaf)))){
-      candidates.push({name,kind});listed.add(origin)
+      candidates.push({name,kind});listed.add(origin);declarations.set(name,declaration)
       if(explicit)selectedLeaves.set(name,explicit.leaves)
     }
   }
-  return {source,object,candidates,program,selectedLeaves}
+  return {source,object,candidates,program,selectedLeaves,declarations}
 }
 export function returnGeometryCandidates(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number):readonly ReturnGeometryCandidate[]|undefined{
   return returnGeometryAnalysis(sources,sdk,file,offset)?.candidates
 }
 export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number,selected:readonly string[]):readonly ArgumentEdit[]|undefined{
   const analysis=returnGeometryAnalysis(sources,sdk,file,offset),text=sources.get(file)
+  return planGeometryRosterAddition(analysis,sources,sdk,file,selected,text)
+}
+function planGeometryRosterAddition(analysis:ReturnType<typeof geometryAuthoringAnalysis>,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selected:readonly string[],text=sources.get(file)){
   if(!analysis||text===undefined||!selected.length||new Set(selected).size!==selected.length)return undefined
   const names=analysis.candidates.filter(candidate=>selected.includes(candidate.name)).map(candidate=>candidate.name)
   if(names.length!==selected.length)return undefined
@@ -1830,6 +1879,68 @@ export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sd
   for(const diagnostic of program.getSemanticDiagnostics(source)){const k=key(diagnostic);before.set(k,(before.get(k)??0)+1)}
   for(const diagnostic of after.getSemanticDiagnostics(next)){const k=key(diagnostic),count=before.get(k)??0;if(count===0)return undefined;before.set(k,count-1)}
   return edits
+}
+
+export type NamedObjectAdditionTarget=Readonly<{id:number;name:string;line:number;candidates:readonly ReturnGeometryCandidate[];selected:readonly string[]}>
+type NamedObjectAdditionAnalysis=Readonly<{route:'object'|'source';targets:readonly {info:NamedObjectAdditionTarget;analysis:NonNullable<ReturnType<typeof geometryAuthoringAnalysis>>}[]}>
+function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[]):NamedObjectAdditionAnalysis|undefined{
+  if(!sources.has(file)||!selections.length||selections.length>64)return
+  const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file),checker=program.getTypeChecker()
+  if(!source||program.getSyntacticDiagnostics(source).length||selections.some(s=>!Number.isSafeInteger(s.start)||!Number.isSafeInteger(s.end)||s.start<0||s.end<s.start||s.end>source.end))return
+  const targets=namedObjectTargets(source)
+  const objectHits=targets.filter(t=>selections.length===1&&selections[0]!.start>=t.range.start&&selections[0]!.end<=t.range.end)
+  if(objectHits.length>1||targets.length>64)return
+  const route=objectHits.length?'object':'source'
+  const results:NamedObjectAdditionAnalysis['targets'][number][]=[]
+  const literalUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
+  for(const target of objectHits.length?objectHits:targets){
+    const expected=checkedNamedLeaf(checker,target)
+    if(!expected||!stableLiteralRecordUses(checker,target.declaration,literalUses))continue
+    // Existing keys must be plain and exact, with no opaque member whose
+    // identity would make duplicate exclusion impossible.
+    const analysis=geometryAuthoringAnalysis(program,source,target,expected)
+    if(!analysis?.candidates.length)continue
+    const selected=new Set<string>()
+    if(route==='source'){
+      if(!ts.isBlock(target.callback.body))continue
+      const declarations:ts.VariableDeclaration[]=[]
+      const statements=target.callback.body.statements
+      for(const statement of statements){
+        if(statement===target.statement)break
+        if(ts.isVariableStatement(statement)&&statement.declarationList.flags&ts.NodeFlags.Const)declarations.push(...statement.declarationList.declarations)
+      }
+      const namesByDeclaration=new Map([...analysis.declarations].map(([name,decl])=>[decl,name]))
+      let valid=true
+      for(const selection of selections){
+        const cursor=selection.start===selection.end
+        const hits=declarations.filter(decl=>cursor?decl.getStart(source)<=selection.start&&selection.start<=decl.end:decl.getStart(source)<selection.end&&decl.end>selection.start)
+        if(!hits.length||cursor&&hits.length!==1){valid=false;break}
+        if(!cursor&&statements.some(statement=>statement.getStart(source)<selection.end&&statement.end>selection.start&&
+          (!ts.isVariableStatement(statement)||!(statement.declarationList.flags&ts.NodeFlags.Const)||statement===target.statement||statement.getStart(source)>target.statement.getStart(source)))){valid=false;break}
+        for(const decl of hits){
+          const name=namesByDeclaration.get(decl)
+          const nameRange=range(decl.name)
+          if(!name||selected.has(name)||!cursor&&!(selection.start<=decl.getStart(source)&&selection.end>=decl.end||selection.start===nameRange.start&&selection.end===nameRange.end)){valid=false;break}
+          selected.add(name)
+        }
+        if(!valid)break
+      }
+      if(!valid||!selected.size)continue
+    }
+    const name=target.declaration.name.getText(source)
+    results.push({info:{id:target.range.start,name,line:source.getLineAndCharacterOfPosition(target.range.start).line+1,
+      candidates:analysis.candidates,selected:analysis.candidates.filter(c=>selected.has(c.name)).map(c=>c.name)},analysis})
+  }
+  return results.length?{route,targets:results}:undefined
+}
+export function inspectNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[]){
+  const result=namedObjectAdditionAnalysis(sources,sdk,file,selections)
+  return result&&{route:result.route,targets:result.targets.map(t=>t.info)}
+}
+export function planNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[],targetId:number,names:readonly string[]){
+  const result=namedObjectAdditionAnalysis(sources,sdk,file,selections),target=result?.targets.find(t=>t.info.id===targetId)
+  if(!target||result?.route==='source'&&(names.length!==target.info.selected.length||!names.every(name=>target.info.selected.includes(name))))return
+  return planGeometryRosterAddition(target.analysis,sources,sdk,file,names)
 }
 
 // Internal compiler helpers shared with explicit coordinate creation.
