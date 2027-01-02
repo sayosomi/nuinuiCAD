@@ -48,6 +48,7 @@ const host = {
   notifyAuthority: (next: ExecutionAuthority) => { authority = next; session.authorityChanged() },
   run: (pattern: PreparedPattern, wasm: FixtureArtifact, input: unknown, freshSource=false) => session.run(pattern, decodeFixtureArtifact(wasm), input,{freshSource}),
   retireForPresentationRevision:()=>session.retireForPresentationRevision(),
+  retireWithAuthority:(next:ExecutionAuthority)=>{authority=next;session.retireForPresentationRevision()},
   fresh: async (pattern: PreparedPattern, wasm: FixtureArtifact, input: unknown) => {
     const independent=new PatternSession(()=>authority,()=>new BrowserWorkerTransport(document),5000)
     try{return await independent.run(pattern,decodeFixtureArtifact(wasm),input)}

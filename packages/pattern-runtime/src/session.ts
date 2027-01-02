@@ -253,7 +253,8 @@ export class PatternSession {
   }
 
   retireForPresentationRevision():void{
-    const cache=!this.active&&!this.runningIdentity&&!this.retained?this.paintCache:undefined
+    let cache=!this.active&&!this.runningIdentity&&!this.retained?this.paintCache:undefined
+    try{if(cache&&!sameStyleScope(this.authority(),cache.identity))cache=undefined}catch{cache=undefined}
     this.stop()
     if(cache)this.paintCache=cache
   }

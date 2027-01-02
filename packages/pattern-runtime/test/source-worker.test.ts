@@ -7365,6 +7365,11 @@ export const view=canvas({draw:()=>Drawing({})})`
   const afterTrust=await run(undoPlan)
   if(afterTrust.status!=='success')assert.fail(JSON.stringify(afterTrust))
   assert.ok(afterTrust.demand?.sourceObservation);assert.equal(afterTrust.presentationReuse,undefined)
+  await page.evaluate(a=>window.patternTest.retireWithAuthority({...a,trusted:false}),auth(undone))
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(undone))
+  const afterDirectRetirement=await run(undoPlan)
+  if(afterDirectRetirement.status!=='success')assert.fail(JSON.stringify(afterDirectRetirement))
+  assert.ok(afterDirectRetirement.demand);assert.equal(afterDirectRetirement.presentationReuse,undefined)
   const shared={...changed,revision:'4',files:[{path:'entry.ts',text:changed.files[0]!.text.replace('point(n+4,0)','point(n+paint.widthPx,0)')}]}
   const unproved=await preparePattern(shared,entry,auth(shared),opts)
   assert.equal(unproved.selective?.styleRevision,undefined)

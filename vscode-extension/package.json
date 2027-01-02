@@ -101,6 +101,11 @@
         "when": "((nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive) || (nuinuiCAD.tsCanvasCoordinatePointCreationAvailable && !nuinuiCAD.tsCanvasCoordinatePointCreationActive)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
+        "command": "nuinuiCAD.cancelTypeScriptPaintSourceIntent",
+        "key": "escape",
+        "when": "editorTextFocus && editorLangId == typescript && nuinuiCAD.tsCanvasPaintSourceIntentPending"
+      },
+      {
         "command": "nuinuiCAD.revealInCanvas",
         "key": "ctrl+shift+alt+c",
         "mac": "ctrl+shift+c",
