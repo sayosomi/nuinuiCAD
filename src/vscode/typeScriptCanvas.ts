@@ -819,7 +819,8 @@ function visibleClickMembers(mode:ReturnType<typeof rectangleUpdateMode>){
   if(mode==='replace')return undefined
   const shown=visibleGeometry()
   if(display.showCanvasPoints&&shown===geometry)return undefined
-  return new Set(shown.filter(item=>display.showCanvasPoints||item.kind!=='point').map(item=>JSON.stringify(item.path)))
+  const explicit=currentDraggablePointIds()
+  return new Set(shown.filter(item=>display.showCanvasPoints||item.kind!=='point'||explicit?.has(JSON.stringify(item.path))).map(item=>JSON.stringify(item.path)))
 }
 function commitSelection(path:readonly string[]|null,mode:ReturnType<typeof rectangleUpdateMode>='replace'){
   retirePaintLayer();if(drag?.paintMotion)clearPendingPointer()
@@ -882,7 +883,7 @@ function refreshBezierRoster(){
 function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme,shown:typeof selection){
   refreshBezierRoster()
   const themeKey=JSON.stringify(theme)
-  const draggable=showDraggableTargets&&display.showCanvasPoints&&navigationData&&!pointCreation&&!activePick&&!activeDrag&&!provisionalDisplay&&!commitDisplay?draggableRoster:undefined
+  const draggable=showDraggableTargets&&navigationData&&!pointCreation&&!activePick&&!activeDrag&&!provisionalDisplay&&!commitDisplay&&(display.showCanvasPoints||!activeCopy)?draggableRoster:undefined
   if(displayFrame&&displayFrame.current()&&displayFrame.draggable===draggable&&displayFrame.selected===shown.primary&&displayFrame.previewing===overlap.preview&&displayFrame.picking===!!activePick&&displayFrame.bezierRoster===bezierRoster&&displayFrame.highlighted===highlightedBezierHandle()&&displayFrame.showHandles===showDraggableTargets&&displayFrame.creationActive===!!pointCreation&&displayFrame.referencePick===!!activePick&&displayFrame.themeKey===themeKey){
     displayFrame.labels(new Set())
     return
@@ -902,8 +903,17 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
   const toScreen=(p:CanvasPosition)=>worldToScreen(p,s,frame.viewport)
   // Ordinary hits share the displayed samples, including disconnected runs.
   // With names and arrows off, defer the full projection until the first hit.
+  const resolver=draggable&&navigationData?createNumericDragCandidates(d,s,navigationData,true):undefined
+  const draggablePoints=resolver&&draggable?d.points.flatMap(p=>{
+    if(!draggable.has(p.elementId))return []
+    const screen=toScreen(p),candidate=resolver(screen)
+    // Same actual center hit admission as ordinary drag, including any
+    // coincident fixed/other point and selected alias. No new drag model.
+    return candidate&&JSON.stringify(candidate.output.path)===p.elementId?[{id:p.elementId,name:p.name,screen}]:[]
+  }):[]
+  const draggablePointIds=showDraggableTargets?new Set(draggablePoints.map(p=>p.id)):undefined
   let projection:ReturnType<typeof hitProjection>|undefined
-  const ordinary=()=>projection??=hitProjection(d,null)
+  const ordinary=()=>projection??=hitProjection(d,null,draggablePointIds)
   const allPaths=display.showCanvasGeometryNames||display.showCanvasDirectionArrows
   const pathIds=selectionIds??(selected?new Set([selected]):undefined)
   const paths=allPaths?displayPaths(ordinary()):pathIds?.size?displayPaths(screenPaths(d,toScreen,pathIds)):[]
@@ -919,15 +929,6 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
   // Hover menu needs to know which normally hidden point captions can be
   // shown transiently. Keep every hit/selection/measurement row unchanged.
   for(const id of hiddenNames??[])obscuredPointNames.add(id)
-  const resolver=draggable&&navigationData?createNumericDragCandidates(d,s,navigationData,true):undefined
-  const draggablePoints=resolver&&draggable?d.points.flatMap(p=>{
-    if(!draggable.has(p.elementId))return []
-    const screen=toScreen(p),candidate=resolver(screen)
-    // Same actual center hit admission as ordinary drag, including any
-    // coincident fixed/other point and selected alias. No new drag model.
-    return candidate&&JSON.stringify(candidate.output.path)===p.elementId?[{id:p.elementId,name:p.name,screen}]:[]
-  }):[]
-  const draggablePointIds=showDraggableTargets?new Set(draggablePoints.map(p=>p.id)):undefined
   const range=overlap.preview?undefined:selection.range
   const path=range?.path
   const rangeFrame=range&&path?{id:JSON.stringify(path),frame:{name:path.join('.'),...containerScreenFrame(range.bounds,s,viewport)}}:undefined
@@ -1021,7 +1022,7 @@ function paint(){
     ? pendingPointer?displayFrame.hits(pendingPointer,false):stationaryHits
     : undefined
   paintDisplay(d,s,theme,shown);phase?.('overlay')
-  if(cursorHits)updatePointCursor(cursorHits)
+  if(cursorHits)updatePointCursor(display.showCanvasPoints?cursorHits:cursorHits.filter(hit=>hit.kind!=='point'||currentDraggablePointIds()?.has(hit.elementId)))
   temporaryRevealRoot.render(temporaryReveal?createElement(ImmutableGeometryRevealOverlay,{shape:temporaryReveal,size:s,viewport,theme,showPointNames:true,showGeometryNames:true}):null)
   paintRibbon(s);phase?.('ribbon')
   paintLayerPanel();phase?.('layer')
@@ -2028,8 +2029,11 @@ canvas.addEventListener('wheel',event=>{
 type PointCandidate={output:SourceOutput;origin:CanvasPosition;handle?:BezierHandle}
 function numericDragCandidate(screenPoint:CanvasPosition):PointCandidate|undefined{
   const normal=navigationData
-  if(!normal||!display.showCanvasPoints||activePick||activeDrag||provisionalDisplay||commitDisplay)return undefined
-  return createNumericDragCandidates(data(),size(),normal)(screenPoint)
+  if(!normal||activePick||activeDrag||provisionalDisplay||commitDisplay)return undefined
+  const explicit=display.showCanvasPoints?undefined:currentDraggablePointIds()
+  if(!display.showCanvasPoints&&!explicit?.size)return undefined
+  const candidate=createNumericDragCandidates(data(),size(),normal)(screenPoint)
+  return candidate&&(display.showCanvasPoints||explicit?.has(JSON.stringify(candidate.output.path)))?candidate:undefined
 }
 function createNumericDragCandidates(d:ReturnType<typeof data>,s:ViewportSize,normal:NonNullable<typeof navigationData>,batch=false){
   const rank=new Map(d.ids.map((id,index)=>[id,index]))
@@ -2236,14 +2240,20 @@ function displayPaths(samples:ReturnType<typeof screenPaths>){
   for(const {polyline,points} of samples.polylines)add(polyline,points)
   return paths
 }
-function screenGeometry(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|undefined=activePick?.kind){
+// The same current exact roster that painted a ring owns the hidden-point
+// hit. No proof exists for arbitrary suppressed points or retired frames.
+function currentDraggablePointIds(){
+  const frame=displayFrame
+  return showDraggableTargets&&draggableRoster&&frame?.current()&&frame.draggable===draggableRoster&&!pointCreation&&!activePick&&!activeCopy&&!activeDrag&&!provisionalDisplay&&!commitDisplay?frame.draggablePointIds:undefined
+}
+function screenGeometry(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|undefined=activePick?.kind,explicit=currentDraggablePointIds()){
   const bounds=size()
   const toScreen=(p:CanvasPosition)=>worldToScreen(p,bounds,viewport)
-  const points=(pick==='path'||(!display.showCanvasPoints&&pick!=='point')?[]:d.points).map(point=>({point,screen:toScreen(point)}))
+  const points=(pick==='path'?[]:display.showCanvasPoints||pick==='point'?d.points:d.points.filter(point=>explicit?.has(point.elementId))).map(point=>({point,screen:toScreen(point)}))
   return {...screenPaths(d,toScreen,pick==='point'?null:undefined),points}
 }
-function hitProjection(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|undefined=activePick?.kind){
-  const projection=screenGeometry(d,pick)
+function hitProjection(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|undefined=activePick?.kind,explicit=currentDraggablePointIds()){
+  const projection=screenGeometry(d,pick,explicit)
   return {...projection,paintRank:new Map(d.ids.map((id,index)=>[id,index]))}
 }
 function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition,projection=hitProjection(d),includeOrdinaryFill=false){
@@ -2607,7 +2617,7 @@ canvas.addEventListener('pointerup',event=>{
       clearPendingPointer(false)
       const d=data(),samples=screenGeometry(d)
       const members=canvasRectangleMemberIds({...samples,...rectangleAt(start,end)})
-      if(!display.showCanvasPoints)for(const point of d.points)d.paths.delete(point.elementId)
+      if(!display.showCanvasPoints){const explicit=currentDraggablePointIds();for(const point of d.points)if(!explicit?.has(point.elementId))d.paths.delete(point.elementId)}
       const bodyPaths=rectangleBodyPaths(geometry,d.paths)
       selection=rectangleSelection(selection,d.paths,members.filter(id=>bodyPaths.has(id)),rectangle.update)
       retireColdReveal();temporaryReveal=undefined;pendingReveal=undefined
