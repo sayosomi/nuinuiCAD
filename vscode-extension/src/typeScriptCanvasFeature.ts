@@ -149,7 +149,20 @@ function canvasSourceReader(document:vscode.TextDocument,compiler:Compiler) {
     })
     return {projectId:root,revision,files,dependencies:[]}
   }
-  return {root,canonicalPath,entryFile,snapshot,snapshotKnown,get tracked(){return tracked}}
+  // The canonical graph path is for file validation, not native document
+  // identity. An opened workspace may use a directory alias (e.g. macOS
+  // /tmp); opening the realpath would create a second TextDocument.
+  const openDocument=async(file:string)=>{
+    const actual=regular(resolve(root,...file.split('/')),root)
+    if(file===entryFile){
+      if(document.isClosed||!vscode.workspace.textDocuments.includes(document)||regular(canonicalPath(document.uri),root)!==actual)throw Error('Canvas source document changed')
+      return document
+    }
+    const uri=vscode.Uri.file(resolve(folderPath,...file.split('/')))
+    if(canonicalPath(uri)!==actual||realpathSync(uri.fsPath)!==actual)throw Error('Canvas source document path changed')
+    return vscode.workspace.openTextDocument(uri)
+  }
+  return {root,canonicalPath,entryFile,snapshot,snapshotKnown,openDocument,get tracked(){return tracked}}
 }
 
 function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel,display?:CanvasDisplayDefaults):string {
@@ -1669,7 +1682,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           originCurrent,requestCurrent,
           resolve:async()=>{
             if(file===entry.file)return
-            const filename=regular(resolve(root,...file.split('/')),root),doc=knownDocument??await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
+            const filename=regular(resolve(root,...file.split('/')),root),doc=knownDocument??await reader.openDocument(file)
             if(!originCurrent()||doc===document||canonicalPath(doc.uri)!==filename||doc.getText()!==predecessor.snapshot.files.find(source=>source.path===file)?.text||!nativeCanvasWritePermissionIsCurrent(doc))return
             const reader=canvasSourceReader(doc,compiler),snapshot=reader.snapshot('foreign-history-target'),entries=compiler.inspectCanvasEntries(snapshot,reader.entryFile)
             if(!entries.length){missingEntry=true;return}
@@ -1840,7 +1853,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(!edits.length||edits.some((edit,index)=>edit.range.start<0||edit.range.end>old.text.length||edit.range.start>edit.range.end||
             old.text.slice(edit.range.start,edit.range.end)!==edit.oldText||index>0&&(edits[index-1]!.range.end>edit.range.start||edits[index-1]!.range.start===edit.range.start))||
             [...edits].reverse().reduce((text,edit)=>text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end),old.text)!==file.text){if(pointCreation===mode)finishPointCreation();return}
-          const document=await vscode.workspace.openTextDocument(vscode.Uri.file(regular(resolve(root,...file.path.split('/')),root)))
+          const document=nativeHistoryPrototype?await reader.openDocument(file.path):await vscode.workspace.openTextDocument(vscode.Uri.file(regular(resolve(root,...file.path.split('/')),root)))
           if(!creationRequestCurrent(mode,request)||document.getText()!==old.text||vscode.workspace.fs.isWritableFileSystem(document.uri.scheme)===false){if(pointCreation===mode)finishPointCreation();return}
           const nextAuthority={...compiler.inspectPatternIdentity(plan.snapshot,entry),trusted:true}
           const privateCandidate=privateRead?await compiler.prepareSelectiveCoordinatePointCreation(plan,entry,nextAuthority):undefined
@@ -2551,7 +2564,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if('curveSide' in target&&!request.step?.curveSideStep||request.step?.curveSideStep&&!('curveSide' in target)){finishDrag(request);return}
           if(request.step&&(target.file!==request.step.file||target.site!==request.step.site||!target.writable.some(role=>role===request.step!.role)||(target.operation==='bezier'?request.step.handle!==target.handle:request.step.handle!==undefined))){stepObservation(request.step.id,'target mismatch');finishDrag(request);return}
           const filename=regular(resolve(root,...target.file.split('/')),root)
-          const document=await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
+          const document=nativeHistoryPrototype?await reader.openDocument(target.file):await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
           if(!dragCurrent(request)||(step&&step.editor.document!==document)||document.getText()!==request.snapshot.files.find(file=>file.path===target.file)?.text){if(step)stepObservation(step.id,'stale after document');finishDrag(request);return}
           if(foreignHistoryPrototype&&target.file!==entry.file){
             await switchForeignCanvas(target.file,prior,()=>dragCurrent(request),()=>finishDrag(request),document)
