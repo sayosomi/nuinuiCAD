@@ -4,7 +4,7 @@ import { sameReferenceOccurrence, invocationOccurrenceKey as occurrenceKey } fro
 import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
 import { validDemand } from './demand-receipt.ts'
-import {validSelectiveMotionFrame,verifySelectiveCartesianProposal,type SelectiveCartesianValue} from './selective-motion.ts'
+import {validSelectiveMotionFrame,verifySelectiveCartesianProposal,sameCartesianPresentationAfterEdits,type SelectiveCartesianValue} from './selective-motion.ts'
 import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt, readComputedBindingReceipt } from './browser.ts'
 import { completeTransformRosters } from './transform-invocation.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
@@ -12,7 +12,7 @@ import { matchingConstructionLedgers } from './construction-ledger.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
 import { completeConstructionUseRosters, directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters, matchingSpreadAngles, matchingScalarLedgers, validScalarUse } from './scalar-invocation.ts'
-import { isTransform, validResultKind, isEndpointOperation, validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isPairProjection } from './source-operation.ts'
+import { isTransform, validResultKind, isEndpointOperation, validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isPairProjection, privateDemandCartesianMotionGraph } from './source-operation.ts'
 import { authorized, validOffsetWarnings, selectiveMotionValues, motionNumber } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
@@ -181,7 +181,10 @@ export class PatternSession {
     if(candidate===this||before?.result!==expected||after?.result!==next||!before.selectivePlan||!after.selectivePlan||
       !before.selectiveReadNavigation||!after.selectiveReadNavigation||expected.status!=='success'||next.status!=='success'||
       !expected.demand||!next.demand||!expected.canvasGeometry||!next.canvasGeometry)return false
-    return verifySelectiveCartesianProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edits,selected,operands,expected.canvasGeometry,next.canvasGeometry)
+    return verifySelectiveCartesianProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edits,selected,operands,expected.canvasGeometry,next.canvasGeometry)&&
+      sameCartesianPresentationAfterEdits(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edits,
+        {...(before.selectivePresentation?{style:before.selectivePresentation}:{}),...(before.selectiveLayers?{layers:before.selectiveLayers}:{}),...(before.selectiveLayerOwners?{owners:before.selectiveLayerOwners}:{})},
+        {...(after.selectivePresentation?{style:after.selectivePresentation}:{}),...(after.selectiveLayers?{layers:after.selectiveLayers}:{}),...(after.selectiveLayerOwners?{owners:after.selectiveLayerOwners}:{})})
   }
 
   // Transfer an already admitted *normal private selective* source result
@@ -272,7 +275,7 @@ export class PatternSession {
     if(retained&&retained.transport!==previous)retained.transport.dispose()
   }
 
-  async run(pattern: PreparedPattern, wasm: Uint8Array, input: unknown,options?:Readonly<{freshSource?:boolean}>): Promise<ExecutionResult> {
+  async run(pattern: PreparedPattern, wasm: Uint8Array, input: unknown,options?:Readonly<{freshSource?:boolean;motionPredecessor?:Readonly<{session:PatternSession;result:ExecutionResult}>}>): Promise<ExecutionResult> {
     // Capture the exact admitted request synchronously. A caller can mutate
     // the buffer while the iframe is loading; none of that changes this run.
     let artifact:Uint8Array
@@ -303,7 +306,31 @@ export class PatternSession {
     const layerPlan=selective?.layerPresentation===true
     const layerSites=layerPlan||selective?.sourceObservationSites?selective?.presentationSites:undefined
     const certifiedLayers=!!selective?.presentationSites?.layerPublications?.length||selective?.presentationSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
-    if(selective&&(!preview||sites||pattern.reusable||transientCanvas||certifiedLayers&&!layerPlan||layerPlan&&!layerSites||freshSelectiveMotion&&(!selective.sourceObservationSites||!selective.sourceUniquePaths||!!selective.styleRevision||layerPlan||!!selective.presentationSites)||!authorized({...identity,trusted:true},selective.identity))){
+    const motionPredecessor=options?.motionPredecessor,requiresMotionPresentation=!!selective?.motion?.presentation
+    // A transient styled frame has no presentation/navigation authority of
+    // its own. It may be drawn against the accepted projection only when
+    // the exact normal private predecessor is still live at this revision.
+    const predecessor=()=>{
+      if(!motionPredecessor||motionPredecessor.session===this)return
+      const owner=motionPredecessor.session
+      owner.authorityChanged()
+      const prior=owner.latest,plan=prior?.selectivePlan
+      if(!prior||prior.result!==motionPredecessor.result||prior.result.status!=='success'||!prior.selectiveReadNavigation||!plan?.sourceObservationSites||plan.motion||
+        !plan.presentationSites||!prior.selectivePresentation||!authorized({...identity,trusted:true},prior.identity)||
+        !prior.selectiveLayers||!prior.selectiveLayerOwners||!!plan.layerPresentation!==layerPlan)return
+      return prior
+    }
+    const priorPresentation=requiresMotionPresentation?predecessor():undefined
+    const priorPlan=priorPresentation?.selectivePlan
+    const presentationScope=!!priorPlan?.sourceObservationSites&&!!priorPresentation?.selectivePresentation&&
+      privateDemandCartesianMotionGraph(priorPlan.sourceObservationSites,!!priorPlan.styleRevision)&&
+      (!priorPlan.styleRevision||compatibleStyleProjection(priorPresentation.selectivePresentation,priorPlan.styleRevision))&&
+      JSON.stringify(priorPlan.presentationSites)===JSON.stringify(selective?.presentationSites)&&
+      JSON.stringify(priorPlan.sourceObservationSites)===JSON.stringify(selective?.sourceObservationSites)
+    if(selective&&(!preview||sites||pattern.reusable||transientCanvas||certifiedLayers&&!layerPlan||layerPlan&&!layerSites||
+      freshSelectiveMotion&&(!selective.sourceObservationSites||!selective.sourceUniquePaths||!!selective.styleRevision||
+        requiresMotionPresentation!==!!selective.presentationSites||requiresMotionPresentation&&!presentationScope)||
+      !authorized({...identity,trusted:true},selective.identity))){
       this.stop();return {status:'error',diagnostic:'Invalid selective Canvas authority'}
     }
     const reuse=!!(reusable&&!this.active&&retained&&this.canRun(identity)
@@ -397,6 +424,11 @@ export class PatternSession {
           return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
         if(freshSelectiveMotion){
           if(motionValues===undefined||!validSelectiveMotionFrame(selective,result.demand,motionValues,result.canvasGeometry))return {status:'error',diagnostic:'Invalid selective motion consumption'}
+          if(requiresMotionPresentation&&(!priorPresentation||predecessor()!==priorPresentation||
+            JSON.stringify(presentation)!==JSON.stringify(priorPresentation.selectivePresentation)||
+            JSON.stringify(layers)!==JSON.stringify(priorPresentation.selectiveLayers)||
+            JSON.stringify(layerOwners)!==JSON.stringify(priorPresentation.selectiveLayerOwners)))
+            return {status:'error',diagnostic:'Selective motion presentation changed or predecessor retired'}
           // Motion never grants ordinary Source sites, read navigation or
           // Pick proof authority. Only a fresh final source run can do so.
           this.latest={identity,result}

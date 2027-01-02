@@ -5,7 +5,7 @@ import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
 import {literalNumericMetadata} from './numeric-metadata-syntax.ts'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer } from './source-sites.ts'
-import {isTransform,privateDemandSourceOperation,privateDemandPresentationOperation,privateDemandPathMembers,privateDemandCartesianMotionOperation,sourceProducesScalar,privatePairProjections,type PrivateSourceProjection} from './source-operation.ts'
+import {isTransform,privateDemandSourceOperation,privateDemandPresentationOperation,privateDemandPathMembers,privateDemandCartesianMotionGraph,sourceProducesScalar,privatePairProjections,type PrivateSourceProjection} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
 import {selectedNumericDragLiteral} from './drag-target.ts'
@@ -550,10 +550,12 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   if(observeSource&&!staticRoot)throw Error('Missing static selective Canvas topology')
   const uniqueSourceGeometryPaths=staticRoot?uniqueStaticGeometryPaths(staticRoot,possibleEdges,geometryOwners):new Map<string,readonly string[]>()
   const motionFrames=motionSite&&uniqueSourceGeometryPaths.get(motionSite.id)
-  if(motionRequest&&(!motionSite||motionEmissions.size!==operands.length||!motionFrames||hasLayer||sites.calls.some(call=>!privateDemandCartesianMotionOperation(call.operation))))
+  const styleRevision=proveStyleRevision(program,sites,sdk,identity)
+  const motionPresentation=hasLayer||sites.calls.some(call=>call.operation==='style')
+  if(motionRequest&&(!motionSite||motionEmissions.size!==operands.length||!motionFrames||!privateDemandCartesianMotionGraph(sites,!!styleRevision)))
     throw Error('Unproven selective motion topology')
   const motion:SelectiveMotionPlan|undefined=motionRequest&&motionSite&&motionFrames?{
-    site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands
+    site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands,...(motionPresentation?{presentation:true as const}:{})
   }:undefined
-  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,motion,styleRevision:motion?undefined:proveStyleRevision(program,sites,sdk,identity)}
+  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,motion,styleRevision:motion?undefined:styleRevision}
 }

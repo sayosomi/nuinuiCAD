@@ -26,7 +26,7 @@ export type SelectiveSourceAlias=Readonly<{binding:string;site:string;projection
 export type SelectiveMotionRole='x'|'y'|'dx'|'dy'
 export type SelectiveMotionRequest=Readonly<{site:string;roles:readonly SelectiveMotionRole[];path:readonly string[]}>
 export type SelectiveMotionOperand=Readonly<{role:SelectiveMotionRole;range:import('./source-sites.ts').Span;original:number|'-0'}>
-export type SelectiveMotionPlan=Omit<SelectiveMotionRequest,'roles'>&Readonly<{file:string;operands:readonly SelectiveMotionOperand[];frames:readonly string[]}>
+export type SelectiveMotionPlan=Omit<SelectiveMotionRequest,'roles'>&Readonly<{file:string;operands:readonly SelectiveMotionOperand[];frames:readonly string[];presentation?:true}>
 export type MotionNumber=number|'-0'
 export const cartesianRole=(role:SelectiveMotionRole):'dx'|'dy'=>role==='x'||role==='dx'?'dx':'dy'
 export const motionNumber=(value:number):MotionNumber=>Object.is(value,-0)?'-0':value

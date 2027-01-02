@@ -123,13 +123,19 @@ const Drawing=definePart({draw:()=>{
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
-writeFileSync(join(workspace,'selective-motion.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'selective-motion.ts'),`import {canvas,definePart,point,offset,segment${process.env.NUI_TS_MOTION_MIXED==='1'?',polar,between,polarLine,polyline,bezier,arc,through,distance':''}${process.env.NUI_TS_MOTION_STYLED==='1'?',style,layer,inLayer':''}} from '@nuinuicad/sdk'
 import {Body} from './selective-motion-body.ts'
 const Drawing=definePart({draw:()=>{
   const base=${process.env.NUI_TS_MOTION_VECTOR==='1'?'point({y:10,x:10})':'point(5+5,10)'}
   const tip=${process.env.NUI_TS_MOTION_VECTOR==='1'?'offset({from:base,dy:0,dx:20})':'offset({from:base,dx:10+10,dy:0})'}
   const unused=Body({})
-  return {drawing:{base,tip,line:segment(base,tip)}}
+  ${process.env.NUI_TS_MOTION_STYLED==='1'?`const line=segment(base,tip), points=layer('points'),cut=layer('cut'),hidden=point(17,4)
+  inLayer(base,points);inLayer(tip,points);inLayer(line,cut);style(line,{widthPx:5,color:'#ff0000'});style(hidden,{visible:false})`:''}
+  ${process.env.NUI_TS_MOTION_MIXED==='1'?`const p=polar(base,90,8), mid=between(p,tip,{ratio:.5}), q=polar(tip,90,4)
+  const ray=polarLine(mid,45,distance(base,tip)), outline=polyline([p,mid,q])
+  const curved=bezier(p,q,{startAngle:0,endAngle:45,startLength:1,endLength:2})
+  const circle=arc(p,2), passed=through(p,mid,q)`:''}
+  return {drawing:{base,tip,${process.env.NUI_TS_MOTION_STYLED==='1'?'line,hidden':'line:segment(base,tip)'}${process.env.NUI_TS_MOTION_MIXED==='1'?',p,mid,ray,outline,curved,circle,passed':''}}}
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
@@ -1534,6 +1540,88 @@ try{
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])')
     const rings=frame.locator('[data-draggable-point]')
+    if(process.env.NUI_TS_MOTION_PAINT==='1'){
+      const marker=name=>writeFileSync(join(workspace,'continuity-'+name),'ok')
+      await waitCommandStep('continuity hidden start')
+      const hidden=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='continuity hidden start')
+      const hiddenBox=await canvas.boundingBox();assert.ok(hiddenBox)
+      await canvas.focus();await window.mouse.move(hiddenBox.x+hidden.x,hiddenBox.y+hidden.y);await window.mouse.down();await window.mouse.move(hiddenBox.x+hidden.x+10,hiddenBox.y+hidden.y-10);await window.mouse.up()
+      await canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));marker('hidden-done')
+      await waitCommandStep('continuity hidden PASS')
+      for(const name of ['release','escape','viewport','away','revision','natural','noop','positive']){
+        await waitCommandStep('continuity '+name+' start')
+        const at=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='continuity '+name+' start')
+        await window.bringToFront();await canvas.focus();await waitForCanvasInput(canvas)
+        const box=await canvas.boundingBox();assert.ok(box)
+        await canvas.evaluate(el=>{globalThis.__paintPointer=undefined;el.addEventListener('pointerdown',e=>{globalThis.__paintPointer=e.pointerId},{once:true})})
+        await window.mouse.move(box.x+at.x,box.y+at.y);await window.mouse.down()
+        const pointer=await canvas.evaluate(el=>globalThis.__paintPointer)
+        assert.ok(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),'actual primary pointer capture')
+        const file=join(workspace,'continuity-'+name+'-input');writeFileSync(file+'.pending',JSON.stringify({sent:Date.now()}));renameSync(file+'.pending',file)
+        await window.mouse.move(box.x+at.x+10,box.y+at.y-10)
+        if(name==='natural'){
+          await waitCommandStep('continuity natural qualified')
+          assert.ok(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),'natural qualification preserved capture')
+          await window.mouse.up();marker('natural-released');await waitCommandStep('continuity natural PASS');continue
+        }
+        await waitCommandStep('continuity '+name+' held')
+        assert.ok(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),'same capture through actual fresh Worker delay')
+        if(name==='release'){await window.mouse.up();assert.equal(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),false);marker(name+'-pending')}
+        else if(name==='escape'){await window.keyboard.press('Escape');await window.mouse.up();assert.equal(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),false);marker(name+'-pending')}
+        else if(name==='viewport'){await window.mouse.wheel(0,100);await canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),false);await window.mouse.up();marker(name+'-pending')}
+        else if(name==='away'||name==='revision'){
+          marker(name+'-pending');await waitCommandStep('continuity '+name+' returned')
+          assert.equal(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),false,'actual capture retired before restored focus or identical source')
+          await window.mouse.up();marker(name+'-released')
+        }
+        else{
+          const latest={x:at.x+20,y:at.y-22}
+          await window.mouse.move(box.x+latest.x,box.y+latest.y)
+          marker(name+'-pending')
+          await waitCommandStep('continuity '+name+' qualified')
+          assert.ok(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),'same actual capture after qualification')
+          const row=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='continuity '+name+' qualified')
+          assert.equal(row.pointerId,pointer)
+          if(name==='noop'){await window.mouse.up();marker(name+'-released')}
+          else{
+            await window.mouse.move(box.x+latest.x+12,box.y+latest.y-16)
+            await waitCommandStep('continuity positive live')
+            await window.mouse.up()
+          }
+        }
+        await waitCommandStep('continuity '+name+' PASS')
+      }
+      const panel=frame.locator('.canvas-layer-panel')
+      await waitCommandStep('continuity layer definition')
+      await panel.locator('.canvas-layer-named-header').getByText('cut',{exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Go to Layer Definition'}).click()
+      await waitCommandStep('continuity layer assignment')
+      const disclosure=panel.getByRole('button',{name:'Individual layers for cut'})
+      if(await disclosure.getAttribute('aria-expanded')!=='true')await disclosure.click()
+      await panel.locator('.canvas-layer-details:visible').getByText('cut',{exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Go to Layer Assignment'}).click()
+    }else{
+    const styled=process.env.NUI_TS_MOTION_STYLED==='1'
+    const marker=name=>writeFileSync(join(workspace,'styled-motion-'+name),'ok')
+    const waitPaint=()=>canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+    if(styled){
+      await waitCommandStep('styled motion hide point layer')
+      await rings.first().waitFor({state:'visible',timeout:7000})
+      assert.deepEqual((await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')))).sort(),[JSON.stringify(['base']),JSON.stringify(['tip'])],'authored hidden point has no draggable ring')
+      const points=frame.locator('.canvas-layer-panel').getByRole('checkbox',{name:'Show all layers named points'})
+      await points.waitFor();await points.click();await waitPaint();assert.equal(await points.isChecked(),false)
+      assert.equal(await rings.count(),0)
+      const hit=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='styled motion hide point layer')
+      const box=await canvas.boundingBox();assert.ok(box)
+      await canvas.focus();await window.mouse.move(box.x+hit.x,box.y+hit.y);await window.mouse.down();await window.mouse.move(box.x+hit.x+10,box.y+hit.y-12);await window.mouse.up()
+      await waitPaint();marker('hidden')
+      await waitCommandStep('styled motion hidden refused')
+      await points.click();await waitPaint();assert.equal(await points.isChecked(),true)
+      const baseRing=frame.locator("[data-draggable-point='[\"base\"]']")
+      await baseRing.waitFor({state:'visible',timeout:7000})
+      const ringBox=await baseRing.boundingBox(),canvasBox=await canvas.boundingBox();assert.ok(ringBox&&canvasBox)
+      const file=join(workspace,'styled-motion-shown');writeFileSync(file+'.pending',JSON.stringify({x:ringBox.x+ringBox.width/2-canvasBox.x,y:ringBox.y+ringBox.height/2-canvasBox.y}));renameSync(file+'.pending',file)
+    }
     await waitCommandStep('selective motion rings')
     await rings.first().waitFor({state:'visible',timeout:7000})
     const names=await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')))
@@ -1563,6 +1651,18 @@ try{
       try{
         await window.mouse.move(box.x+row.x+dx,box.y+row.y-20,{steps:8})
         await waitCommandStep(name+' live')
+        if(styled){
+          assert.equal(await frame.locator('.canvas-layer-panel').getByRole('checkbox',{name:'Show all layers named points'}).isEnabled(),false,'current numeric pointer owns Layer controls')
+          const row=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step===name+' live')
+          const red=await canvas.evaluate((el,at)=>{
+            const rect=el.getBoundingClientRect(),x=Math.round(at.x*el.width/rect.width),y=Math.round(at.y*el.height/rect.height)
+            const bytes=el.getContext('2d').getImageData(x-3,y-3,7,7).data
+            let count=0;for(let i=0;i<bytes.length;i+=4)if(bytes[i]>220&&bytes[i+1]<50&&bytes[i+2]<50)count++
+            return count
+          },row.paintPoint)
+          assert.ok(red>0,'actual styled dependent red path is painted during held motion')
+          marker(name.replaceAll(' ','-')+'-red')
+        }
         if(vector&&name==='selective offset commit'){
           await window.keyboard.up('Shift')
           await waitCommandStep(name+' Shift released')
@@ -1586,26 +1686,52 @@ try{
       }
     }
     const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1'
-    const pixel=()=>canvas.evaluate(el=>Array.from(el.getContext('2d').getImageData(1,1,1,1).data))
-    const initialPixel=switchTheme?await pixel():undefined
-    const theme=async(name,kind,previous)=>{
-      if(!switchTheme)return previous
-      await waitCommandStep('selective same-window '+name)
+    // Palette is the actual resolved Canvas CSS, not a guessed theme color.
+    // Grid/paths can cross arbitrary pixels as the viewport and geometry move.
+    // Require the resolved background to dominate the real bitmap in this
+    // sparse fixture; never infer a theme switch from a changed single pixel.
+    const palette=()=>canvas.evaluate(el=>{
+      const css=getComputedStyle(el),background=css.getPropertyValue('--canvas-background').trim()
+      const probe=el.ownerDocument.createElement('canvas');probe.width=probe.height=1
+      const p=probe.getContext('2d');p.fillStyle=background;p.fillRect(0,0,1,1)
+      const rgba=Array.from(p.getImageData(0,0,1,1).data)
+      const data=el.getContext('2d').getImageData(0,0,el.width,el.height).data
+      let equal=0;for(let i=0;i<data.length;i+=4)if(rgba.every((n,j)=>data[i+j]===n))equal++
+      return {background,rgba,foreground:css.getPropertyValue('--canvas-foreground').trim(),coverage:equal/(data.length/4)}
+    })
+    const stablePalette=async(previous,restored)=>{
       const deadline=Date.now()+7000
       let result
-      do{result=await pixel();if(JSON.stringify(result)!==JSON.stringify(previous))break;await new Promise(r=>setTimeout(r,30))}while(Date.now()<deadline)
-      assert.notDeepEqual(result,previous,'actual canvas palette changed in same webview '+name)
+      do{
+        result=await palette()
+        if(result.background&&result.foreground&&result.coverage>.5&&(!previous||result.background!==previous.background)&&(!restored||result.background===restored.background&&result.foreground===restored.foreground))return result
+        await new Promise(r=>setTimeout(r,30))
+      }while(Date.now()<deadline)
+      assert.fail('Resolved Canvas palette and actual background paint not synchronized: '+JSON.stringify({result,previous,restored}))
+    }
+    let initialTheme,initialPalette
+    if(switchTheme){
+      await waitCommandStep('selective initial native theme')
+      initialTheme=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='selective initial native theme').name
+      initialPalette=await stablePalette()
+      console.log('selective resolved initial theme',initialTheme,JSON.stringify(initialPalette))
+    }
+    const theme=async(name,kind,previous,restored)=>{
+      if(!switchTheme)return previous
+      await waitCommandStep('selective same-window '+name)
+      const result=await stablePalette(previous,restored)
+      console.log('selective resolved theme',name,JSON.stringify(result))
       writeFileSync(join(workspace,'selective-theme-'+kind),'ok')
       return result
     }
     await drag('selective motion commit',false)
-    const light=await theme('Default Light+',1,initialPixel)
+    const light=await theme('Default Light+',1,initialPalette)
     await drag('selective offset commit',false)
-    const dark=await theme('Default Dark+',2,light)
-    if(switchTheme)assert.deepEqual(dark,initialPixel,'actual palette restored after same-window switch')
+    await theme(initialTheme,2,light,initialPalette)
     if(process.env.NUI_TS_MOTION_VECTOR==='1')await drag('selective vector no-op',false,false)
     await drag('selective motion cancel',true,switchTheme)
     await drag('selective motion stale',false,false)
+  }
   }
   if(testScenario==='selectiveRead'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

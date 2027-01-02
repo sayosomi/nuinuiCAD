@@ -354,6 +354,7 @@ export const CanvasLayerPanel = ({
   onGroupDefinition,
   onLayerDefinition,
   onLayerAssignment,
+  canRequestLayerNavigation,
   sourceEdits = false,
   viewOnly = false,
   sourceEditsDisabled = false,
@@ -371,6 +372,7 @@ export const CanvasLayerPanel = ({
   onGroupDefinition?: (bindingId: string) => void;
   onLayerDefinition?: (group: CanvasNamedLayerGroup | CanvasLayerRow) => void;
   onLayerAssignment?: (group: CanvasNamedLayerGroup | CanvasLayerRow) => void;
+  canRequestLayerNavigation?: (target: CanvasNamedLayerGroup | CanvasLayerRow, kind: 'definition' | 'assignment') => boolean;
   sourceEdits?: boolean;
   viewOnly?: boolean;
   sourceEditsDisabled?: boolean;
@@ -408,11 +410,11 @@ export const CanvasLayerPanel = ({
       !layer.sourceReadOnly && layer.sourceVisible !== null && layer.hasPublicOverride && layer.sourceTarget?.kind === "public";
   };
   const canNavigate = (target: LayerContextTarget) => namedMode && panelExpanded && !!onLayerDefinition &&
-    (target.kind === "name" ? namedGroups.includes(target.group) && target.group.rows.some(row => row.definition)
-      : layers.includes(target.layer) && !!target.layer.definition);
+    (target.kind === "name" ? namedGroups.includes(target.group) && (canRequestLayerNavigation?.(target.group,"definition")??target.group.rows.some(row => row.definition))
+      : layers.includes(target.layer) && (canRequestLayerNavigation?.(target.layer,"definition")??!!target.layer.definition));
   const canNavigateAssignment = (target: LayerContextTarget) => namedMode && panelExpanded && !!onLayerAssignment &&
-    (target.kind === "name" ? namedGroups.includes(target.group) && target.group.rows.some(row => row.assignmentSites?.length)
-      : layers.includes(target.layer) && !!target.layer.assignmentSites?.length);
+    (target.kind === "name" ? namedGroups.includes(target.group) && (canRequestLayerNavigation?.(target.group,"assignment")??target.group.rows.some(row => row.assignmentSites?.length))
+      : layers.includes(target.layer) && (canRequestLayerNavigation?.(target.layer,"assignment")??!!target.layer.assignmentSites?.length));
   const hasActions = (target: LayerContextTarget) => canNavigate(target) || canNavigateAssignment(target) || canReset(target);
   const currentMenu = contextMenu && hasActions(contextMenu) && !contextMenu.anchor.closest("[hidden]") ? contextMenu : null;
   const closeMenu = (menu: LayerContextMenu, restore: boolean) => {

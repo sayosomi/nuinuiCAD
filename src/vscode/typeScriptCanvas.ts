@@ -35,7 +35,7 @@ import { renderCanvasGeometry } from '../components/canvasRenderer'
 import {projectTypeScriptPresentation,projectTypeScriptStyleProjection,type TypeScriptDrawingPresentation} from '../geometry/typeScriptPresentation'
 import {styleVisibleGeometry,typeScriptRevealShape} from './typeScriptStyleVisibility'
 import {CanvasLayerPanel} from '../components/CanvasLayerPanel'
-import {typeScriptLayerPanelProps} from './typeScriptLayerPanel'
+import {typeScriptLayerPanelProps,paintLayerNavigationTargets,type PaintLayerNavigationIntent} from './typeScriptLayerPanel'
 import {acceptTypeScriptLayerView,acceptTypeScriptLayerProjectionView,changeTypeScriptLayerView,type TypeScriptLayerViewFrame} from './typeScriptLayerView'
 import {ImmutableGeometryRevealOverlay} from './ImmutableGeometryRevealOverlay'
 import type {TemporaryRevealPresentation} from './canvasTemporaryRevealGeometry'
@@ -56,7 +56,7 @@ import {typeScriptStationTraversal} from './typeScriptStationTraversal'
 import {TypeScriptNumericDrag,TypeScriptSelectiveCartesianDrag,TypeScriptPolarDrag,TypeScriptBezierDrag,TypeScriptStationDrag,TypeScriptTangentDrag,TypeScriptCurveSideStep} from './typeScriptNumericDrag'
 import type {CertifiedDragTarget,CertifiedPolarDragTarget,CertifiedBezierDragTarget,CertifiedStationDragTarget,CertifiedTangentDragTarget,CertifiedCurveSideStepTarget} from '../../packages/pattern-runtime/src/drag-target'
 import {steppedCurveSide,dragInspectionRows,encodePolarInspections,motionZeros,restoreTargetZeros,bezierMotionZeros,restoreBezierTargetZeros,restoreStationTarget,type StationTargetReceipt,restoreTangentTarget,restoreCurveSideStepTarget,type CurveSideStepReceipt,type TangentTargetReceipt,type PolarInspectionReceipt,type PolarMotionZero,type PolarTargetZero,type BezierMotionZero,type BezierTargetZero} from './typeScriptDragTransport'
-import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
+import {sameCanvasGeometry,canvasBodyKeys} from '../../packages/pattern-runtime/src/canvas-geometry'
 import {encodePointConversionGeometry} from './typeScriptPointConversionTransport'
 import { DEFAULT_CANVAS_DISPLAY, canvasDisplayDefaultsDataAttribute, decodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../state/canvasDisplayDefaults'
 import { representativeCanvasScreenRun } from '../components/canvasDirectionArrow'
@@ -88,6 +88,8 @@ export type PreviewHostMessage =
   | {type:'numericInteraction';generation:number;epoch:number;enabled:boolean;claimed?:number}
   | {type:'rangeChoice';generation:number;request:number;index?:number}
   | {type:'canvasCommand';generation:number;commandId:PreviewCanvasCommand}
+  | {type:'paintMotionGrant'|'paintMotionCancel';generation:number;gesture:number}
+  | {type:'resolvePaintLayerNavigation';generation:number;intent:PaintLayerNavigationIntent;sourceFingerprint:string}
   | {type:'canvasGrid';generation:number;grid:CanvasGridSettings}
   | {type:'draggableRoster';generation:number;request:number;paths:readonly (readonly string[])[]}
   | {type:'bezierRoster';generation:number;request:number;handles:readonly {path:readonly string[];handle:BezierHandle}[]}
@@ -106,7 +108,7 @@ export type PreviewHostMessage =
   | {type:'finishNumericDrag';generation:number;epoch:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;operation:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;selectiveEdit?:ArgumentEdit;selectiveDraft?:{scope:PrivateDraftScope;write:ArgumentEdit}}
   | ({type:'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority}&({wasm:number[];selective?:never}|{wasm?:never;selective:{edit:ArgumentEdit;site:string;role:string}}))
-  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;paintRefresh?:true;diagnostic?:string;retireArtifact?:true;retainPrivateDraft?:PrivateDraftScope;pairedSourceVersion?:number;retainNumericDrag?:number;reuseSelectiveDrag?:{request:number;sourceFingerprint:string};retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
+  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;paintRefresh?:true;paintMotion?:number;diagnostic?:string;retireArtifact?:true;retainPrivateDraft?:PrivateDraftScope;pairedSourceVersion?:number;retainNumericDrag?:number;reuseSelectiveDrag?:{request:number;sourceFingerprint:string};retainPointCreation?:number;reusePointCreation?:{run:number;request:number;sourceFingerprint:string};retainPick?:{request:number;sourceFingerprint:string}} | {type:'accept';generation:number;restorePaths?:readonly (readonly string[])[]} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;freshSource?:true;artifact:PreviewArtifactPayload}
 export type PreviewViewMessage =
   | {type:'pairedSourceReaction';generation:number;documentId:string;sourceVersion:number}
@@ -124,6 +126,14 @@ export type PreviewViewMessage =
   | {type:'pointCreationStatus';generation:number;run:number;state:string;diagnostic?:string}
   | {type:'inspectionResult';generation:number;request:number;sourceFingerprint:string;query:InspectionQuery} | {type:'inspectionCopied';generation:number;request:number;copy:string} | {type:'returnGeometryStatus';generation:number;state:string} | {type:'numericStepStatus';generation:number;request:number;state:string} | {type:'numericStepUnavailable';generation:number;epoch:number;request:number} | {type:'numericDragInputProcessed';generation:number;action:'dragStart'|'dragMove'|'dragEnd'} | {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';stepFrame?:import('../../packages/pattern-runtime/src/drag-target').StepFrame;generation:number;epoch:number;request:number;selected:SourceOutput;stepRequest?:number;polarInspections?:PolarInspectionReceipt;bezier?:{handle:BezierHandle;outputs:readonly SourceOutput[];geometry:readonly CanvasGeometry[]}}
   | {type:'paintSourceCancelled'|'previewTerminalFailure';generation:number}
+  | {type:'paintMotionRequest';generation:number;gesture:number;sourceFingerprint:string;path:readonly string[]}
+  | {type:'paintMotionCandidate';generation:number;gesture:number;selected:SourceOutput}
+  | {type:'paintMotionRetired';generation:number;gesture:number}
+  | {type:'paintMotionQualified';generation:number;gesture:number;pointerId:number}
+  | {type:'paintMotionTrace';generation:number;gesture:number;stage:string;capture:boolean;focused:boolean;scope:boolean}
+  | {type:'paintLayerNavigationRequest';generation:number;sourceFingerprint:string;intent:PaintLayerNavigationIntent}
+  | {type:'paintLayerNavigationResolved';generation:number;sourceFingerprint:string;intent:PaintLayerNavigationIntent;targets:readonly CanvasSourceTarget[]}
+  | {type:'paintLayerNavigationRetired';generation:number;sourceGeneration:number;intent:PaintLayerNavigationIntent}
   | {type:'selectionAvailability';generation:number;selectionChanged:boolean;targets:readonly {path:readonly string[];site?:string}[];available:boolean;instanceAvailable:boolean;rangeAvailable:boolean}
   | {type:'chooseRange';generation:number;request:number;labels:string[]}
   | {type:'rangeSelection';generation:number;part?:readonly string[];group?:readonly string[];paths:CanvasNavigationSelection['paths']}
@@ -155,7 +165,7 @@ const resolveCanvasTheme=createVSCodeCanvasThemeResolver()
 const observe=document.documentElement.dataset.previewObservation==='true'
 const observePaired=observe&&document.documentElement.dataset.previewPairedCapture==='true'
 let pairedPaintSequence=0
-const send=(m:PreviewViewMessage)=>{if(m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='paintLayerNavigationRetired'||m.type==='paintLayerNavigationRequest'||m.type==='paintLayerNavigationResolved'||m.type==='paintMotionRequest'||m.type==='paintMotionCandidate'||m.type==='paintMotionRetired'||m.type==='numericDragBusy'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -257,6 +267,10 @@ function paintRibbon(s:ViewportSize){
 }
 let initialEntry:string|undefined
 let awaitingPaintSource=false
+let acceptedPaintOnly:{generation:number;fingerprint:string}|undefined
+let paintMotionSequence=0
+let pendingPaintLayer:{sourceGeneration:number;fingerprint:string;intent:PaintLayerNavigationIntent}|undefined
+function retirePaintLayer(){const prior=pendingPaintLayer;pendingPaintLayer=undefined;if(prior)send({type:'paintLayerNavigationRetired',generation,sourceGeneration:prior.sourceGeneration,intent:prior.intent})}
 // Keep the private projections from the exact session that validated
 // the result. They cannot be reconstructed from public source outputs.
 function displayCandidate(owner:PatternSession,result:ExecutionResult,pattern:PreparedPattern,artifact:Uint8Array){
@@ -288,6 +302,7 @@ function paintLayerPanel(){
     current:()=>layerFrame,canOperate:layerPanelCanOperate,
     change:(accepted,action)=>{
       if(layerFrame!==accepted||!layerPanelCanOperate())return
+      retirePaintLayer()
       const next=changeTypeScriptLayerView(accepted,accepted.presentation,action)
       if(next===accepted)return
       retireTemporaryReveal();clearPendingPointer(false)
@@ -309,6 +324,12 @@ function paintLayerPanel(){
     navigate:(accepted,kind,targets)=>{
       if(layerFrame===accepted&&layerPanelCanOperate()&&accepted.sites)send({type:'layerNavigation',generation,sourceFingerprint:accepted.sites.identity.sourceFingerprint,kind,targets})
     },
+    ...(acceptedPaintOnly?.generation===generation?{paintNavigate:(accepted:TypeScriptLayerViewFrame,intent:PaintLayerNavigationIntent)=>{
+      if(layerFrame===accepted&&layerPanelCanOperate()&&acceptedPaintOnly?.generation===generation){
+        retirePaintLayer();pendingPaintLayer={sourceGeneration:generation,fingerprint:acceptedPaintOnly.fingerprint,intent}
+        send({type:'paintLayerNavigationRequest',generation,sourceFingerprint:acceptedPaintOnly.fingerprint,intent})
+      }
+    }}:{}),
     focusCanvas:()=>canvas.focus()
   })
   layerPanelRoot.render(createPortal(createElement(CanvasLayerPanel,props),viewportElement))
@@ -402,7 +423,7 @@ function beginNumericDrag(candidate:SourceOutput,stepRequest?:number,handle?:Bez
   const tangentOperation=navigationData.sites.calls.some(call=>call.id===candidate.site&&call.operation==='tangentOffset')
   const selectedPoint=polarOperation||tangentOperation?geometry.find(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(candidate.path)):undefined
   const accepted=lastDisplay?.generation===generation&&lastDisplay.data===navigationData&&!commitDisplay?lastDisplay:undefined
-  if(!accepted)return undefined
+  if(!accepted||accepted.privateResult&&!visibleGeometry().some(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(candidate.path)))return undefined
   const drag:ActiveDrag={epoch:numericEpoch,request:++dragSequence,normal:navigationData,originalGeometry:geometry,selected:candidate,privateResult:accepted.privateResult,artifact:accepted.artifact,polarOperation,tangentOperation,...(stationOperation?{stationGesture:new RelativePathStationGesture()}:{}),...(handle?{handle}:{}),...(selectedPoint?.kind==='point'?{start:selectedPoint.point}:{}),delta:{x:0,y:0},rawDelta:{x:0,y:0},released:false}
   retireTemporaryReveal();activeDrag=drag;resetCopy(true);navigationData=undefined;navigation=undefined;pendingReveal=undefined;selection=canvasSelection([candidate.path])
   const stepFrame=expression&&stepRequest!==undefined&&(polarOperation||stationOperation||tangentOperation||handle!==undefined)?{
@@ -742,6 +763,7 @@ function visibleClickMembers(mode:ReturnType<typeof rectangleUpdateMode>){
   return new Set(shown.filter(item=>display.showCanvasPoints||item.kind!=='point').map(item=>JSON.stringify(item.path)))
 }
 function commitSelection(path:readonly string[]|null,mode:ReturnType<typeof rectangleUpdateMode>='replace'){
+  retirePaintLayer();if(drag?.paintMotion)clearPendingPointer()
   selection=clickSelection(selection,path,mode,visibleClickMembers(mode))
   temporaryReveal=undefined;pendingReveal=undefined
   const single=selection.single?selection.paths[0]!:null
@@ -939,6 +961,7 @@ const refreshActiveDragFeedback=()=>{
   }
 }
 const observer=new ResizeObserver(()=>{
+  if(drag?.paintMotion&&(canvas.clientWidth!==drag.paintMotion.bounds.width||canvas.clientHeight!==drag.paintMotion.bounds.height))clearPendingPointer()
   if(drag?.rectangle&&!drag.rectangle.current())clearPendingPointer()
   paint();refreshActiveDragFeedback()
 });observer.observe(canvas)
@@ -951,16 +974,39 @@ const chromeObserver=new ResizeObserver(()=>{
 })
 chromeObserver.observe(modeChrome)
 const themeObserver=new MutationObserver(()=>{paint();refreshActiveDragFeedback()});themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number,preservePaint=false){temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);if(preservePaint){if(authority)session.retireForPresentationRevision()}else session.stop();authority=undefined;pending=undefined;stagedPreviewArtifact=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined;layerFrame=undefined}selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
-function report(error:string){send({type:'previewTerminalFailure',generation});if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number,preservePaint=false,keepPaintMotion=false){acceptedPaintOnly=undefined;temporaryReveal=undefined;computedReveals=undefined;blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;pendingRange=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;bezierRoster=new Set();bezierRosterKey='';bezierRosterGeneration=undefined;bezierRosterRequest++;bezierAcceptedGeneration=undefined;confirmedBezier=undefined;if(!keepPaintMotion)clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);if(preservePaint){if(authority)session.retireForPresentationRevision()}else session.stop();authority=undefined;pending=undefined;stagedPreviewArtifact=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];if(!retained){presentation=undefined;fillProjection=undefined;layerFrame=undefined}if(!keepPaintMotion)selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function report(error:string){retirePaintLayer();if(drag?.paintMotion)clearPendingPointer();send({type:'previewTerminalFailure',generation});if(pointCreation)endPointCreation(true);if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
   if(!message||!Number.isSafeInteger(message.generation)||message.generation!<generation)return
+  if(message.type==='resolvePaintLayerNavigation'){
+    if(message.generation!==generation||!message.intent||!message.sourceFingerprint)return
+    const prior=pendingPaintLayer;pendingPaintLayer=undefined
+    const targets=prior&&prior.sourceGeneration+1===generation&&prior.fingerprint===message.sourceFingerprint&&JSON.stringify(prior.intent)===JSON.stringify(message.intent)&&
+      layerFrame&&layerPanelCanOperate()&&layerFrame.sites?.identity.sourceFingerprint===message.sourceFingerprint?paintLayerNavigationTargets(layerFrame,message.intent):[]
+    send({type:'paintLayerNavigationResolved',generation,sourceFingerprint:message.sourceFingerprint,intent:message.intent,targets})
+    return
+  }
+  if(message.type==='paintMotionCancel'){
+    if(drag?.paintMotion?.id===message.gesture)clearPendingPointer()
+    return
+  }
+  if(message.type==='paintMotionGrant'){
+    const pointer=drag,gesture=pointer?.paintMotion
+    if(!pointer||!gesture||message.generation!==generation||gesture.id!==message.gesture||gesture.refreshGeneration!==generation||!paintMotionCurrent(pointer)||!gesture.candidate){if(gesture?.id===message.gesture)clearPendingPointer();return}
+    // Qualification belongs to this same captured pointer, never to a
+    // replacement DOM owner or an already released gesture. Discard all
+    // displacement made during the observation; future motion starts here.
+    const verified=numericDragCandidate(gesture.hit)
+    if(!verified||!sameReferenceOccurrence(verified.output,gesture.candidate.output)||JSON.stringify(verified.output.path)!==JSON.stringify(gesture.path)){clearPendingPointer();return}
+    pointer.candidate=verified;pointer.start=pointer.last;pointer.moved=false;pointer.paintQualified=true;delete pointer.paintMotion
+    send({type:'paintMotionQualified',generation,gesture:gesture.id,pointerId:pointer.id});publishCurrentContext();return
+  }
   if(message.type==='numericInteraction'){
     if(!Number.isSafeInteger(message.epoch)||message.epoch!<=numericEpoch||typeof message.enabled!=='boolean')return
     numericEpoch=message.epoch!;numericEnabled=message.enabled
     // Pointer-down precedes the movement threshold and numericDragStart.
-    if(drag?.candidate)clearPendingPointer()
+    if(drag?.candidate||drag?.paintMotion)clearPendingPointer()
     if(activeDrag&&activeDrag.request!==message.claimed)resetNumericDrag(true)
     return
   }
@@ -1005,6 +1051,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='canvasGrid'){
     if(message.generation!==generation||!message.grid)return
+    if(drag?.paintMotion&&JSON.stringify(grid)!==JSON.stringify(normalizeCanvasGridSettings(message.grid)))clearPendingPointer()
     grid=normalizeCanvasGridSettings(message.grid)
     paint()
     if(initialEntry)reportInteraction()
@@ -1113,6 +1160,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='canvasCommand'){
     if(message.generation===generation&&message.commandId){
+      retirePaintLayer();if(drag?.paintMotion)clearPendingPointer()
       const command=message.commandId
       if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows'||command==='toggleCanvasFills')toggleDisplay(command)
       else if(command==='toggleCanvasDraggableTargets')toggleDraggableTargets()
@@ -1251,7 +1299,18 @@ window.addEventListener('message',async event=>{
       complete:(frame:{consumed?:number;stepOperands?:readonly number[];values:DragMotionValues;geometry:readonly CanvasGeometry[]})=>{if(activeDrag!==drag)return;drag.final={values:frame.values,geometry:frame.geometry};status.textContent='Verifying drag…';paint();send({type:'numericDragCommit',generation,epoch:drag.epoch,request:drag.request,...drag.final,...(drag.selectiveRoles&&'dx' in frame.values?{selectiveValues:drag.selectiveRoles.map(role=>motionNumber((frame.values as NumericDragValues)[cartesianRole(role)]))}:{}),...(frame.consumed===undefined?{}:{consumed:Object.is(frame.consumed,-0)?'-0' as const:frame.consumed,stepOperands:frame.stepOperands?.map(n=>Object.is(n,-0)?'-0' as const:n)}),...('length' in frame.values?{bezierZeros:bezierMotionZeros(frame.values)}:'angle' in frame.values?{polarZeros:motionZeros(frame.values)}:'station' in frame.values?{stationNegativeZero:Object.is(frame.values.station,-0)}:'distance' in frame.values?{curveSideNegativeZero:Object.is(frame.values.distance,-0)}:{})})},
       failed:(reason:string)=>{if(activeDrag===drag)resetNumericDrag(true,true,reason)}
     }
-    drag.runner=motion&&drag.original?new TypeScriptSelectiveCartesianDrag(retained,prepared,artifact,drag.originalGeometry,drag.original,callbacks):drag.curveSide?new TypeScriptCurveSideStep(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.tangent?new TypeScriptTangentDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):prepared.stationDragTarget?new TypeScriptStationDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.bezier?new TypeScriptBezierDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.polar?new TypeScriptPolarDrag(retained,prepared,artifact,drag.originalGeometry,callbacks)
+    const motionPresentation=presentation,motionLayer=layerFrame
+    const visibleMotionTarget=(items:readonly CanvasGeometry[])=>styleVisibleGeometry(items,motionPresentation,motionLayer?.presentation)
+      .some(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(drag.selected.path))
+    const motionViewCurrent=()=>activeDrag===drag&&presentation===motionPresentation&&layerFrame===motionLayer
+    const motionRunner=motion?.presentation?{run:async(pattern:PreparedPattern,wasm:Uint8Array,input:unknown):Promise<ExecutionResult>=>{
+      if(!motionViewCurrent()||!visibleMotionTarget(geometry))return {status:'error',diagnostic:'Selective motion target is not current and visible'}
+      const result=await retained.run(pattern,wasm,input,{motionPredecessor:{session,result:drag.privateResult!}})
+      if(!motionViewCurrent())return {status:'cancelled'}
+      if(result.status==='success'&&(!result.canvasGeometry||!visibleMotionTarget(result.canvasGeometry)))return {status:'error',diagnostic:'Selective motion target is not current and visible'}
+      return result
+    },stop:()=>retained.stop()}:retained
+    drag.runner=motion&&drag.original?new TypeScriptSelectiveCartesianDrag(motionRunner,prepared,artifact,drag.originalGeometry,drag.original,callbacks):drag.curveSide?new TypeScriptCurveSideStep(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.tangent?new TypeScriptTangentDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):prepared.stationDragTarget?new TypeScriptStationDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.bezier?new TypeScriptBezierDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.polar?new TypeScriptPolarDrag(retained,prepared,artifact,drag.originalGeometry,callbacks)
       :new TypeScriptNumericDrag(retained,prepared,artifact,drag.originalGeometry,callbacks)
     drag.runner.start();updateNumericDrag(drag,drag.delta,drag.rawDelta)
     if(drag.released)drag.runner.release()
@@ -1448,6 +1507,7 @@ window.addEventListener('message',async event=>{
     return
   }
   if(message.type==='invalidate'){
+    if(pendingPaintLayer&&(!message.paintRefresh||message.generation!==pendingPaintLayer.sourceGeneration+1||message.diagnostic||message.retireArtifact))retirePaintLayer()
     // Retain only one exact existing-reference deletion explicitly proved
     // by the Host before invalidation. Detach its current admitted receipt
     // before the normal session is stopped; never keep a Worker alive.
@@ -1486,10 +1546,14 @@ window.addEventListener('message',async event=>{
     const creationVerified=keepCreation&&creation&&creation.run===pointCreation?.run&&message.generation===generation+1
       &&pointCreation.verified?.request===creation.request?pointCreation.verified:undefined
     if(pointCreation)delete pointCreation.verified
-    const retained=request!==undefined?(activeDrag?.request===request?activeDrag.final?.geometry:commitDisplayRequest===request?geometry:undefined):keepCreation?geometry:undefined
+    const held=drag?.paintMotion
+    const keepPaintMotion=!!held&&message.paintRefresh===true&&message.paintMotion===held.id&&message.generation===generation+1&&held.requested&&!!drag&&paintMotionCurrent(drag)&&!message.diagnostic&&!message.retireArtifact&&!reuse&&!privateReuse&&!creation&&!keepCreation&&!nextDraft
+    if(observe&&held&&drag)send({type:'paintMotionTrace',generation,gesture:held.id,stage:'invalidate:'+keepPaintMotion,capture:canvas.hasPointerCapture(drag.id),focused:document.activeElement===canvas&&document.hasFocus(),scope:paintMotionCurrent(drag)})
+    if(keepPaintMotion&&held)held.refreshGeneration=message.generation!
+    const retained=keepPaintMotion?geometry:request!==undefined?(activeDrag?.request===request?activeDrag.final?.geometry:commitDisplayRequest===request?geometry:undefined):keepCreation?geometry:undefined
     if(pointCreation&&!keepCreation)endPointCreation()
     const sourceReactionPaint=pairedPaintSequence
-    generation=message.generation!;awaitingPaintSource=message.paintRefresh===true;startedGeneration=undefined;clear(keepCreation?pointCreationText():retained?'Applying drag…':undefined,retained,request,!message.diagnostic&&!message.retireArtifact&&!reuse&&!privateReuse&&!creation&&!keepCreation&&!retained&&!nextDraft)
+    generation=message.generation!;awaitingPaintSource=message.paintRefresh===true;startedGeneration=undefined;clear(keepCreation?pointCreationText():retained?'Applying drag…':undefined,retained,request,!message.diagnostic&&!message.retireArtifact&&!reuse&&!privateReuse&&!creation&&!keepCreation&&!retained&&!nextDraft,keepPaintMotion)
     if(observePaired&&message.pairedSourceVersion!==undefined&&pairedPaintSequence>sourceReactionPaint&&document.visibilityState==='visible')
       send({type:'pairedSourceReaction',generation,documentId:previewArtifacts.documentId,sourceVersion:message.pairedSourceVersion})
     retainedPrivateDraft=nextDraft
@@ -1548,6 +1612,7 @@ window.addEventListener('message',async event=>{
       const paths=new Set(navigationData.outputs.map(o=>JSON.stringify(o.path)))
       if(message.restorePaths.every(path=>paths.has(JSON.stringify(path))))selection=canvasSelection(message.restorePaths)
     }
+    if(current.paintOnly)acceptedPaintOnly={generation,fingerprint:current.fingerprint}
     const {tree,sites}=current
     computedReveals=navigationData?current.computed:undefined
     try{presentation=tree?projectTypeScriptPresentation(tree,geometry):(current.readOnly||current.paintOnly)&&current.styleProjection?projectTypeScriptStyleProjection(current.styleProjection,geometry):undefined;fillProjection=undefined;layerFrame=tree?acceptTypeScriptLayerView(lastAcceptedLayerFrame,current.entry,generation,tree,sites):(current.readOnly||current.paintOnly)&&current.layerProjection&&current.layerOwners?acceptTypeScriptLayerProjectionView(lastAcceptedLayerFrame,current.entry,generation,current.layerProjection,current.layerOwners,current.readOnly?.sites,undefined,current.entryFile):undefined;lastAcceptedLayerFrame=layerFrame}
@@ -1567,6 +1632,18 @@ window.addEventListener('message',async event=>{
         lastDisplay=undefined;previewWasm=undefined;previewArtifacts.retire()
       }else if(navigationData)lastDisplay={generation,...(current.readOnly?{privateResult:current.result}:{}),artifact:current.artifact,geometry,data:navigationData,viewport,presentation,layer:layerFrame}
       send({type:'acceptedDisplay',generation,sourceFingerprint:current.fingerprint,...(current.paintOnly?{paintOnly:true as const}:{}),...(artifactReceipt?{artifactReceipt}:{})})
+      const pointer=drag,gesture=pointer?.paintMotion
+      if(pointer&&gesture&&gesture.refreshGeneration===generation){
+        if(current.paintOnly||current.fingerprint!==gesture.fingerprint||!current.readOnly||!paintMotionCurrent(pointer)||!sameCanvasGeometry(gesture.geometry,geometry)){clearPendingPointer()}
+        else{
+          const candidate=numericDragCandidate(gesture.hit)
+          if(candidate&&JSON.stringify(candidate.output.path)===JSON.stringify(gesture.path)){
+            gesture.candidate=candidate
+            send({type:'paintMotionCandidate',generation,gesture:gesture.id,selected:candidate.output})
+          }else clearPendingPointer()
+        }
+      }
+
       if(navigationData){bezierAcceptedGeneration=generation;refreshBezierRoster()
         if(showDraggableTargets)requestDraggableRoster()}
     }
@@ -1596,6 +1673,7 @@ window.addEventListener('message',async event=>{
   const current=generation,sourceFingerprint=message.pattern.sourceFingerprint
   const resolution=await previewArtifacts.resolve(message.artifact)
   if(current!==generation||startedGeneration===generation||resolution.kind==='obsolete')return
+  if(pendingPaintLayer&&(!message.freshSource||sourceFingerprint!==pendingPaintLayer.fingerprint||generation!==pendingPaintLayer.sourceGeneration+1))retirePaintLayer()
   if(resolution.kind!=='resolved'){
     if(resolution.kind==='invalid'){
       previewArtifacts.retire();previewWasm=undefined;lastDisplay=undefined
@@ -1606,7 +1684,11 @@ window.addEventListener('message',async event=>{
   }
   retirePrivateDraft()
   startedGeneration=generation
-  const retained=commitDisplay?geometry:undefined;clear(pointCreation?pointCreationText():retained?'Applying drag…':undefined,retained,commitDisplayRequest,!!message.pattern.selective?.styleRevision&&!retained&&!message.freshSource);authority=message.authority
+  const retained=commitDisplay?geometry:undefined
+  const held=drag?.paintMotion
+  const keepPaintMotion=!!held&&!!drag&&held.refreshGeneration===generation&&held.fingerprint===sourceFingerprint&&message.freshSource===true&&paintMotionCurrent(drag)
+  if(observe&&held&&drag)send({type:'paintMotionTrace',generation,gesture:held.id,stage:'preview:'+keepPaintMotion,capture:canvas.hasPointerCapture(drag.id),focused:document.activeElement===canvas&&document.hasFocus(),scope:paintMotionCurrent(drag)})
+  clear(pointCreation?pointCreationText():retained?'Applying drag…':undefined,retained,commitDisplayRequest,!!message.pattern.selective?.styleRevision&&!retained&&!message.freshSource,keepPaintMotion);authority=message.authority
   previewWasm=resolution.artifact.bytes
   observedPreviewTransport=undefined
   const result=await session.run(message.pattern,previewWasm,{}, {freshSource:message.freshSource===true})
@@ -1623,6 +1705,7 @@ function reportInteraction(){if(observe)send({type:'interaction',generation,view
 // the same input event so a browser frame cannot present two viewports.
 function paintViewport(){flushSync(paint)}
 function runViewportCommand(command:PreviewViewportCommand,anchor?:CanvasPosition){
+  retirePaintLayer();if(drag?.paintMotion)clearPendingPointer()
   if(activeDrag?.step)resetNumericDrag(true,true)
   if(activeDrag)return
   clearPendingPointer()
@@ -1734,7 +1817,8 @@ const rectangleAt=(start:CanvasPosition,end:CanvasPosition)=>({
   mode:end.x>=start.x?'window' as const:'crossing' as const
 })
 type RectangleGesture={update:ReturnType<typeof rectangleUpdateMode>;current:()=>boolean;fillOrigin?:readonly string[]}
-let drag:{rectangle?:RectangleGesture;dismissedOverlap:boolean;clickMode?:ReturnType<typeof rectangleUpdateMode>;id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;stationSamples?:CanvasPosition[];zoom:number;shiftKey:boolean;mode:'ordinary'|'space-primary'|'middle'}|undefined
+type PaintMotionPointer={id:number;sourceGeneration:number;fingerprint:string;path:readonly string[];hit:CanvasPosition;geometry:readonly CanvasGeometry[];viewport:Viewport;bounds:ViewportSize;selectionKey:string;display:CanvasDisplayDefaults;grid:CanvasGridSettings;numericEpoch:number;buttons:number;requested:boolean;refreshGeneration?:number;candidate?:PointCandidate}
+let drag:{paintMotion?:PaintMotionPointer;paintQualified?:true;rectangle?:RectangleGesture;dismissedOverlap:boolean;clickMode?:ReturnType<typeof rectangleUpdateMode>;id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;stationSamples?:CanvasPosition[];zoom:number;shiftKey:boolean;mode:'ordinary'|'space-primary'|'middle'}|undefined
 function showMixedPolarFeedback(active:ActiveDrag){
   const constraint=polarConstraint(active)
   if(!constraint)return false
@@ -1773,15 +1857,26 @@ function movePoint(pointer:NonNullable<typeof drag>,position:CanvasPosition){
 function clearDragCursor(){
   viewportElement.classList.remove('is-point-dragging','is-bezier-handle-dragging')
 }
+function paintMotionCurrent(pointer:NonNullable<typeof drag>){
+  const held=pointer.paintMotion
+  return drag===pointer&&!!held&&held.buttons===1&&canvas.hasPointerCapture(pointer.id)&&document.activeElement===canvas&&document.hasFocus()&&document.visibilityState==='visible'&&
+    viewport===held.viewport&&canvas.clientWidth===held.bounds.width&&canvas.clientHeight===held.bounds.height&&display===held.display&&JSON.stringify(grid)===JSON.stringify(held.grid)&&numericEpoch===held.numericEpoch&&JSON.stringify(selection.paths)===held.selectionKey
+}
 function clearPendingPointer(publish=true){
   clearDragCursor()
   const pointer=drag
   if(pointer?.rectangle)rectangleRoot.render(null)
   dragFeedbackRoot.render(null)
   drag=undefined
+  if(pointer?.paintMotion?.requested){if(observe)send({type:'paintMotionTrace',generation,gesture:pointer.paintMotion.id,stage:'retire',capture:canvas.hasPointerCapture(pointer.id),focused:document.activeElement===canvas&&document.hasFocus(),scope:false});send({type:'paintMotionRetired',generation,gesture:pointer.paintMotion.id})}
   viewportElement.classList.remove('is-panning')
   if(pointer&&canvas.hasPointerCapture(pointer.id))canvas.releasePointerCapture(pointer.id)
-  if(pointer&&publish)publishCurrentContext()
+  if(pointer&&publish){
+    publishCurrentContext()
+    // Native pointer retirement may not repaint geometry (for example,
+    // cancel/focus loss). Reconcile the Layer controls' operation gate.
+    paintLayerPanel()
+  }
 }
 
 // The same geometry and paint-order hit test serves clicks and the actual
@@ -1964,7 +2059,7 @@ canvas.addEventListener('contextmenu',event=>{hover.clear();overlap.cancel();pub
 canvas.addEventListener('pointerleave',()=>{hover.clear();updateReferenceHover()})
 canvas.addEventListener('pointercancel',()=>{hover.clear();updateReferenceHover()})
 canvas.addEventListener('pointerdown',event=>{
-  hover.clear()
+  retirePaintLayer();hover.clear()
   const confirmed=confirmedBezier;confirmedBezier=undefined
   const dismissedOverlap=!!overlap.preview
   overlap.cancel()
@@ -2031,8 +2126,18 @@ canvas.addEventListener('pointerdown',event=>{
       }
     }else if(visibleHandleHits.length&&!confirmedGeometry)return
   }
+  let paintMotion:PaintMotionPointer|undefined
+  if(mode==='ordinary'&&event.isTrusted&&event.button===0&&event.buttons===1&&event.isPrimary&&(clickMode==='replace'||clickMode==='add')&&acceptedPaintOnly?.generation===generation&&!navigationData&&!activePick&&!activeCopy&&!commitDisplay&&!provisionalDisplay&&display.showCanvasPoints){
+    const bodies=canvasBodyKeys(geometry),bounds=size()
+    const points=visibleGeometry().filter(item=>item.kind==='point'&&bodies.has(JSON.stringify(item.path))).filter(item=>{
+      if(item.kind!=='point')return false
+      const at=worldToScreen(item.point,bounds,viewport)
+      return Math.hypot(at.x-p.x,at.y-p.y)<=POINT_HIT_RADIUS_PX
+    })
+    if(points.length===1)paintMotion={id:++paintMotionSequence,sourceGeneration:generation,fingerprint:acceptedPaintOnly.fingerprint,path:points[0]!.path,hit:p,geometry,viewport,bounds,selectionKey:JSON.stringify(selection.paths),display,grid,numericEpoch,buttons:1,requested:false}
+  }
   let rectangle:RectangleGesture|undefined
-  if(mode==='ordinary'&&!candidate&&!event.altKey&&!activePick&&!activeCopy&&!commitDisplay&&!provisionalDisplay&&geometry.length){
+  if(mode==='ordinary'&&!candidate&&!paintMotion&&!event.altKey&&!activePick&&!activeCopy&&!commitDisplay&&!provisionalDisplay&&geometry.length){
     // The shared collector already distinguishes an ordinary non-fill hit
     // from a painted interior. Use one projection/scan, not two walks of
     // the same paths on every blank pointerdown.
@@ -2046,7 +2151,7 @@ canvas.addEventListener('pointerdown',event=>{
     }
   }
   const stationCandidate=candidate&&navigationData?.sites.calls.some(call=>call.id===candidate!.output.site&&(call.operation==='between'||call.operation==='onLine'))
-  drag={rectangle,dismissedOverlap,clickMode,id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,shiftKey:event.shiftKey,mode,...(candidate?{candidate}:{}),...(stationCandidate?{stationSamples:[]}:{})}
+  drag={rectangle,dismissedOverlap,clickMode,id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,shiftKey:event.shiftKey,mode,...(paintMotion?{paintMotion}:{}),...(candidate?{candidate}:{}),...(stationCandidate?{stationSamples:[]}:{})}
   publishCurrentContext()
   if(mode!=='ordinary')viewportElement.classList.add('is-panning')
   if(event.isTrusted)canvas.setPointerCapture(event.pointerId)
@@ -2065,6 +2170,16 @@ canvas.addEventListener('pointermove',event=>{
   if(drag?.id!==event.pointerId)return
   const p=screen(event),delta={x:p.x-drag.start.x,y:p.y-drag.start.y}
   drag.shiftKey=event.shiftKey
+  if(drag.paintMotion){
+    const held=drag.paintMotion
+    held.buttons=event.buttons;drag.last=p
+    if(!event.isTrusted||!paintMotionCurrent(drag)){clearPendingPointer();return}
+    if(!held.requested&&Math.hypot(delta.x,delta.y)>3){
+      held.requested=true
+      send({type:'paintMotionRequest',generation,gesture:held.id,sourceFingerprint:held.fingerprint,path:held.path})
+    }
+    return
+  }
   if(drag.rectangle){
     if(!drag.rectangle.current()){clearPendingPointer();return}
     drag.moved ||= Math.hypot(delta.x,delta.y)>=RECTANGLE_DRAG_THRESHOLD_PX
@@ -2119,6 +2234,8 @@ canvas.addEventListener('pointerup',event=>{
     return
   }
   if(drag?.id!==event.pointerId)return
+  if(drag.paintMotion?.requested||drag.paintQualified&&!drag.moved){clearPendingPointer();return}
+  if(drag.paintMotion)delete drag.paintMotion
   const {moved,mode,clickMode,start,dismissedOverlap,rectangle,candidate}=drag
   if(rectangle){
     const end=screen(event),distance=Math.hypot(end.x-start.x,end.y-start.y)
@@ -2144,6 +2261,9 @@ canvas.addEventListener('pointerup',event=>{
   clearDragCursor()
   dragFeedbackRoot.render(null)
   drag=undefined
+  // Ordinary moved/declined pointer-up has no geometry paint below.
+  // The memoized panel gate must nevertheless follow released ownership.
+  paintLayerPanel()
   if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick){publishCurrentContext();return}
   const anchor=screen(event)
   // A selected standalone control is not a blank Canvas body. On a genuine
@@ -2211,7 +2331,7 @@ window.addEventListener('keyup',event=>{
   else requestKeyboardPick('apply')
 },{capture:true})
 const cancelFocusedGesture=()=>{
-  cancelCreationPointer();hover.clear()
+  retirePaintLayer();cancelCreationPointer();hover.clear()
   overlap.cancel()
   const interrupted=activePick?.keyboard&&!activePick.keyboard.items?activePick:undefined
   clearSpacePan();cancelQueuedKeyboardPick()
@@ -2264,7 +2384,7 @@ canvas.addEventListener('keydown',event=>{
     if(action){event.preventDefault();event.stopPropagation();requestKeyboardPick(action);return}
     if(event.key==='Enter'){event.preventDefault();event.stopPropagation();spaceInput.cancelTap();if(!event.repeat)confirmReferencePick(activePick);return}
   }
-  if(event.key==='Escape'){clearSpacePan();cancelQueuedKeyboardPick();if(awaitingPaintSource){awaitingPaintSource=false;send({type:'paintSourceCancelled',generation});event.preventDefault();event.stopPropagation();return}}
+  if(event.key==='Escape'){clearSpacePan();cancelQueuedKeyboardPick();if(awaitingPaintSource){awaitingPaintSource=false;retirePaintLayer();if(drag?.paintMotion)clearPendingPointer();send({type:'paintSourceCancelled',generation});event.preventDefault();event.stopPropagation();return}}
   if(event.key==='Escape'&&activeDrag){clearPendingPointer();resetNumericDrag(true,true);event.preventDefault();return}
   if(event.key==='Escape'&&drag){
     clearPendingPointer()

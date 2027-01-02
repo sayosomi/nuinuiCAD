@@ -2,7 +2,7 @@ import {describe,expect,it,vi} from 'vitest'
 import type {ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
 import type {SourceSites} from '../../packages/pattern-runtime/src/source-sites'
 import {acceptTypeScriptLayerView,changeTypeScriptLayerView,type TypeScriptLayerViewAction,type TypeScriptLayerViewFrame} from './typeScriptLayerView'
-import {typeScriptLayerPanelProps} from './typeScriptLayerPanel'
+import {typeScriptLayerPanelProps,paintLayerNavigationTargets,type PaintLayerNavigationIntent} from './typeScriptLayerPanel'
 
 const tree:ReturnedParts={
  parts:[{path:[],parent:-1,object:0,frames:[{site:'root',instance:'root',definition:1,ordinal:0}],start:0,end:2}],
@@ -80,5 +80,32 @@ describe('shared TypeScript panel adapter',()=>{
   current=acceptTypeScriptLayerView(current,'entry',2,certified,sites)
   props.onLayerDefinition?.(group)
   expect(navigate).toHaveBeenCalledTimes(2)
+ })
+ it('paint-only row and group carry intent but need exact current fresh owner roster for source locations',()=>{
+  const span={start:10,end:20},common={file:'piece.ts',fileHash:'hash',call:span,calleeEnd:14,argsStart:15,arguments:[]}
+  const sites:SourceSites={identity:{projectId:'project',revision:'2',sourceFingerprint:'fresh',entry:{file:'entry.ts',exportName:'view'},dependencies:[]},helpers:[],calls:[
+    {...common,id:'def',operation:'layer',layerDeclaration:{name:'cut'}},
+    {...common,id:'a',operation:'inLayer',presentation:{part:span,owner:span,path:['a'],kind:'body',mode:'inline'}},
+    {...common,id:'b',operation:'inLayer',presentation:{part:span,owner:span,path:['b'],kind:'body',mode:'inline'}}
+  ]}
+  const certified:ReturnedParts={...tree,layers:{...tree.layers!,definitions:tree.layers!.definitions.map(d=>({...d,site:'def'}))}}
+  let current=acceptTypeScriptLayerView(undefined,'entry',1,certified),intent:PaintLayerNavigationIntent|undefined
+  const navigate=vi.fn(),paintNavigate=vi.fn((_frame:TypeScriptLayerViewFrame,request:PaintLayerNavigationIntent)=>{intent=request})
+  const props=typeScriptLayerPanelProps(current,0,{current:()=>current,canOperate:()=>true,change:vi.fn(),navigate,paintNavigate,focusCanvas:vi.fn()})
+  const group=current.presentation.namedGroups!.find(g=>g.name==='cut')!
+  expect(props.canRequestLayerNavigation?.(group,'definition')).toBe(true)
+  props.onLayerDefinition?.(group)
+  expect(navigate).not.toHaveBeenCalled()
+  expect(intent?.rows).toEqual(['one','two'])
+  expect(paintLayerNavigationTargets(current,intent!)).toEqual([])
+  current=acceptTypeScriptLayerView(current,'entry',2,certified,sites)
+  expect(paintLayerNavigationTargets(current,intent!)).toEqual([{kind:'call',site:'def'}])
+  const hidden=changeTypeScriptLayerView(current,current.presentation,{target:'row',key:'one',action:'toggle'})
+  expect(paintLayerNavigationTargets(hidden,intent!)).toEqual([])
+  expect(paintLayerNavigationTargets(current,{...intent!,rows:['one']})).toEqual([])
+  expect(paintLayerNavigationTargets(current,{...intent!,name:'other'})).toEqual([])
+  const row=current.presentation.layers.find(r=>r.id==='one')!
+  expect(paintLayerNavigationTargets(current,{...intent!,kind:'assignment',rows:[row.id],name:undefined} as PaintLayerNavigationIntent)).toEqual([{kind:'call',site:'a'}])
+
  })
 })

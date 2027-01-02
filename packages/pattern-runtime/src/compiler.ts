@@ -9,7 +9,7 @@ import { completeFixedConstructionUses } from './fixed-construction-invocation.t
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
-import { isTransform, validSourceProjection, isEndpointOperation, sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer, privateDemandSourceOperation, privateDemandCartesianMotionOperation } from './source-operation.ts'
+import { isTransform, validSourceProjection, isEndpointOperation, sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer, privateDemandSourceOperation, privateDemandCartesianMotionGraph } from './source-operation.ts'
 import { build } from 'esbuild'
 import type { Plugin } from 'esbuild'
 import { readFileSync } from 'node:fs'
@@ -299,12 +299,13 @@ async function selectiveAuthorFactory(entry:Entry,sources:ReadonlyMap<string,str
   if(!meta||!Object.keys(meta.inputs).length||!Object.keys(meta.inputs).every(input=>input.startsWith('motion-author:')&&proved.has(input.slice(14)))
     ||Object.values(meta.outputs).some(output=>output.imports.some(item=>!item.external||!allowed.has(item.path))))
     throw Error('Unproven motion author bundle')
-  return `import * as publicSdk from '@nuinuicad/sdk';import * as privateSdk from '@nuinuicad/sdk/development';
+  const executableInputs=new Set(Object.values(meta.outputs).flatMap(output=>Object.entries(output.inputs).filter(([,input])=>input.bytesInOutput>0).map(([input])=>'pattern:'+input.slice(14))))
+  return {executableInputs,source:`import * as publicSdk from '@nuinuicad/sdk';import * as privateSdk from '@nuinuicad/sdk/development';
 export function createSelectiveAuthor(){
   const require=name=>{if(name==='@nuinuicad/sdk')return publicSdk;if(name==='nui:source-trace')return privateSdk;throw Error('Unapproved motion author import')};
   ${compiled.outputFiles[0]!.text}
   return __nuiAuthorExports;
-}`
+}`}
 }
 
 type PrepareOptions = Readonly<{ onCanvasDiscovery?:(data:CanvasSourceDiscovery)=>void; selective?:boolean; selectiveObserveSource?:boolean; selectiveMotion?:SelectiveMotionRequest; forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;stepFrame?:import('./drag-target.ts').StepFrame;expressionStep?:import('./expression-step.ts').ExpressionStep;curveSideStep?:true|'choice';bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }>
@@ -480,7 +481,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
         }
       })
       b.onLoad({filter: /.*/}, args => {
-        if (args.namespace === 'bootstrap') return { contents:args.path==='nui:motion-author'&&motionAuthor?motionAuthor:bootstrap, loader:'js' }
+        if (args.namespace === 'bootstrap') return { contents:args.path==='nui:motion-author'&&motionAuthor?motionAuthor.source:bootstrap, loader:'js' }
         const files = args.namespace === 'pattern' ? sources : args.namespace === 'sdk' ? sdk : deps.get(args.namespace.slice(4))?.files
         const text = files?.get(args.path)
         if (text === undefined) return { errors: [{ text: 'Missing sealed module' }] }
@@ -522,7 +523,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
   // Deliberately omit argument spans, binding tables and edit helpers.
-  const executableInputs=new Set(Object.values(result.metafile?.outputs??{}).flatMap(output=>Object.entries(output.inputs).filter(([,entry])=>entry.bytesInOutput>0).map(([input])=>input)))
+  const executableInputs=motionAuthor?.executableInputs??new Set(Object.values(result.metafile?.outputs??{}).flatMap(output=>Object.entries(output.inputs).filter(([,entry])=>entry.bytesInOutput>0).map(([input])=>input)))
   const selectiveRootLayers=demandPlan?.sites.calls.filter(call=>call.operation==='layer'&&call.layerDeclaration&&!call.layerDeclaration.part&&executableInputs.has('pattern:'+call.file)).map(call=>call.id)
   const presentationSites=demandPlan&&selectivePresentation?{identity:demandPlan.sites.identity,...(selectiveRootLayers?.length?{rootLayerSites:Object.freeze(selectiveRootLayers)}:{}),...(demandPlan.sites.layerPublications?{layerPublications:demandPlan.sites.layerPublications}:{}),calls:demandPlan.sites.calls.map(({id,operation,file,call,presentation,definition,layerDeclaration,layerOperand})=>({id,operation,file,call,...(presentation?{presentation}:{}),...(definition?{definition}:{}),...(layerDeclaration?{layerDeclaration}:{}),...(layerOperand?{layerOperand}:{})}))}:undefined
   const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.motion?{motion:demandPlan.motion}:{}),...(options.selectiveObserveSource?{sourceObservationSites:demandPlan.sites,sourcePublicPaths:demandPlan.publicSourcePaths,sourceAliases:demandPlan.sourceAliases,sourceRecordPaths:demandPlan.sourceRecordPaths,sourceUniquePaths:[...demandPlan.uniqueSourceGeometryPaths].map(([site,frames])=>({site,frames}))}:{}),...(demandPlan.hasLayer?{layerPresentation:true as const}:{}),...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle,(demandPlan.hasLayer||options.selectiveObserveSource)?presentationSites:undefined)}:{}),...(presentationSites?{presentationSites}:{}),calls:demandPlan.sites.calls.map(
@@ -545,7 +546,7 @@ type PrivateCartesianTarget={request:SelectiveMotionRequest;target:import('./dra
 function selectiveCartesianResolver(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,onlyRole?:'dx'|'dy'){
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   const sites=plan.sourceObservationSites
-  if(!sites||plan.motion||sites.calls.some(call=>!privateDemandCartesianMotionOperation(call.operation))||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
+  if(!sites||plan.motion||!privateDemandCartesianMotionGraph(sites,!!plan.styleRevision)||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
   const paths=new Map(plan.sourceUniquePaths?.map(row=>[row.site,row.frames]))
   const calls=new Map(sites.calls.filter(call=>call.operation==='point'||call.operation==='offset').map(call=>[call.id,call]))
   const hashes=new Map<string,string>(),literalCache=new Map<string,ReturnType<typeof cartesianDragLiterals>>()

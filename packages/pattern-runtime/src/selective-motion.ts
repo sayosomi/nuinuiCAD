@@ -2,9 +2,12 @@ import type {DemandReceipt,CanvasGeometry,SourceOutput} from '@nuinuicad/sdk/dev
 import {canonicalMotionRoles,motionNumber} from './contracts.ts'
 import type {SelectivePlan,SelectiveMotionPlan,SelectiveMotionRole,SelectiveMotionOperand} from './contracts.ts'
 import {sameReferenceOccurrence} from './source-occurrence.ts'
-import {siteAfterEdits,correspondsEdits} from './reference-pick.ts'
+import {siteAfterEdits,correspondsEdits,indexCallsAfterEdits} from './reference-pick.ts'
 import type {ArgumentEdit} from './source-sites.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
+import {privateDemandCartesianMotionGraph} from './source-operation.ts'
+import type {DrawingStyleProjection,DrawingLayerProjection,DrawingLayerOwners} from './returned-parts.ts'
+import {remapDrawingFrames,reviseStyleLayerProjection,reviseStyleLayerOwners} from './style-revision-cache.ts'
 
 const samePath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((key,index)=>key===b[index])
 
@@ -13,7 +16,7 @@ const samePath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a
 // and operand rather than just accepting an echoed motion value.
 export function validSelectiveMotionFrame(plan:SelectivePlan,receipt:DemandReceipt,values:readonly number[],geometry:readonly CanvasGeometry[]):boolean{
   const motion=plan.motion,sites=plan.sourceObservationSites,observation=receipt.sourceObservation
-  if(!motion||!sites||!observation||!Array.isArray(motion.operands)||values.length!==motion.operands.length||!values.every(Number.isFinite)||!Array.isArray(motion.path)||!motion.path.length)return false
+  if(!motion||!sites||!privateDemandCartesianMotionGraph(sites,!!motion.presentation||!!plan.styleRevision)||!!motion.presentation!==!!plan.presentationSites||!observation||!Array.isArray(motion.operands)||values.length!==motion.operands.length||!values.every(Number.isFinite)||!Array.isArray(motion.path)||!motion.path.length)return false
   const call=sites.calls.find(c=>c.id===motion.site&&c.file===motion.file&&(c.operation==='point'||c.operation==='offset'))
   const frame=plan.sourceUniquePaths?.find(row=>row.site===motion.site)
   if(!call||!frame||!samePath(frame.frames,motion.frames)||!canonicalMotionRoles(motion.operands.map(o=>o.role),call.operation)||
@@ -41,7 +44,7 @@ export type SelectiveCartesianValue=Readonly<{role:SelectiveMotionRole;original:
 export function verifySelectiveCartesianProposal(before:SelectivePlan,after:SelectivePlan,oldReceipt:DemandReceipt,newReceipt:DemandReceipt,
   edits:readonly ArgumentEdit[],selected:SourceOutput,operands:readonly SelectiveCartesianValue[],oldGeometry:readonly CanvasGeometry[],newGeometry:readonly CanvasGeometry[]):boolean{
   const b=before.sourceObservationSites,a=after.sourceObservationSites
-  if(before.motion||after.motion||!b||!a||oldReceipt.identity!==JSON.stringify(before.identity)||newReceipt.identity!==JSON.stringify(after.identity)||
+  if(before.motion||after.motion||!b||!a||!privateDemandCartesianMotionGraph(b,!!before.styleRevision)||!privateDemandCartesianMotionGraph(a,!!after.styleRevision)||!!before.presentationSites!==!!after.presentationSites||oldReceipt.identity!==JSON.stringify(before.identity)||newReceipt.identity!==JSON.stringify(after.identity)||
     !operands.every(o=>Number.isFinite(o.original)&&Number.isFinite(o.value)))return false
   const sorted=[...edits].sort((x,y)=>x.range.start-y.range.start)
   if(!sorted.length||sorted.length!==operands.filter(o=>!Object.is(o.original,o.value)).length||sorted.some((edit,i)=>i>0&&sorted[i-1]!.range.end>edit.range.start))return false
@@ -67,10 +70,41 @@ export function verifySelectiveCartesianProposal(before:SelectivePlan,after:Sele
   const motion=(plan:SelectivePlan,site:string,items:readonly SelectiveMotionOperand[]):SelectiveMotionPlan|undefined=>{
     const frames=plan.sourceUniquePaths?.find(row=>row.site===site)
     if(!frames)return
-    return {site,path:selected.path,frames:frames.frames,file:oldCall.file,operands:items}
+    return {site,path:selected.path,frames:frames.frames,file:oldCall.file,operands:items,...(plan.presentationSites?{presentation:true as const}:{})}
   }
   const beforeMotion=motion(before,selected.site,first),afterMotion=motion(after,next,last)
   return !!beforeMotion&&!!afterMotion&&
     validSelectiveMotionFrame({...before,motion:beforeMotion},oldReceipt,operands.map(o=>o.original),oldGeometry)&&
     validSelectiveMotionFrame({...after,motion:afterMotion},newReceipt,operands.map(o=>o.value),newGeometry)
+}
+
+// A fresh final source run owns its own current presentation. Compare the
+// prior actual projections through the exact committed literal edits; this
+// is verification only, never a new returned-Part or presentation receipt.
+export function sameCartesianPresentationAfterEdits(before:SelectivePlan,after:SelectivePlan,oldReceipt:DemandReceipt,newReceipt:DemandReceipt,edits:readonly ArgumentEdit[],
+  prior:{style?:DrawingStyleProjection;layers?:DrawingLayerProjection;owners?:DrawingLayerOwners},
+  current:{style?:DrawingStyleProjection;layers?:DrawingLayerProjection;owners?:DrawingLayerOwners}):boolean{
+  if(!before.presentationSites&&!after.presentationSites)return !prior.style&&!prior.layers&&!prior.owners&&!current.style&&!current.layers&&!current.owners
+  const b=before.sourceObservationSites,a=after.sourceObservationSites
+  if(!b||!a||!before.presentationSites||!after.presentationSites||!prior.style||!prior.layers||!prior.owners||!current.style||!current.layers||!current.owners||b.calls.length!==a.calls.length)return false
+  const index=indexCallsAfterEdits(a,edits),sites=new Map<string,{site:string;operation:string}>(),seen=new Set<string>()
+  for(const row of b.calls){
+    const site=index(row)
+    if(!site||seen.has(site))return false
+    seen.add(site);sites.set(row.id,{site,operation:row.operation})
+  }
+  const mapped=remapDrawingFrames(oldReceipt.frames,sites)
+  if(!mapped||JSON.stringify(mapped.frames)!==JSON.stringify(newReceipt.frames))return false
+  const styles=prior.style.styles.map(row=>{
+    const site=sites.get(row.site)
+    return site?.operation==='style'?{...row,site:site.site}:undefined
+  })
+  if(styles.some(row=>!row))return false
+  const layers=reviseStyleLayerProjection(prior.layers,oldReceipt.frames,mapped)
+  return !!layers&&JSON.stringify({bodies:prior.style.bodies,styles})===JSON.stringify(current.style)&&
+    JSON.stringify(layers.bodies)===JSON.stringify(current.layers.bodies)&&
+    JSON.stringify(layers.layers?.definitions)===JSON.stringify(current.layers.layers?.definitions)&&
+    JSON.stringify(layers.layers?.applications)===JSON.stringify(current.layers.layers?.applications)&&
+    JSON.stringify(layers.layers?.published)===JSON.stringify(current.layers.layers?.published)&&
+    JSON.stringify(reviseStyleLayerOwners(prior.owners,mapped))===JSON.stringify(current.owners)
 }
