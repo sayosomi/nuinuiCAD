@@ -8,7 +8,12 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { PreviewViewMessage } from './typeScriptCanvas'
 
 const {run,paint,returnedParts}=vi.hoisted(()=>({run:vi.fn(),paint:vi.fn(),returnedParts:vi.fn()}))
-vi.mock('../../packages/pattern-runtime/src/session',()=>({PatternSession:class {run=run;returnedParts=returnedParts;computedReveals(){return undefined}stop(){}}}))
+// Keep the session's actual lifecycle and opaque custody API. Only the ordinary
+// synthetic Worker result and returned-Part roster are substituted for this UI test.
+vi.mock('../../packages/pattern-runtime/src/session',async importOriginal=>{
+  const actual=await importOriginal<typeof import('../../packages/pattern-runtime/src/session')>()
+  return {...actual,PatternSession:class extends actual.PatternSession {run=run;returnedParts=returnedParts}}
+})
 vi.mock('../components/canvasRenderer',()=>({renderCanvasGeometry:paint}))
 vi.mock('./VSCodeCanvasRibbonOverlay',()=>({VSCodeCanvasRibbonOverlay:()=>null}))
 
