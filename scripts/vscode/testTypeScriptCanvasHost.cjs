@@ -6041,7 +6041,7 @@ const testStyleVisibility=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 const testComputedReveal=async()=>{
-  const privateRead=process.env.NUI_TS_PRIVATE_COMPUTED==='1'
+  const privateRead=process.env.NUI_TS_PRIVATE_COMPUTED==='1',coldRead=privateRead&&process.env.NUI_TS_COLD_COMPUTED==='1'
   if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('computed-reveal.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0)
@@ -6064,9 +6064,31 @@ const testComputedReveal=async()=>{
     assert.deepEqual(receipt.paths,[]);assert.deepEqual(receipt.selectedPaths,[['anchor']])
     await until(canvasActive,'computed Reveal focus')
   }
-  for(const name of privateRead?['hidden','hiddenPoint','hiddenOffset']:['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
+  for(const name of privateRead?['hidden','hiddenPoint','hiddenOffset',...(coldRead?['coldPoint','coldOffset']:[])]:['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
     await reveal(name);write({step:'computed reveal '+name});await barrier(name)
     assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+    if(coldRead){
+      const verified=(await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='coldProbeVerified'&&o.request===lastRequest)
+      if(name==='coldPoint'||name==='coldOffset'){
+        const count=name==='coldPoint'?1:2,point=name==='coldPoint'?{x:20,y:8}:{x:25,y:10}
+        assert.ok(verified,'actual isolated cold probe receipt');assert.equal(verified.selectiveNativeCalls,count);assert.equal(verified.selectiveNativeDispatches,count)
+        assert.deepEqual(verified.geometry,[{path:[],kind:'point',point}])
+      }else assert.equal(verified,undefined,'already demanded overlay never opens a cold probe')
+    }
+  }
+  if(coldRead){
+    await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+    try{
+      const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false}),at=original.indexOf('coldPoint=')
+      source.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+'coldPoint'.length))
+      await cmd('nuinuiCAD.revealInCanvas')
+      const held=await until(async()=> (await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='coldProbeArrived'&&o.request>lastRequest&&o.success),'actual held cold probe terminal')
+      source.selection=new vscode.Selection(doc.positionAt(original.indexOf('anchor=')),doc.positionAt(original.indexOf('anchor=')+6))
+      await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+      assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).some(o=>o.type==='coldProbeVerified'&&o.request===held.request),'stale held cold probe never publishes')
+      assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+      write({step:'computed stale probe dismissed'});await barrier('stale')
+    }finally{await cmd('nuinuiCAD.testTsCanvasHoldPick',false)}
   }
   assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,beforeReveals,'computed Reveal does not trigger another preview')
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
@@ -6077,6 +6099,13 @@ const testComputedReveal=async()=>{
   write({step:'computed active Pick ready'});await barrier('pick-ready')
   await click(ready,30,15)
   await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===ready.request&&o.status==='noHit'},'non-emitted Point denied by ordinary active Pick')
+  if(coldRead){
+    const noHits=async()=> (await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='referencePickStatus'&&o.request===ready.request&&o.status==='noHit').length
+    for(const [x,y] of [[20,8],[25,10]]){
+      const before=await noHits();await click(ready,x,y)
+      await until(async()=>await noHits()>before,'cold target denied by ordinary active Pick')
+    }
+  }
   assert.equal(doc.getText(),original);write({step:'computed Pick rejected'})
   await click(ready,34,16)
   await confirmPick(ready)
@@ -6090,10 +6119,10 @@ const testComputedReveal=async()=>{
   await click(view,0,0)
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='anchor'},'restore computed prior anchor')
   write({step:'computed visible Pick and Undo'})
-  await reveal('hidden');write({step:'computed reveal escape'});await barrier('escape')
+  await reveal(coldRead?'coldPoint':'hidden');write({step:'computed reveal escape'});await barrier('escape')
   await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
   await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='point(0,0)','computed Escape preserves ordinary anchor F12')
-  await reveal(privateRead?'hiddenOffset':'hiddenCurve');write({step:'computed reveal revision'});await barrier('revision')
+  await reveal(coldRead?'coldOffset':privateRead?'hiddenOffset':'hiddenCurve');write({step:'computed reveal revision'});await barrier('revision')
   const changed=original.replace('offset(anchor,15,25)','offset(anchor,16,26)')
   await replace(doc,changed)
   view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
@@ -6103,7 +6132,7 @@ const testComputedReveal=async()=>{
   assert.equal(doc.getText(),changed)
   await cmd('workbench.action.closeAllEditors')
   if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',false)
-  write({step:'computed overlay Reveal, noHit, exact visible Pick and Undo, Escape/revision dismissal PASS',privateRead})
+  write({step:'computed overlay Reveal, noHit, exact visible Pick and Undo, Escape/revision dismissal PASS',privateRead,coldRead})
 }
 const testLayerPanel=async()=>{
   const priorTabs=vscode.window.tabGroups.all.flatMap(group=>group.tabs).filter(tab=>tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))

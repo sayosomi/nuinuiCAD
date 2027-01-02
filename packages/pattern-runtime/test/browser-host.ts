@@ -1,6 +1,8 @@
+import type {ColdProbePreparation} from '../src/cold-probe-contract.ts'
+import type {ExecutionResult} from '../src/contracts.ts'
 import { captureParts } from './capture-parts.ts'
 // Trusted test fixture, loaded in the host page, never in the author's Worker.
-import { BrowserWorkerTransport } from '../src/browser.ts'
+import { BrowserWorkerTransport,prepareColdProbeRequest } from '../src/browser.ts'
 import { PatternSession, claimSelectiveDraftPredecessor, retireSelectiveDraftPredecessor } from '../src/session.ts'
 import {createPartRangeResolver} from '../../../src/vscode/typeScriptCanvasBelonging.ts'
 import {TypeScriptSelectiveCartesianDrag} from '../../../src/vscode/typeScriptNumericDrag.ts'
@@ -20,8 +22,11 @@ function decodeFixtureArtifact(wasm:FixtureArtifact):Uint8Array<ArrayBuffer> {
 let authority: ExecutionAuthority
 let session: PatternSession
 let transports: BrowserWorkerTransport[] = []
+const coldHolds=new Map<number,{ready:boolean;release?:()=>void}>()
+const coldSessions=new Map<number,{session:PatternSession;expected:ExecutionResult;traffic:BrowserWorkerTransport[]}>()
 function reset(next: ExecutionAuthority, timeoutMs: number) {
   session?.stop()
+  for(const row of coldSessions.values())row.session.stop();coldSessions.clear();for(const hold of coldHolds.values())hold.release?.();coldHolds.clear()
   authority = next
   transports = []
   session = new PatternSession(() => authority, () => {
@@ -31,6 +36,49 @@ function reset(next: ExecutionAuthority, timeoutMs: number) {
   }, timeoutMs)
 }
 const host = {
+  coldSetup:async(slot:number,pattern:PreparedPattern,wasm:FixtureArtifact,forged=false)=>{
+    coldSessions.get(slot)?.session.stop()
+    const traffic:BrowserWorkerTransport[]=[]
+    const current=new PatternSession(()=>authority,()=>{
+      const transport=new class extends BrowserWorkerTransport{
+        override async runColdProbe(request:import('../src/cold-probe-contract.ts').ColdProbeRequest){
+          const actual=await super.runColdProbe(request)
+          const hold=coldHolds.get(slot)
+          if(hold&&!hold.ready){hold.ready=true;await new Promise<void>(resolve=>{hold.release=resolve})}
+          return forged?structuredClone(actual):actual // forged clone loses custody
+        }
+      }(document)
+      traffic.push(transport);return transport
+    },5000)
+    const expected=await current.run(pattern,decodeFixtureArtifact(wasm),{})
+    coldSessions.set(slot,{session:current,expected,traffic});return expected
+  },
+  coldOracle:async(pattern:PreparedPattern,wasm:FixtureArtifact,oracleAuthority:ExecutionAuthority)=>{
+    const independent=new PatternSession(()=>oracleAuthority,()=>new BrowserWorkerTransport(document),5000)
+    try{return await independent.run(pattern,decodeFixtureArtifact(wasm),{})}finally{independent.stop()}
+  },
+  coldHold:(slot:number)=>{coldHolds.set(slot,{ready:false})},
+  coldHeld:(slot:number)=>coldHolds.get(slot)?.ready===true,
+  coldRelease:(slot:number)=>{const hold=coldHolds.get(slot);coldHolds.delete(slot);hold?.release?.()},
+  coldWrongKind:async(prepared:ColdProbePreparation,ordinary:PreparedPattern,wasm:FixtureArtifact)=>{
+    const transport=new BrowserWorkerTransport(document)
+    try{return await transport.runColdProbe(prepareColdProbeRequest({...prepared,bundle:ordinary.bundle},decodeFixtureArtifact(wasm)))}finally{transport.dispose()}
+  },
+  coldIssue:(slot:number,file:string,offset:number)=>{
+    const row=coldSessions.get(slot)!;return row.session.issueColdComputedProbe(row.expected,file,offset)
+  },
+  coldRun:async(slot:number,prepared:ColdProbePreparation,wasm:FixtureArtifact,file:string,offset:number)=>{
+    const row=coldSessions.get(slot)!,before=row.session.selectiveReadContext(row.expected)
+    const result=await row.session.runColdComputedProbe(row.expected,prepared,decodeFixtureArtifact(wasm),file,offset)
+    return {result,current:row.session.result===row.expected,overlay:row.session.coldComputedProbe(row.expected),readUnchanged:JSON.stringify(before)===JSON.stringify(row.session.selectiveReadContext(row.expected)),ordinaryReveals:row.session.computedReveals(row.expected),traffic:row.traffic.map(t=>t.traffic)}
+  },
+  coldCancel:(slot:number)=>coldSessions.get(slot)!.session.cancelColdComputedProbe(),
+  coldRetire:(slot:number,intent:import('../src/cold-probe-contract.ts').ColdProbeIntent)=>coldSessions.get(slot)!.session.retireColdComputedProbe(intent),
+  coldClose:(slot:number)=>coldSessions.get(slot)!.session.stop(),
+  coldState:(slot:number)=>{
+    const row=coldSessions.get(slot)!;return {current:row.session.result===row.expected,overlay:row.session.coldComputedProbe(row.expected),traffic:row.traffic.map(t=>t.traffic)}
+  },
+  coldChangeAuthority:(next:ExecutionAuthority)=>{authority=next},
   selectivePolarTarget:async(pattern:PreparedPattern,wasm:FixtureArtifact,path:readonly string[])=>{
     const actual=await session.run(pattern,decodeFixtureArtifact(wasm),{})
     const evidence=session.selectivePolarEvidence(actual,path)

@@ -1,4 +1,4 @@
-import type { DemandReceipt } from './demand.ts'
+import type { DemandReceipt,ColdProbeReceipt } from './demand.ts'
 
 // Private selective receipt only. The existing transport limit remains 2MiB
 // of wire data. A canonical DAG stores repeated immutable evidence once.
@@ -39,7 +39,7 @@ function ownData(value:object,key:PropertyKey){
   return slot.value as unknown
 }
 
-export function encodeDemandReceipt(receipt:DemandReceipt):string{
+function encodeCanonicalDemandValue(value:unknown):string{
   const nodes:Node[]=[],costs:Cost[]=[],interned=new Map<string,number>(),seenObjects=new WeakMap<object,number>(),active=new WeakSet<object>()
   let chars=32,visits=0
   function encode(value:unknown,depth=1):number{
@@ -84,7 +84,7 @@ export function encodeDemandReceipt(receipt:DemandReceipt):string{
     if(value&&typeof value==='object'){active.delete(value);seenObjects.set(value,index)}
     return index
   }
-  const root=encode(receipt)
+  const root=encode(value)
   const wire=JSON.stringify({version:1,nodes,root})
   if(!wireSize(wire))invalid('wire limit')
   return wire
@@ -93,7 +93,7 @@ export function encodeDemandReceipt(receipt:DemandReceipt):string{
 // The compact envelope is untrusted until decoded and semantically checked.
 // Validate all node shape, references, logical expansion cost, uniqueness,
 // reachability and first-use postorder before allocating the immutable DAG.
-export function decodeDemandReceipt(wire:unknown):DemandReceipt{
+function decodeCanonicalDemandValue(wire:unknown):unknown{
   if(typeof wire!=='string'||!wireSize(wire))return invalid('wire limit or type')
   const raw:unknown=JSON.parse(wire)
   if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==3)return invalid('envelope')
@@ -155,10 +155,30 @@ export function decodeDemandReceipt(wire:unknown):DemandReceipt{
       case 'o':values.push(Object.freeze(Object.fromEntries(row[1].map(([key,index])=>[values[key] as string,values[index]]))));break
     }
   }
-  const result=values[root as number]
+  return values[root as number]
+}
+
+// Keep the drawing terminal schema at the public codec boundary. Future
+// target-only terminals must use their own Host-selected schema here, not
+// broaden this existing receipt decoder.
+export function encodeDemandReceipt(receipt:DemandReceipt):string{
+  return encodeCanonicalDemandValue(receipt)
+}
+export function decodeDemandReceipt(wire:unknown):DemandReceipt{
+  const result=decodeCanonicalDemandValue(wire)
   const required=['id','identity','counts','angles','root','frames','work','reads','branches','pairPaths','outputs','inputs']
   if(!result||typeof result!=='object'||Array.isArray(result)||required.some(key=>!Object.hasOwn(result,key))||Object.keys(result).some(key=>![...required,'presentation','partRanges','aggregateOutputs','sourceObservation'].includes(key)))return invalid('receipt root')
   // The existing demand validator owns every semantic field and its actual
   // operation, producer, source, frame and role evidence after decoding.
   return result as DemandReceipt
+}
+
+// A caller must explicitly select the target-only codec; the normal drawing
+// codec has no union or self-selected terminal fallback.
+export function encodeColdProbeReceipt(receipt:ColdProbeReceipt):string{return encodeCanonicalDemandValue(receipt)}
+export function decodeColdProbeReceipt(wire:unknown):ColdProbeReceipt{
+  const result=decodeCanonicalDemandValue(wire)
+  const required=['terminal','id','identity','target','counts','angles','root','frames','work','reads','branches','computed','inputs','inspections']
+  if(!result||typeof result!=='object'||Array.isArray(result)||Object.keys(result).length!==required.length||required.some(key=>!Object.hasOwn(result,key))||Reflect.get(result,'terminal')!=='cold-computed-point')return invalid('cold probe root')
+  return result as ColdProbeReceipt
 }

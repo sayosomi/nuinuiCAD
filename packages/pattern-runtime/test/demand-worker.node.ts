@@ -2441,3 +2441,86 @@ test('multifile private previews demand the precise imported constructions and m
     console.log('multifile trace',file,JSON.stringify(calls),'eager',ordinary.calls.length,'rows',selected.canvasGeometry.length)
   }
 })
+
+test('cold probe terminal reads only the exact target closure in the native Worker',async()=>{
+  const {prepareColdComputedProbe,verifyColdComputedProbe,retireColdComputedProbe}=await import('../src/compiler.ts')
+  const {decodeColdProbeReceipt}=await import('@nuinuicad/sdk/development')
+  const {validColdProbe}=await import('../src/demand-receipt.ts')
+  const text=`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const scalar=2+3
+ const base=point(scalar,0)
+ const hidden=offset({from:base,dx:scalar,dy:2})
+ const visible=point(90,90)
+ const poison=point(1/0,0)
+ return {drawing:{visible}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot={projectId:'cold-probe',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const entry={file:'entry.ts',exportName:'view'},authority={...inspectPatternIdentity(snapshot,entry),trusted:true}
+  const normal=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const visible=await run(normal)
+  assert.deepEqual(visible.canvasGeometry,[{path:['visible'],kind:'point',point:{x:90,y:90}}])
+  const ordinaryText=text.replace('point(1/0,0)','point(99,99)').replace('drawing:{visible}','drawing:{visible,base,hidden}')
+  const ordinarySnapshot={...snapshot,revision:'ordinary',files:[{path:'entry.ts',text:ordinaryText}]}
+  const ordinary=await run(await preparePattern(ordinarySnapshot,entry,{...inspectPatternIdentity(ordinarySnapshot,entry),trusted:true},{canvasPreview:true}))
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  const execute=async(probe:Awaited<ReturnType<typeof prepareColdComputedProbe>>,override:Record<string,unknown>={})=>{
+    const bundle=probe.bundle.replace('function traceSourceCall(site, fn, args) {',
+      `$& if(partFunctions.has(fn))return actualCall(site,fn,args);const old=active;active={site,op:fn.name,native:[]};calls.push(active);try{return actualCall(site,fn,args)}finally{active=old}}\nfunction actualCall(site,fn,args){`)
+      .replace('const output = wasm.nui_geometry_run()','(active?.native??outside).push(op); $&')
+    assert.ok(bundle.includes('calls.push(active)')&&bundle.includes('(active?.native??outside).push(op)'))
+    const worker=new Worker(`const {parentPort}=require('node:worker_threads'),calls=[],outside=[];let active;globalThis.self={origin:'null',addEventListener(_,start){parentPort.once('message',data=>start({data,ports:[{close(){},postMessage(reply){parentPort.postMessage({...reply,calls,outside})}}]}))}};${bundle}`,{eval:true,execArgv:[]})
+    const timer=setTimeout(()=>void worker.terminate(),10000)
+    try{return await new Promise<{status:string;diagnostic?:string;coldProbeWire?:unknown;calls:{op:string;native:string[]}[];outside:string[]}>((resolve,reject)=>{
+      worker.once('error',reject).once('message',resolve).once('exit',()=>reject(Error('Worker exited')))
+      worker.postMessage({wasm,exportName:'view',requestId:probe.id,publication:probe.id,...override})
+    })}finally{clearTimeout(timer);await worker.terminate()}
+  }
+  for(const [name,expected,ops] of [['base=point',{x:5,y:0},['point']],['hidden=offset',{x:10,y:2},['point','offset']]] as const){
+    const probe=await prepareColdComputedProbe(normal.selective!,snapshot,entry,authority,'entry.ts',text.indexOf(name),wasm)
+    const reply=await execute(probe)
+    assert.equal(reply.status,'cold-probe',reply.diagnostic)
+    assert.deepEqual(reply.outside,[])
+    assert.deepEqual(reply.calls.map(c=>[c.op,c.native]),ops.map(op=>[op,[op]]))
+    assert.ok(!('canvasGeometry' in reply)&&!('demandWire' in reply)&&!('json' in reply))
+    const receipt=decodeColdProbeReceipt(reply.coldProbeWire)
+    const oracle=ordinary.canvasGeometry.find(g=>g.path[0]===name.split('=')[0])
+    assert.deepEqual(oracle,{path:[name.split('=')[0]],kind:'point',point:expected})
+    assert.deepEqual(validColdProbe(probe.plan,probe.target,receipt,probe.id)?.geometry,{...oracle,path:[]})
+    const raw={status:reply.status,requestId:probe.id,coldProbeWire:reply.coldProbeWire}
+    const verify=()=>verifyColdComputedProbe(probe,normal.selective!,snapshot,entry,authority,'entry.ts',text.indexOf(name),wasm,raw)
+    assert.deepEqual(verify()?.geometry,{...oracle,path:[]})
+    assert.equal(verify(),undefined,'one-shot verifier rejects replay')
+    assert.throws(()=>decodeDemandReceipt(reply.coldProbeWire))
+    assert.throws(()=>decodeColdProbeReceipt(encodeDemandReceipt(visible.demand!)))
+    assert.equal(validColdProbe(probe.plan,probe.target,receipt,'other'),undefined)
+    const wrong=await execute(probe,{publication:'wrong'})
+    assert.equal(wrong.status,'error');assert.deepEqual(wrong.calls,[])
+    const changedWasm=Uint8Array.from(wasm);changedWasm[0]=changedWasm[0]!^1
+    const wrongWasm=await execute(probe,{wasm:changedWasm})
+    assert.equal(wrongWasm.status,'error');assert.deepEqual(wrongWasm.calls,[])
+    const forged={...receipt,computed:{...receipt.computed,geometry:{path:[],kind:'point' as const,point:{x:999,y:999}}}}
+    assert.equal(validColdProbe(probe.plan,probe.target,forged,probe.id),undefined)
+    if(name==='hidden=offset'){
+      assert.ok(receipt.reads.some((r,i)=>receipt.reads.slice(0,i).some(old=>old.cell===r.cell)))
+      const missingRead={...receipt,reads:receipt.reads.slice(0,-1)}
+      assert.equal(validColdProbe(probe.plan,probe.target,missingRead,probe.id),undefined)
+      const forgedConsumer=structuredClone(receipt);forgedConsumer.work[0]!.consumer=receipt.reads[0]!.cell
+      assert.equal(validColdProbe(probe.plan,probe.target,forgedConsumer,probe.id),undefined)
+    }
+  }
+  const selected=text.indexOf('hidden=offset'),prepare=()=>prepareColdComputedProbe(normal.selective!,snapshot,entry,authority,'entry.ts',selected,wasm)
+  const old=await prepare(),oldReply=await execute(old),newer=await prepare()
+  const accept=(probe:Awaited<ReturnType<typeof prepare>>,reply:Awaited<ReturnType<typeof execute>>,next=snapshot)=>verifyColdComputedProbe(probe,normal.selective!,next,entry,authority,'entry.ts',selected,wasm,{status:reply.status,requestId:probe.id,coldProbeWire:reply.coldProbeWire})
+  assert.equal(accept(old,oldReply),undefined,'superseded request cannot publish late')
+  const newerReply=await execute(newer);assert.ok(accept(newer,newerReply))
+  const retired=await prepare(),retiredReply=await execute(retired);retireColdComputedProbe(normal.selective!)
+  assert.equal(accept(retired,retiredReply),undefined)
+  const stale=await prepare(),staleReply=await execute(stale)
+  assert.equal(accept(stale,staleReply,{...snapshot,revision:'2'}),undefined)
+  const poison=await prepareColdComputedProbe(normal.selective!,snapshot,entry,authority,'entry.ts',text.indexOf('poison=point'),wasm)
+  const invalid=await execute(poison);assert.equal(invalid.status,'error');assert.deepEqual(invalid.calls.flatMap(c=>c.native),[])
+  assert.ok(!('coldProbeWire' in invalid))
+
+})

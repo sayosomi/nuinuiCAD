@@ -1,3 +1,6 @@
+import {validColdProbe} from './demand-receipt.ts'
+import {decodeColdProbeReceipt} from '@nuinuicad/sdk/development'
+import {coldComputedTopology,type ColdComputedTopology} from './cold-computed-topology.ts'
 import {consumedStation} from './station-drag.ts'
 import {consumedPolar} from './polar-motion-evidence.ts'
 import {privateComputedCandidates} from './computed-reveal.ts'
@@ -8,7 +11,7 @@ import type { FormalLayoutDescriptor } from './formal-layout.ts'
 import {sealStyleRevision} from './style-revision.ts'
 import { demandTransformRoles,demandTransformOptions } from './demand-operands.ts'
 import { isDeepStrictEqual } from 'node:util'
-import {createHash} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import { stationGeometryKey } from '@nuinuicad/sdk/development'
 import { completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
@@ -157,6 +160,33 @@ self.addEventListener('message', async (event) => {
   }
 }, { once: true });
 `
+
+// An isolated, one-request terminal. No drawing projection, output
+// serialization, reusable Worker session or ordinary reply envelope.
+function coldProbeBootstrap(request:{id:string;wasmHash:string;target:ColdComputedTopology},identity:ExecutionIdentity){
+  return `
+import { demand, encodeColdProbeReceipt, demandPathSha256, initializeGeometryWasm, disposeNativePathReferences, beginSourceEvaluation, endSourceEvaluation, captureColdComputedPoint, runCanvas, canvasGeometry } from '@nuinuicad/sdk/development';
+self.addEventListener('message', async event=>{
+  const port=event.ports[0];if(!port)return;
+  const post=port.postMessage.bind(port),close=port.close.bind(port);
+  const expected=${JSON.stringify(request)};
+  try{
+    const {wasm,exportName,publication,requestId}=event.data;
+    if(self.origin!=='null'||exportName!==${JSON.stringify(identity.entry.exportName)}||publication!==expected.id||requestId!==expected.id||demandPathSha256(new Uint8Array(wasm))!==expected.wasmHash)throw Error('Invalid cold probe request');
+    initializeGeometryWasm(await WebAssembly.compile(wasm));
+    beginSourceEvaluation(true,[expected.target.site]);
+    demand.begin(true,undefined,expected.target);
+    const author=await import('nui:entry');
+    const root=runCanvas(author[exportName]);
+    const point=demand.readColdTarget(root);
+    const captured=captureColdComputedPoint(point,{binding:expected.target.binding,site:expected.target.site,kind:'point'},canvasGeometry);
+    disposeNativePathReferences();
+    const receipt=demand.coldReceipt(expected.id,${JSON.stringify(JSON.stringify(identity))},captured);
+    post({status:'cold-probe',requestId,coldProbeWire:encodeColdProbeReceipt(receipt)});
+  }catch(error){try{disposeNativePathReferences()}catch{};post({status:'error',requestId:event.data.requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});}
+  finally{demand.end();endSourceEvaluation();close()}
+},{once:true});`
+}
 
 function fileMap(files: readonly SourceFile[]) {
   const result = new Map<string, string>()
@@ -339,7 +369,75 @@ export function consumePrivateBetweenFinalPreparation(motion:PreparedPattern,can
 export function consumePrivateWrappedFinalPreparation(motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){return consumePrivateDirectFinalPreparation('wrapped',motion,candidate,edits)}
 // One current normal compiler-owned plan can seed successive gestures if
 // every input remains identical. Weak keys do not retain historical plans.
-const readPrograms=new WeakMap<SelectivePlan,DemandProgramReceipt>()
+const readPrograms=new WeakMap<SelectivePlan,DemandProgramReceipt&{bundle:string}>()
+// Cold Reveal admission only. Do not execute or mint an ordinary Canvas
+// artifact. The next protocol stage must additionally bind a live browser
+// predecessor and independently validate the target-only demand receipt.
+export function inspectColdComputedTopology(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,offset:number){
+  const receipt=readPrograms.get(plan),sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(!receipt||!authorized(authority,identity)||!authorized({...receipt.identity,trusted:true},identity)||!authorized({...identity,trusted:true},plan.identity)||!plan.sourceObservationSites||!authorized({...identity,trusted:true},plan.sourceObservationSites.identity)||snapshot.dependencies.length||
+    sources.size!==receipt.sources.size||[...sources].some(([path,text])=>receipt.sources.get(path)!==text)||
+    !programInputsCurrent(receipt.program,receipt.sources,readSdk()))return
+  return coldComputedTopology(receipt.program,plan,file,offset)
+}
+
+// Compiler-only preparation handle, kept distinct from PreparedPattern.
+// The Host must eventually pin its own accepted predecessor/publication;
+// this raw engine handle is not a committed session or Canvas authority.
+export type ColdProbePreparation=import('./cold-probe-contract.ts').ColdProbePreparation
+const coldProbeGenerations=new WeakMap<SelectivePlan,Map<string,{token:symbol;serial:number;id:string;intent?:import('./cold-probe-contract.ts').ColdProbeIntent}>>()
+const coldProbePreparations=new WeakMap<ColdProbePreparation,{predecessor:SelectivePlan;generation:symbol;generationKey:string;plan:SelectivePlan;target:ColdComputedTopology;bundleHash:string;intent?:import('./cold-probe-contract.ts').ColdProbeIntent}>()
+const digest=(bytes:string|Uint8Array)=>createHash('sha256').update(bytes).digest('hex')
+// Retirement of an older intent cannot retire a newer compiler request.
+// The raw engine test lane has no browser predecessor and is independent.
+export function retireColdComputedProbe(plan:SelectivePlan,intent?:import('./cold-probe-contract.ts').ColdProbeIntent){
+  const pending=coldProbeGenerations.get(plan),key=intent?.predecessor??'',current=pending?.get(key)
+  if(!current||intent&&(current.id!==intent.id||current.serial!==intent.generation||!isDeepStrictEqual(current.intent,intent)))return false
+  return pending!.delete(key)
+}
+// Explicit owner/session closure retires its complete pending lane, not
+// any other session using the same immutable compiler plan.
+export function retireColdComputedProbeSession(plan:SelectivePlan,predecessor:string){
+  return coldProbeGenerations.get(plan)?.delete(predecessor)??false
+}
+
+export async function prepareColdComputedProbe(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,offset:number,wasm:Uint8Array,intent?:import('./cold-probe-contract.ts').ColdProbeIntent):Promise<ColdProbePreparation>{
+  if(intent&&(!intent.id||!intent.predecessor||(!Number.isSafeInteger(intent.generation)||intent.generation<=0)||intent.file!==file||intent.offset!==offset))throw Error('Invalid cold probe host intent')
+  const capturedIntent=intent&&Object.freeze(structuredClone(intent)),id=capturedIntent?.id??randomUUID(),wasmHash=digest(wasm)
+  const generation=Symbol(),generationKey=capturedIntent?.predecessor??'',serial=capturedIntent?.generation??0
+  const pending=coldProbeGenerations.get(plan)??new Map<string,{token:symbol;serial:number;id:string;intent?:import('./cold-probe-contract.ts').ColdProbeIntent}>()
+  const previous=pending.get(generationKey)
+  if(capturedIntent&&(previous&&serial<=previous.serial||!previous&&pending.size>=64))throw Error('Stale or excessive cold probe host intent')
+  pending.set(generationKey,{token:generation,serial,id,...(capturedIntent?{intent:capturedIntent}:{})});coldProbeGenerations.set(plan,pending)
+  try{
+    const target=inspectColdComputedTopology(plan,snapshot,entry,authority,file,offset),owned=readPrograms.get(plan)
+    if(!target||!owned)throw Error('Unproven cold probe target')
+    const prepared=await preparePatternOwned(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true},undefined,owned.program,{id,wasmHash,target})
+    if(coldProbeGenerations.get(plan)?.get(generationKey)?.token!==generation||!prepared.selective||!isDeepStrictEqual(prepared.selective,plan))throw Error('Cold probe compiler topology changed or superseded')
+    const handle=Object.freeze({bundle:prepared.bundle,bundleHash:digest(prepared.bundle),predecessorBundleHash:digest(owned.bundle),id,wasmHash,file,offset,...(capturedIntent?{intent:capturedIntent}:{}),target:structuredClone(target),plan:structuredClone(plan)})
+    coldProbePreparations.set(handle,{predecessor:plan,generation,generationKey,plan:structuredClone(plan),target:structuredClone(target),bundleHash:digest(prepared.bundle),...(capturedIntent?{intent:capturedIntent}:{})})
+    return handle
+  }catch(error){if(pending.get(generationKey)?.token===generation)pending.delete(generationKey);throw error}
+}
+
+// One-shot raw-engine verification only. Browser transport must still pin
+// this exact terminal to its actual live predecessor and isolated request
+// before any Host or UI consumer can use it.
+export function verifyColdComputedProbe(prepared:ColdProbePreparation,plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,offset:number,wasm:Uint8Array,raw:unknown,observe?:(counts:import('@nuinuicad/sdk/development').ColdProbeReceipt['counts'])=>void){
+  const expected=coldProbePreparations.get(prepared)
+  coldProbePreparations.delete(prepared)
+  if(!expected||expected.predecessor!==plan||coldProbeGenerations.get(plan)?.get(expected.generationKey)?.token!==expected.generation)return
+  coldProbeGenerations.get(plan)!.delete(expected.generationKey)
+  try{
+    if(!isDeepStrictEqual(expected.target,inspectColdComputedTopology(plan,snapshot,entry,authority,file,offset))||!isDeepStrictEqual(expected.plan,plan)||
+      !isDeepStrictEqual(expected.target,prepared.target)||!isDeepStrictEqual(expected.plan,prepared.plan)||!isDeepStrictEqual(expected.intent,prepared.intent)||prepared.file!==file||prepared.offset!==offset||digest(prepared.bundle)!==expected.bundleHash||prepared.bundleHash!==expected.bundleHash||digest(wasm)!==prepared.wasmHash||
+      !raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==3||!Object.hasOwn(raw,'coldProbeWire')||Reflect.get(raw,'status')!=='cold-probe'||Reflect.get(raw,'requestId')!==prepared.id)return
+    const receipt=decodeColdProbeReceipt(Reflect.get(raw,'coldProbeWire')),computed=validColdProbe(expected.plan,expected.target,receipt,prepared.id)
+    if(computed)observe?.(receipt.counts)
+    return computed
+  }catch{return}
+}
+
 export async function prepareSelectiveMotion(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,request:SelectiveMotionRequest){
   const receipt=readPrograms.get(plan),options={canvasPreview:true,selective:true,selectiveObserveSource:true,selectiveMotion:request} as const
   if(receipt){
@@ -385,7 +483,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   return preparePatternOwned(snapshot,entry,authority,options)
 }
 async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options:PrepareOptions,pointCreation?:CoordinatePointPlan,previousDemandProgram?:ts.Program):Promise<PreparedPattern>{
+  options:PrepareOptions,pointCreation?:CoordinatePointPlan,previousDemandProgram?:ts.Program,coldProbe?:{id:string;wasmHash:string;target:ColdComputedTopology}):Promise<PreparedPattern>{
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -468,7 +566,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const selectivePresentation=!!demandPlan&&(demandPlan.hasLayer||demandPlan.groupProofs.length||demandPlan.sites.calls.some(call=>call.operation==='style'))
   const selectivePartRanges=!!demandPlan&&!!options.selectiveObserveSource&&!demandPlan.motion&&!selectivePresentation&&plainPartRangeScope(demandPlan.sites)
   const motionAuthor=demandPlan?.motion?await selectiveAuthorFactory(entry,sources,demandPlan.files):undefined
-  const bootstrap=WORKER_BOOTSTRAP
+  const bootstrap=coldProbe?coldProbeBootstrap(coldProbe,identity):WORKER_BOOTSTRAP
     .replace('__NUI_ENTRY_INITIALIZE__',motionAuthor?'':"const author = await import('nui:entry'); entry = author[exportName]; if (!canvasPreview && !dragTarget && typeof entry !== 'function') throw new Error('Selected export is not a callable entry');")
     .replace('__NUI_MOTION_IMPORT__',motionAuthor?"import {createSelectiveAuthor} from 'nui:motion-author';":'')
     .replace('__NUI_SELECTIVE_MOTION__',demandPlan?.motion?JSON.stringify(demandPlan.motion):'undefined')
@@ -571,7 +669,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const executableSites=sites&&rootLayerSites?.length?{...sites,rootLayerSites:Object.freeze(rootLayerSites)}:sites
   const prepared:PreparedPattern=Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(executableSites?{sourceSites:executableSites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
   if(demandPlan?.motion)motionPrograms.set(prepared,{program:demandPlan.program,identity,sources,motion:structuredClone(demandPlan.motion)})
-  else if(demandPlan&&prepared.selective?.sourceObservationSites)readPrograms.set(prepared.selective,{program:demandPlan.program,identity,sources})
+  else if(!coldProbe&&demandPlan&&prepared.selective?.sourceObservationSites)readPrograms.set(prepared.selective,{program:demandPlan.program,identity,sources,bundle})
   return prepared
 }
 

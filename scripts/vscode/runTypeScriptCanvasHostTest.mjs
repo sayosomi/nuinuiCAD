@@ -893,6 +893,8 @@ const Drawing=definePart({draw:()=>{
  const hiddenOffset=offset(hiddenPoint,1,1)
  const target=offset(hiddenOffset,3,0)
  const cold=point(1/0,0)
+ const coldPoint=point(20,8)
+ const coldOffset=offset({from:coldPoint,dx:5,dy:2})
  const a=point(5,15),b=point(10,15),consumer=segment(a,b)
  return {drawing:{anchor,shown,target,consumer}}
 }})
@@ -3540,7 +3542,7 @@ try{
     const overlay=frame.locator('canvas[data-immutable-geometry-reveal]')
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])').first()
     const barrier=name=>writeFileSync(join(workspace,'computed-'+name),'ok')
-    for(const name of process.env.NUI_TS_PRIVATE_COMPUTED==='1'?['hidden','hiddenPoint','hiddenOffset']:['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
+    for(const name of process.env.NUI_TS_PRIVATE_COMPUTED==='1'?['hidden','hiddenPoint','hiddenOffset',...(process.env.NUI_TS_COLD_COMPUTED==='1'?['coldPoint','coldOffset']:[])]:['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
       await waitCommandStep('computed reveal '+name)
       await overlay.waitFor({state:'visible'})
       await frame.locator('text[data-immutable-geometry-reveal-name]').getByText(name,{exact:true}).waitFor()
@@ -3548,6 +3550,10 @@ try{
       const count=await overlay.evaluate(el=>Array.from(el.getContext('2d').getImageData(0,0,el.width,el.height).data).filter((value,index)=>index%4===3&&value>32).length)
       assert.ok(count>12,'actual native computed geometry marker/path painted '+name)
       barrier(name)
+    }
+    if(process.env.NUI_TS_COLD_COMPUTED==='1'){
+      await waitCommandStep('computed stale probe dismissed')
+      await overlay.waitFor({state:'detached'});barrier('stale')
     }
     await waitCommandStep('computed active Pick ready')
     await overlay.waitFor({state:'detached'});barrier('pick-ready')

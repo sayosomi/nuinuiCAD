@@ -1,3 +1,5 @@
+import {demandPathSha256,decodeColdProbeReceipt} from '@nuinuicad/sdk/development'
+import type {ColdProbeIntent,ColdProbePreparation,ColdProbeReply} from './cold-probe-contract.ts'
 import {privateBetweenEvidence,privateBetweenRoster,validPrivateBetweenPlan,validPrivateBetweenFrame,verifyPrivateBetweenProposal} from './between-motion-evidence.ts'
 import {privatePolarEvidence,privatePolarRoster,validPrivatePolarFrame,validPrivatePolarPlan,verifyPrivatePolarProposal} from './polar-motion-evidence.ts'
 import {acceptComputedReveals,acceptPrivateComputedReveals,type ComputedReveal} from './computed-reveal.ts'
@@ -7,9 +9,9 @@ import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts,type CanvasRangeMembership, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
 import {verifySelectiveCreation} from './selective-point-creation.ts'
 import type {CoordinateCreationScope} from './coordinate-point-evidence.ts'
-import { validDemand } from './demand-receipt.ts'
+import { validDemand,validColdProbe } from './demand-receipt.ts'
 import {validSelectiveMotionFrame,verifySelectiveCartesianProposal,sameCartesianPresentationAfterEdits,type SelectiveCartesianValue} from './selective-motion.ts'
-import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt, readComputedBindingReceipt } from './browser.ts'
+import { BrowserWorkerTransport,consumeColdProbeReply,prepareColdProbeRequest,consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt, readComputedBindingReceipt } from './browser.ts'
 import { completeTransformRosters } from './transform-invocation.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { matchingConstructionLedgers } from './construction-ledger.ts'
@@ -75,10 +77,81 @@ export class PatternSession {
   private runningIdentity: ExecutionIdentity | undefined
   private get paintCache(){return paintSnapshots.get(this.paintCustody)}
   private set paintCache(value:PaintSnapshot){if(value)paintSnapshots.set(this.paintCustody,value);else paintSnapshots.delete(this.paintCustody)}
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectiveRanges?:CanvasRangeMembership; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; privateArtifact?:Uint8Array; directMotion?:Readonly<{plan:SelectivePlan;predecessor:PatternSession;result:ExecutionResult;values:readonly number[]}>; computed?:readonly ComputedReveal[] } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectiveRanges?:CanvasRangeMembership; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; privateArtifact?:Uint8Array; privateBundle?:string; directMotion?:Readonly<{plan:SelectivePlan;predecessor:PatternSession;result:ExecutionResult;values:readonly number[]}>; computed?:readonly ComputedReveal[] } | undefined
+
+  private coldActive:{transport:BrowserWorkerTransport;sequence:number;intent:ColdProbeIntent}|undefined
+  private coldAccepted:{expected:ExecutionResult;computed:ComputedReveal;intent:ColdProbeIntent}|undefined
+  private coldIntent:ColdProbeIntent|undefined
+  private coldPredecessor:string|undefined
+  private coldGeneration=0
+
+  // Separate ephemeral operation: ordinary current drawing and all Source
+  // and edit/Pick authorities remain exactly the accepted predecessor.
+  cancelColdComputedProbe(){
+    const active=this.coldActive;this.coldActive=undefined;this.coldAccepted=undefined;this.coldIntent=undefined
+    active?.transport.dispose()
+  }
+  retireColdComputedProbe(intent:ColdProbeIntent){
+    const current=this.coldIntent??this.coldActive?.intent??this.coldAccepted?.intent
+    if(!current||current.id!==intent.id||current.predecessor!==intent.predecessor||current.generation!==intent.generation||current.file!==intent.file||current.offset!==intent.offset)return false
+    this.cancelColdComputedProbe();return true
+  }
+  coldComputedProbe(expected:ExecutionResult){
+    this.authorityChanged()
+    return this.latest?.result===expected&&this.coldAccepted?.expected===expected?structuredClone(this.coldAccepted.computed):undefined
+  }
+  issueColdComputedProbe(expected:ExecutionResult,file:string,offset:number):ColdProbeIntent|undefined{
+    this.authorityChanged()
+    const prior=this.latest,plan=prior?.selectivePlan
+    if(prior?.result!==expected||!prior.selectiveReadNavigation||!prior.privateBundle||!plan||plan.motion||expected.status!=='success'||!expected.demand||!Number.isSafeInteger(offset))return
+    const hits=plan.sourceObservationSites?.bindings?.filter(row=>row.file===file&&row.computed&&'site' in row.computed&&row.computed.kind==='point'&&offset>=row.name.start&&offset<=row.name.end)
+    if(hits?.length!==1)return
+    const candidate=hits[0]!.computed!
+    if(!('site' in candidate)||expected.demand.work.some(row=>row.site===candidate.site))return
+    const predecessor=this.coldPredecessor??globalThis.crypto?.randomUUID?.(),id=globalThis.crypto?.randomUUID?.()
+    if(!predecessor||!id)return
+    this.cancelColdComputedProbe();this.coldPredecessor=predecessor
+    const intent=Object.freeze({id,predecessor,generation:++this.coldGeneration,file,offset})
+    this.coldIntent=intent
+    return intent
+  }
+  async runColdComputedProbe(expected:ExecutionResult,prepared:ColdProbePreparation,wasm:Uint8Array,file:string,offset:number):Promise<{computed:ComputedReveal;reply:Extract<ColdProbeReply,{status:'cold-probe'}>}|undefined>{
+    this.authorityChanged()
+    const intent=this.coldIntent
+    if(!prepared.intent||!intent||JSON.stringify(prepared.intent)!==JSON.stringify(intent)||prepared.id!==intent.id)return
+    this.coldIntent=undefined // a matching intent is one attempt, even if invalid
+    const prior=this.latest,plan=prior?.selectivePlan,artifact=prior?.privateArtifact,bundle=prior?.privateBundle
+    if(prior?.result!==expected||!prior.selectiveReadNavigation||!plan||!artifact||!bundle||expected.status!=='success'||!expected.demand||plan.motion||
+      intent.file!==file||intent.offset!==offset||prepared.file!==file||prepared.offset!==offset||prepared.target.file!==file||
+      !Number.isSafeInteger(offset)||JSON.stringify(prepared.plan)!==JSON.stringify(plan)||expected.demand.work.some(row=>row.site===prepared.target.site))return
+    const binding=plan.sourceObservationSites?.bindings?.find(row=>row.id===prepared.target.binding)
+    if(!binding||binding.file!==file||offset<binding.name.start||offset>binding.name.end||!binding.computed||!('site' in binding.computed)||binding.computed.site!==prepared.target.site)return
+    let captured:ColdProbePreparation,bytes:Uint8Array
+    try{
+      captured=structuredClone(prepared);bytes=snapshotWasm(wasm)
+      const hash=(s:string)=>demandPathSha256(new TextEncoder().encode(s))
+      if(!sameWasm(bytes,artifact)||demandPathSha256(bytes)!==captured.wasmHash||hash(bundle)!==captured.predecessorBundleHash||hash(captured.bundle)!==captured.bundleHash)return
+    }catch{return}
+    let transport:ExecutionTransport
+    try{transport=(this.coldFactory??this.factory)()}catch{return}
+    if(!(transport instanceof BrowserWorkerTransport)){transport.dispose();return}
+    const pending={transport,sequence:this.sequence,intent};this.coldActive=pending
+    const request=prepareColdProbeRequest(captured,bytes)
+    const timer=setTimeout(()=>transport.dispose(),this.timeoutMs)
+    try{
+      const reply=await transport.runColdProbe(request)
+      this.authorityChanged()
+      if(this.coldActive!==pending||this.sequence!==pending.sequence||this.latest!==prior||reply.status!=='cold-probe'||!consumeColdProbeReply(reply,request))return
+      const computed=validColdProbe(plan,captured.target,decodeColdProbeReceipt(reply.coldProbeWire),captured.id)
+      if(!computed)return
+      this.coldAccepted={expected,computed,intent}
+      return {computed:structuredClone(computed),reply}
+    }catch{return}
+    finally{clearTimeout(timer);if(this.coldActive===pending)this.coldActive=undefined;transport.dispose()}
+  }
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
-    private readonly timeoutMs: number,private readonly paintCustody=new StylePaintCustody()) {
+    private readonly timeoutMs: number,private readonly paintCustody=new StylePaintCustody(),private readonly coldFactory?:TransportFactory) {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid execution deadline')
   }
 
@@ -353,6 +426,7 @@ export class PatternSession {
   }
 
   stop(): void {
+    this.cancelColdComputedProbe();this.coldPredecessor=undefined
     this.sequence++
     this.latest = undefined
     this.paintCache = undefined
@@ -442,7 +516,7 @@ export class PatternSession {
       &&authorized({...retained.identity,trusted:true},identity)&&retained.bundle===bundle&&retained.transientCanvas===transientCanvas&&retained.freshSelectiveMotion===freshSelectiveMotion
       &&sameWasm(retained.wasm,artifact))
     if(!reuse)this.stop()
-    else{this.sequence++;this.latest=undefined;this.retained=undefined}
+    else{this.cancelColdComputedProbe();this.coldPredecessor=undefined;this.sequence++;this.latest=undefined;this.retained=undefined}
     const sequence=this.sequence
     if(!this.canRun(identity))return {status:'error',diagnostic:'Execution not authorized for this project, revision, entry and dependency set'}
     if(reuse)artifact=retained!.wasm
@@ -554,7 +628,7 @@ export class PatternSession {
         const observation=result.demand.sourceObservation
         const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:observedSourceOutputs(result.demand)!,uses:result.demand.inputs,inspections:observation.bindingInspections,sourceInspections:observation.inspections,centerPaths:observedCenterPaths(result.demand)}:undefined
         const computed=navigation?acceptPrivateComputedReveals(computedReceipt,selective,result.demand):undefined
-        this.latest={identity,result,...(ranges?{selectiveRanges:ranges}:{}),...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective,privateArtifact:artifact}:{}),...(computed?{computed}:{})}
+        this.latest={identity,result,...(ranges?{selectiveRanges:ranges}:{}),...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective,privateArtifact:artifact,privateBundle:bundle}:{}),...(computed?{computed}:{})}
         return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){

@@ -1120,6 +1120,18 @@ function computedBindingReveals(source:SourceRecording,emitted:WeakSet<object>,c
   return rows
 }
 
+// Target-only recording. No drawing traversal or projection is performed.
+// The worker passes the actual single object read from the sealed memo.
+export function captureColdComputedPoint(value:object,candidate:ComputedBindingCandidate,geometry:ComputedBindingCapture['geometry']){
+  const source=transaction?.source
+  if(!source||source.disabled||source.usesOverflow||source.inspectionsOverflow||candidate.kind!=='point'||!('site' in candidate))throw Error('Missing cold probe source recording')
+  const matches=source.bindings.filter(row=>row.binding===candidate.binding)
+  if(matches.length!==1||matches[0]!.value!==value)throw Error('Wrong cold probe binding identity')
+  const result=computedBindingReveals(source,new WeakSet(),{candidates:[candidate],geometry},JSON.stringify)
+  if(result?.length!==1)throw Error('Missing independent cold probe geometry')
+  return {computed:result[0]!,inputs:source.uses.slice(),inspections:source.inspections.slice()}
+}
+
 export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>string|void,leaves?:BindingLeaves,publication?:string,canvasProjection=publication!==undefined,computed?:ComputedBindingCapture,captureObservedBindings=false): {observedBindings?:readonly SourceBindingObservation[];returned?:unknown;computedBindings?:readonly ComputedBindingReveal[];json:string|undefined;pairPaths:readonly string[];outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];spreadAngleInvocations?:readonly SpreadAngleInvocation[];polarLineInvocations?:readonly SourceOccurrence[]} {
   const source=transaction?.source
   if(!source)throw new Error('Source evaluation is not active')
