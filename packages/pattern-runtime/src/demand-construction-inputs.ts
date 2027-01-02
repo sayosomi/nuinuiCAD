@@ -6,6 +6,7 @@ const endpoints=['start','end'] as const
 // The bounded materialized-argument witness is separate from geometry-use
 // roles, and its exact shape comes from the admitted operation and mode.
 const evidence:Readonly<Record<string,readonly Shape[]>>={
+  transform:[[],['angle'],['scale'],['angle','scale']].flatMap(numbers=>[shape(numbers),shape(numbers,[['mirrorX',[false,true]]])]),
   polar:[shape(['angle','distance'])],polarLine:[shape(['angle','length'])],
   between:[shape(['distance']),shape(['ratio'])],
   onLine:[shape(['distance'],[['from',endpoints]]),shape(['ratio'],[['from',endpoints]])],

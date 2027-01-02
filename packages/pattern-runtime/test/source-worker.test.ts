@@ -6843,3 +6843,113 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(verifyPrivateReferenceTransportProposal(pattern.selective!,proposal.pattern.selective!,proposal.edit,target,'start',selected,receipt.inputs,actual,next.demand!.inputs),false)
   assert.equal(verifyPrivateReferenceTransportProposal(pattern.selective!,proposal.pattern.selective!,proposal.edit,target,'start',wrong,receipt.inputs,actual,next.demand!.inputs,observedCenterPaths(receipt),observedCenterPaths(next.demand!)),false)
 }))
+
+test('private single transform public aliases retain exact same-coordinate Part identity, Copy, navigation and complete Pick',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,offset,segment,arc,transform,mirrorMove,type Point} from '@nuinuicad/sdk'
+export const Piece=definePart({draw:({base}:{base:Point})=>{
+  const tip=offset(base,3,4)
+  const source=segment(base,tip)
+  const moved=transform(source,{from:base,to:base,angle:0})
+  const alias=moved
+  const ring=mirrorMove(arc(base,5,{startAngle:0,endAngle:180}),base,point(10,0))
+  const center=ring.center
+  const cold=point(99,99)
+  return {drawing:{moved,alias,ring},refs:{moved,alias,center,cold}}
+}})`
+  const text=`import {canvas,definePart,point,segment,transform,mirrorMove} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart({draw:()=>{
+ const a=point(0,0),b=point(0,0)
+ const first=Piece({base:a}),second=Piece({base:b})
+ const consumer=segment(a,first.moved.end)
+ const other=segment(b,second.alias.end)
+ const axes=segment(first.center,second.center)
+ const shifted=transform(first.moved,{from:a})
+ const reflected=mirrorMove({source:first.moved,axisPoint1:a,axisPoint2:point(10,0)})
+ return {drawing:{first,second,consumer,other,axes,shifted,reflected}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-transform-public',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const plan=pattern.selective!,receipt=result.demand!,sites=plan.sourceObservationSites!,outputs=observedSourceOutputs(receipt)!
+  assert.ok(receipt.sourceObservation)
+  const at=(name:string)=>outputs.find(row=>row.path.join('.')===name)!
+  const first=at('first.moved'),second=at('second.moved'),firstEnd=at('first.moved.end'),secondEnd=at('second.moved.end')
+  const firstCenter=at('first.ring.center'),secondCenter=at('second.ring.center')
+  assert.ok(first&&second&&firstEnd&&secondEnd&&firstCenter&&secondCenter)
+  assert.equal(first.site,second.site);assert.notEqual(first.instance,second.instance)
+  assert.equal(firstCenter.site,secondCenter.site);assert.notEqual(firstCenter.instance,secondCenter.instance)
+  assert.equal(firstCenter.projection,'center');assert.equal(firstCenter.pathKind,'arc')
+  assert.ok(secondEnd.bindings?.some(binding=>binding.members.join('.')==='alias.end'))
+  assert.ok(!secondEnd.bindings?.some(binding=>binding.members.includes('cold')))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['first','source']})),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['second','moved'])),undefined)
+  const location={file:'piece.ts',range:sites.calls.find(call=>call.id===second.site)!.call}
+  const nav=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','moved','end']}))
+  assert.deepEqual(nav?.location,location)
+  assert.ok(nav)
+  const inverse=await page.evaluate(({file,offset,previous})=>window.patternTest.selectiveNavigation({file,offset,previous}),
+    {file:location.file,offset:location.range.start+1,previous:{evaluation:nav.evaluation,selection:nav.selection}})
+  assert.ok(inverse?.selection.paths.some(path=>path[0]==='second'))
+  assert.ok(!inverse?.selection.paths.some(path=>path[0]==='first'))
+  const target=sites.calls.find(call=>call.id===at('consumer').site)!
+  const copy=referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',target.call.start,secondEnd,receipt.inputs)
+  assert.ok(copy.some(choice=>choice.expression==='second.alias.end'))
+  assert.ok(!copy.some(choice=>choice.expression.startsWith('first.')))
+  const selection=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),target.id,'end',plan)
+  assert.ok(selection?.([secondEnd],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='second.alias.end'))
+  const proposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),target.id,'end','second.alias.end','2',plan)
+  assert.ok(proposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),proposal.authority)
+  const next=await run(proposal.pattern)
+  if(next.status!=='success')assert.fail(JSON.stringify(next))
+  assert.ok(verifySelectiveReferenceProposal(plan,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'end',secondEnd))
+  assert.equal(verifySelectiveReferenceProposal(plan,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,target,'end',firstEnd),false)
+  assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
+  // The transformed Path's own source role requires complete actual source
+  // and anchor roster, rather than merely the coincident selected Path.
+  const shifted=sites.calls.find(call=>call.id===at('shifted').site)!
+  const resolver=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),shifted.id,'source',plan)
+  assert.ok(resolver?.([second],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='second.alias'))
+  const changed=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),shifted.id,'source','second.alias','3',plan)
+  assert.ok(changed?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),changed.authority)
+  const nextTransform=await run(changed.pattern)
+  if(nextTransform.status!=='success')assert.fail(JSON.stringify(nextTransform))
+  assert.ok(verifySelectiveReferenceProposal(plan,changed.pattern.selective!,receipt,nextTransform.demand!,changed.edit,shifted,'source',second))
+  assert.equal(verifySelectiveReferenceProposal(plan,changed.pattern.selective!,receipt,nextTransform.demand!,changed.edit,shifted,'source',first),false)
+  assert.deepEqual(nextTransform.canvasGeometry,result.canvasGeometry)
+  const reflected=sites.calls.find(call=>call.id===at('reflected').site)!
+  const mirrorResolver=prepareReferencePickResolver(sites,snapshot,entry,auth(snapshot),reflected.id,'axisPoint1',plan)
+  assert.ok(mirrorResolver?.([secondCenter],receipt.inputs)[0]?.choices.some(choice=>choice.expression==='second.center'))
+  const mirrorProposal=await prepareReferencePick(sites,snapshot,entry,auth(snapshot),reflected.id,'axisPoint1','second.center','5',plan)
+  assert.ok(mirrorProposal?.pattern.selective)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),mirrorProposal.authority)
+  const mirrorNext=await run(mirrorProposal.pattern)
+  if(mirrorNext.status!=='success')assert.fail(JSON.stringify(mirrorNext))
+  assert.ok(verifySelectiveReferenceProposal(plan,mirrorProposal.pattern.selective!,receipt,mirrorNext.demand!,mirrorProposal.edit,reflected,'axisPoint1',secondCenter))
+  assert.equal(verifySelectiveReferenceProposal(plan,mirrorProposal.pattern.selective!,receipt,mirrorNext.demand!,mirrorProposal.edit,reflected,'axisPoint1',firstCenter),false)
+  assert.deepEqual(mirrorNext.canvasGeometry,result.canvasGeometry)
+  const shared=sites.calls.find(call=>call.id===first.site)!
+  assert.equal(await prepareReferencePick(sites,snapshot,entry,auth(snapshot),shared.id,'source','source','4',plan),undefined,'shared authored transform is not a unique writable invocation')
+  const observation=receipt.sourceObservation!,binding=observation.bindings.find(row=>row.binding.members.join('.')==='alias.end'&&row.origin.instance===second.instance)!
+  assert.ok(binding)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...observation,bindings:observation.bindings.map(row=>row===binding?{...row,origin:firstEnd}:row)}},receipt.id,result.canvasGeometry!,result.value),false)
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),mirrorProposal.authority)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','moved']})),undefined)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const hidden={...snapshot,revision:'hidden',files:[{path:'entry.ts',text},{path:'piece.ts',text:piece.replace('point(99,99)','point(0/0,0)')}]}
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(hidden))
+  const hiddenResult=await run(await preparePattern(hidden,entry,auth(hidden),opts))
+  if(hiddenResult.status!=='success')assert.fail(JSON.stringify(hiddenResult))
+  assert.deepEqual(hiddenResult.canvasGeometry,result.canvasGeometry)
+  assert.equal(hiddenResult.demand?.counts.constructions,receipt.counts.constructions)
+}))

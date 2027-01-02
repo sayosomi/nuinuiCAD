@@ -2,7 +2,7 @@ import {canvasValueAtPath,polylineClosureLower,polylineClosureUpper} from './can
 import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
-import { demandOperands } from './demand-operands.ts'
+import { demandOperands, demandTransformRoles } from './demand-operands.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 import {matchesDemandPathData} from './demand-path-data.ts'
 import {validPrivateConstructionInputs} from './demand-construction-inputs.ts'
@@ -181,6 +181,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     }
     const aggregatePlan=calls.get(site)?.aggregateSource,aggregate=row.aggregate
     if(aggregatePlan||aggregate){
+      if(plan.sourceObservationSites)return false
       const occurrence=JSON.stringify([instance,site])
       if(work.has(occurrence)||!validConsumer(consumer))return false
       const checked=validateAggregateDemandRow({row,call:calls.get(site),calls,frames,parents,inputs:receipt.inputs,next,
@@ -360,6 +361,12 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     if(JSON.stringify(sites.identity)!==JSON.stringify(plan.identity)||sites.calls.length!==plan.calls.length
       ||sites.calls.some(site=>!privateDemandSourceOperation(site.operation)||calls.get(site.id)?.operation!==site.operation)
       ||!Array.isArray(packet.bindings)||packet.bindings.length>10000)return false
+    const observedCalls=new Map(sites.calls.map(call=>[call.id,call]))
+    // A cold aggregate must not become a private Source proof either.
+    for(const site of sites.calls)if(isTransform(site.operation)){
+      const expected=demandTransformRoles(site),planned=calls.get(site.id)
+      if(!expected||planned?.aggregateSource||JSON.stringify(expected)!==JSON.stringify(planned?.transformRoles))return false
+    }
     const uniqueSites=new Set<string>()
     const workBySite=new Map<string,DemandReceipt['work'][number][]>()
     for(const row of receipt.work){const group=workBySite.get(row.site)??[];group.push(row);workBySite.set(row.site,group)}
@@ -427,7 +434,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(producer.origin.projection!=='scalar'&&operation){
         const origin=producer.origin
         projected.set('result',origin)
-        for(const endpoint of privateDemandPathMembers(operation,origin.pathKind)){
+        for(const endpoint of privateDemandPathMembers(operation,origin.resultKind??origin.pathKind)){
           const occurrence=endpoint==='center'?centers.get(pathKey(origin)):{...origin,projection:endpoint}
           if(occurrence)projected.set(endpoint,occurrence)
         }
@@ -615,7 +622,16 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const vertices=operation==='polyline'||operation==='bezier'?demandOperands(operation)?.(row.inputCount):undefined
       const handles=operation==='bezier'&&vertices?['startAngle','startLength','endAngle','endLength',...Array.from({length:vertices.length-2},(_,i)=>['angle','incoming','outgoing'].map(role=>'intermediates['+i+'].'+role)).flat()]:[]
       const constructed=row.constructionNumbers&&operation&&demandOperands(operation)?.(row.inputCount)
-      const expected=operation==='extract'?['source','left','right','result']:operation==='reverse'?['path','result']:constructed?[...constructed.map(([role])=>role),...row.constructionNumbers!.map(n=>n.role),...(row.constructionChoices??[]).map(choice=>choice.role),'result']:
+      const transformRoles=operation&&isTransform(operation)?calls.get(row.site)?.transformRoles:undefined
+      const transformCall=transformRoles&&observedCalls.get(row.site)
+      if(transformRoles){
+        if(!transformCall||row.origin.member!==undefined||row.aggregate)return false
+        const numbers=['angle','scale'].filter(role=>transformCall.arguments.some(argument=>argument.role===role))
+        const choices=transformCall.arguments.some(argument=>argument.role==='mirrorX')?['mirrorX']:[]
+        if(JSON.stringify(row.constructionNumbers?.map(number=>number.role)??[])!==JSON.stringify(numbers)||
+          JSON.stringify(row.constructionChoices?.map(choice=>choice.role)??[])!==JSON.stringify(choices))return false
+      }
+      const expected=transformRoles?[...transformRoles.map(([role])=>role),...(row.constructionNumbers??[]).map(n=>n.role),...(row.constructionChoices??[]).map(choice=>choice.role),'result']:operation==='extract'?['source','left','right','result']:operation==='reverse'?['path','result']:constructed?[...constructed.map(([role])=>role),...row.constructionNumbers!.map(n=>n.role),...(row.constructionChoices??[]).map(choice=>choice.role),'result']:
         operation==='point'?['x','y','result']:operation==='offset'?['from','dx','dy','result']:operation==='segment'?['start','end','result']:operation==='arc'?['center','radius','startAngle','endAngle','direction','result']:operation==='through'?['point1','point2','point3','startAngle','endAngle','result']:
         vertices?[...vertices.map(([role])=>role),...(operation==='polyline'?['closed']:handles),'result']:[]
       if(!roles||roles.size!==expected.length||!expected.every(role=>roles.has(role)))return false
@@ -635,6 +651,14 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         // domain have already been checked. Native use rows below match
         // consumed geometry by its actual occurrence and summary.
         if(result?.kind!=='point')return false
+      }else if(operation&&isTransform(operation)){
+        const source=roles.get('source')
+        if(!source||!result||source.kind!==result.kind||
+          (row.origin.resultKind==='point'?result.kind!=='point':result.kind!=='path'||result.pathKind!==row.origin.pathKind)||
+          source.kind==='path'&&(result.kind!=='path'||source.pathKind!==result.pathKind))return false
+        // Shared transform ledger verifies the consumed actual producer and
+        // result. The existing path digest covers native interior data;
+        // no TypeScript transform arithmetic or second geometry run.
       }else if(operation==='reverse'){
         const input=roles.get('path')
         if(input?.kind!=='path'||result?.kind!=='path'||input.pathKind!==result.pathKind||!Object.is(input.length,result.length))return false
@@ -743,7 +767,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(item.kind==='segment'){
         const inspectedPath=resultFor(output)
         if(inspectedPath?.kind!=='path'||inspectedPath.pathKind!=='segment'||!samePoint(inspectedPath.start,item.start)||!samePoint(inspectedPath.end,item.end))return false
-        if(calls.get(output.site)?.operation==='commonTangent'||calls.get(output.site)?.operation==='reverse'||calls.get(output.site)?.operation==='extendTrim'||['split','edge','corner'].includes(calls.get(output.site)?.operation??'')){
+        if(calls.get(output.site)?.operation==='commonTangent'||calls.get(output.site)?.operation==='reverse'||calls.get(output.site)?.operation==='extendTrim'||isTransform(calls.get(output.site)?.operation??'')||['split','edge','corner'].includes(calls.get(output.site)?.operation??'')){
           const native=canvasValueAtPath(value,output.path)
           if(!native||typeof native!=='object')return false
           const selected=native as Record<string,unknown>
@@ -751,7 +775,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
       }else if(item.kind==='joinedPath'||item.kind==='offsetLine'){
         const path=resultFor(output),row=work.get(JSON.stringify([output.instance,output.site])),operation=calls.get(output.site)?.operation
-        if((operation!=='join'&&operation!=='extract'&&operation!=='reverse'&&operation!=='offsetLine'&&operation!=='extendTrim'&&operation!=='split'&&operation!=='edge'&&operation!=='corner')||path?.kind!=='path'||path.pathKind!==item.kind||!samePoint(path.start,item.start)||!samePoint(path.end,item.end)||
+        if((operation!=='join'&&operation!=='extract'&&operation!=='reverse'&&operation!=='offsetLine'&&operation!=='extendTrim'&&operation!=='split'&&operation!=='edge'&&operation!=='corner'&&!isTransform(operation??''))||path?.kind!=='path'||path.pathKind!==item.kind||!samePoint(path.start,item.start)||!samePoint(path.end,item.end)||
           !Object.is(path.length,item.length)||!Object.is(path.startAngleDeg??null,item.startTangentAngleDeg)||!Object.is(path.endAngleDeg??null,item.endTangentAngleDeg))return false
         if(operation==='join'||operation==='offsetLine'?row?.constructionChoices?.find(choice=>choice.role==='closed')?.value!==item.closed:operation==='extract'&&item.closed)return false
         if(operation==='extract'){
@@ -760,8 +784,8 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
       }else if(item.kind==='polyline'){
         const id=originKey(output),witness=polylines.get(id),path=resultFor(output)
-        const reversed=calls.get(output.site)?.operation==='reverse',split=calls.get(output.site)?.operation==='split'
-        if(path?.kind!=='path'||path.pathKind!=='polyline'||!reversed&&!split&&(!witness||item.closed!==witness.closed||item.reverseSum)||
+        const reversed=calls.get(output.site)?.operation==='reverse',split=calls.get(output.site)?.operation==='split',transformed=isTransform(calls.get(output.site)?.operation??'')
+        if(path?.kind!=='path'||path.pathKind!=='polyline'||!reversed&&!split&&!transformed&&(!witness||item.closed!==witness.closed||item.reverseSum)||
           !samePoint(item.start,path.start)||!samePoint(item.end,path.end)||!Object.is(item.length,path.length)||
           !Object.is(item.startTangentAngleDeg,path.startAngleDeg??null)||!Object.is(item.endTangentAngleDeg,path.endAngleDeg??null))return false
         if(reversed){
@@ -770,6 +794,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           continue
         }
         if(split){if(item.closed)return false;continue}
+        if(transformed)continue
         if(!witness)return false
         const {points,closed}=witness,base=points.length-1
         if(item.segments.length!==base&&(!closed||item.segments.length!==base+1))return false
@@ -786,7 +811,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
       }else if(item.kind==='bezier'){
         const id=originKey(output),points=beziers.get(id),path=resultFor(output)
-        const derived=['reverse','extendTrim','split','edge','corner'].includes(calls.get(output.site)?.operation??'')
+        const derived=['reverse','extendTrim','split','edge','corner'].includes(calls.get(output.site)?.operation??'')||isTransform(calls.get(output.site)?.operation??'')
         if(path?.kind!=='path'||path.pathKind!=='bezier'||!item.segments.length||!samePoint(path.start,item.segments[0]!.start)||!samePoint(path.end,item.segments.at(-1)!.end))return false
         if(!derived){
           if(!points||item.segments.length!==points.length-1)return false
@@ -826,7 +851,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const offsets=receipt.work.filter(row=>calls.get(row.site)?.operation==='offsetLine').map(row=>row.origin).filter((origin):origin is SourceOccurrence=>origin.projection!=='scalar')
     if(offsets.length&&!matchingOffsetLedgers(sites,value,receipt.outputs,receipt.inputs,packet.inspections,packet.bindingInspections,offsets))return false
     const endpoints=receipt.work.filter(row=>isEndpointOperation(calls.get(row.site)?.operation??'')).map(row=>row.origin).filter((origin):origin is SourceOccurrence=>origin.projection!=='scalar')
-    if((endpoints.length||receipt.work.some(row=>calls.get(row.site)?.operation==='split'))&&!matchingConstructionLedgers(sites,endpoints,value,observedSourceOutputs(receipt),receipt.inputs,packet.inspections,packet.bindingInspections,privateCenter))return false
+    if((endpoints.length||receipt.work.some(row=>calls.get(row.site)?.operation==='split'||isTransform(calls.get(row.site)?.operation??'')))&&!matchingConstructionLedgers(sites,endpoints,value,observedSourceOutputs(receipt),receipt.inputs,packet.inspections,packet.bindingInspections,privateCenter))return false
     const expectedInspections=new Set<string>()
     for(const site of declared.values())if(site.inspection){
       const readGroup=readSlots.get(site.file+':'+site.initializer.start+'-'+site.initializer.end)

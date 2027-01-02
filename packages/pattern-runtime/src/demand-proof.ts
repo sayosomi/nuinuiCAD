@@ -133,6 +133,8 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         return
       }
     }
+    const privatePathMembers=(call:import('./source-sites.ts').CallSite)=>privateDemandPathMembers(call.operation,
+      isTransform(call.operation)?demandTransformRoles(call)?.[0]?.[1]:undefined)
     // First optional public Source observation admits only a local immutable
     // geometry producer, proven from the declared refs path in this Program.
     // No parameter, import, dynamic branch or opaque alias gets such a proof.
@@ -190,7 +192,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           }
           return
         }
-        const pathMembers=privateDemandPathMembers(source.operation)
+        const pathMembers=privatePathMembers(source)
         if(projection!=='result'&&!pathMembers.some(key=>key===projection))return
         publicSourcePaths.push({definition:definitionSite,members,fieldSlots,site:source.id,projection})
         if(projection==='result')for(const endpoint of pathMembers)
@@ -316,6 +318,9 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       }
       let aggregate:readonly AggregateSourceLeaf[]|undefined
       if(isTransform(site.operation)&&!demandTransformRoles(site)){
+        // Existing aggregate selective evaluation remains available, but
+        // no aggregate Source observation or edit authority is granted.
+        admit(!observeSource,node)
         const operand=site.arguments.find(a=>a.role==='source')
         const source=operand&&argumentExpression(node,operand.value)
         aggregate=source&&demandTransformOptions(site)?proveDirectAggregateSource(checker,node,source,calls):undefined
@@ -361,7 +366,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         if(!ts.isCallExpression(current))return
         const call=calls.get(current.getStart(file))
         if(!call||call.call.end!==current.end||call.operation==='part'||sourceProducesScalar(call.operation)||!privateDemandSourceOperation(call.operation))return
-        const pair=privatePairProjections(call.operation),possible=pair.length?pair:privateDemandPathMembers(call.operation)
+        const pair=privatePairProjections(call.operation),possible=pair.length?pair:privatePathMembers(call)
         const projection=(members.join('.')||'result') as PrivateSourceProjection
         if(projection!=='result'&&!possible.some(key=>key===projection))return
         return {site:call.id,projection}

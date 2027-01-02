@@ -2224,3 +2224,89 @@ test('private split path digest preserves every alias but includes a distinct na
     console.log(JSON.stringify({aliases,native:observed.demand.counts.dispatches,digestCalls:observed.digestCalls,digestBytes:observed.digestBytes,digestMs:observed.digestMs,wireBytes:observed.wireBytes}))
   }
 })
+
+test('private single transform observations retain exact values, options, endpoints and native interior data',async()=>{
+  const files=hand(`
+import {transform,mirrorMove,arc,bezier,polyline,join,offsetLine,split,onLine} from '@nuinuicad/sdk'
+const Hand=definePart({draw:()=>{
+ const base=point(0,0),dest=point(12,0),a=point(3,4)
+ const moved=transform(a,{from:base,to:dest})
+ const reflectedPoint=mirrorMove(a,base,dest)
+ const edge=segment(base,a)
+ const rotated=transform(edge,{from:base,to:dest,angle:90})
+ const circle=arc(base,4)
+ const reflected=mirrorMove(circle,base,dest)
+ const curve=bezier(base,a,{startAngle:30,endAngle:10,startLength:2,endLength:2})
+ const curveCopy=transform({source:curve,from:base,to:dest,scale:2,mirrorX:false})
+ const poly=polyline([base,a,dest],{closed:true})
+ const polyCopy=mirrorMove({source:poly,axisPoint1:base,axisPoint2:dest})
+ const joined=join([edge,segment(a,dest)])
+ const joinedCopy=transform(joined,{from:base,angle:30})
+ const allowance=offsetLine([edge],2)
+ const allowanceCopy=transform(allowance,{from:base,to:dest,mirrorX:true})
+ const splitLine=split(edge,onLine(edge,.5))
+ const half=transform(splitLine.near,{from:base,to:dest,angle:15})
+ const alias=reflected
+ const center=alias.center
+ const cold=transform(point(99,0),{from:base,to:dest})
+ return {drawing:{moved,reflectedPoint,rotated,reflected,curveCopy,polyCopy,joinedCopy,allowanceCopy,half,alias,center}}
+}})
+export const view=canvas({draw:()=>Hand({})})`)
+  const baseline=await compare('Hand.ts',files),prepared=await fixture('Hand.ts',true,files,true),observed=await run(prepared)
+  assert.equal(observed.status,'success',observed.diagnostic)
+  assert.deepEqual(observed.calls,baseline.calls)
+  assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
+  assert.equal(observed.json,baseline.json)
+  assert.ok(prepared.selective&&observed.demand?.sourceObservation)
+  const plan=prepared.selective,receipt=observed.demand,packet=receipt.sourceObservation!,value=JSON.parse(observed.json)
+  assert.ok(validDemand(plan,receipt,'test',observed.canvasGeometry,value))
+  const outputs=observedSourceOutputs(receipt)!
+  const point=outputs.find(row=>row.path.join('.')==='moved')!,center=outputs.find(row=>row.path.join('.')==='center')!
+  assert.equal(point.resultKind,'point');assert.equal(point.member,undefined)
+  const reflectedPoint=outputs.find(row=>row.path.join('.')==='reflectedPoint')!
+  assert.equal(reflectedPoint.resultKind,'point')
+  assert.equal(reflectedPoint.member,undefined)
+  assert.equal(center.projection,'center')
+  assert.ok(center.bindings?.some(binding=>binding.members.join('.')==='center'))
+  assert.ok(center.bindings?.some(binding=>binding.members.length===0))
+  const movedBinding=packet.bindings.find(row=>row.origin.site===point.site)!
+  assert.equal(movedBinding.binding.members.length,0)
+  assert.ok(!receipt.work.some(work=>work.aggregate||work.origin.projection!=='scalar'&&work.origin.member!==undefined))
+  const half=outputs.find(row=>row.path.join('.')==='half')!
+  assert.ok(receipt.inputs.some(use=>use.target.site===half.site&&use.role==='source'&&use.input?.projection==='near'))
+  assert.equal(half.pathKind,'segment')
+  const fail=(delta:Partial<typeof receipt>)=>assert.equal(validDemand(plan,{...receipt,...delta},'test',observed.canvasGeometry,value),false)
+  const numeric=packet.inspections.find(row=>row.role==='angle'&&row.value.kind==='number'&&plan.calls.some(call=>call.id===row.target.site&&call.operation==='transform'))!
+  assert.ok(numeric)
+  fail({sourceObservation:{...packet,inspections:packet.inspections.map(row=>row===numeric?{...row,value:{kind:'number',value:999}}:row)}})
+  fail({sourceObservation:{...packet,inspections:packet.inspections.filter(row=>row!==numeric)}})
+  const choice=packet.inspections.find(row=>row.role==='mirrorX'&&row.value.kind==='boolean')!
+  assert.ok(choice)
+  if(choice.value.kind!=='boolean')throw Error('Expected actual mirror option')
+  const mirrorValue=choice.value.value
+  fail({sourceObservation:{...packet,inspections:packet.inspections.map(row=>row===choice?{...row,value:{kind:'boolean',value:!mirrorValue}}:row)}})
+  const moveWork=receipt.work.find(row=>row.site===point.site)!
+  fail({work:receipt.work.map(row=>row===moveWork?{...row,constructionNumbers:[{role:'angle',value:0}]}:row)})
+  const arc=observed.canvasGeometry.find(row=>row.kind==='arc')!
+  assert.ok(arc&&arc.kind==='arc')
+  assert.equal(validDemand(plan,receipt,'test',observed.canvasGeometry.map(row=>row===arc?{...row,radius:arc.radius+1}:row),value),false)
+  const curve=observed.canvasGeometry.find(row=>row.kind==='bezier')!
+  assert.ok(curve&&curve.kind==='bezier')
+  // Alter only a native interior control; endpoints and summaries remain.
+  const changed=structuredClone(observed.canvasGeometry),body=changed.find(row=>row.kind==='bezier')!
+  if(body.kind!=='bezier')throw Error('Expected Bezier')
+  const segment=body.segments[0]!
+  const control=Object.keys(segment).find(key=>key!=='start'&&key!=='end'&&typeof (segment as unknown as Record<string,unknown>)[key]==='object')
+  assert.ok(control,JSON.stringify(segment))
+  const record=segment as unknown as Record<string,{x:number;y:number}>
+  record[control]!.x+=1
+  assert.equal(validDemand(plan,receipt,'test',changed,value),false)
+  // Same aggregate expression retains its old geometry-only selective route
+  // but does not acquire the new private single-target Source receipt.
+  const aggregate=hand(files['Hand.ts'].replace('transform(a,{from:base,to:dest})','transform({a},{from:base,to:dest})').replace('drawing:{moved,','drawing:{moved:moved.a,'))
+  await assert.rejects(fixture('Hand.ts',true,aggregate,true),/Unsupported selective Canvas|Unproven selective Source observation/)
+  assert.ok((await fixture('Hand.ts',true,aggregate)).selective)
+  const coldAggregate=hand(files['Hand.ts'].replace('transform(point(99,0),{from:base,to:dest})','transform({a,base},{from:base,to:dest})'))
+  await assert.rejects(fixture('Hand.ts',true,coldAggregate,true),/Unsupported selective Canvas|Unproven selective Source observation/)
+  assert.ok((await fixture('Hand.ts',true,coldAggregate)).selective)
+})

@@ -109,9 +109,13 @@ export function scalarOperandAcceptsProducer(operation:string,role:string,produc
 // path construction except a direct arc center, whose consumed Point origin
 // requires its own precise witness.
 export function privateDemandSourceOperation(operation:string):boolean{
-  return sourceProducesScalar(operation)||['part','point','offset','polar','between','segment','polarLine','onLine','tangentOffset','intersection','commonTangent','bezierExtremePoint','bezierBulgePoint','offsetLine','join','extract','reverse','extendTrim','split','edge','corner','polyline','bezier','arc','through'].includes(operation)
+  return sourceProducesScalar(operation)||isTransform(operation)||['part','point','offset','polar','between','segment','polarLine','onLine','tangentOffset','intersection','commonTangent','bezierExtremePoint','bezierBulgePoint','offsetLine','join','extract','reverse','extendTrim','split','edge','corner','polyline','bezier','arc','through'].includes(operation)
 }
 export function privateDemandPathMembers(operation:string,actualKind?:string):readonly ('start'|'end'|'center')[]{
+  // The private single-transform proof knows the authored category and,
+  // at runtime, the exact resulting Path kind. A transformed Point has no
+  // endpoint/member projection. The aggregate lane remains excluded.
+  if(isTransform(operation))return actualKind==='point'?[]:actualKind===undefined||actualKind==='path'||actualKind==='arc'?['start','end','center']:['start','end']
   if(!privateDemandSourceOperation(operation)||!sourceProducesPath(operation))return []
   return operation==='arc'||operation==='through'||(operation==='reverse'||operation==='extendTrim')&&(actualKind===undefined||actualKind==='arc')?['start','end','center']:['start','end']
 }
