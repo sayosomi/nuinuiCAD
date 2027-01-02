@@ -1540,6 +1540,48 @@ try{
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])')
     const rings=frame.locator('[data-draggable-point]')
+    if(process.env.NUI_TS_MOTION_PAINT==='1'){
+      const marker=name=>writeFileSync(join(workspace,'continuity-'+name),'ok')
+      for(const name of ['release','escape','noop','positive']){
+        await waitCommandStep('continuity '+name+' start')
+        const at=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='continuity '+name+' start')
+        await window.bringToFront();await canvas.focus();await waitForCanvasInput(canvas)
+        const box=await canvas.boundingBox();assert.ok(box)
+        await canvas.evaluate(el=>{globalThis.__paintPointer=undefined;el.addEventListener('pointerdown',e=>{globalThis.__paintPointer=e.pointerId},{once:true})})
+        await window.mouse.move(box.x+at.x,box.y+at.y);await window.mouse.down()
+        const pointer=await canvas.evaluate(el=>globalThis.__paintPointer)
+        assert.ok(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),'actual primary pointer capture')
+        await window.mouse.move(box.x+at.x+10,box.y+at.y-10)
+        await waitCommandStep('continuity '+name+' held')
+        assert.ok(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),'same capture through actual fresh Worker delay')
+        if(name==='release'){await window.mouse.up();assert.equal(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),false);marker(name+'-pending')}
+        else if(name==='escape'){await window.keyboard.press('Escape');await window.mouse.up();assert.equal(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),false);marker(name+'-pending')}
+        else{
+          const latest={x:at.x+20,y:at.y-22}
+          await window.mouse.move(box.x+latest.x,box.y+latest.y)
+          marker(name+'-pending')
+          await waitCommandStep('continuity '+name+' qualified')
+          assert.ok(await canvas.evaluate((el,id)=>el.hasPointerCapture(id),pointer),'same actual capture after qualification')
+          const row=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='continuity '+name+' qualified')
+          assert.equal(row.pointerId,pointer)
+          if(name==='noop'){await window.mouse.up();marker(name+'-released')}
+          else{
+            await window.mouse.move(box.x+latest.x+12,box.y+latest.y-16)
+            await waitCommandStep('continuity positive live')
+            await window.mouse.up()
+          }
+        }
+        await waitCommandStep('continuity '+name+' PASS')
+      }
+      const panel=frame.locator('.canvas-layer-panel')
+      await waitCommandStep('continuity layer definition')
+      await panel.getByText('cut',{exact:true}).click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Go to Layer Definition'}).click()
+      await waitCommandStep('continuity layer assignment')
+      await panel.getByRole('button',{name:'Individual layers for cut'}).click()
+      await panel.getByText('cut',{exact:true}).last().click({button:'right'})
+      await frame.getByRole('menuitem',{name:'Go to Layer Assignment'}).click()
+    }else{
     const styled=process.env.NUI_TS_MOTION_STYLED==='1'
     const marker=name=>writeFileSync(join(workspace,'styled-motion-'+name),'ok')
     const waitPaint=()=>canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
@@ -1670,6 +1712,7 @@ try{
     if(process.env.NUI_TS_MOTION_VECTOR==='1')await drag('selective vector no-op',false,false)
     await drag('selective motion cancel',true,switchTheme)
     await drag('selective motion stale',false,false)
+  }
   }
   if(testScenario==='selectiveRead'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

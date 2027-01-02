@@ -781,7 +781,103 @@ const testSelectiveRead=async()=>{
   await cmd('workbench.action.closeAllEditors')
   await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
+const testPaintMotionContinuity=async()=>{
+  await cmd('nuinuiCAD.testTsSelectiveRead',true)
+  const doc=await open('selective-motion.ts')
+  await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0), width=5
+  await until(canvasActive,'actual continuity Canvas active')
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  const traffic=async()=>{const h=await history();return {workers:h.filter(o=>o.type==='previewArtifactObserved'&&o.phase==='workerStart').length,renders:h.filter(o=>o.type==='rendered').length}}
+  const paint=async(next)=>{
+    const before=await traffic(),text=doc.getText().replace('widthPx:'+width,'widthPx:'+next)
+    width=next;await replace(doc,text);view=await renderedAfter(view.generation)
+    assert.equal(view.paintOnly,true);assert.equal(view.selectiveNativeDispatches,0);assert.equal(view.selectiveParts,0);assert.equal((await traffic()).workers,before.workers)
+    return text
+  }
+  const point=()=>view.geometry.find(g=>g.path.join('.')==='base').point
+  const heldMarker=async(name)=>until(()=>fs.existsSync(path.join(root,'continuity-'+name)),'actual pointer barrier '+name)
+  const attempt=async(name,mode)=>{
+    const text=await paint(width+1),version=doc.version,prior=view.generation,origin=point(),before=await traffic(),start=(await history()).length
+    await cmd('nuinuiCAD.testTsCanvasHold',true)
+    write({step:'continuity '+name+' start',x:view.size.width/2+view.viewport.panX+origin.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-origin.y*view.viewport.zoom})
+    const held=await until(async()=>{const o=await observation();return o?.type==='candidate'&&o.generation>prior?o:undefined},'actual held fresh observation '+name)
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,true)
+    write({step:'continuity '+name+' held'})
+    await heldMarker(name+'-pending')
+    if(mode==='release'||mode==='escape'){
+      await until(async()=>!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).paintSourceIntentPending,'causal pointer retirement before qualification')
+      await cmd('nuinuiCAD.testTsCanvasHold',false)
+      view=await renderedAfter(prior)
+      assert.equal(view.generation,held.generation);assert.equal(view.paintOnly,undefined)
+      assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+      assert.ok(!(await history()).slice(start).some(o=>o.type==='numericDragPrepared'||o.type==='paintMotionQualified'))
+      assert.equal((await traffic()).workers,before.workers+1)
+      write({step:'continuity '+name+' PASS'})
+      return
+    }
+    await cmd('nuinuiCAD.testTsCanvasHold',false)
+    view=await renderedAfter(prior)
+    const qualified=await until(async()=>(await history()).slice(start).find(o=>o.type==='paintMotionQualified'),'actual same held capture qualified')
+    assert.equal(view.paintOnly,undefined);assert.equal(view.selectiveNativeDispatches,13);assert.equal(view.selectiveParts,1)
+    assert.equal((await traffic()).workers,before.workers+1);assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    write({step:'continuity '+name+' qualified',pointerId:qualified.pointerId})
+    if(mode==='noop'){
+      await heldMarker(name+'-released')
+      assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+      assert.ok(!(await history()).slice(start).some(o=>o.type==='numericDragPrepared'||o.type==='numericDragCommit'))
+      write({step:'continuity '+name+' PASS'})
+      return
+    }
+    const frame=await until(async()=>(await history()).slice(start).find(o=>o.type==='numericDragFrame'&&o.geometry?.some(g=>g.path.join('.')==='base'&&Math.abs(g.point.y-origin.y-16/view.viewport.zoom)<.12)),'only post-qualification actual motion displacement')
+    const actual=frame.geometry.find(g=>g.path.join('.')==='base').point
+    assert.ok(Math.abs(actual.x-origin.x-12/view.viewport.zoom)<.12);assert.equal(frame.selectiveNativeCalls,13)
+    assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    write({step:'continuity '+name+' live'})
+    await until(()=>doc.version===version+1&&doc.getText()!==text,'one native edit from actual held pointer')
+    const committed=await renderedAfter(view.generation)
+    assert.equal(committed.paintOnly,undefined)
+    const base=committed.geometry.find(g=>g.path.join('.')==='base').point
+    assert.ok(Math.abs(base.x-actual.x)<.12&&Math.abs(base.y-actual.y)<.12)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text)
+    view=await renderedAfter(committed.generation)
+    assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='base').point,origin)
+    await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'actual Canvas restored after Undo')
+    write({step:'continuity '+name+' PASS'})
+  }
+  await attempt('release','release')
+  await attempt('escape','escape')
+  await attempt('noop','noop')
+  await attempt('positive','positive')
+  // First certified Source Step after a literal paint revision, not stock
+  // ordinary numeric Source Step (which retains its separate native route).
+  const text=await paint(width+1),prior=view.generation,version=doc.version
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const offset=doc.getText().indexOf('dx:20')+3;assert.ok(offset>2)
+  editor.selection=new vscode.Selection(doc.positionAt(offset),doc.positionAt(offset+2))
+  const start=(await history()).length
+  await cmd('nuinuiCAD.testTsCanvasCertifiedStep',1)
+  await until(()=>doc.getText()===text.replace('dx:20','dx:21'),'one fresh current certified Source Step')
+  assert.equal(doc.version,version+1)
+  view=await until(async()=>{const h=await history();return h.filter(o=>o.type==='rendered'&&o.generation>prior).at(-1)},'actual source Step accepted geometry')
+  assert.ok((await history()).slice(start).some(o=>o.type==='numericDragVerified'&&o.selectiveVerified===true))
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text)
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0)
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'actual Canvas active before paint Layer request')
+  await paint(width+1)
+  write({step:'continuity layer definition'})
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection).includes("layer('cut')"),'fresh exact Layer definition source')
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'actual Canvas active after Layer definition')
+  view=await until(async()=>{const h=await history();return h.filter(o=>o.type==='rendered').at(-1)},'current fresh accepted Layer')
+  await paint(width+1)
+  write({step:'continuity layer assignment'})
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection).startsWith('inLayer(line,cut)'),'fresh exact individual Layer assignment source')
+  write({step:'continuity first certified Step and Layer group/row navigation PASS'})
+  await cmd('workbench.action.closeAllEditors')
+  await cmd('nuinuiCAD.testTsSelectiveRead',false)
+}
 const testSelectiveMotion=async()=>{
+  if(process.env.NUI_TS_MOTION_PAINT==='1'){await testPaintMotionContinuity();return}
   const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1',vector=process.env.NUI_TS_MOTION_VECTOR==='1',grid=vector&&process.env.NUI_TS_MOTION_VECTOR_GRID==='1'
   const mixed=process.env.NUI_TS_MOTION_MIXED==='1',styled=process.env.NUI_TS_MOTION_STYLED==='1',expectedCalls=(mixed?12:3)+(styled?1:0)
   const initialTheme=vscode.workspace.getConfiguration('workbench').get('colorTheme')
