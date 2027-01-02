@@ -71,7 +71,7 @@ export function createDemand(context:{
   const observedRecords=new WeakSet<object>()
   const pairs=new WeakSet<object>()
   const aggregateRecords=new WeakSet<object>()
-  const arrays=new WeakMap<object,readonly Cell[]>()
+  const arrays=new WeakMap<object,{owner:object;site:string;instance:string;cells:readonly Cell[]}>()
   const records=new WeakMap<object,Fields>()
   const parts=new WeakMap<object,Fields>()
   const publicRecords=new WeakSet<object>()
@@ -147,7 +147,7 @@ export function createDemand(context:{
     throw Error('Unsupported selective member: '+key)
   }
   function materialize(value:unknown,drawing:boolean,depth=0,strictPath?:readonly string[]):unknown{
-    current()
+    const owner=current()
     if(depth>128)throw Error('Selective drawing depth exceeded')
     // Validate the actual selected explicit drawing subtree, not every
     // declared/public data field. This is independent of the authored
@@ -161,8 +161,10 @@ export function createDemand(context:{
     // author scalar drawing leaves or synthetic geometry.
     if(context.layer(value))return value
     if(context.group(value))return value
-    const elements=arrays.get(value)
-    if(elements){
+    const array=arrays.get(value)
+    if(array){
+      if(array.owner!==owner)throw Error('Stale selective array')
+      const elements=array.cells
       if(!drawing)return Object.freeze(elements.map(item=>materialize(item.read(),false,depth+1)))
       // A drawn dense literal array is the same closed container model as a
       // named record. Read every displayed member in authored order; reuse
@@ -282,17 +284,25 @@ export function createDemand(context:{
       return value
     },
     index(value:object,index:number){
-      current()
+      const owner=current()
       if(!Number.isSafeInteger(index)||index<0||index>=256)throw Error('Invalid selective array index')
-      const cells=arrays.get(value)
-      if(cells&&Object.hasOwn(cells,index))return cells[index]!.read()
+      const array=arrays.get(value)
+      if(array&&array.owner!==owner)throw Error('Stale selective array')
+      if(array&&Object.hasOwn(array.cells,index))return array.cells[index]!.read()
       if(aggregateRecords.has(value)&&Array.isArray(value)&&Object.hasOwn(value,index))return value[index]
       throw Error('Unsupported selective array index')
     },
-    array(elements:Cell[]){
-      const value=Object.freeze({})
-      arrays.set(value,Object.freeze(elements))
+    array(site:string,elements:Cell[]){
+      const owner=current(),value=Object.freeze({})
+      arrays.set(value,{owner,site,instance:selectiveInstance(),cells:Object.freeze(elements)})
       return value
+    },
+    arrayLength(value:object,site:string,expected:number){
+      const owner=current(),array=arrays.get(value)
+      if(!array||array.owner!==owner||array.site!==site||array.instance!==selectiveInstance()||
+        !Number.isSafeInteger(expected)||expected<0||expected>256||array.cells.length!==expected)throw Error('Unproven selective array length')
+      // No element cell is read: the actual immutable container owns its count.
+      return array.cells.length
     },
     begin(observeSource=false,motion?:MotionLiteral,probeTarget?:ColdProbeTarget){
       if(probeTarget&&(!observeSource||motion||!probeTarget.slots.includes(probeTarget.slot)||!probeTarget.producers.includes(probeTarget.site)))throw Error('Invalid cold probe target')

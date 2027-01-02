@@ -4,7 +4,7 @@ import {canvasValueAtPath,polylineClosureLower,polylineClosureUpper} from './can
 import type { CanvasGeometry, DemandReceipt, InspectionValue, SourceOccurrence } from '@nuinuicad/sdk/development'
 import type { SelectivePlan } from './contracts.ts'
 import { validSpreadAngleCensus, validTarget, validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
-import { demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
+import { arrayLimit, demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
 import {validSelectiveGroups} from './demand-group-membership.ts'
 import {admittedDemandPartTree,plainPartRangeScope,privatePlainPartRanges} from './demand-part-ranges.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
@@ -494,7 +494,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   // PatternSession.sourceContext or treat it as an ordinary Source receipt.
   function validObservationStructure(){
     const sites=plan.sourceObservationSites,packet=receipt.sourceObservation
-    if(!sites||!packet)return !sites&&!packet
+    if(!sites||!packet)return !sites&&!packet&&plan.sourceArrayLengths===undefined
     if(JSON.stringify(sites.identity)!==JSON.stringify(plan.identity)||sites.calls.length!==plan.calls.length
       ||sites.calls.some(site=>!privateDemandSourceOperation(site.operation)||calls.get(site.id)?.operation!==site.operation)
       ||!Array.isArray(packet.bindings)||packet.bindings.length>10000)return false
@@ -530,8 +530,26 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const declared=new Map(sites.bindings?.map(binding=>[binding.id,binding])??[])
     const span=(file:string,start:number,end:number)=>JSON.stringify([file,start,end])
     const definitions=new Map(sites.calls.map(call=>[span(call.file,call.call.start,call.call.end),call]))
+    const arrayLengths=new Map<string,import('./contracts.ts').SelectiveArrayLength>()
+    const validRange=(value:import('./source-sites.ts').Span)=>!!value&&Number.isSafeInteger(value.start)&&Number.isSafeInteger(value.end)&&value.start>=0&&value.end>value.start
+    const contains=(outer:import('./source-sites.ts').Span,inner:import('./source-sites.ts').Span)=>outer.start<=inner.start&&inner.end<=outer.end
+    const slotFor=(file:string,value:import('./source-sites.ts').Span)=>file+':'+value.start+'-'+value.end
+    if(!Array.isArray(plan.sourceArrayLengths)||plan.sourceArrayLengths.length>10000)return false
+    for(const proof of plan.sourceArrayLengths??[]){
+      const binding=proof&&declared.get(proof.binding)
+      if(!binding||binding.inspection!=='number'||arrayLengths.has(proof.binding)||!Number.isSafeInteger(proof.count)||proof.count<0||proof.count>arrayLimit||
+        !validRange(proof.access)||!validRange(proof.receiver)||!validRange(proof.producer)||!contains(binding.initializer,proof.access)||!contains(proof.access,proof.receiver)||
+        !Array.isArray(proof.reads)||proof.reads.length>32||proof.reads.some((read:import('./source-sites.ts').Span)=>!validRange(read)||!slots.has(slotFor(binding.file,read)))||
+        new Set(proof.reads.map((read:import('./source-sites.ts').Span)=>slotFor(binding.file,read))).size!==proof.reads.length||!slots.has(slotFor(binding.file,proof.producer))||
+        !contains(proof.reads.at(-1)??proof.receiver,proof.producer))return false
+      arrayLengths.set(proof.binding,proof)
+    }
+    const arrayReceiverSlots=new Set<string>()
+    for(const proof of arrayLengths.values()){const binding=declared.get(proof.binding)!;for(const read of proof.reads)arrayReceiverSlots.add(slotFor(binding.file,read))}
+    const arrayReadEdges=new Set<string>()
     const readSlots=new Map<string,{cells:Set<number>;instances:Map<string,number>}>()
     for(const read of receipt.reads){
+      if(arrayReceiverSlots.has(read.slot))arrayReadEdges.add(read.consumer+':'+read.cell)
       const group=readSlots.get(read.slot)??{cells:new Set<number>(),instances:new Map<string,number>()}
       // This static observation lane has one lexical memo cell per slot and
       // concrete Part frame. A second ID cannot inflate binding counts.
@@ -1118,6 +1136,17 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         }
       }else{
         if(binding.geometry)return false
+        const arrayLength=arrayLengths.get(binding.binding)
+        if(arrayLength){
+          if(binding.value.kind!=='number'||!Object.is(binding.value.value,arrayLength.count))return false
+          let parent=readSlots.get(slotFor(site.file,site.initializer))?.instances.get(binding.instance)
+          if(parent===undefined)return false
+          for(const read of arrayLength.reads){
+            const child=readSlots.get(slotFor(site.file,read))?.instances.get(binding.instance)
+            if(child===undefined||!arrayReadEdges.has(parent+':'+child))return false
+            parent=child
+          }
+        }
         const call=definitions.get(span(site.file,site.initializer.start,site.initializer.end))
         if(call&&sourceProducesScalar(call.operation)){
           const producer=work.get(JSON.stringify([binding.instance,call.id]))

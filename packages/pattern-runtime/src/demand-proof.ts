@@ -1,5 +1,5 @@
 import { arrayLimit, demandOperands, demandTransformRoles, demandTransformOptions } from './demand-operands.ts'
-import {boundedLiteralArrayIndex} from './literal-array-index.ts'
+import {boundedLiteralArrayIndex,checkedArrayReceiver,literalArrayLength} from './literal-array-index.ts'
 import {proveDirectAggregateSource,type AggregateSourceLeaf} from './demand-aggregate-proof.ts'
 import {proveLocalDrawingGroups,type SelectiveGroupProof} from './demand-group-proof.ts'
 import {proveStyleRevision} from './style-revision.ts'
@@ -12,7 +12,7 @@ import { binary, nameIsSafe } from './reuse-proof.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
 import {selectedNumericDragLiteral,selectedPolarDragLiteral,selectedStationDragLiteral,cartesianDragLiterals} from './drag-target.ts'
 import {selectiveMotionRoles,motionNumber} from './contracts.ts'
-import type { ExecutionIdentity, SelectiveSourcePublicPath,SelectiveSourceAlias,SelectiveSourceRecordPath, SelectiveMotionRequest, SelectiveMotionPlan, SelectiveMotionOperand } from './contracts.ts'
+import type { ExecutionIdentity, SelectiveSourcePublicPath,SelectiveSourceAlias,SelectiveSourceRecordPath, SelectiveArrayLength, SelectiveMotionRequest, SelectiveMotionPlan, SelectiveMotionOperand } from './contracts.ts'
 
 function admit(condition:unknown,node:ts.Node):asserts condition{
   if(!condition)throw Error('Unsupported selective Canvas expression at '+node.getSourceFile().fileName+':'+node.getStart())
@@ -57,6 +57,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
   const aggregateTransforms=new Map<string,readonly AggregateSourceLeaf[]>()
   const publicSourcePaths:SelectiveSourcePublicPath[]=[],sourceAliases:SelectiveSourceAlias[]=[],sourceRecordPaths:SelectiveSourceRecordPath[]=[]
+  const sourceArrayLengths:SelectiveArrayLength[]=[]
   const groupProofs:SelectiveGroupProof[]=[]
   const sequentialMembers:import('./contracts.ts').SequentialSourceMember[]=[]
   // Known public record prefixes originate only from the same checked named
@@ -324,7 +325,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       }
       if(ts.isArrayLiteralExpression(node)){
         admit(node.elements.length<=arrayLimit,node)
-        return helper+'.array(['+node.elements.map(item=>memo(item,emit(item))).join(',')+'])'
+        return helper+'.array('+slotOf(node)+',['+node.elements.map(item=>memo(item,emit(item))).join(',')+'])'
       }
       if(ts.isObjectLiteralExpression(node)){
         const keys=new Set<string>()
@@ -339,6 +340,10 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       }
       if(ts.isPropertyAccessExpression(node)){
         admit(!node.questionDotToken,node)
+        if(node.name.text==='length'&&checkedArrayReceiver(checker,node.expression)){
+          const proof=literalArrayLength(checker,node);admit(proof,node)
+          return helper+'.arrayLength('+emit(node.expression)+','+slotOf(proof.literal)+','+proof.literal.elements.length+')'
+        }
         if(mayHaveSequential&&!(ts.isPropertyAccessExpression(node.parent)&&node.parent.expression===node))publicMemberRead(node)
         const sequential=sequentialAccess(checker,sequentialRecords,node),field=sequential?.fields.at(-1)
         if(field&&field.kind!=='record')graph.get(owner)!.add(field.node)
@@ -557,6 +562,15 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       }
       if(!part&&!factory(node,'canvas')){
         const binding=bindings.get(node.name.getStart(file))
+        if(observeSource&&binding?.inspection==='number'){
+          let access=init;while(ts.isParenthesizedExpression(access))access=access.expression
+          const proof=ts.isPropertyAccessExpression(access)&&literalArrayLength(checker,access)
+          if(proof&&ts.isPropertyAccessExpression(access)){
+            const range=(value:ts.Node)=>({start:value.getStart(file),end:value.end})
+            admit(sourceArrayLengths.length<10000,node)
+            sourceArrayLengths.push({binding:binding.id,count:proof.literal.elements.length,access:range(access),receiver:range(access.expression),producer:range(proof.literal),reads:proof.reads.map(range)})
+          }
+        }
         const alias=observeSource&&binding&&(!ts.isCallExpression(init)||transparentPresentation(init))?sourceAlias(node,init):undefined
         if(alias&&binding)sourceAliases.push({binding:binding.id,...alias})
         const record=observeSource&&binding?recordBinding(node,init,binding):undefined
@@ -716,5 +730,5 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands,...(operands.some(o=>o.wrapper)?{wrapped:true as const}:{}),...(motionSite.operation==='polar'?{polar:true as const}:motionSite.operation==='between'?{between:true as const}:{}),...(motionPresentation?{presentation:true as const}:{})
   }:undefined
   if(sequentialMembers.length&&(groupProofs.length||hasLayer||motion||sequentialMembers.length>10000))throw Error('Unsupported sequential named member presentation or motion')
-  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,sequentialMembers,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,groupProofs,motion,styleRevision:motion||groupProofs.length||sequentialMembers.length?undefined:styleRevision}
+  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,sourceArrayLengths,sequentialMembers,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,groupProofs,motion,styleRevision:motion||groupProofs.length||sequentialMembers.length?undefined:styleRevision}
 }
