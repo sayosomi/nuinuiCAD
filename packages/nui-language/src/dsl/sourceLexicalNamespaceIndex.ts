@@ -1,3 +1,4 @@
+import { DEFAULT_SOURCE_LAYER_ID } from "../model/effectiveOccurrenceLayer";
 import { sourceCarryStatementIdFor } from "../scalars/immutableCarryIdentity";
 import { buildGeometrySetApplyPlans, type GeometrySetApplySourcePlan } from "./geometrySetApplyPlan";
 import { buildGeometrySetSourcePlans, type GeometrySetSourcePlan } from "./geometrySetSelection";
@@ -132,7 +133,7 @@ export const isSourceStyleSelectorDiagnostic = ({ code }: DslDiagnostic): boolea
   code === "undefined-drawing-style" || code === "style-reference-inaccessible" ||
   code === "style-reference-not-style" || code === "style-reference-ambiguous";
 
-export const DEFAULT_SOURCE_LAYER_ID = "source-layer:builtin:default";
+export { DEFAULT_SOURCE_LAYER_ID } from "../model/effectiveOccurrenceLayer";
 
 const closedModuleScopeChain = (scopeIndex: LexicalScopeIndex, scopeId: ScopeId, spendWork?: (units: number) => boolean): readonly ScopeId[] => {
   const chain = scopeChain(scopeIndex, scopeId, spendWork);

@@ -7,6 +7,7 @@
     ".": "./src/index.ts",
     "./document": "./src/document-entry.ts",
     "./workspace": "./src/workspace-entry.ts",
+    "./occurrence-layer": "./src/model/occurrenceLayer.ts",
     "./output-settings": "./src/dsl/dslPrintLayoutAttributes.ts"
   }
 }
