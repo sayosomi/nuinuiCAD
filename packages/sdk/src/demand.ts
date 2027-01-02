@@ -81,7 +81,7 @@ export function createDemand(context:{
     work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[];probe?:ProbeState
     next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number;observeSource:boolean
     attempts:number;dispatches:number;disposals:number;native:string[]|undefined;motion?:MotionLiteral;motionReads:Set<string>
-    presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>
+    presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>;openPolylineContours:WeakSet<object>
   }|undefined
   // Charge repeated strings before serialization. Deep frames and repeated
   // reads can exceed the wire limit long before the operation limit.
@@ -307,7 +307,7 @@ export function createDemand(context:{
     begin(observeSource=false,motion?:MotionLiteral,probeTarget?:ColdProbeTarget){
       if(probeTarget&&(!observeSource||motion||!probeTarget.slots.includes(probeTarget.slot)||!probeTarget.producers.includes(probeTarget.site)))throw Error('Invalid cold probe target')
       if(state||!sourceRecordingActive()||motion&&(!observeSource||motion.operands.length<1||motion.operands.length>2||new Set(motion.operands.map(o=>o.role)).size!==motion.operands.length||motion.operands.some(o=>!Number.isFinite(o.original)||!Number.isFinite(o.value))))throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set(),...(probeTarget?{probe:{target:probeTarget,phase:'registration' as const}}:{})}
+      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),openPolylineContours:new WeakSet(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set(),...(probeTarget?{probe:{target:probeTarget,phase:'registration' as const}}:{})}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
@@ -325,6 +325,10 @@ export function createDemand(context:{
     // motion authority. Ordinary recording retains full optional path
     // evidence. A future station-motion lane needs its own explicit proof.
     privateDemandActive(){return state!==undefined},
+    // Actual private native producers own this generation's complete
+    // contour roster. Ordinary execution has no private capability.
+    rememberOpenPolylineContour(path:object){if(state?.observeSource&&sourceRecordingActive())state.openPolylineContours.add(path)},
+    hasOpenPolylineContour(path:object){return !!state?.observeSource&&sourceRecordingActive()&&state.openPolylineContours.has(path)},
     motionLiteral(site:string,role:string,original:number){
       const owner=current(),motion=owner.motion
       const operand=motion?.operands.find(o=>o.role===role)

@@ -314,6 +314,11 @@ station; extension follows that endpoint's outward straight tangent. Retained
 vertices stay in traversal order. Adjacent coincident vertices share one
 station; distinct repeated stations, overlapping intersections, closed paths,
 zero-length results and targets off the path or outward tangent are errors.
+The private selected-computation experiment additionally requires independent
+ordered input-vertex proof. Direct polyline constructions, previously proved
+endpoint results and their open reversals have that proof; transformed or
+split polylines without it are not admitted for private endpoint processing,
+even if displayed. Ordinary SDK/native endpoint processing is unaffected.
 
 ### Single-target transformations
 

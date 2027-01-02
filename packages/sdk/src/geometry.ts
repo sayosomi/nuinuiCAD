@@ -593,7 +593,9 @@ export function polyline(input:unknown,...rest:unknown[]):Polyline{
   })
   const args={points,closed:closed??false}
   if(inputs&&sourceInspectionActive())inputs.push({role:'closed',value:args.closed})
-  return retainInputs(recordDirectOrdinaryOrigin(polylineResult(construct('polyline',args)),{kind:'primitive',construction:{op:'polyline',...args}}),inputs)
+  const result=recordDirectOrdinaryOrigin(polylineResult(construct('polyline',args)),{kind:'primitive',construction:{op:'polyline',...args}})
+  if(!result.closed)demand.rememberOpenPolylineContour(result)
+  return retainInputs(result,inputs)
 }
 
 type JoinedPrimitive = Readonly<{kind:'line';start:Point;end:Point;length:number}
@@ -1016,6 +1018,10 @@ function discardEndpointResult(value:unknown,source:Path):void{
     else discardUnownedOrdinaryCertificate((value as Record<string,unknown>).certificate)
   }catch{/* Original verification failure remains authoritative; never revoke a live owner. */}
 }
+function requirePrivateEndpointContour(path:Path){
+  if(path.kind==='polyline'&&!path.closed&&demand.privateDemandActive()&&sourceInspectionActive()&&!demand.hasOpenPolylineContour(path))
+    throw Error('Unsupported private polyline endpoint: complete input contour proof unavailable')
+}
 function endpointArguments(input:unknown,rest:unknown[]){
   return rest.length===1?{source:input,...objectRecord(rest[0],['endpoint','target'])}:namedOrPositional(input,rest,['source','endpoint','target'])
 }
@@ -1027,6 +1033,7 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
   const o=endpointArguments(input,rest),inputs=captureInputs()
   const source=consumePath(o.source,inputs,'source'),endpoint=checkedEndpoint(o.endpoint),target=tuple(o.target,inputs,'target')
   if(inputs&&sourceInspectionActive())inputs.push({role:'endpoint',value:endpoint})
+  requirePrivateEndpointContour(source)
   const operand=endpointOperand(source,true)
   let raw:unknown
   try{
@@ -1056,7 +1063,10 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
     }
     const result=decodeOrdinaryEndpoint(raw,source.kind)
     bindOrdinaryPathCertificate(result,objectRecord(raw,['path','certificate']).certificate)
-    if(source.kind==='polyline'&&demand.privateDemandActive()&&sourceInspectionActive())endpointPolylineInputs.set(result,[source])
+    if(source.kind==='polyline'&&demand.privateDemandActive()&&sourceInspectionActive()){
+      endpointPolylineInputs.set(result,[source])
+      demand.rememberOpenPolylineContour(result)
+    }
     return retainInputs(result,inputs)
   }catch(error){discardEndpointResult(raw,source);throw error}
 }
@@ -1076,6 +1086,7 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
   const endpoint1=checkedEndpoint(o.endpoint1),endpoint2=checkedEndpoint(o.endpoint2),intersectionIndex=measuredNumber(o.intersectionIndex??0,'intersectionIndex',inputs)
   if(!Number.isSafeInteger(intersectionIndex)||intersectionIndex<0)throw new TypeError('Expected a non-negative intersection index')
   if(inputs&&sourceInspectionActive())inputs.push({role:'endpoint1',value:endpoint1},{role:'endpoint2',value:endpoint2})
+  requirePrivateEndpointContour(line1);requirePrivateEndpointContour(line2)
   const operation={sources:[endpointOperand(line1),endpointOperand(line2)],endpoints:[endpoint1,endpoint2],intersectionIndex}
   let raw:unknown
   const source=[line1,line2] as const
@@ -1094,7 +1105,10 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
     for(let i=0;i<owners.length;i++)if(isRetainedPath(source[i]!))exactRetainedPaths.add(owners[i]!)
     const pair=Object.freeze({first:owners[0]!,second:owners[1]!,intersection})
     edgePairs.add(pair)
-    if(source.some(path=>path.kind==='polyline')&&demand.privateDemandActive()&&sourceInspectionActive())endpointPolylineInputs.set(pair,source)
+    if(source.some(path=>path.kind==='polyline')&&demand.privateDemandActive()&&sourceInspectionActive()){
+      endpointPolylineInputs.set(pair,source)
+      for(const owner of owners)if(owner.kind==='polyline'&&!owner.closed)demand.rememberOpenPolylineContour(owner)
+    }
     return retainInputs(pair,inputs)
   }catch(error){discardEndpointResult(peer(0),line1);discardEndpointResult(peer(1),line2);throw error}
 }
@@ -1844,6 +1858,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
       objectRecord(construct(derived.verify,{operation:derived.operation,...receipt}),[])
       const result=decodeOrdinaryDerived(raw,path,true)
       bindOrdinaryPathCertificate(result,receipt.certificate)
+      if(result.kind==='polyline'&&!result.closed&&demand.hasOpenPolylineContour(path))demand.rememberOpenPolylineContour(result)
       return retainInputs(result,inputs)
     }catch(error){discardOrdinaryPeer(raw);throw error}
   }
@@ -1872,6 +1887,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
       break
   }
   if(!isRetainedPath(path))recordDirectOrdinaryOrigin(result,{kind:'reverse',source:path})
+  if(result.kind==='polyline'&&!result.closed&&demand.hasOpenPolylineContour(path))demand.rememberOpenPolylineContour(result)
   return retainInputs(result,inputs)
 }
 

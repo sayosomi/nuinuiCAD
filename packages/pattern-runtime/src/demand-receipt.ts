@@ -782,7 +782,7 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     const polylines=new Map<string,{points:readonly {x:number;y:number}[];closed:boolean}>()
     const beziers=new Map<string,readonly {x:number;y:number}[]>()
     const reverseSources=new Map<string,SourceOccurrence>(),transformSources=new Map<string,SourceOccurrence>()
-    const endpointSources=new Map<string,SourceOccurrence>(),endpointInputContours=new Map<string,readonly {x:number;y:number}[]>()
+    const endpointSources=new Map<string,SourceOccurrence>()
     for(const use of receipt.inputs)if(use.input){
       const operation=calls.get(use.target.site)?.operation
       if((operation==='extendTrim'&&use.role==='source')||(operation==='edge'&&['line1','line2'].includes(use.role)))endpointSources.set(originKey(use.target),use.input)
@@ -795,10 +795,13 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       const witness=row.endpointPolylineContours?.find(w=>w.projection===origin.projection)
       const sourceOrigin=endpointSources.get(originKey(origin))
       if(!witness||!sourceOrigin||!endpointPolylineMatches(witness,source,result,endpoint,target))return false
-      const id=originKey(sourceOrigin),known=polylines.get(id),previous=endpointInputContours.get(id)
-      if(known&&(known.closed||!samePolylineVertices(witness.source,known.points))||previous&&!samePolylineVertices(witness.source,previous))return false
-      if(reversedPolylines.get(id)?.closed||transformedPolylines.get(id)?.closed)return false
-      endpointInputContours.set(id,witness.source)
+      // The operand contour must already be proved independently from the
+      // actual source occurrence, not inferred from this operation's own
+      // witness or summary. Transform/split only carry terminal evidence today; even a
+      // displayed contour and its worker digest are not independently
+      // derived from the consumed operand. Their admission fails closed.
+      const known=polylines.get(originKey(sourceOrigin))
+      if(!known||known.closed||!samePolylineVertices(witness.source,known.points))return false
       polylines.set(originKey(origin),{points:witness.result,closed:false})
       return true
     }
@@ -941,6 +944,10 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           }else return false
           if(!samePoint(seam.resultEnd,input.start)||!samePoint(result.start,seam.sourceEnd)||!samePoint(result.end,seam.closed?result.start:seam.resultEnd))return false
           reversedPolylines.set(originKey(row.origin),seam)
+          // Open reverse preserves the complete ordered native vertex
+          // sequence. Propagate only independently known contours (including
+          // previous endpoint results), not an unproved terminal summary.
+          if(direct&&!direct.closed)polylines.set(originKey(row.origin),{points:[...direct.points].reverse(),closed:false})
         }else if(!samePoint(input.start,result.end)||!samePoint(input.end,result.start))return false
       }else if(operation==='extendTrim'){
         const source=roles.get('source'),target=roles.get('target'),endpoint=roles.get('endpoint')
@@ -1044,14 +1051,13 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
       }else if(item.kind==='polyline'){
         const id=originKey(output),witness=polylines.get(id),path=resultFor(output)
         const reversed=calls.get(output.site)?.operation==='reverse',split=calls.get(output.site)?.operation==='split',transformed=isTransform(calls.get(output.site)?.operation??'')
-        const endpointInput=endpointInputContours.get(id)
-        if(endpointInput&&(item.closed||!samePolylineVertices(endpointInput,[item.start,...item.segments.map(edge=>edge.end)])))return false
         if(path?.kind!=='path'||path.pathKind!=='polyline'||!reversed&&!split&&!transformed&&(!witness||item.closed!==witness.closed||item.reverseSum)||
           !samePoint(item.start,path.start)||!samePoint(item.end,path.end)||!Object.is(item.length,path.length)||
           !Object.is(item.startTangentAngleDeg,path.startAngleDeg??null)||!Object.is(item.endTangentAngleDeg,path.endAngleDeg??null))return false
         if(reversed){
           const seam=reversedPolylines.get(id)
           if(!seam||item.closed!==seam.closed||!item.segments.length||!samePoint(item.segments.at(-1)!.end,seam.resultEnd))return false
+          if(witness&&(witness.closed||!samePolylineVertices(witness.points,[item.start,...item.segments.map(edge=>edge.end)])))return false
           continue
         }
         if(split){if(item.closed)return false;continue}

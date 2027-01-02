@@ -7,7 +7,7 @@ import {observedSourceOutputs,observedCenterPaths} from '../src/demand-source-ob
 import { checkReturnedParts } from './returned-parts.ts'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import type { SourceOutput, DemandReceipt } from '@nuinuicad/sdk/development'
+import {demandPathDataDigest,type SourceOutput, type DemandReceipt } from '@nuinuicad/sdk/development'
 import { createServer } from 'node:http'
 import { Worker } from 'node:worker_threads'
 import { existsSync, readFileSync } from 'node:fs'
@@ -8752,5 +8752,47 @@ export const view=canvas({draw:()=>Drawing({})})`
       assert.equal(rejected.status,'error',label)
       if(rejected.status==='error')assert.match(rejected.diagnostic,/Ambiguous polyline target station/i,label)
     }
+  }
+}))
+
+test('private polyline endpoint custody requires independent full operand vertices including a hidden open reversal',()=>withSourceWorker(async page=>{
+  const make=(kind:'reverse'|'transform'|'split',visible=false)=>`import {canvas,definePart,point,polyline,extendTrim,${kind}} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const a=point(0,0),original=polyline([a,point(10,0),point(15,5),point(20,0),point(30,0)])
+ const derived=${kind==='reverse'?'reverse(original)':kind==='transform'?'transform(original,{from:a,to:point(5,0)})':'split(original,point(25,0)).near'}
+ const moved=extendTrim(derived,'end',point(${kind==='reverse'?25:kind==='transform'?32:23},0))
+ return {drawing:{${visible?'derived,':''}moved}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const run=async(text:string,selective:boolean)=>{
+    const snapshot:PatternSnapshot={projectId:'polyline-input-contour',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,...(selective?{selective:true,selectiveObserveSource:true}:{})})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    return {pattern,result:await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  }
+  const {pattern,result}=await run(make('reverse'),true),ordinary=(await run(make('reverse'),false)).result
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  assert.deepEqual(result.canvasGeometry!.map(item=>item.path.join('.')).sort(),['moved','moved.end','moved.start'])
+  assert.equal(result.canvasGeometry!.filter(item=>item.kind==='polyline').length,1)
+  const receipt=result.demand!,row=receipt.work.find(work=>work.endpointPolylineContours?.length)!,witness=row.endpointPolylineContours![0]!
+  assert.deepEqual(witness.source,[{x:30,y:0},{x:20,y:0},{x:15,y:5},{x:10,y:0},{x:0,y:0}])
+  const roles=new Map(receipt.sourceObservation!.inspections.filter(i=>i.target.site===row.site&&i.target.instance===row.instance).map(i=>[i.role,i.value]))
+  const counterfeit={...witness,source:witness.source.map((v,i)=>i===2?{x:15,y:-5}:v)}
+  // The reflected hidden middle vertex leaves summary endpoints, tangents,
+  // length and the retained result untouched. Local station proof alone
+  // accepts it; the independent consumed reversal must reject it.
+  assert.equal(endpointPolylineMatches(counterfeit,roles.get('source'),roles.get('result'),roles.get('endpoint'),roles.get('target')),true)
+  const forged=structuredClone(receipt)
+  forged.work.find(work=>work.site===row.site&&work.instance===row.instance)!.endpointPolylineContours=[counterfeit]
+  forged.sourceObservation={...forged.sourceObservation!,pathDataDigest:demandPathDataDigest(forged,result.canvasGeometry!)}
+  assert.equal(validDemand(pattern.selective!,forged,forged.id,result.canvasGeometry!,result.value),false)
+  for(const kind of ['transform','split'] as const)for(const visible of [false,true]){
+    const text=make(kind,visible),eager=(await run(text,false)).result
+    assert.equal(eager.status,'success',kind)
+    const rejected=(await run(text,true)).result
+    assert.equal(rejected.status,'error',kind)
+    if(rejected.status==='error')assert.match(rejected.diagnostic,/Unsupported private polyline endpoint: complete input contour proof unavailable/,kind)
   }
 }))
