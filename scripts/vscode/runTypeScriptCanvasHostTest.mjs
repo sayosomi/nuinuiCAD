@@ -1525,7 +1525,13 @@ const make=definePart(()=>{
   return {tip,guide}
 })
 export const alpha=canvas({draw:()=>make({})})
-export const beta=canvas({draw:()=>({...make({}),marker:point(-20,14)})})
+const Other=definePart(()=>{
+  const otherTip=point(18,16)
+  const guide=segment(point(-30,-20),point(30,-20))
+  const marker=point(-20,14)
+  return {tip:otherTip,guide,marker}
+})
+export const beta=canvas({draw:()=>Other({})})
 `)
 const fenceDiagnostic=testScenario==='numericDrag'&&process.env.NUI_TS_FENCE_DIAGNOSTIC==='1'
 const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'||finiteChoice?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:testScenario==='sourceVisualOpen'?['--locale='+String(process.env.NUI_TS_VISUAL_LOCALE??'en')]:testScenario==='namedObjectAssist'?['--locale='+String(process.env.NUI_TS_NAMED_ASSIST_LOCALE??'en')]:testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1'?['--locale=en']:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes',...(restrictedVisual?[]:['--disable-workspace-trust']),workspace];
@@ -1650,8 +1656,13 @@ try{
     const box=await canvas.boundingBox();assert.ok(box)
     const x=box.x+(request.size.width/2+request.viewport.panX+request.point.x*request.viewport.zoom)*box.width/request.size.width
     const y=box.y+(request.size.height/2+request.viewport.panY-request.point.y*request.viewport.zoom)*box.height/request.size.height
-    await window.mouse.click(x,y);await window.mouse.move(x,y);await window.mouse.down();await window.mouse.move(x+24,y-12,{steps:6});await window.mouse.up()
+    await window.mouse.click(x,y)
+    const frame=window.frameLocator('iframe.webview:visible').frameLocator('iframe#active-frame')
+    await frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^tip$/}).waitFor({state:'visible',timeout:5000})
+    await window.mouse.move(x,y);await window.mouse.down();await window.mouse.move(x+24,y-12,{steps:6});await window.mouse.up()
     writeFileSync(join(workspace,'entry-drag-released'),'ok')
+    await new Promise(r=>setTimeout(r,300))
+    console.log('native entry physical drag status',await frame.locator('header [role=status]').innerText())
     await waitCommandStep('entry choose cancel')
     await window.locator('.quick-input-widget:visible').waitFor({state:'visible',timeout:10000})
     await window.keyboard.press('Escape')

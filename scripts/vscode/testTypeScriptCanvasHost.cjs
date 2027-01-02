@@ -4770,7 +4770,7 @@ const testNativeEntryHistory=async()=>{
   const nativeEvents=[],changes=[]
   const listener=vscode.workspace.onDidChangeTextDocument(e=>{if(e.contentChanges.length)changes.push({uri:e.document.uri.toString(),version:e.document.version,reason:e.reason})})
   const tabListener=vscode.window.tabGroups.onDidChangeTabs(e=>{for(const type of ['opened','closed'])for(const tab of e[type])if(tab.input instanceof vscode.TabInputCustom&&tab.input.uri.toString()===doc.uri.toString())nativeEvents.push(type)})
-  const geom=(x,y,beta=false)=>[...foreignHistoryGeometry(x,y),...(beta?[{kind:'point',path:['marker'],point:{x:-20,y:14}}]:[])]
+  const geom=(x,y,beta=false)=>[...foreignHistoryGeometry(beta?18:x,beta?16:y),...(beta?[{kind:'point',path:['marker'],point:{x:-20,y:14}}]:[])]
   const activateSource=async()=>{await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false});assert.equal(vscode.window.activeTextEditor.document,doc)}
   try{
     write({step:'entry choose alpha'});await cmd('nuinuiCAD.openCanvas')
