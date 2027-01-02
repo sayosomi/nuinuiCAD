@@ -2271,6 +2271,11 @@ export const demand=createDemand({
   layer:value=>layerHandles.has(value),
   // Observe the materialized author arguments before construction records
   // consumed uses. This never constructs or forces a deferred value.
+  transformPolylineTerminal(fn,value){
+    if((fn!==transform&&fn!==mirrorMove)||!value||typeof value!=='object'||!paths.has(value)||(value as Path).kind!=='polyline')return
+    const path=value as Polyline
+    return {closed:path.closed,end:inspectionPoint(polylineEvidence.get(path)!.at(-1)!.end)}
+  },
   reversePolylineSeam(fn,values,value){
     if(fn!==reverse||!value||typeof value!=='object'||!paths.has(value)||(value as Path).kind!=='polyline')return
     const supplied=values[0]

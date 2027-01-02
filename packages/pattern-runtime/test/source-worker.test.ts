@@ -6953,3 +6953,32 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.deepEqual(hiddenResult.canvasGeometry,result.canvasGeometry)
   assert.equal(hiddenResult.demand?.counts.constructions,receipt.counts.constructions)
 }))
+
+test('private transformed polyline physical terminal survives hidden reverse and rejects altered custody',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polyline,transform,mirrorMove,reverse} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(-0,0),b=point(5,0),c=point(0,5),near=point(5e-10,0),signed=point(0,0)
+  const open=polyline([a,b,c]),closed=polyline([a,b,c,near],true),signedClosed=polyline([a,b,c,signed],true)
+  const moved=transform(open,{from:a,to:b}),reflected=mirrorMove(closed,a,b),signedMoved=transform(signedClosed,{from:a})
+  const r=reverse(moved),s=reverse(reflected),t=reverse(signedMoved),ss=reverse(s)
+  return {drawing:{r,ss,t}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'private-transform-polyline-terminal',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const run=async(pattern:PreparedPattern)=>{await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot));return page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  const result=await run(pattern),ordinary=await run(await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true}))
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+  assert.deepEqual(result.value,ordinary.value);assert.deepEqual(result.canvasGeometry,ordinary.canvasGeometry)
+  const receipt=result.demand!,terminals=receipt.work.filter(w=>w.transformPolylineTerminal)
+  assert.equal(terminals.length,3)
+  assert.equal(terminals.filter(w=>w.transformPolylineTerminal!.closed).length,2)
+  for(const row of terminals){
+    const rejected=(mutate:(workRow:typeof row)=>void)=>{const altered=structuredClone(receipt),selected=altered.work.find(w=>w.site===row.site&&w.instance===row.instance)!;mutate(selected);assert.equal(validDemand(pattern.selective!,altered,altered.id,result.canvasGeometry!,result.value),false)}
+    rejected(w=>{delete w.transformPolylineTerminal})
+    rejected(w=>{w.transformPolylineTerminal={...w.transformPolylineTerminal!,end:{x:12345,y:0}}})
+    rejected(w=>{w.transformPolylineTerminal={...w.transformPolylineTerminal!,closed:!w.transformPolylineTerminal!.closed}})
+    rejected(w=>{Object.defineProperty(w,'transformPolylineTerminal',{enumerable:true,get(){assert.fail('Do not invoke untrusted terminal accessor')}})})
+  }
+}))

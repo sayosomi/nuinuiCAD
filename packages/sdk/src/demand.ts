@@ -16,7 +16,8 @@ type ScalarSelectors=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end'}>
 type ConstructionNumber=Readonly<{role:string;value:number}>
 type ConstructionChoice=Readonly<{role:string;value:string|boolean}>
 type ReversePolylineSeam=Readonly<{closed:boolean;sourceEnd:Readonly<{x:number;y:number}>;resultEnd:Readonly<{x:number;y:number}>}>
-type Work = {reversePolylineSeam?:ReversePolylineSeam;extractionStations?:ExtractionStations;constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
+type TransformPolylineTerminal=Readonly<{closed:boolean;end:Readonly<{x:number;y:number}>}>
+type Work = {transformPolylineTerminal?:TransformPolylineTerminal;reversePolylineSeam?:ReversePolylineSeam;extractionStations?:ExtractionStations;constructionChoices?:readonly ConstructionChoice[];constructionNumbers?:readonly ConstructionNumber[];scalarResult?:number;scalarSelectors?:ScalarSelectors;site:string;instance:string;native:string[];operands:string[];origin:SourceInvocation;members?:SourceOccurrence[];authoredTransform?:SourceOccurrence[];aggregate?:AggregateTransformEvidence;inputCount:number;consumer:number}
 type PresentationProof={path:readonly string[];kind:'body'|'part'|'record';transformRecord?:true;order:number;standalone:boolean}
 type PendingPresentation={order:number;apply:()=>void}
 type MotionLiteral=Readonly<{site:string;operands:readonly Readonly<{role:string;original:number;value:number}>[]}>
@@ -48,6 +49,7 @@ export function createDemand(context:{
   pairBindingParts:(value:object)=>readonly (readonly [string,object])[]|undefined
   pathParts:(value:object)=>readonly (readonly ['start'|'end'|'center',object])[]|undefined
   layer:(value:object)=>boolean
+  transformPolylineTerminal?:(fn:(...args:never[])=>unknown,value:unknown)=>TransformPolylineTerminal|undefined
   reversePolylineSeam?:(fn:(...args:never[])=>unknown,values:unknown[],value:unknown)=>ReversePolylineSeam|undefined
   extractionStations?:(fn:(...args:never[])=>unknown,value:unknown)=>ExtractionStations|undefined
   constructionInputs?:(fn:(...args:never[])=>unknown,values:unknown[])=>Readonly<{numbers:readonly ConstructionNumber[];choices?:readonly ConstructionChoice[]}>|undefined
@@ -361,8 +363,10 @@ export function createDemand(context:{
         if(extractionStations)current(96)
         const reversePolylineSeam=owner.observeSource?context.reversePolylineSeam?.(fn,values,value):undefined
         if(reversePolylineSeam)current(112)
+        const transformPolylineTerminal=owner.observeSource?context.transformPolylineTerminal?.(fn,value):undefined
+        if(transformPolylineTerminal)current(80)
         if(constructionInputs)current(constructionInputs.numbers.reduce((n,row)=>n+row.role.length+32,0)+(constructionInputs.choices?.reduce((n,row)=>n+row.role.length+(typeof row.value==='string'?row.value.length:5)+32,0)??0))
-        owner.work.push({site,instance,native,operands,origin,...(reversePolylineSeam?{reversePolylineSeam}:{}),...(extractionStations?{extractionStations}:{}),...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
+        owner.work.push({site,instance,native,operands,origin,...(transformPolylineTerminal?{transformPolylineTerminal}:{}),...(reversePolylineSeam?{reversePolylineSeam}:{}),...(extractionStations?{extractionStations}:{}),...(constructionInputs?{constructionNumbers:constructionInputs.numbers,...(constructionInputs.choices?{constructionChoices:constructionInputs.choices}:{})}:{}),...(scalarResult===undefined?{}:{scalarResult}),...(scalarSelectors?{scalarSelectors}:{}),...(members?{members}:{}),...(authoredTransform?{authoredTransform}:{}),inputCount:operands.length,consumer:owner.consumer})
         return value
       }finally{owner.native=undefined}
     },

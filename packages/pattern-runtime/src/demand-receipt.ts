@@ -159,11 +159,17 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     }else if(Object.hasOwn(row,'extractionStations'))return false
     const observesScalar=!!plan.sourceObservationSites&&!!operation&&sourceProducesScalar(operation)
     if(observesScalar?!Number.isFinite(row.scalarResult):Object.hasOwn(row,'scalarResult'))return false
+    const data=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null)&&Reflect.ownKeys(value).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(value,key);return !!d&&'value' in d&&d.enumerable})
+    if(plan.sourceObservationSites&&operation&&isTransform(operation)&&origin.pathKind==='polyline'){
+      const slot=Object.getOwnPropertyDescriptor(row,'transformPolylineTerminal')
+      if(!slot?.enumerable||!('value' in slot))return false
+      const terminal=row.transformPolylineTerminal
+      if(!data(terminal,['closed','end'])||!terminal||typeof terminal.closed!=='boolean'||!data(terminal.end,['x','y'])||!Number.isFinite(terminal.end.x)||!Number.isFinite(terminal.end.y))return false
+    }else if(Object.hasOwn(row,'transformPolylineTerminal'))return false
     if(plan.sourceObservationSites&&operation==='reverse'&&origin.pathKind==='polyline'){
       const slot=Object.getOwnPropertyDescriptor(row,'reversePolylineSeam')
       if(!slot?.enumerable||!('value' in slot))return false
       const seam=row.reversePolylineSeam
-      const data=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null)&&Reflect.ownKeys(value).length===keys.length&&keys.every(key=>{const d=Object.getOwnPropertyDescriptor(value,key);return !!d&&'value' in d&&d.enumerable})
       if(!data(seam,['closed','sourceEnd','resultEnd'])||!seam||typeof seam.closed!=='boolean'||![seam.sourceEnd,seam.resultEnd].every(point=>data(point,['x','y'])&&Number.isFinite(point.x)&&Number.isFinite(point.y)))return false
     }else if(Object.hasOwn(row,'reversePolylineSeam'))return false
 
@@ -573,8 +579,13 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     // and closure; no second geometry computation or coordinate searching.
     const polylines=new Map<string,{points:readonly {x:number;y:number}[];closed:boolean}>()
     const beziers=new Map<string,readonly {x:number;y:number}[]>()
-    const reverseSources=new Map<string,SourceOccurrence>()
-    for(const use of receipt.inputs)if(calls.get(use.target.site)?.operation==='reverse'&&use.role==='path'&&use.input)reverseSources.set(originKey(use.target),use.input)
+    const reverseSources=new Map<string,SourceOccurrence>(),transformSources=new Map<string,SourceOccurrence>()
+    for(const use of receipt.inputs)if(use.input){
+      const operation=calls.get(use.target.site)?.operation
+      if(operation==='reverse'&&use.role==='path')reverseSources.set(originKey(use.target),use.input)
+      if(operation&&isTransform(operation)&&use.role==='source')transformSources.set(originKey(use.target),use.input)
+    }
+    const transformedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['transformPolylineTerminal']>>()
     const reversedPolylines=new Map<string,NonNullable<DemandReceipt['work'][number]['reversePolylineSeam']>>()
     for(const row of receipt.work){
       const roles=inspected.get(originKey(row.origin))
@@ -656,6 +667,14 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         if(!source||!result||source.kind!==result.kind||
           (row.origin.resultKind==='point'?result.kind!=='point':result.kind!=='path'||result.pathKind!==row.origin.pathKind)||
           source.kind==='path'&&(result.kind!=='path'||source.pathKind!==result.pathKind))return false
+        if(result.kind==='path'&&result.pathKind==='polyline'){
+          const terminal=row.transformPolylineTerminal
+          const sourceOrigin=transformSources.get(originKey(row.origin))
+          if(!terminal||!sourceOrigin)return false
+          const id=originKey(sourceOrigin),closed=polylines.get(id)?.closed??reversedPolylines.get(id)?.closed??transformedPolylines.get(id)?.closed??(calls.get(sourceOrigin.site)?.operation==='split'?false:undefined)
+          if(closed===undefined||terminal.closed!==closed||!samePoint(result.end,terminal.closed?result.start:terminal.end))return false
+          transformedPolylines.set(originKey(row.origin),terminal)
+        }
         // Shared transform ledger verifies the consumed actual producer and
         // result. The existing path digest covers native interior data;
         // no TypeScript transform arithmetic or second geometry run.
@@ -665,13 +684,15 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
         if(result.pathKind==='polyline'){
           const seam=row.reversePolylineSeam,source=reverseSources.get(originKey(row.origin))
           if(!seam||!source)return false
-          const previous=reversedPolylines.get(originKey(source)),direct=polylines.get(originKey(source))
+          const previous=reversedPolylines.get(originKey(source)),direct=polylines.get(originKey(source)),transformed=transformedPolylines.get(originKey(source))
           // Native closed polylines use the first physical vertex for both
           // nominal endpoints. A near-coincident or signed-zero last vertex
           // is not the same occurrence/value. Preserve the actual native end
           // rather than forcing a nominal swap or doing a second evaluation.
           if(previous){
             if(seam.closed!==previous.closed||!samePoint(seam.sourceEnd,previous.resultEnd))return false
+          }else if(transformed){
+            if(seam.closed!==transformed.closed||!samePoint(seam.sourceEnd,transformed.end))return false
           }else if(direct){
             const first=direct.points[0]!,last=direct.points.at(-1)!,distance=Math.hypot(last.x-first.x,last.y-first.y)
             if(seam.closed!==direct.closed||!(direct.closed&&distance>=polylineClosureLower&&samePoint(seam.sourceEnd,first)||(!direct.closed||distance<=polylineClosureUpper)&&samePoint(seam.sourceEnd,last)))return false
@@ -794,7 +815,11 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
           continue
         }
         if(split){if(item.closed)return false;continue}
-        if(transformed)continue
+        if(transformed){
+          const terminal=transformedPolylines.get(id)
+          if(!terminal||item.closed!==terminal.closed||!item.segments.length||!samePoint(item.segments.at(-1)!.end,terminal.end))return false
+          continue
+        }
         if(!witness)return false
         const {points,closed}=witness,base=points.length-1
         if(item.segments.length!==base&&(!closed||item.segments.length!==base+1))return false
