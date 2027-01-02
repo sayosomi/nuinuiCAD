@@ -6,13 +6,22 @@ import { isPairedNativeSourceCycleConfig, pairedNativeSourceCycleSlots, validLeg
 
 const config={warmups:1,measured:2,oraclePath:"fixture-oracle",oracleSha256:"a".repeat(64)};
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
-const initial={openId:"original-panel",hostPid:42,identity:{documentVersion:1}} as CanvasOpenPairedSample;
-const makeOperations=()=>pairedNativeSourceCycleSlots(config).map((slot,i)=>({
+const sample=(openId:string,documentVersion:number,phase:CanvasOpenPairedSample["phase"],sampleIndex:number):CanvasOpenPairedSample=>({
+  mode:"warm",sampleIndex,hostElapsedMs:4,hostPid:42,openId,phase,
+  identity:{documentVersion,sourceRevision:documentVersion,graphRevision:documentVersion,rustEvaluationRequestId:documentVersion},
+  fixtureId:"paired-test",fixtureHash:hash("fixture"),runtimeElementCount:1024,computedGeometryCount:1024,drawablePrimitiveCount:1024,
+  webviewElapsedMs:2,webviewUserAgent:"test-webview",
+  renderSurface:{cssWidthPx:423,cssHeightPx:677,backingWidthPx:423,backingHeightPx:677,devicePixelRatio:1},
+  hostPhases:{panelOpenToWebviewReadyMs:null,panelOpenToAuthoritativeDocumentMs:null,rustRequestServiceMs:null},
+  phaseEvidence:{host:{clockOrigin:"extension-host",events:[]},webview:{clockOrigin:"webview",events:[]},durationsMs:{},completeness:{}},
+  pairedGeometry:{rows:Array.from({length:1024},(_,index)=>({path:`point-${index}`,kind:"point",coordinates:[index,0]})),transportRows:1024,derivedRows:0}
+});
+const initial=sample("original-panel",1,"prime",0);
+const makeOperations=():CanvasOpenPairedSourceCycleOperation[]=>pairedNativeSourceCycleSlots(config).map((slot,i)=>({
   ...slot,panelOpenId:initial.openId,operationId:`op-${i}`,beforeVersion:1+i,afterVersion:2+i,sourceWrites:1,
-  inputAt:i*100,sourceCommitAt:i*100+1,firstResponseAt:i*100+2,frameAcceptedAt:i*100+4,editorResultAt:i*100+3,
-  bufferSourceText:slot.direction==="edit"?"B":"A",frame:{openId:`op-${i}`,hostPid:42,phase:slot.phase,sampleIndex:slot.index,
-    identity:{documentVersion:2+i},pairedGeometry:{rows:Array.from({length:1024},()=>({}))}}
-}) as CanvasOpenPairedSourceCycleOperation);
+  inputAt:i*100,sourceCommitAt:i*100+1,firstResponseAt:i*100+2,firstResponseCurrent:true,firstResponseProjected:false,frameAcceptedAt:i*100+4,editorResultAt:i*100+3,
+  bufferSourceText:slot.direction==="edit"?"B":"A",frame:sample(`op-${i}`,2+i,slot.phase,slot.index)
+}));
 
 test("source cycle legacy admission pins initial panel, exact ordered native writes and root restoration",()=>{
   assert(isPairedNativeSourceCycleConfig(config));assert(!isPairedNativeSourceCycleConfig({...config,measured:0}));
