@@ -1420,7 +1420,10 @@ export const view=canvas({draw:()=>Draw({})})`
   const id=multi.targets[0]!.id
   assert.equal(proposeNamedObjectAddition(current,file,selected,id,['side']),undefined,'no partial source selection')
   assert.equal(proposeNamedObjectAddition(current,file,selected,id,['side','side']),undefined,'no duplicate source selection')
-  const edits=proposeNamedObjectAddition(current,file,selected,id,['upper','side'])!
+  assert.equal(proposeNamedObjectAddition(snapshot(text+'// changed dependency snapshot\n'),file,selected,id,['side','upper'],multi),undefined,'retained Program is not authority for changed bytes')
+  assert.equal(proposeNamedObjectAddition(current,file,[cursor],id,['side'],multi),undefined,'retained Program is not authority for changed selection')
+  assert.equal(proposeNamedObjectAddition(current,file,selected,id,['side','upper'],structuredClone(multi)),undefined,'only the issued checked inspection may retain Program')
+  const edits=proposeNamedObjectAddition(current,file,selected,id,['upper','side'],multi)!
   assert.ok(edits.length)
   const patched=[...edits].reverse().reduce((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text)
   assert.equal(patched,text.replace('cutting={} satisfies','cutting={ side, upper } satisfies'))
@@ -1443,7 +1446,8 @@ const Draw=definePart({draw:()=>{
 }})
 export const view=canvas({draw:()=>Draw({})})`.replaceAll('\n','\r\n')
   const current=snapshot(text),file='entry.ts',at=text.indexOf('side, //'),selection=[{start:at,end:at}]
-  const target=inspectNamedObjectAddition(current,file,selection)?.targets[0]!
+  const target=inspectNamedObjectAddition(current,file,selection)?.targets[0]
+  assert.ok(target)
   assert.equal(target.name,'cutting')
   assert.deepEqual(target.candidates.map(c=>c.name),['upper'])
   const edits=proposeNamedObjectAddition(current,file,selection,target.id,['upper'])!
@@ -1455,6 +1459,7 @@ export const view=canvas({draw:()=>Draw({})})`.replaceAll('\n','\r\n')
     text.replace('return {drawing:{cutting}', 'cutting.side=upper;return {drawing:{cutting}'),
     text.replace('side, // preserve existing','...{side}, // preserve existing'),
     text.replace('side, // preserve existing','side:someUnknown, // preserve existing'),
+    text.replace('side, // preserve existing','side:point(0,0), // preserve existing'),
   ]){
     const at=variant.indexOf('const cutting')
     assert.equal(inspectNamedObjectAddition(snapshot(variant),file,[{start:at,end:at}]),undefined)

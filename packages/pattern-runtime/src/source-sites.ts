@@ -1579,8 +1579,11 @@ function returnGeometryTarget(source:ts.SourceFile,offset:number):ReturnGeometry
   const matches=authoringReturnTargets(source).filter(({range})=>range.start<=offset&&offset<=range.end)
   return matches.length===1?matches[0]?.target:undefined
 }
+function returnGeometrySpansFromSource(source:ts.SourceFile):readonly Span[]{
+  return authoringReturnTargets(source).filter(item=>syntacticPartCallee(source,item.target.callback)).map(item=>item.range)
+}
 export function returnGeometryTargetSpans(text:string):readonly Span[]{
-  return authoringReturnTargets(ts.createSourceFile('return.ts',text,ts.ScriptTarget.Latest,true)).filter(item=>syntacticPartCallee(item.target.callback.getSourceFile(),item.target.callback)).map(item=>item.range)
+  return returnGeometrySpansFromSource(ts.createSourceFile('return.ts',text,ts.ScriptTarget.Latest,true))
 }
 export function mayAddReturnGeometry(text:string,offset:number):boolean{
   return returnGeometryTargetSpans(text).filter(range=>range.start<=offset&&offset<=range.end).length===1
@@ -1624,8 +1627,7 @@ function namedObjectTargets(source:ts.SourceFile){
 function namedObjectContextRange(source:ts.SourceFile,target:NamedObjectTarget){
   return target.statement.declarationList.declarations.length===1?returnStatementContextRange(source,target.statement):range(target.declaration)
 }
-export function namedObjectContextSpans(text:string):readonly Span[]{
-  const source=ts.createSourceFile('named.ts',text,ts.ScriptTarget.Latest,true)
+function namedObjectSpansFromSource(source:ts.SourceFile):readonly Span[]{
   const targets=namedObjectTargets(source),spans:Span[]=[]
   for(const target of targets){
     spans.push(namedObjectContextRange(source,target))
@@ -1637,13 +1639,21 @@ export function namedObjectContextSpans(text:string):readonly Span[]{
   }
   return spans
 }
+export function namedObjectContextSpans(text:string):readonly Span[]{
+  return namedObjectSpansFromSource(ts.createSourceFile('named.ts',text,ts.ScriptTarget.Latest,true))
+}
+export function sourceRosterContextSpans(text:string){
+  const source=ts.createSourceFile('source.ts',text,ts.ScriptTarget.Latest,true)
+  return {returns:returnGeometrySpansFromSource(source),named:namedObjectSpansFromSource(source)}
+}
 function checkedNamedLeaf(checker:ts.TypeChecker,target:NamedObjectTarget){
   const reference=target.annotation
   let symbol=checker.getSymbolAtLocation(reference.typeName)
   if(symbol?.flags&&symbol.flags&ts.SymbolFlags.Alias)symbol=checker.getAliasedSymbol(symbol)
   if(symbol?.declarations?.length!==1||!isSdkNamedType(symbol.declarations[0]!))return
   const expected=checker.getTypeFromTypeNode(reference.typeArguments![0]!)
-  if(!(expected.isUnion()?expected.types:[expected]).every(type=>!!referenceType(checker,type)))return
+  if(!(expected.isUnion()?expected.types:[expected]).every(type=>!!referenceType(checker,type))||
+    !checker.isTypeAssignableTo(checker.getTypeAtLocation(target.object),checker.getTypeFromTypeNode(reference)))return
   return expected
 }
 type GeometryAuthoringTarget={callback:ReturnGeometryTarget['callback'];object:ts.ObjectLiteralExpression;statement?:ts.Statement}
@@ -1864,7 +1874,7 @@ export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sd
   const analysis=returnGeometryAnalysis(sources,sdk,file,offset),text=sources.get(file)
   return planGeometryRosterAddition(analysis,sources,sdk,file,selected,text)
 }
-function planGeometryRosterAddition(analysis:ReturnType<typeof geometryAuthoringAnalysis>,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selected:readonly string[],text=sources.get(file)){
+function planGeometryRosterAddition(analysis:ReturnType<typeof geometryAuthoringAnalysis>,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selected:readonly string[],text=sources.get(file),reuseCheckedProgram=false){
   if(!analysis||text===undefined||!selected.length||new Set(selected).size!==selected.length)return undefined
   const names=analysis.candidates.filter(candidate=>selected.includes(candidate.name)).map(candidate=>candidate.name)
   if(names.length!==selected.length)return undefined
@@ -1881,7 +1891,7 @@ function planGeometryRosterAddition(analysis:ReturnType<typeof geometryAuthoring
   // diagnostics are allowed, but we never widen them by this operation.
   const proposed=[...edits].reverse().reduce((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text)
   const patched=new Map(sources);patched.set(file,proposed)
-  const after=createProgram(patched,sdk,file),next=after.getSourceFile(AUTHOR+file)
+  const after=createProgram(patched,sdk,file,reuseCheckedProgram?program:undefined),next=after.getSourceFile(AUTHOR+file)
   if(!next||after.getSyntacticDiagnostics(next).length)return undefined
   const key=(diagnostic:ts.Diagnostic)=>diagnostic.code+':'+ts.flattenDiagnosticMessageText(diagnostic.messageText,'\n')
   const before=new Map<string,number>()
@@ -1945,14 +1955,26 @@ function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:Read
   }
   return results.length?{route,targets:results}:undefined
 }
-export function inspectNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[]){
+export type NamedObjectAdditionInspection=Readonly<{route:'object'|'source';targets:readonly NamedObjectAdditionTarget[]}>
+const namedObjectReceipts=new WeakMap<NamedObjectAdditionInspection,Readonly<{
+  result:NamedObjectAdditionAnalysis;file:string;selections:readonly Span[];sources:ReadonlyMap<string,string>
+}>>()
+export function inspectNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[]):NamedObjectAdditionInspection|undefined{
   const result=namedObjectAdditionAnalysis(sources,sdk,file,selections)
-  return result&&{route:result.route,targets:result.targets.map(t=>t.info)}
+  if(!result)return
+  const inspection:NamedObjectAdditionInspection=Object.freeze({route:result.route,targets:result.targets.map(t=>t.info)})
+  namedObjectReceipts.set(inspection,{result,file,selections:selections.map(s=>({...s})),sources:new Map(sources)})
+  return inspection
 }
-export function planNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[],targetId:number,names:readonly string[]){
-  const result=namedObjectAdditionAnalysis(sources,sdk,file,selections),target=result?.targets.find(t=>t.info.id===targetId)
+export function planNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[],targetId:number,names:readonly string[],inspection?:NamedObjectAdditionInspection){
+  const receipt=inspection&&namedObjectReceipts.get(inspection)
+  if(inspection&&(!receipt||receipt.file!==file||receipt.selections.length!==selections.length||
+    !receipt.selections.every((s,i)=>s.start===selections[i]!.start&&s.end===selections[i]!.end)||
+    receipt.sources.size!==sources.size||[...sources].some(([key,text])=>receipt.sources.get(key)!==text)||
+    !programInputsCurrent(receipt.result.targets[0]!.analysis.program,sources,sdk)))return
+  const result=receipt?.result??namedObjectAdditionAnalysis(sources,sdk,file,selections),target=result?.targets.find(t=>t.info.id===targetId)
   if(!target||result?.route==='source'&&(names.length!==target.info.selected.length||!names.every(name=>target.info.selected.includes(name))))return
-  return planGeometryRosterAddition(target.analysis,sources,sdk,file,names)
+  return planGeometryRosterAddition(target.analysis,sources,sdk,file,names,undefined,true)
 }
 
 // Internal compiler helpers shared with explicit coordinate creation.

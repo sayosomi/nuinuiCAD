@@ -841,6 +841,7 @@ export const activate = (
   },webviewEditableFocusContext,()=>reportNativeEditBusy(),pairedDragHost?.observe);
   context.subscriptions.push(typeScriptCanvas);
   context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.addReturnGeometry",typeScriptCanvas.addReturnGeometry),
+    vscode.commands.registerCommand("nuinuiCAD.addNamedObjectGeometry",typeScriptCanvas.addNamedObjectGeometry),
     vscode.commands.registerCommand("nuinuiCAD.cancelTypeScriptPaintSourceIntent",typeScriptCanvas.cancelPaintSourceIntent));
   if (context.extensionMode !== undefined && context.extensionMode === vscode.ExtensionMode.Test) {
     context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testTsCanvasObservation", typeScriptCanvas.observation),

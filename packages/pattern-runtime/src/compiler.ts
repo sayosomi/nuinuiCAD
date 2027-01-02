@@ -1131,7 +1131,7 @@ export function planFreshReference(table:SourceSites,prior:PatternSnapshot,curre
 }
 
 // Authoring-only source query; never initializes or evaluates the Worker.
-export {mayAddReturnGeometry,returnGeometryTargetSpans,namedObjectContextSpans} from './source-sites.ts'
+export {mayAddReturnGeometry,returnGeometryTargetSpans,namedObjectContextSpans,sourceRosterContextSpans} from './source-sites.ts'
 
 import {returnGeometryCandidates,planReturnGeometryAddition,inspectNamedObjectAddition as inspectNamedObjectAdditionSource,planNamedObjectAddition} from './source-sites.ts'
 export function inspectReturnGeometry(snapshot:PatternSnapshot,file:string,offset:number){
@@ -1140,8 +1140,8 @@ export function inspectReturnGeometry(snapshot:PatternSnapshot,file:string,offse
 export function inspectNamedObjectAddition(snapshot:PatternSnapshot,file:string,selections:readonly import('./source-sites.ts').Span[]){
   return inspectNamedObjectAdditionSource(fileMap(snapshot.files),readSdk(),file,selections)
 }
-export function proposeNamedObjectAddition(snapshot:PatternSnapshot,file:string,selections:readonly import('./source-sites.ts').Span[],target:number,selected:readonly string[]){
-  return planNamedObjectAddition(fileMap(snapshot.files),readSdk(),file,selections,target,selected)
+export function proposeNamedObjectAddition(snapshot:PatternSnapshot,file:string,selections:readonly import('./source-sites.ts').Span[],target:number,selected:readonly string[],inspection?:import('./source-sites.ts').NamedObjectAdditionInspection){
+  return planNamedObjectAddition(fileMap(snapshot.files),readSdk(),file,selections,target,selected,inspection)
 }
 export function proposeReturnGeometry(snapshot:PatternSnapshot,file:string,offset:number,selected:readonly string[]){
   return planReturnGeometryAddition(fileMap(snapshot.files),readSdk(),file,offset,selected)

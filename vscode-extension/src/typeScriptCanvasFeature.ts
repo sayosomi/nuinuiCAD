@@ -739,11 +739,16 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   // Return authoring is available even without a Canvas panel. The source
   // graph is read through the same confined snapshot policy; no Worker runs.
-  const returnSpans=new WeakMap<vscode.TextDocument,{version:number;spans:readonly {start:number;end:number}[]}>()
-  let returnContextGeneration=0,returnDocumentListener:vscode.Disposable|undefined
-  const returnEditorAvailable=(editor:vscode.TextEditor|undefined):editor is vscode.TextEditor=>
-    !!editor&&isTypeScriptCanvasSource(editor.document)&&editor.selections.length===1
+  const returnSpans=new WeakMap<vscode.TextDocument,{version:number;spans:ReturnType<Compiler['sourceRosterContextSpans']>}>()
+  let returnContextGeneration=0,returnDocumentListener:vscode.Disposable|undefined,namedObjectAvailable=false
+  const rosterEditorAvailable=(editor:vscode.TextEditor|undefined):editor is vscode.TextEditor=>
+    !!editor&&isTypeScriptCanvasSource(editor.document)&&editor.selections.length>=1&&editor.selections.length<=64
     &&vscode.workspace.isTrusted&&vscode.workspace.fs.isWritableFileSystem(editor.document.uri.scheme)!==false
+  const returnEditorAvailable=(editor:vscode.TextEditor|undefined):editor is vscode.TextEditor=>rosterEditorAvailable(editor)&&editor.selections.length===1
+  const rosterSelections=(editor:vscode.TextEditor)=>editor.selections.map(selection=>{
+    const anchor=editor.document.offsetAt(selection.anchor),active=editor.document.offsetAt(selection.active)
+    return {start:Math.min(anchor,active),end:Math.max(anchor,active)}
+  })
   const getRuntime=()=>runtime??=loadRuntime(context).then(loaded=>{sourceCompiler=loaded.compiler;return loaded}).catch(error=>{runtime=undefined;sourceCompiler=undefined;throw error})
   let entryContextGeneration=0,entryContextTimer:ReturnType<typeof setTimeout>|undefined
   // The workbench matches the focused resource before extension-host focus
@@ -971,9 +976,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   refreshEntryContext()
   const refreshReturnContext=async()=>{
     const request=++returnContextGeneration,editor=vscode.window.activeTextEditor
-    if(!returnEditorAvailable(editor)){
+    if(!rosterEditorAvailable(editor)){
       returnDocumentListener?.dispose();returnDocumentListener=undefined
-      void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);return
+      void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);namedObjectAvailable=false;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsNamedObjectAvailable',false);return
     }
     const doc=editor.document,version=doc.version
     returnDocumentListener??=vscode.workspace.onDidChangeTextDocument(event=>{if(event.contentChanges.length&&event.document===vscode.window.activeTextEditor?.document){
@@ -986,13 +991,15 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     }})
     try{
       const {compiler}=await getRuntime()
-      if(request!==returnContextGeneration||doc.version!==version||vscode.window.activeTextEditor!==editor||!returnEditorAvailable(editor))return
+      if(request!==returnContextGeneration||doc.version!==version||vscode.window.activeTextEditor!==editor||!rosterEditorAvailable(editor))return
       let cached=returnSpans.get(doc)
-      if(cached?.version!==version){cached={version,spans:compiler.returnGeometryTargetSpans(doc.getText())};returnSpans.set(doc,cached)}
+      if(cached?.version!==version){cached={version,spans:compiler.sourceRosterContextSpans(doc.getText())};returnSpans.set(doc,cached)}
       const offset=doc.offsetAt(editor.selection.active)
-      const available=cached.spans.filter(span=>span.start<=offset&&offset<=span.end).length===1
+      const available=editor.selections.length===1&&cached.spans.returns.filter(span=>span.start<=offset&&offset<=span.end).length===1
+      const named=rosterSelections(editor).every(selection=>cached.spans.named.some(span=>selection.start===selection.end?span.start<=selection.start&&selection.start<=span.end:span.start<selection.end&&span.end>selection.start))
       void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',available)
-    }catch{if(request===returnContextGeneration)void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false)}
+      namedObjectAvailable=named;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsNamedObjectAvailable',named)
+    }catch{if(request===returnContextGeneration){void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);namedObjectAvailable=false;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsNamedObjectAvailable',false)}}
   }
   const returnListeners=[
     vscode.window.onDidChangeActiveTextEditor(()=>{void refreshReturnContext()}),
@@ -1003,13 +1010,15 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   ]
   if(typeof vscode.workspace.onDidGrantWorkspaceTrust==='function')returnListeners.push(vscode.workspace.onDidGrantWorkspaceTrust(()=>{void refreshReturnContext()}))
   const returnObservation=(state:string)=>{if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'returnGeometryStatus',generation:returnContextGeneration,state})}
-  const addReturnGeometry=async()=>{
+  const runRosterAddition=async(named:boolean)=>{
     cancelVisualIntent()
     const editor=vscode.window.activeTextEditor
-    if(!returnEditorAvailable(editor))return
-    const document=editor.document,version=document.version,offset=document.offsetAt(editor.selection.active),anchor=document.offsetAt(editor.selection.anchor)
-    const selectedAt=()=>returnEditorAvailable(editor)&&vscode.window.activeTextEditor===editor&&!document.isClosed
-      &&document.version===version&&document.offsetAt(editor.selection.active)===offset&&document.offsetAt(editor.selection.anchor)===anchor
+    const available=named?rosterEditorAvailable:returnEditorAvailable
+    if(!available(editor))return
+    const document=editor.document,version=document.version,offset=document.offsetAt(editor.selection.active)
+    const selections=rosterSelections(editor),selectionIdentity=()=>JSON.stringify(editor.selections.map(item=>[document.offsetAt(item.anchor),document.offsetAt(item.active)])),captured=selectionIdentity()
+    const selectedAt=()=>available(editor)&&vscode.window.activeTextEditor===editor&&!document.isClosed
+      &&document.version===version&&selectionIdentity()===captured
     const ja=vscode.env?.language?.startsWith('ja')===true
     const msg=(english:string,japanese:string)=>ja?japanese:english
     try{
@@ -1025,30 +1034,52 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(statSync(target).size>4*1024*1024)throw Error('Return source exceeds size limit')
         return readFileSync(target,'utf8')
       })})
-      const original=snapshot(),entry={file,exportName:'return-authoring'}
+      const original=snapshot(),entry={file,exportName:named?'named-object-authoring':'return-authoring'}
       const fingerprint=compiler.inspectPatternIdentity(original,entry).sourceFingerprint
-      const candidates=compiler.inspectReturnGeometry(original,file,offset)
-      if(!candidates?.length){
-        void vscode.window.showInformationMessage(msg('No eligible unreturned local geometry at this return.','このreturnに追加できる未記載の図形がありません。'));return
-      }
       const kinds={point:msg('Point','点'),path:msg('Path','線・曲線'),part:msg('Part','部品'),array:msg('Array','図形配列'),record:msg('Record','名前付き図形のまとまり')}
-      const picked=await nativeShowQuickPick(candidates.map(candidate=>({label:candidate.name,description:kinds[candidate.kind]})),
-        {canPickMany:true,matchOnDescription:true,placeHolder:msg('Select geometry to add to return','returnに追加する図形を選択')})
-      returnObservation('selected '+(picked?.length??0)+' current '+selectedAt())
-      if(!picked?.length||!selectedAt())return
+      const note=(state:string)=>named?namedObjectObservation(state):returnObservation(state)
+      let target:number|undefined,selected:readonly string[]|undefined,namedAnalysis:ReturnType<Compiler['inspectNamedObjectAddition']>
+      if(named){
+        const analysis=namedAnalysis=compiler.inspectNamedObjectAddition(original,file,selections)
+        note('inspected '+(analysis?.targets.length??0))
+        if(!analysis?.targets.length){void vscode.window.showInformationMessage(msg('No eligible geometry and Named object in this source selection.','このソース位置で追加できる図形と名前付きオブジェクトがありません。'));return}
+        if(analysis.route==='source'){
+          const items=analysis.targets.map(item=>({label:item.name,target:item.id,selected:item.selected,
+            description:msg('Line '+item.line+' · Add '+item.selected.length,'行 '+item.line+' · '+item.selected.length+' 件追加')}))
+          const picked=await nativeShowQuickPick(items,{placeHolder:msg('Select the object to add the selected geometry','選択した図形を追加するオブジェクトを選択'),matchOnDescription:true})
+          target=picked?.target;selected=picked?.selected
+        }else{
+          const object=analysis.targets[0]!
+          note('roster candidates '+object.candidates.length)
+          const picked=await nativeShowQuickPick(object.candidates.map(candidate=>({label:candidate.name,description:kinds[candidate.kind]})),
+            {canPickMany:true,matchOnDescription:true,placeHolder:msg('Select geometry to add to '+object.name,object.name+' に追加する図形を選択')})
+          target=object.id;selected=picked?.map(item=>item.label)
+        }
+      }else{
+        const candidates=compiler.inspectReturnGeometry(original,file,offset)
+        if(!candidates?.length){void vscode.window.showInformationMessage(msg('No eligible unreturned local geometry at this return.','このreturnに追加できる未記載の図形がありません。'));return}
+        const picked=await nativeShowQuickPick(candidates.map(candidate=>({label:candidate.name,description:kinds[candidate.kind]})),
+          {canPickMany:true,matchOnDescription:true,placeHolder:msg('Select geometry to add to return','returnに追加する図形を選択')})
+        selected=picked?.map(item=>item.label)
+      }
+      note('selected '+(selected?.length??0)+' current '+selectedAt())
+      if(!selected?.length||!selectedAt()||named&&target===undefined)return
       const fresh=snapshot()
-      if(compiler.inspectPatternIdentity(fresh,entry).sourceFingerprint!==fingerprint){returnObservation('snapshot changed');return}
-      const edits=compiler.proposeReturnGeometry(fresh,file,offset,picked.map(item=>item.label))
-      returnObservation('planned '+(edits?.length??0)+' current '+selectedAt())
+      if(compiler.inspectPatternIdentity(fresh,entry).sourceFingerprint!==fingerprint){note('snapshot changed');return}
+      const edits=named?compiler.proposeNamedObjectAddition(fresh,file,selections,target!,selected,namedAnalysis):compiler.proposeReturnGeometry(fresh,file,offset,selected)
+      note('planned '+(edits?.length??0)+' current '+selectedAt())
       if(!edits?.length||!selectedAt()||edits.some(edit=>edit.file!==file||document.getText().slice(edit.range.start,edit.range.end)!==edit.oldText)){
-        void vscode.window.showInformationMessage(msg('The selected return cannot be safely updated.','このreturnは安全に更新できません。'));return
+        void vscode.window.showInformationMessage(named?msg('The selected object cannot be safely updated.','このオブジェクトは安全に更新できません。'):msg('The selected return cannot be safely updated.','このreturnは安全に更新できません。'));return
       }
       // The native editor enforces read-only state and creates one undo stop.
       const applied=await editor.edit(builder=>{for(const edit of edits)builder.replace(new vscode.Range(document.positionAt(edit.range.start),document.positionAt(edit.range.end)),edit.newText)},
         {undoStopBefore:true,undoStopAfter:true})
-      returnObservation('native edit '+applied)
-    }catch(error){returnObservation('error '+message(error));void vscode.window.showInformationMessage(msg('Add Geometry to Return: ','returnに図形を追加: ')+message(error))}
+      note('native edit '+applied)
+    }catch(error){(named?namedObjectObservation:returnObservation)('error '+message(error));void vscode.window.showInformationMessage((named?msg('Add to Object: ','オブジェクトに追加: '):msg('Add Geometry to Return: ','returnに図形を追加: '))+message(error))}
   }
+  const namedObjectObservation=(state:string)=>{if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'namedObjectStatus',generation:returnContextGeneration,state})}
+  const addReturnGeometry=()=>runRosterAddition(false)
+  const addNamedObjectGeometry=()=>runRosterAddition(true)
   void refreshReturnContext()
   let opening=0
   let latestObservation:PreviewViewMessage|undefined
@@ -1075,7 +1106,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   let testPointConversionDecisions:boolean[]=[]
   let holdPointConversionProof=false
   const heldPointConversions:(()=>Promise<void>)[]=[]
-  const dispose=()=>{namedDisposed=true;for(const check of namedWaiters)check();cancelVisualIntent();nativeFlight=undefined;setHoldNativeSourceStep(false);setHoldNativeResult(false);opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();entryReceipts.clear();numericGraphs.clear();numericAttempts.clear();stepOwnedSources.clear();stepRoutingSources.clear();clearTimeout(numericPrimeTimer);publishStepSources();publishEntrySources();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasPointConversionTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepNative',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepSources',[]);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectInstance',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectBelongingRange',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationActive',false);editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear();sourceAuthoringPositions?.dispose();sourceAuthoringPositions=undefined}
+  const dispose=()=>{namedDisposed=true;for(const check of namedWaiters)check();cancelVisualIntent();nativeFlight=undefined;setHoldNativeSourceStep(false);setHoldNativeResult(false);opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();entryReceipts.clear();numericGraphs.clear();numericAttempts.clear();stepOwnedSources.clear();stepRoutingSources.clear();clearTimeout(numericPrimeTimer);publishStepSources();publishEntrySources();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);namedObjectAvailable=false;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsNamedObjectAvailable',false);testInput=undefined;void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasSelection',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasHasPointConversionTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepTarget',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepNative',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsSourceValueStepSources',[]);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectInstance',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCanSelectBelongingRange',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationAvailable',false);void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasCoordinatePointCreationActive',false);editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear();sourceAuthoringPositions?.dispose();sourceAuthoringPositions=undefined}
   const open=async(document:vscode.TextDocument,visual?:VisualIntent):Promise<void>=>{
     if(!visual)cancelVisualIntent()
     const rejectVisual=()=>visual?.retire()
@@ -3606,7 +3637,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {registerNamedSourceProviders:namedSource.register,pairedDragStatus:()=>activeCanvas()?.pairedDragStatus?.(),cancelPaintSourceIntent,testPaintRefreshFailure:(kind:unknown)=>{if(context.extensionMode===vscode.ExtensionMode.Test&&(kind==='compiler'||kind==='worker'))testFailPaintRefresh=kind},reportBusy,setHoldNativeResult,setHoldNativeSourceStep,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,paintSourceIntentPending:!!cancelActivePaintSourceIntent,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,entrySources:[...entrySources],pickSources:[...pickSources],visualSources:[...visualSources],visualAvailable:visualContextAvailable,visualPending:!!pendingVisualIntent,reveal:revealContextAvailable,step:stepContextAvailable,nativeStep:nativeStepContextAvailable,nativeStepSources:nativeStepSource?[nativeStepSource]:[],stepSources:[...stepSources],nativeSourcePending:!!nativeFlight,nativeSourceHeld:!!nativeSourceHold?.release,numericStepCounts:{compile:numericCompileCount,native:numericNativeCount,busyRejected:numericBusyRejectedCount,bounded:numericBoundedCount,boundary:numericBoundaryCount,refused:numericRefusedCount,entryPrograms:entryProgramCount},clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents],entryDiscoveryCounts:{shared:sharedDiscoveryCount,independent:independentDiscoveryCount,lastShared:lastSharedDiscovery}}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),testSelectiveRead:(enabled:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test)testSelectiveRead=enabled===true},testCertifiedStep:(direction:1|-1)=>{
+  return {registerNamedSourceProviders:namedSource.register,pairedDragStatus:()=>activeCanvas()?.pairedDragStatus?.(),cancelPaintSourceIntent,testPaintRefreshFailure:(kind:unknown)=>{if(context.extensionMode===vscode.ExtensionMode.Test&&(kind==='compiler'||kind==='worker'))testFailPaintRefresh=kind},reportBusy,setHoldNativeResult,setHoldNativeSourceStep,activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,createPoint,pointConversionOffer,convertPoint,addReturnGeometry,addNamedObjectGeometry,noteCommand,commandContext:()=>({busyCount,heldResult,namedObjectAvailable,paintSourceIntentPending:!!cancelActivePaintSourceIntent,nativeEditPending:activeCanvas()?.nativeEditPending()??false,...entryProjection,entrySources:[...entrySources],pickSources:[...pickSources],visualSources:[...visualSources],visualAvailable:visualContextAvailable,visualPending:!!pendingVisualIntent,reveal:revealContextAvailable,step:stepContextAvailable,nativeStep:nativeStepContextAvailable,nativeStepSources:nativeStepSource?[nativeStepSource]:[],stepSources:[...stepSources],nativeSourcePending:!!nativeFlight,nativeSourceHeld:!!nativeSourceHold?.release,numericStepCounts:{compile:numericCompileCount,native:numericNativeCount,busyRejected:numericBusyRejectedCount,bounded:numericBoundedCount,boundary:numericBoundaryCount,refused:numericRefusedCount,entryPrograms:entryProgramCount},clearSelection:clearSelectionContextAvailable,pointConversion:conversionContextAvailable,selectInstance:instanceSelectionContextAvailable,selectParentGroup:rangeSelectionContextAvailable,createPoint:creationContextAvailable,creatingPoint:creationContextActive,commandEvents:[...commandEvents],entryDiscoveryCounts:{shared:sharedDiscoveryCount,independent:independentDiscoveryCount,lastShared:lastSharedDiscovery}}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),testSelectiveRead:(enabled:boolean)=>{if(context.extensionMode===vscode.ExtensionMode.Test)testSelectiveRead=enabled===true},testCertifiedStep:(direction:1|-1)=>{
       if(context.extensionMode!==vscode.ExtensionMode.Test||(direction!==1&&direction!==-1))return
       const editor=vscode.window.activeTextEditor
       if(editor)stepGeometry(editor,direction)

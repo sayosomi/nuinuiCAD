@@ -7519,6 +7519,64 @@ const testNamedReference=async(publicCase=false)=>{
   write({step:publicCase?'actual finite Named public second-instance Copy/F12/qualified endpoint Reveal/Pick edit and Undo/Redo PASS':'actual ordinary Named body Copy/F12/assignment Reveal/endpoint Pick edit and Undo/Redo PASS',before:first.geometry,after:chosen.geometry,source:doc.uri.fsPath})
   await cmd('workbench.action.closeAllEditors')
 }
+const testNamedObjectAssist=async(extension)=>{
+  const locale=process.env.NUI_TS_NAMED_ASSIST_LOCALE??'en'
+  assert.equal(vscode.env.language,locale)
+  assert.equal(extension.isActive,false,'isolated unopened TypeScript workspace must be cold')
+  const doc=await open('named-object-assist.ts'),original=doc.getText(),version=doc.version
+  const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  const source=()=>vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+  await until(()=>extension.isActive,'normal TypeScript activation, no explicit activate')
+  const select=async(fragment)=>{
+    const editor=await source(),at=doc.getText().indexOf(fragment)
+    assert.ok(at>=0,fragment)
+    editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at))
+    await cmd('workbench.action.focusActiveEditorGroup')
+    await until(async()=> (await context()).namedObjectAvailable,'actual Named object Source command context')
+    return editor
+  }
+  const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  await select(' const edge001=')
+  write({step:'Named object source selection'})
+  const selected=original.slice(original.indexOf(' const edge001='),original.indexOf(' const edge003='))
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)===selected,'physical two-line Source selection')
+  write({step:'Named object target chord'})
+  const first=original.replace('cutting={edge000}','cutting={edge000, edge001, edge002}')
+  await until(()=>doc.getText()===first,'exact all-selected native object addition')
+  assert.equal(doc.version,version+1)
+  await source();await cmd('workbench.action.focusActiveEditorGroup');write({step:'Named object source undo'})
+  await until(()=>doc.getText()===original,'actual keyboard Undo single addition')
+  await source();await cmd('workbench.action.focusActiveEditorGroup');write({step:'Named object source redo'})
+  await until(()=>doc.getText()===first,'actual keyboard Redo single addition')
+  await select('const cutting=')
+  const before=doc.version
+  write({step:'Named object roster palette'})
+  const second=first.replace('cutting={edge000, edge001, edge002}','cutting={edge000, edge001, edge002, edge110, edge111}')
+  await until(()=>doc.getText()===second,'actual native object-cursor multi-pick')
+  assert.equal(doc.version,before+1)
+  await until(()=>fs.existsSync(path.join(root,'named-roster-timing.json')),'native 117-candidate picker timing')
+  const timing=JSON.parse(fs.readFileSync(path.join(root,'named-roster-timing.json'),'utf8'))
+  assert.equal(timing.events.length,1);assert.ok(timing.events[0].trusted)
+  assert.ok((await history()).some(row=>row.type==='namedObjectStatus'&&row.state==='roster candidates 117'),'actual candidate count, not just generated fixture count')
+  write({step:'Named object roster timing',candidates:117,ms:timing.visible-timing.events[0].at,locale})
+  await select('const cutting=')
+  const canceledVersion=doc.version
+  write({step:'Named object roster cancel'})
+  await until(async()=> (await history()).some(row=>row.type==='namedObjectStatus'&&row.state.startsWith('selected 0 current ')),'actual native Escape cancellation')
+  assert.equal(doc.getText(),second);assert.equal(doc.version,canceledVersion)
+  await select(' const edge003=')
+  write({step:'Named object stale target'})
+  await until(()=>fs.existsSync(path.join(root,'named-stale-picker-ready')),'actual native target picker visibility')
+  await replace(doc,second+'// Source revision changed while target picker was open\n')
+  const stale=doc.getText(),staleVersion=doc.version
+  write({step:'Named object stale source changed'})
+  await until(async()=> (await history()).some(row=>row.type==='namedObjectStatus'&&row.state==='selected 1 current false'),'actual stale target choice refused')
+  assert.equal(doc.getText(),stale);assert.equal(doc.version,staleVersion)
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  assert.ok(!(await history()).some(row=>row.type==='rendered'),'no Canvas/Worker render during Source-only roster')
+  write({step:'actual cold keyboard Named object add selected declarations / target roster / Undo Redo / Escape / stale PASS',locale})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testNamedSource=async()=>{
   const doc=await open('named-source.ts'),original=doc.getText()
   const selected='const selected=(box.',selectedAt=()=>doc.getText().indexOf(selected)+selected.length
@@ -7582,6 +7640,7 @@ exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);
   if(process.env.NUI_TS_FINITE_COLD_TEST==='1'&&process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideStep'){await testFiniteChoiceCold(extension);write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceVisualOpen'){await testSourceVisualOpen(extension);write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='namedObjectAssist'){await testNamedObjectAssist(extension);write({pass:true});return}
   await extension.activate();
   const theme=process.env.NUI_TS_CANVAS_TEST_THEME
   if(['Default Dark Modern','Default Light Modern','Dark Modern','Light Modern'].includes(theme)){
