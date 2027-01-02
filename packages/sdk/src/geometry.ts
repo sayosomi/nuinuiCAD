@@ -2727,21 +2727,26 @@ export function captureNumericDragPoint<T extends Point|Bezier>(site:string,resu
 // author container. Retain the exact own data values, never a generic object
 // traversal or inferred geometry equality. A changed branch invalidates the
 // entire binding before any member receipt is emitted.
-export type SourceRecordShape=readonly Readonly<{key:string;kind:'point'|'path'|'record';members?:SourceRecordShape}>[]
-const bindingRecords=new WeakMap<object,readonly Readonly<{key:string;value:object;record:boolean}>[]>()
+export type SourceRecordShape=readonly Readonly<{key:string;kind:'point'|'path'|'number'|'record';members?:SourceRecordShape}>[]
+const bindingRecords=new WeakMap<object,readonly Readonly<{key:string;value:object|number;record:boolean}>[]>()
 function captureBindingRecord(root:object,shape:SourceRecordShape){
-  const pending=new Map<object,readonly Readonly<{key:string;value:object;record:boolean}>[]>()
+  const pending=new Map<object,readonly Readonly<{key:string;value:object|number;record:boolean}>[]>()
   let count=0
   function capture(value:object,fields:SourceRecordShape,depth:number):boolean{
     if(depth>16||++count>1024||pending.has(value)||bindingPrototype(value)!==Object.prototype)return false
     const keys=bindingOwnKeys(value)
-    if(keys.length!==fields.length||!fields.length)return false
-    const rows:{key:string;value:object;record:boolean}[]=[]
+    if(keys.length!==fields.length)return false
+    const rows:{key:string;value:object|number;record:boolean}[]=[]
     pending.set(value,rows)
     for(const field of fields){
       if(++count>1024||!keys.includes(field.key)||['__proto__','constructor','prototype','toJSON'].includes(field.key))return false
       const slot=bindingDescriptor(value,field.key)
-      if(!slot?.enumerable||!('value' in slot)||!slot.value||typeof slot.value!=='object')return false
+      if(!slot?.enumerable||!('value' in slot))return false
+      if(field.kind==='number'){
+        if(typeof slot.value!=='number')return false
+        rows.push({key:field.key,value:slot.value,record:false});continue
+      }
+      if(!slot.value||typeof slot.value!=='object')return false
       const member=slot.value as object
       if(field.kind==='record'){
         if(!field.members||!capture(member,field.members,depth+1))return false
@@ -2761,7 +2766,7 @@ function validBindingRecord(root:object){
     if(depth>16||!rows||++count>1024||bindingPrototype(value)!==Object.prototype||bindingOwnKeys(value).length!==rows.length)return false
     return rows.every(row=>{
       const slot=bindingDescriptor(value,row.key)
-      return ++count<=1024&&!!slot?.enumerable&&'value' in slot&&slot.value===row.value&&(!row.record||check(row.value,depth+1))
+      return ++count<=1024&&!!slot?.enumerable&&'value' in slot&&Object.is(slot.value,row.value)&&(!row.record||typeof row.value==='object'&&check(row.value,depth+1))
     })
   }
   return check(root,0)
@@ -2813,7 +2818,7 @@ export function sourceBindingLeaves(value:object,visit:(object:object,members:re
     if(literal){
       if(!verifiedLiteral&&!validBindingRecord(object))return
       seen.add(object)
-      for(const row of literal)walk(row.value,[...members,row.key],row.record)
+      for(const row of literal)if(typeof row.value==='object')walk(row.value,[...members,row.key],row.record)
       seen.delete(object)
       return
     }

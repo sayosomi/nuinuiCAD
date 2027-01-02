@@ -1296,3 +1296,43 @@ test('Named UI roster requires actual checked initializer and write compatibilit
   assert.equal(result?.status,'incomplete')
   assert.deepEqual(result?.candidates.map(row=>[row.name,row.kind]),[['side','path'],['marker','point']])
 })
+
+test('ordinary local Named complete binding capture is after final proved write; unsafe and private routes grant none',async()=>{
+  const source=`import {canvas,definePart,point,segment,offset,type Named,type Path} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const box:Named<Path>={}
+ box.side=segment(point(0,0),point(10,0)); // preserve
+ const first=offset(box.side.end,1,2)
+ box.upper=segment(box.side.end,point(10,5))
+ return {drawing:{box,first}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const prepare=async(text:string,selective=false)=>{
+    const current=snapshot(text),entry={file:'entry.ts',exportName:'view'}
+    return preparePattern(current,entry,{...inspectPatternIdentity(current,entry),trusted:true},{canvasPreview:true,...(selective?{selective:true,selectiveObserveSource:true}:{})})
+  }
+  const ordinary=await prepare(source)
+  const root=ordinary.sourceSites!.bindings!.find(row=>row.sequential)!
+  assert.equal(source.slice(root.initializer.start,root.initializer.end),'{}')
+  assert.equal(root.sequential!.captureAt,source.indexOf('box.upper=segment(box.side.end,point(10,5))')+'box.upper=segment(box.side.end,point(10,5))'.length)
+  assert.equal(root.sequential!.members.find(row=>row.members.join('.')==='side')?.producer?.site,'entry.ts:'+source.indexOf('segment(point(0,0),point(10,0))'))
+  const first=ordinary.sourceSites!.calls.find(call=>call.operation==='offset')!
+  assert.equal(first.arguments[0]?.definition?.range.start,source.indexOf('box.side=')+'box.'.length)
+  assert.equal((await prepare(source,true)).selective?.sourceObservationSites?.bindings?.some(row=>row.sequential),false)
+  const unsafe=[
+    source.replace('const first=','box.side=segment(point(0,0),point(10,0));const first='),
+    source.replace('const first=','const escape=box;const first='),
+    source.replace('const first=','const premature=box.upper;const first='),
+    source.replace('const first=','const unknown=box.sdie;const first='),
+    source.replace('box.side=segment(','box.side=segment?.('),
+    source.replace('box.side=segment(point(0,0),point(10,0))','box.side=segment(point(0,0),point(10,0),true)'),
+  ]
+  for(const text of unsafe){
+    const pattern=await prepare(text)
+    assert.equal(pattern.sourceSites!.bindings!.some(row=>row.sequential),false)
+    assert.equal(pattern.sourceSites!.calls.find(call=>call.operation==='offset')?.arguments[0]?.definition,undefined)
+  }
+  const pending=source.replace('import {canvas,definePart,point,segment,offset','import {canvas,definePart,point,segment,offset,pick')
+    .replace('segment(point(0,0),point(10,0))','segment(pick.point(),point(10,0))')
+  await assert.rejects(prepare(pending),/unsupported Pick marker location/)
+})

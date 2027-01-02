@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {canvas,definePart,group,point,segment,transform,mirrorMove,defaultLayer,type Path,type Point,type Named,type Part} from '@nuinuicad/sdk'
-import {initializeGeometryWasm,beginSourceEvaluation,endSourceEvaluation,runCanvas,runReusableEvaluation,serializeSourceResult,canvasGeometry} from '@nuinuicad/sdk/development'
+import {initializeGeometryWasm,beginSourceEvaluation,endSourceEvaluation,runCanvas,runReusableEvaluation,serializeSourceResult,canvasGeometry,traceSourceCall,traceSourceBinding,sourceBindingLeaves,type SourceRecordShape} from '@nuinuicad/sdk/development'
 const file=process.env.NUI_GEOMETRY_WASM
 if(!file)throw Error('Expected locked geometry WASM')
 initializeGeometryWasm(new WebAssembly.Module(readFileSync(file)))
@@ -169,3 +169,28 @@ assert.deepEqual(projected(()=>metadata).layers,{published:{}})
 const Fake=definePart({draw:()=>({drawing:{shape:point(1,2),fake:{name:'default'}}})})
 assert.throws(()=>projected(()=>Fake({})),nonDrawable(['fake','name']))
 console.log('PASS native explicit Part reference projection')
+
+// A checked final Named record captures geometry identity and exact own
+// nongeometry data descriptors. Numeric fields cannot emit geometry and
+// an altered branch cannot keep the original member's binding authority.
+const namedShape:SourceRecordShape=[
+  {key:'edge',kind:'path'},
+  {key:'data',kind:'record',members:[{key:'width',kind:'number'}]},
+  {key:'empty',kind:'record',members:[]}
+]
+for(const change of ['none','signed-zero','accessor','extra'] as const){
+  beginSourceEvaluation(true)
+  try{
+    const shape=traceSourceCall('edge',segment,[point(0,0),point(10,0)] as never[]) as Path
+    const namedRecord={edge:shape,data:{width:-0},empty:{}}
+    assert.equal(traceSourceBinding('named',false,namedRecord,undefined,namedShape),namedRecord)
+    if(change==='signed-zero')namedRecord.data.width=0
+    if(change==='accessor')Object.defineProperty(namedRecord.data,'width',{enumerable:true,get(){throw Error('must not read getter')}})
+    if(change==='extra')Object.defineProperty(namedRecord.empty,'surprise',{value:2,enumerable:true})
+    const result=serializeSourceResult({edge:shape},JSON.stringify,undefined,sourceBindingLeaves)
+    const output=result.outputs.find(row=>row.path.join('.')==='edge')!
+    assert.ok(output)
+    assert.deepEqual(output.bindings?.filter(row=>row.binding==='named').map(row=>row.members)??[],change==='none'?[['edge']]:[])
+    assert.ok(result.outputs.every(row=>!row.path.includes('data')))
+  }finally{endSourceEvaluation()}
+}

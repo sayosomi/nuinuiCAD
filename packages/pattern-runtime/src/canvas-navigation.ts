@@ -1,3 +1,4 @@
+import {localNamedBindingValidator} from './source-record-shape.ts'
 import { isResultProjection, isTransform, resultProjection, sourceReferenceKind } from './source-operation.ts'
 import { sameReferenceOccurrence } from './reference-pick.ts'
 import type { BindingInspection, SourceOccurrence, SourceOutput } from '@nuinuicad/sdk/development'
@@ -32,6 +33,7 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
   const byPath = new Map(outputs.filter(output => paths.has(pathKey(output.path))).map(output => [pathKey(output.path), output]))
   const calls = new Map(sites.calls.map(c => [c.id,c]))
   const visibleOutputs = [...byPath.values()]
+  const validNamedBinding=localNamedBindingValidator(sites)
   const fromCanvas = (path: readonly string[]): CanvasNavigationSelection | undefined => {
     const output = byPath.get(pathKey(path))
     if (!output || !calls.has(output.site)) return undefined
@@ -116,6 +118,34 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     const priorLocation=previous&&canvasSourceLocation(sites,previous.target)
     if(priorLocation?.file===file&&selectedRange&&selectedRange.start===priorLocation.range.start&&selectedRange.end===priorLocation.range.end
       &&previous?.paths.every(path=>byPath.has(pathKey(path))))return previous
+    // A checked Named property token identifies its exact local captured
+    // member, not the enclosing SDK call or another coincident output.
+    const namedHits=(sites.bindings??[]).flatMap(binding=>binding.file===file&&binding.sequential?
+      binding.sequential.members.flatMap(member=>member.producer?[{binding,member,range:member.key,projection:undefined},
+        ...member.reads.map(read=>({binding,member,...read}))].filter(row=>hit(row.range,offset)!=='none'):[]):[])
+    if(namedHits.length){
+      const inside=namedHits.filter(row=>hit(row.range,offset)==='inside'),active=inside.length?inside:namedHits
+      const shortest=Math.min(...active.map(row=>row.range.end-row.range.start))
+      const targets=active.filter(row=>row.range.end-row.range.start===shortest)
+      if(targets.length!==1)return
+      const {binding,member,projection}=targets[0]!,members=projection?[...member.members,projection]:member.members
+      const groups=new Map<string,{output:SourceOutput;paths:(readonly string[])[]}>()
+      for(const output of visibleOutputs){
+        if(!calls.has(output.site))continue
+        for(const receipt of output.bindings??[]){
+          if(receipt.binding!==binding.id||receipt.members.length!==members.length||!members.every((key,i)=>receipt.members[i]===key))continue
+          if(!validNamedBinding(output,receipt))return
+          const key=JSON.stringify([receipt.instance,receipt.ordinal,receipt.frames])
+          const group=groups.get(key)
+          if(group){if(!sameReferenceOccurrence(group.output,output))return;group.paths.push(output.path)}
+          else groups.set(key,{output,paths:[output.path]})
+        }
+      }
+      const previousPaths=new Set(previous?.paths.map(pathKey)??[])
+      const candidates=[...groups.values()],selected=candidates.length===1?candidates:candidates.filter(group=>group.paths.some(path=>previousPaths.has(pathKey(path))))
+      if(selected.length!==1)return
+      return {paths:selected[0]!.paths,target:{site:selected[0]!.output.site,kind:'call'}}
+    }
     const matches: Array<{call:CallSite;kind:'call'|'definition';size:number;hit:'inside'|'terminal';bindingResultKind?:'point'|'path'}> = []
     for (const call of sites.calls) {
       const callHit=hit(call.call,offset)

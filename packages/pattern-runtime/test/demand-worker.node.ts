@@ -2910,3 +2910,33 @@ export const view=canvas({draw:()=>Drawing({})})`
     assert.equal(result.diagnostic,'Non-drawable selected member: '+JSON.stringify(['layers','fake','name']))
   }
 })
+
+test('ordinary local Named final capture adds no native geometry dispatch over the eager literal equivalent',async()=>{
+  const sequential=`import type {Named} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const box={lines:{} as Named<Path>,data:{} as Named<number>}
+ box.data.width=10
+ const base=point(0,0),tip=point(box.data.width,0)
+ box.lines.side=segment(base,tip)
+ box.lines.upper=segment(box.lines.side.end,offset(tip,0,5))
+ return {drawing:{box:box.lines}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const literal=`
+const Draw=definePart({draw:()=>{
+ const width=10
+ const base=point(0,0),tip=point(width,0)
+ const side=segment(base,tip)
+ const upper=segment(side.end,offset(tip,0,5))
+ const box={side,upper}
+ return {drawing:{box}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const actual=await run(await fixture('Hand.ts',false,{'Hand.ts':sequential}))
+  const oracle=await run(await fixture('Hand.ts',false,{'Hand.ts':literal}))
+  assert.equal(actual.status,'success',actual.diagnostic);assert.equal(oracle.status,'success',oracle.diagnostic)
+  assert.deepEqual(actual.canvasGeometry,oracle.canvasGeometry)
+  assert.deepEqual(actual.calls.map(row=>[row.op,row.native]),oracle.calls.map(row=>[row.op,row.native]))
+  assert.deepEqual(actual.calls.map(row=>row.op),['point','point','segment','offset','segment'])
+  assert.deepEqual(actual.outside,oracle.outside)
+})

@@ -5,7 +5,10 @@ import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
 import { isEndpointChoice, isTransform } from './source-operation.ts'
-import { nameIsSafe } from './reuse-proof.ts'
+import {nameIsSafe} from './source-names.ts'
+import {SDK,SDK_GEOMETRY,SDK_INDEX,referenceType} from './sdk-source-types.ts'
+export {referenceType,isSdkNamedType} from './sdk-source-types.ts'
+import {localNamedSourceBindings,type LocalNamedBinding} from './local-sequential-source.ts'
 import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
@@ -29,7 +32,7 @@ export type CallSite = Readonly<{
   calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null;layerOperand?:LayerHandleProof
   arguments: readonly ArgumentSite[]
 }>
-export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
+export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;recordLiteral?:SourceRecordShape;sequential?:LocalNamedBinding;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true;computed?:Readonly<{site:string;kind:'point'|'path';name:string}|{alias:true;kind:'point'|'path';name:string}>}>
 export type SourceSites = Readonly<{
   hasAuthorDiagnostics?:true
   // Filled only by the executable bundle compiler, not the TS type graph.
@@ -41,9 +44,6 @@ export type SourceSites = Readonly<{
   bindings?: readonly BindingSite[]
 }>
 const AUTHOR = '/author/'
-const SDK = '/sdk/'
-const SDK_GEOMETRY = SDK + 'geometry.ts'
-const SDK_INDEX = SDK + 'index.ts'
 const operations = new Set(['layer','point', 'offset', 'polar', 'between', 'segment', 'polarLine', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'transform', 'mirrorMove', 'reverse', 'extract', 'split', 'extendTrim', 'edge', 'corner', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'lineDistance', 'lineAngle', 'pathDistance', 'tangentAngle', 'spreadAngle'])
 // Syntax may eliminate an unshadowed direct import of one of these
 // nonnumeric SDK functions as a metadata candidate. Positive metadata
@@ -61,12 +61,6 @@ function containsComment(text: string): boolean {
 }
 const range = (node: ts.Node): Span => ({ start: node.getStart(), end: node.getEnd() })
 export const authorPath = (file: string) => file.startsWith(AUTHOR) ? file.slice(AUTHOR.length) : undefined
-// Type-only author shorthand. Like the value constructors, admission must
-// use the actual installed SDK declaration, never an author's same spelling.
-export function isSdkNamedType(declaration:ts.Declaration):boolean{
-  return ts.isTypeAliasDeclaration(declaration)&&declaration.getSourceFile().fileName===SDK_INDEX&&declaration.name.text==='Named'
-}
-
 // The compiler's sealed module snapshots are the only author inputs. The
 // standard TypeScript library is loaded from this installed compiler, not
 // resolved through the author directory or ambient node_modules.
@@ -236,10 +230,13 @@ function runtimeDeclaration(declaration:ts.Declaration):boolean{
   return !ambientDeclaration(declaration)&&!ts.isPropertySignature(declaration)&&!ts.isMethodSignature(declaration)
 }
 
-function definitionOf(checker: ts.TypeChecker, expression: ts.Expression, shorthand?: ts.ShorthandPropertyAssignment): Definition | undefined {
-  if(ts.isNonNullExpression(expression))return definitionOf(checker,expression.expression)
+type LocalNamedDefinition=(expression:ts.Expression)=>Definition|undefined
+function definitionOf(checker: ts.TypeChecker, expression: ts.Expression, shorthand?: ts.ShorthandPropertyAssignment,named?:LocalNamedDefinition): Definition | undefined {
+  if(ts.isNonNullExpression(expression))return definitionOf(checker,expression.expression,undefined,named)
+  const exact=named?.(expression)
+  if(exact)return exact
   const member=ts.isPropertyAccessExpression(expression)||ts.isElementAccessExpression(expression)
-  const base=member?definitionOf(checker,expression.expression):undefined
+  const base=member?definitionOf(checker,expression.expression,undefined,named):undefined
   // Every link in a reference must have a current, non-ambient binding.
   // A type-only augmentation of a base object does not create a property.
   if(member&&!base)return undefined
@@ -285,16 +282,6 @@ function propertyKey(name: ts.PropertyName) {
   return ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined
 }
 
-// Identify the SDK type by its real declaration, not its printed alias or
-// the editor's inlay text. Point is branded, while path variants share Path.
-export function referenceType(checker:ts.TypeChecker,type:ts.Type):ArgumentSite['referenceKind']{
-  const sdkMember=(name:string)=>checker.getPropertyOfType(type,name)?.declarations?.some(d=>d.getSourceFile().fileName===SDK_GEOMETRY)
-  if(type.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never))return undefined
-  if(checker.getPropertiesOfType(type).some(p=>p.declarations?.some(d=>ts.isPropertySignature(d)&&ts.isComputedPropertyName(d.name)
-    &&d.name.expression.getText()==='pointKind'&&d.getSourceFile().fileName===SDK_GEOMETRY)))return 'point'
-  if(sdkMember('start')&&sdkMember('end')&&sdkMember('length')&&sdkMember('kind'))return 'path'
-  return undefined
-}
 function presentationMember(checker:ts.TypeChecker,expression:ts.Expression,indexed=false):boolean{
   const type=checker.getTypeAtLocation(expression)
   // noUncheckedIndexedAccess includes undefined at an array index; this
@@ -451,8 +438,8 @@ function literalRecordShape(checker:ts.TypeChecker,init:ts.Expression):SourceRec
   return shape(init,0)
 }
 function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expression: ts.Expression,
-  key?: ts.PropertyName, shorthand?: ts.ShorthandPropertyAssignment, endpoint=false): ArgumentSite {
-  const def = reference(expression) ? definitionOf(checker, expression, shorthand) : undefined
+  key?: ts.PropertyName, shorthand?: ts.ShorthandPropertyAssignment, endpoint=false,named?:LocalNamedDefinition): ArgumentSite {
+  const def = reference(expression) ? definitionOf(checker, expression, shorthand,named) : undefined
   const actual=checker.getTypeAtLocation(expression)
   const kind = containsComment(expression.getText()) || actual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? 'expression' : literal(expression)||(endpoint&&endpointLiteral(expression)) ? 'literal' : def ? 'reference' : 'expression'
   const referenceKind=referenceType(checker,expected)
@@ -466,7 +453,7 @@ function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expr
     ...(def ? { definition: def } : {}) }
 }
 
-function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts.CallExpression): ArgumentSite[] | undefined {
+function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts.CallExpression,named?:LocalNamedDefinition): ArgumentSite[] | undefined {
   const op=sdkOperation(signature.getDeclaration())
   const parameters = signature.getParameters()
   const isOptional=(parameter:ts.Symbol)=>!!(parameter.flags&ts.SymbolFlags.Optional)||parameter.declarations?.some(d=>ts.isParameter(d)&&!!(d.questionToken||d.initializer))
@@ -479,7 +466,7 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
     if(!ts.isArrayLiteralExpression(expression))return false
     const element=checker.getIndexTypeOfType(checker.getNonNullableType(expected),ts.IndexKind.Number)
     if(!element||referenceType(checker,element)!==kind||expression.elements.some(e=>ts.isSpreadElement(e)||ts.isOmittedExpression(e)))return false
-    for(const [i,value] of expression.elements.entries())result.push(argument(checker,role+'['+i+']',element,value))
+    for(const [i,value] of expression.elements.entries())result.push(argument(checker,role+'['+i+']',element,value,undefined,undefined,false,named))
     return true
   }
   function properties(expression: ts.Expression, type: ts.Type, prefix: string): boolean {
@@ -501,7 +488,7 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
       } else if((key==='points'||key==='paths'||key==='sources')&&!prefix&&referenceArray(value,expected,role)){
         // Only literal, typed geometry slots have individual author ranges.
       } else {
-        result.push(argument(checker, role, expected, value, p.name, ts.isShorthandPropertyAssignment(p) ? p : undefined,isEndpointChoice(op,role)))
+        result.push(argument(checker, role, expected, value, p.name, ts.isShorthandPropertyAssignment(p) ? p : undefined,isEndpointChoice(op,role),named))
       }
     }
     return true
@@ -514,10 +501,10 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
       const before=result.length
       if (!properties(expression, checker.getNonNullableType(expected), '')) {
         result.splice(before)
-        result.push({...argument(checker,parameter.name,expected,expression),kind:'expression'})
+        result.push({...argument(checker,parameter.name,expected,expression,undefined,undefined,false,named),kind:'expression'})
         opaque=true
       }
-    } else if(!referenceArray(expression,expected,parameter.name))result.push(argument(checker, parameter.name, expected, expression,undefined,undefined,isEndpointChoice(op,parameter.name)))
+    } else if(!referenceArray(expression,expected,parameter.name))result.push(argument(checker, parameter.name, expected, expression,undefined,undefined,isEndpointChoice(op,parameter.name),named))
   }
   // Variable options have no individually editable fields. Independently
   // resolved positional references still have exact author ranges, both
@@ -548,7 +535,7 @@ export function analyzeCanvasSourceSites(identity:ExecutionIdentity,sources:Read
     const named=namedMembers?.(program,identity.entry.file)
     onDiscovery({file:identity.entry.file,sourceFingerprint:identity.sourceFingerprint,entries,markers:canvasMarkersFromProgram(program,identity.entry.file),...(named?{namedMembers:named}:{})})
   }
-  return analyzeProgramSites(identity,program,true)
+  return analyzeProgramSites(identity,program,true,true)
 }
 // Private compiler-issued custody for a proved literal wrapper call. The
 // separate static Part graph does not infer a binding from its spelling.
@@ -582,7 +569,7 @@ export function numericWrapperProofFor(table:SourceSites,identity:ExecutionIdent
   const record=numericWrapperProofs.get(table.identity)
   return record&&authorized({...identity,trusted:true},record.identity)?record.proof:undefined
 }
-function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindingsEnabled=false):SourceSites {
+function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindingsEnabled=false,ordinaryNamed=false):SourceSites {
   const checker = program.getTypeChecker()
   let hasAuthorDiagnostics=false
   const calls: CallSite[] = []
@@ -606,6 +593,11 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
     const literalRecordUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
     const initialCount=calls.length,initialBindings=bindings.length
     const diagnostics = [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)]
+    const localNamed=ordinaryNamed?localNamedSourceBindings(checker,file,path,e=>!!sdkValue(checker,e,'definePart'),call=>{
+      if(call.questionDotToken||diagnostics.some(d=>d.start!==undefined&&d.start<call.end&&d.start+(d.length??0)>=call.getStart(file)))return undefined
+      const op=sdkOperation(checker.getResolvedSignature(call)?.getDeclaration())
+      return op&&sdkValue(checker,call.expression,op)?op:undefined
+    },call=>!!markerKind(call,e=>valueDeclaration(checker,e))):undefined
     const wrapperCalls:Span[]=[]
     if(diagnostics.length)hasAuthorDiagnostics=true
     const visit = (node: ts.Node) => {
@@ -643,7 +635,11 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         const aggregateTransform=clean&&directGeometry&&isTransform(directOperation!)
         const candidateRecord=clean&&ts.isObjectLiteralExpression(init)?literalRecordShape(checker,init):undefined
         const recordLiteral=candidateRecord&&stableLiteralRecordUses(checker,node,literalRecordUses)?candidateRecord:undefined
-        if(referenceContainer(checker,type)||inspection==='number'||aggregateTransform||recordLiteral){
+        const sequential=localNamed?.bindings.get(node)
+        if(sequential){
+          bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
+            initializer:range(init),arrayLiteral:false,recordLiteral:sequential.shape,sequential:sequential.proof})
+        }else if(referenceContainer(checker,type)||inspection==='number'||aggregateTransform||recordLiteral){
           const arrayMap=ts.isCallExpression(init)&&ts.isPropertyAccessExpression(init.expression)&&!init.questionDotToken
             &&!init.expression.questionDotToken&&init.expression.name.text==='map'&&ts.isArrayLiteralExpression(init.expression.expression)
             &&init.arguments.length===1&&(ts.isArrowFunction(init.arguments[0]!)||ts.isFunctionExpression(init.arguments[0]!))
@@ -664,7 +660,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         if(!diagnostics.length&&decl&&ts.isFunctionDeclaration(decl)&&isSdkFunctionDeclaration(decl)&&decl.name?.text==='numeric'&&literalNumericMetadata(node))wrapperCalls.push(call)
         if (operation && sig && (part || sdkValue(checker,node.expression,operation)) && !diagnostics.some(d => d.start !== undefined && d.start < call.end
           && d.start + (d.length ?? 0) >= call.start)) {
-          const args = part||presentation ? [] : argumentsFor(checker, sig, node)
+          const args = part||presentation ? [] : argumentsFor(checker, sig, node,localNamed?.definition)
           // Opaque object arguments retain their source/navigation evidence,
           // but no individual writable field is inferred.
           const definitionFile=part&&decl&&authorPath(decl.getSourceFile().fileName)
@@ -821,7 +817,7 @@ export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity,
   const candidate=argumentEditCandidate(table,current,sources,site,role,replacement)
   if(!candidate)return undefined
   const program=createProgram(candidate.sources,sdk,current.entry.file)
-  const verified=analyzeProgramSites({...current,sourceFingerprint:candidate.fingerprint},program)
+  const verified=analyzeProgramSites({...current,sourceFingerprint:candidate.fingerprint},program,false,!!table.bindings?.some(binding=>binding.sequential))
   return candidate.validate(verified)
 }
 
@@ -877,7 +873,12 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
   edits.push(...pendingPickEdits(pending,text,names!.bindingName!))
   for(const binding of bindings){
     if(heldByPick(pending,binding.initializer))continue
-    if(binding.arrayMap){
+    if(binding.sequential){
+      if(!binding.recordLiteral||binding.sequential.captureAt<=binding.initializer.end||binding.sequential.captureAt>text.length)throw Error('Invalid sequential binding capture')
+      const name=text.slice(binding.name.start,binding.name.end)
+      edits.push({start:binding.sequential.captureAt,end:binding.sequential.captureAt,
+        text:'\n;'+names!.bindingName+'('+JSON.stringify(binding.id)+',false,'+name+',undefined,'+JSON.stringify(binding.recordLiteral)+');'})
+    }else if(binding.arrayMap){
       if(!names?.mapName)throw Error('Missing bound array map helper')
       edits.push({start:binding.initializer.start,end:binding.initializer.start,text:names.mapName+'('+JSON.stringify(binding.id)+','},
         {start:binding.arrayMap.receiverEnd,end:binding.arrayMap.argsStart,text:',()=>['},
@@ -1047,7 +1048,14 @@ export function programReferenceExpressions(table:SourceSites,program:ts.Program
   const seen=new Set<string>()
   for(const receipt of receipts){
     for(const base of byBinding.get(receipt.binding)??[]){
-      const members=suffix(base.type,receipt.members)
+      const sequence=bindingIds.get(receipt.binding)?.sequential
+      let members:string|undefined
+      if(sequence){
+        if(!base.sequentialInitialization)continue
+        const field=sequence.members.find(member=>member.producer&&member.members.every((key,index)=>receipt.members[index]===key)&&
+          (receipt.members.length===member.members.length||member.kind==='path'&&receipt.members.length===member.members.length+1&&['start','end'].includes(receipt.members.at(-1)!)))
+        if(field&&field.readyAt<offset&&receipt.members.every(identifier))members='.'+receipt.members.join('.')
+      }else members=suffix(base.type,receipt.members)
       if(members===undefined)continue
       const expression=base.expression+members
       const key=JSON.stringify([receipt.binding,receipt.members,expression])

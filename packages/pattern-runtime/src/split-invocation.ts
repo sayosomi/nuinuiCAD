@@ -1,3 +1,4 @@
+import {localNamedBindingValidator} from './source-record-shape.ts'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { isEndpointOperation, sourceMatchesPathKind, sourceReferenceKind, endpointProjection, isResultProjection } from './source-operation.ts'
 import type { SourceInvocation, SourceUse, SourceInspection, SourceOutput, BindingInspection, BindingReference } from '@nuinuicad/sdk/development'
@@ -81,7 +82,8 @@ export function matchesPairObject(o:SourceInvocation,result:SourceInspection|und
 export function directConstructionBindingValidator(sites:SourceSites,uses?:readonly SourceUse[],requireCensus=false):(output:SourceOutput,binding:BindingReference)=>boolean{
   const key=(file:string,start:number,end:number)=>JSON.stringify([file,start,end])
   const calls=new Map(sites.calls.filter(c=>c.operation==='split'||isEndpointOperation(c.operation)).map(c=>[key(c.file,c.call.start,c.call.end),c.id]))
-  if(!calls.size)return ()=>true
+  const namedMatches=localNamedBindingValidator(sites)
+  if(!calls.size)return namedMatches
   const direct=new Map((sites.bindings??[]).flatMap(b=>{
     const site=calls.get(key(b.file,b.initializer.start,b.initializer.end))
     return site===undefined?[]:[[b.id,site] as const]
@@ -95,6 +97,7 @@ export function directConstructionBindingValidator(sites:SourceSites,uses?:reado
     census.set(use.target.site,roster)
   }
   return (output,binding)=>{
+    if(!namedMatches(output,binding))return false
     const site=direct.get(binding.binding)
     if(site===undefined)return true
     if(!complete)return false
