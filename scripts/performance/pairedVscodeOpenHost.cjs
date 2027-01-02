@@ -29,6 +29,17 @@ exports.run=async()=>{
     const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(config.workspace,'imported-root.ts')))
     const initial=doc.getText()
     const seen=new Set()
+    const artifactEvents=async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='previewArtifactObserved')
+    const withTraffic=async(observed,priorCount)=>{
+      const all=await artifactEvents(),events=all.slice(priorCount).filter(e=>e.generation===observed.generation)
+      const workers=events.filter(e=>e.phase==='worker')
+      const sends=events.filter(e=>e.phase==='seed'||e.phase==='reference')
+      return {artifactEvents:events,
+        ...(workers.length===1&&Number.isSafeInteger(workers[0].requests)&&Number.isSafeInteger(workers[0].responses)?
+          {workerTransportRequests:workers[0].requests,workerTransportResponses:workers[0].responses}:{}),
+        ...(sends.length&&sends.every(e=>Number.isSafeInteger(e.bytes)&&e.bytes>=0)?
+          {previewArtifactPayloadBytes:sends.reduce((n,e)=>n+e.bytes,0),previewArtifactReferences:sends.filter(e=>e.phase==='reference').length,previewArtifactSends:sends.length}:{})}
+    }
     const frame=async(expectedFingerprint)=>{
       const observed=await wait(async()=>{
         const o=await cmd('nuinuiCAD.testTsCanvasObservation')
@@ -44,11 +55,12 @@ exports.run=async()=>{
       await closeCanvas()
       await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
       assert.equal(doc.getText(),initial)
+      const beforeArtifacts=(await artifactEvents()).length
       const commandAt=now()
       await cmd('nuinuiCAD.openCanvas')
       const observed=await frame(config.beforeFingerprint)
       assert(observed.hostAcceptedAt>=observed.hostReceivedAt&&observed.hostReceivedAt>=observed.hostReadyAt&&observed.hostReadyAt>=observed.hostPanelOpenedAt&&observed.hostPanelOpenedAt>=commandAt)
-      opens.push({phase,index,commandAt,...observed})
+      opens.push({phase,index,commandAt,...observed,...await withTraffic(observed,beforeArtifacts)})
       // Persist success of every completed sample even if the next fails.
       fs.writeFileSync(config.progressPath,JSON.stringify({hostPid:process.pid,opens,sourceEdits},null,2))
       return observed
@@ -64,7 +76,7 @@ exports.run=async()=>{
       const match=/Panel000: Panel\(\{ x: (-?\d+)/.exec(doc.getText());assert(match)
       const begin=match.index+match[0].length-match[1].length
       const expected=initial.slice(0,begin)+String(Number(match[1])+1)+initial.slice(begin+match[1].length)
-      const beforeVersion=doc.version
+      const beforeVersion=doc.version,beforeArtifacts=(await artifactEvents()).length
       let sourceCommitAt,observedChanges=0
       const listener=vscode.workspace.onDidChangeTextDocument(e=>{
         if(e.document!==doc)return;
@@ -81,7 +93,7 @@ exports.run=async()=>{
         const observed=await frame(config.afterFingerprint)
         assert.equal(observed.documentId,previous.documentId);assert(observed.generation>previous.generation)
         assert.equal(observedChanges,1);assert(sourceCommitAt>=inputAt&&observed.hostReceivedAt>=sourceCommitAt)
-        sourceEdits.push({inputAt,sourceCommitAt,beforeVersion,afterVersion:doc.version,sourceWrites:observedChanges,bufferSourceText:doc.getText(),...observed})
+        sourceEdits.push({inputAt,sourceCommitAt,beforeVersion,afterVersion:doc.version,sourceWrites:observedChanges,bufferSourceText:doc.getText(),...observed,...await withTraffic(observed,beforeArtifacts)})
       }finally{listener.dispose()}
     }
     fs.writeFileSync(config.resultPath,JSON.stringify({status:'complete',hostPid:process.pid,mode:config.mode,opens,sourceEdits},null,2))

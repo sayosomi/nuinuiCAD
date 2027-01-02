@@ -26,7 +26,7 @@ type Side="legacy"|"typescript";
 type Mode="cold"|"warm";
 type TsFrame={phase:"prime"|"warmup"|"measured";index:number;generation:number;documentId:string;sourceFingerprint:string;sourceVersion:number;
   commandAt:number;hostReceivedAt:number;hostAcceptedAt:number;hostReadyAt:number;hostPanelOpenedAt:number;drawToRafMs:number;geometry:PairedCanvasGeometry;
-  surface:BenchmarkRenderSurface;webviewUserAgent:string;partEvaluations?:number;partReuses?:number;nativeConstructions?:number};
+  surface:BenchmarkRenderSurface;webviewUserAgent:string;partEvaluations?:number;partReuses?:number;nativeConstructions?:number;workerTransportRequests?:number;workerTransportResponses?:number;previewArtifactPayloadBytes?:number;previewArtifactReferences?:number;previewArtifactSends?:number};
 type TsSourceEdit=TsFrame&{inputAt:number;sourceCommitAt:number;beforeVersion:number;afterVersion:number;sourceWrites:number;bufferSourceText:string};
 type TsRun={status:"complete"|"failed";mode:Mode;hostPid:number;opens:TsFrame[];sourceEdits:TsSourceEdit[];error?:string};
 type RawRun={side:Side;mode:Mode;data:CanvasOpenHostRunResult|TsRun;driverElapsedToResultMs:number;windowContentSize:readonly number[]};
@@ -50,6 +50,19 @@ async function main(){
   assert(product.version&&product.version===packageVersion&&product.commit&&/^[a-f0-9]{40}$/.test(product.commit));
   const codeVersion=[product.version,product.commit];
   const pair=preparePair();
+  const cases:PairedOperationManifest["cases"]=[
+    {id:"cold-first-panel",recipeSha256:hash("open imported first panel in independent Host"),geometrySha256:pair.geometrySha256,hostMode:"independent",clock:"extension-host",warmups:0,measured:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
+      source:{legacy:{beforeGraphSha256:pair.sourceSha256.legacy,afterGraphSha256:pair.sourceSha256.legacy},typescript:{beforeGraphSha256:pair.sourceSha256.typescript,afterGraphSha256:pair.sourceSha256.typescript}},requiredCounters:{legacy:[],typescript:[]}},
+    {id:"warm-first-panel",recipeSha256:hash("open imported prime panel in warm cohort Host"),geometrySha256:pair.geometrySha256,hostMode:"persistent",clock:"extension-host",warmups:0,measured:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
+      source:{legacy:{beforeGraphSha256:pair.sourceSha256.legacy,afterGraphSha256:pair.sourceSha256.legacy},typescript:{beforeGraphSha256:pair.sourceSha256.typescript,afterGraphSha256:pair.sourceSha256.typescript}},requiredCounters:{legacy:[],typescript:[]}},
+    {id:"warm-reopen",recipeSha256:hash("close and reopen imported panel in same Host"),geometrySha256:pair.geometrySha256,hostMode:"persistent",clock:"extension-host",warmups:1,measured:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
+      source:{legacy:{beforeGraphSha256:pair.sourceSha256.legacy,afterGraphSha256:pair.sourceSha256.legacy},typescript:{beforeGraphSha256:pair.sourceSha256.typescript,afterGraphSha256:pair.sourceSha256.typescript}},requiredCounters:{legacy:[],typescript:[]}}
+  ];
+  const slot=(phase:string,index:number,mode:Mode)=>({caseId:mode==="cold"?"cold-first-panel":phase==="prime"?"warm-first-panel":"warm-reopen",
+    phase:phase==="warmup"?"warmup" as const:"measured" as const,index:phase==="prime"?0:index});
+  const manifest:PairedOperationManifest={schema:PAIRED_VSCODE_SCHEMA,purpose:"smoke",expectedSurface:{cssWidthPx:423,cssHeightPx:677,backingWidthPx:423,backingHeightPx:677,devicePixelRatio:1},windowContentSize:{legacy:[1500,800],typescript:[1500,804]},fixture:{id:"imported-pair",equivalenceSha256:pair.equivalenceSha256,sourceSha256:pair.sourceSha256},cases,
+    schedule:(["legacy","typescript"] as const).flatMap(side=>[{side,...slot("measured",0,"cold")},{side,...slot("prime",-1,"warm")},{side,...slot("warmup",0,"warm")},{side,...slot("measured",0,"warm")}])};
+  writeFileSync(join(output,"manifest.json"),JSON.stringify(manifest,null,2),{flag:"wx"});
   const metadata={label:"correctness smoke, not representative latency",sourceCommitSha:commit,codeVersion,
     nativeReleaseSha256:fileHash(nativeRelease),wasmSha256:fileHash(wasm),
     extensionSha256:fileHash(join(extension,"dist/extension.js")),legacyWebviewSha256:fileHash(join(extension,"dist/webview.js")),
@@ -85,7 +98,7 @@ async function main(){
       // legacy 1440x900 -> 393x777 Canvas, TS 1500x804 -> 423x677.
       // Different shell chrome needs different fixed content sizes.
       // Actual surface equality is mandatory; no sample is resized/retried.
-      const requested=side==="legacy"?[1500,800]:[1500,804];
+      const requested=manifest.windowContentSize[side];
       windowContentSize=await app.evaluate(({BrowserWindow},size)=>{
         const target=BrowserWindow.getAllWindows().find((w:{isVisible:()=>boolean})=>w.isVisible())??BrowserWindow.getAllWindows()[0]!;
         target.setContentSize(size[0]!,size[1]!);return target.getContentSize();
@@ -97,7 +110,7 @@ async function main(){
     const evidenceDir=join(output,side+"-"+mode);mkdirSync(evidenceDir);
     const preserve=()=>{
       if(!existsSync(scratch))return;
-      for(const p of [resultPath,statusPath,resultPath+".error.json",progressPath])
+      for(const p of [resultPath,statusPath,resultPath+".error.json",resultPath+".test-error.json",progressPath])
         if(existsSync(p))copyFileSync(p,join(evidenceDir,basename(p)));
       const oldOrNewSource=files.map(([name])=>[name,readFileSync(join(workspace,name),"utf8")] as const);
       writeFileSync(join(evidenceDir,"source-after.json"),JSON.stringify(oldOrNewSource,null,2));
@@ -142,24 +155,13 @@ async function main(){
   // Smoke protocol: independently cold Host and one warm prime/warmup/sample
   // per side. Do not use these n=1 results as distribution claims.
   for(const side of ["legacy","typescript"] as const)for(const mode of ["cold","warm"] as const)await run(side,mode);
-  const cases:PairedOperationManifest["cases"]=[
-    {id:"cold-first-panel",recipeSha256:hash("open imported first panel in independent Host"),geometrySha256:pair.geometrySha256,hostMode:"independent",clock:"extension-host",warmups:0,measured:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
-      source:{legacy:{beforeGraphSha256:pair.sourceSha256.legacy,afterGraphSha256:pair.sourceSha256.legacy},typescript:{beforeGraphSha256:pair.sourceSha256.typescript,afterGraphSha256:pair.sourceSha256.typescript}},requiredCounters:{legacy:[],typescript:[]}},
-    {id:"warm-first-panel",recipeSha256:hash("open imported prime panel in warm cohort Host"),geometrySha256:pair.geometrySha256,hostMode:"persistent",clock:"extension-host",warmups:0,measured:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
-      source:{legacy:{beforeGraphSha256:pair.sourceSha256.legacy,afterGraphSha256:pair.sourceSha256.legacy},typescript:{beforeGraphSha256:pair.sourceSha256.typescript,afterGraphSha256:pair.sourceSha256.typescript}},requiredCounters:{legacy:[],typescript:[]}},
-    {id:"warm-reopen",recipeSha256:hash("close and reopen imported panel in same Host"),geometrySha256:pair.geometrySha256,hostMode:"persistent",clock:"extension-host",warmups:1,measured:1,inputOutcomes:["accepted"],sourceWrites:0,expectsNewFrame:true,
-      source:{legacy:{beforeGraphSha256:pair.sourceSha256.legacy,afterGraphSha256:pair.sourceSha256.legacy},typescript:{beforeGraphSha256:pair.sourceSha256.typescript,afterGraphSha256:pair.sourceSha256.typescript}},requiredCounters:{legacy:[],typescript:[]}}
-  ];
-  const slot=(phase:string,index:number,mode:Mode)=>({caseId:mode==="cold"?"cold-first-panel":phase==="prime"?"warm-first-panel":"warm-reopen",
-    phase:phase==="warmup"?"warmup" as const:"measured" as const,index:phase==="prime"?0:index});
-  const manifest:PairedOperationManifest={schema:PAIRED_VSCODE_SCHEMA,fixture:{id:"imported-pair",equivalenceSha256:pair.equivalenceSha256,sourceSha256:pair.sourceSha256},cases,
-    schedule:(["legacy","typescript"] as const).flatMap(side=>[{side,...slot("measured",0,"cold")},{side,...slot("prime",-1,"warm")},{side,...slot("warmup",0,"warm")},{side,...slot("measured",0,"warm")}])};
   const cpus=os.cpus(),machine={platform:process.platform,arch:process.arch,osRelease:os.release(),cpuModel:cpus[0]?.model??"unknown",logicalCpuCount:cpus.length};
   const machineKey=randomUUID();
   const captures:PairedOperationCapture[]=[];
   for(const side of ["legacy","typescript"] as const){
     const trials:PairedOperationTrial[]=[];let surface:BenchmarkRenderSurface|undefined,userAgent:string|undefined;
     for(const run of rawRuns.filter(r=>r.side===side)){
+      assert.deepEqual(run.windowContentSize,manifest.windowContentSize[side]);
       const after=JSON.parse(readFileSync(join(output,side+"-"+run.mode,"source-after.json"),"utf8")) as [string,string][];
       assert.equal(sourceFingerprint(new Map(after)),pair.sourceSha256[side],"actual on-disk Source graph must remain unchanged in unsaved-edit smoke");
       if(side==="legacy"){
@@ -174,12 +176,19 @@ async function main(){
           assert(raw.identity.documentVersion!==null);
           const phases=Object.fromEntries(CANVAS_OPEN_PHASE_METRICS.map(metric=>[metric.phase,{clock:metric.clockOrigin,
             status:raw.phaseEvidence.completeness[metric.phase]??"missing",ms:raw.phaseEvidence.durationsMs[metric.phase]??null}]));
+          const observedRustEvents=(name:string)=>{
+            const observed=new Set(raw.phaseEvidence.host.events.filter(e=>e.name===name&&e.rustEvaluationRequestId!==null).map(e=>e.rustEvaluationRequestId));
+            return observed.size||null;
+          };
           trials.push({...s,ordinal,hostId:String(raw.hostPid),operationId:raw.openId,rawEvidenceSha256:hash(JSON.stringify(raw)),recipeSha256,status:"complete",
             inputOutcomes:["accepted"],sourceWrites:0,beforeSourceGraphSha256:pair.sourceSha256.legacy,afterSourceGraphSha256:pair.sourceSha256.legacy,
             beforeVersion:raw.identity.documentVersion,afterVersion:raw.identity.documentVersion,
             finalFrame:{token:raw.openId,current:true,sourceVersion:raw.identity.documentVersion,sourceGraphSha256:pair.sourceSha256.legacy,geometrySha256,surface:raw.renderSurface},
             milestones:{clock:"extension-host",input:0,firstResponse:raw.hostPhases.panelOpenToWebviewReadyMs,currentRaf:raw.hostElapsedMs,sourceCommit:null},
-            counters:{},phases});
+            counters:{
+              legacyHostRustRequestsObserved:observedRustEvents("rustRequestReceived"),
+              legacyHostRustResponsesDispatched:observedRustEvents("rustResponseDispatched")
+            },phases});
         }
       }else{
         const data=run.data as TsRun;
@@ -195,7 +204,9 @@ async function main(){
             inputOutcomes:["accepted"],sourceWrites:0,beforeSourceGraphSha256:raw.sourceFingerprint,afterSourceGraphSha256:raw.sourceFingerprint,beforeVersion:raw.sourceVersion,afterVersion:raw.sourceVersion,
             finalFrame:{token:frameToken,current:true,sourceVersion:raw.sourceVersion,sourceGraphSha256:raw.sourceFingerprint,geometrySha256,surface:raw.surface},
             milestones:{clock:"extension-host",input:raw.hostPanelOpenedAt,firstResponse:raw.hostReadyAt,currentRaf:raw.hostAcceptedAt,sourceCommit:null},
-            counters:{partEvaluations:raw.partEvaluations??null,partReuses:raw.partReuses??null,nativeConstructions:raw.nativeConstructions??null},
+            counters:{partEvaluations:raw.partEvaluations??null,partReuses:raw.partReuses??null,nativeConstructions:raw.nativeConstructions??null,
+              workerTransportRequests:raw.workerTransportRequests??null,workerTransportResponses:raw.workerTransportResponses??null,
+              previewArtifactPayloadBytes:raw.previewArtifactPayloadBytes??null,previewArtifactReferences:raw.previewArtifactReferences??null,previewArtifactSends:raw.previewArtifactSends??null},
             phases:{"webview.drawToRaf":{clock:"webview",status:"complete",ms:raw.drawToRafMs},"host.commandToPanel":{clock:"extension-host",status:"complete",ms:raw.hostPanelOpenedAt-raw.commandAt}}});
         }
         for(const edit of data.sourceEdits){
@@ -209,10 +220,9 @@ async function main(){
     }
     assert(surface&&userAgent);
     captures.push({schema:PAIRED_VSCODE_SCHEMA,side,manifestSha256:pairedManifestSha256(manifest),fixtureSourceSha256:pair.sourceSha256[side],fixtureEquivalenceSha256:pair.equivalenceSha256,
-      sourceCommitSha:commit,extensionBundleSha256:metadata.extensionSha256,runtimeArtifactSha256:side==="legacy"?metadata.nativeReleaseSha256:metadata.wasmSha256,runtimeBuild:"release",
+      sourceCommitSha:commit,extensionBundleSha256:metadata.extensionSha256,runtimeArtifactSha256:side==="legacy"?metadata.nativeReleaseSha256:metadata.wasmSha256,runtimeBuild:"release",windowContentSize:manifest.windowContentSize[side],
       environment:{machine,machineKey,vscodeVersion:codeVersion[0]!,vscodeCommit:codeVersion[1]!,webviewUserAgent:userAgent,surface,theme:"Dark Modern",settingsSha256:hash(settings)},trials});
   }
-  writeFileSync(join(output,"manifest.json"),JSON.stringify(manifest,null,2),{flag:"wx"});
   for(const capture of captures)writeFileSync(join(output,capture.side+".json"),JSON.stringify(capture,null,2),{flag:"wx"});
   const result=comparePairedVscodeOperations(manifest,captures[0],captures[1]);
   // Smoke is protocol evidence only, retain the raw normalized observations

@@ -1553,6 +1553,7 @@ window.addEventListener('message',async event=>{
     ranges=tree?createCanvasRanges(tree,geometry,site=>sites?.calls.some(call=>call.id===site&&call.operation==='part')??false,shown):undefined
     const pairedPaintBefore=pairedPaintSequence
     status.textContent=pointCreation?pointCreationText():current.name;diagnostic.textContent=current.result.offsetWarnings?.join('\n')??'';paint()
+    const pairedDrawnAt=observePaired?performance.now():undefined
     if(navigationData||current.paintOnly){
       const artifactReceipt=candidateArtifact&&previewArtifacts.accept(candidateArtifact)
       if(candidateArtifact&&!artifactReceipt){
@@ -1566,8 +1567,8 @@ window.addEventListener('message',async event=>{
         if(showDraggableTargets)requestDraggableRoster()}
     }
     send({type:'rendered',generation,...(current.paintOnly?{paintOnly:true as const}:{}),...(observe&&current.result.demand?{selectiveNativeCalls:current.result.demand.counts.constructions,selectiveNativeDispatches:current.result.demand.counts.dispatches,selectiveParts:current.result.demand.counts.parts}:observe&&current.paintOnly?{selectiveNativeCalls:0,selectiveNativeDispatches:0,selectiveParts:0}:{}),selectedPaths:selection.paths,grid,viewName:current.name,paths:geometry.map(item=>[...item.path]),geometry,viewport,size:size(),...(current.result.offsetWarnings?{warnings:current.result.offsetWarnings}:{})})
-    if(observePaired&&pairedPaintSequence>pairedPaintBefore&&lastDisplay?.generation===generation&&navigationData&&current.sites&&!current.readOnly){
-      const displayed=lastDisplay,drawnAt=performance.now(),capturedGeneration=generation,capturedGeometry=geometry;
+    if(pairedDrawnAt!==undefined&&pairedPaintSequence>pairedPaintBefore&&lastDisplay?.generation===generation&&navigationData&&current.sites&&!current.readOnly){
+      const displayed=lastDisplay,drawnAt=pairedDrawnAt,capturedGeneration=generation,capturedGeometry=geometry;
       const capturedSize=size(),capturedViewport=viewport,sourceFingerprint=navigationData.sites.identity.sourceFingerprint;
       requestAnimationFrame(()=>{
         // Test/capture witness only; never admits or publishes geometry.

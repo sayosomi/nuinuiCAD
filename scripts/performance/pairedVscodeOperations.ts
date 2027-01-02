@@ -35,6 +35,9 @@ export type PairedOperationCase = {
 };
 export type PairedOperationManifest = {
   schema: typeof PAIRED_VSCODE_SCHEMA;
+  purpose: "smoke" | "measurement";
+  expectedSurface: BenchmarkRenderSurface;
+  windowContentSize: Record<Side,readonly [number,number]>;
   fixture: { id: string; equivalenceSha256: string; sourceSha256: Record<Side, string> };
   cases: readonly PairedOperationCase[];
   // Specify the whole sequence before capture; no failed slot may be replaced.
@@ -45,7 +48,9 @@ export type PairedOperationManifest = {
 export const PAIRED_COUNTERS = [
   "partEvaluations", "partReuses", "compilerPrograms", "bundles", "workerStarts",
   "wasmCompilations", "wasmInstantiations", "rustFullEvaluations", "nativeConstructions",
-  "ipcRequests", "ipcResponses", "ipcBytes", "discardedEvaluations", "staleFramesPublished"
+  "ipcRequests", "ipcResponses", "ipcBytes", "discardedEvaluations", "staleFramesPublished",
+  "legacyHostRustRequestsObserved","legacyHostRustResponsesDispatched","workerTransportRequests","workerTransportResponses",
+  "previewArtifactPayloadBytes","previewArtifactReferences","previewArtifactSends"
 ] as const;
 type Counter = typeof PAIRED_COUNTERS[number];
 type Milestone = "firstResponse" | "sourceCommit" | "currentRaf";
@@ -83,6 +88,7 @@ export type PairedOperationCapture = {
   extensionBundleSha256: string;
   runtimeArtifactSha256: string;
   runtimeBuild: "release";
+  windowContentSize: readonly [number,number];
   environment: {
     machine: BenchmarkMachine;
     // An opaque, run-scoped same-computer label; never export a hardware serial.
@@ -107,6 +113,7 @@ const clock = (v: unknown): v is Clock => v === "driver" || v === "extension-hos
 const outcome = (v: unknown): v is InputOutcome => v === "accepted" || v === "rejected" || v === "cancelled";
 const side = (v: unknown): v is Side => v === "legacy" || v === "typescript";
 const phase = (v: unknown): v is Phase => v === "warmup" || v === "measured";
+const contentSize = (v: unknown): v is readonly[number,number] => Array.isArray(v)&&v.length===2&&v.every(positive);
 const surface = (v: unknown): v is BenchmarkRenderSurface => record(v) &&
   ["cssWidthPx", "cssHeightPx", "backingWidthPx", "backingHeightPx", "devicePixelRatio"].every(k => positive(v[k]));
 const canonicalJson = (value: unknown): string => {
@@ -120,7 +127,9 @@ const slotKey = (slot: Slot) => JSON.stringify([slot.side, slot.caseId, slot.pha
 const operationKey = (trial: PairedOperationTrial) => JSON.stringify([trial.hostId, trial.operationId]);
 
 function assertManifest(value: unknown): asserts value is PairedOperationManifest {
-  assert(record(value) && value.schema === PAIRED_VSCODE_SCHEMA && record(value.fixture), "Invalid pair manifest");
+  assert(record(value) && value.schema === PAIRED_VSCODE_SCHEMA && (value.purpose==="smoke"||value.purpose==="measurement") &&
+    surface(value.expectedSurface)&&record(value.windowContentSize)&&contentSize(value.windowContentSize.legacy)&&contentSize(value.windowContentSize.typescript)&&
+    record(value.fixture), "Invalid pair manifest");
   const f = value.fixture;
   assert(string(f.id) && hex(f.equivalenceSha256) && record(f.sourceSha256) && PAIRED_VSCODE_SIDES.every(s => hex((f.sourceSha256 as Record<string, unknown>)[s])), "Invalid fixture pairing");
   assert(Array.isArray(value.cases) && value.cases.length > 0 && Array.isArray(value.schedule), "Missing cases/schedule");
@@ -154,11 +163,12 @@ function assertCapture(value: unknown, expectedSide: Side, manifest: PairedOpera
   assert(record(value) && value.schema === PAIRED_VSCODE_SCHEMA && value.side === expectedSide &&
     value.manifestSha256 === pairedManifestSha256(manifest) && value.fixtureSourceSha256 === manifest.fixture.sourceSha256[expectedSide] && value.fixtureEquivalenceSha256 === manifest.fixture.equivalenceSha256 &&
     hex(value.sourceCommitSha, 40) && hex(value.extensionBundleSha256) && hex(value.runtimeArtifactSha256) && value.runtimeBuild === "release" &&
+    isDeepStrictEqual(value.windowContentSize,manifest.windowContentSize[expectedSide]) &&
     record(value.environment) && Array.isArray(value.trials), "Invalid capture provenance");
   const env = value.environment;
   assert(record(env.machine) && ["platform", "arch", "osRelease", "cpuModel"].every(k => string((env.machine as Record<string, unknown>)[k])) &&
     count(env.machine.logicalCpuCount) && env.machine.logicalCpuCount > 0 && string(env.machineKey) && string(env.vscodeVersion) &&
-    hex(env.vscodeCommit, 40) && string(env.webviewUserAgent) && surface(env.surface) && string(env.theme) && hex(env.settingsSha256),
+    hex(env.vscodeCommit, 40) && string(env.webviewUserAgent) && surface(env.surface) && isDeepStrictEqual(env.surface,manifest.expectedSurface) && string(env.theme) && hex(env.settingsSha256),
   "Invalid capture environment");
   const seenSlots = new Set<string>(), seenOps = new Set<string>();
   let previousOrdinal=-1;
@@ -254,9 +264,10 @@ export function comparePairedVscodeOperations(manifestInput: unknown, legacyInpu
       const failed = trials.filter(t => t.status === "failed").length;
       const timedOut = trials.filter(t => t.status === "timeout").length;
       const eligible = !missing && !failed && !timedOut && !problems.length && !invalidHostMode;
+      const statistical=eligible&&manifest.purpose==="measurement";
       const metrics = Object.fromEntries((["firstResponse", "sourceCommit", "currentRaf"] as const).map(metric =>
-        [metric, distribution(measured.map(t => t.milestones[metric] === null ? null : t.milestones[metric]! - t.milestones.input), eligible)])) as Record<Milestone, Distribution>;
-      const counters = Object.fromEntries(PAIRED_COUNTERS.map(k => [k, distribution(measured.map(t => t.counters[k] ?? null), eligible)])) as Record<Counter, Distribution>;
+        [metric, distribution(measured.map(t => t.milestones[metric] === null ? null : t.milestones[metric]! - t.milestones.input), statistical)])) as Record<Milestone, Distribution>;
+      const counters = Object.fromEntries(PAIRED_COUNTERS.map(k => [k, distribution(measured.map(t => t.counters[k] ?? null), statistical)])) as Record<Counter, Distribution>;
       const phaseNames=new Set(measured.flatMap(t=>Object.keys(t.phases??{})));
       const phases=Object.fromEntries([...phaseNames].sort().map(name=>{
         const observations=measured.map(t=>t.phases?.[name]);
@@ -264,7 +275,7 @@ export function comparePairedVscodeOperations(manifestInput: unknown, legacyInpu
         const completeness={complete:0,missing:0,preexisting:0,unknown:0,invalid:0};
         for(const p of observations)completeness[p?.status??"missing"]++;
         return [name,{clock:clocks.size===1?[...clocks][0]:null,completeness,
-          distribution:distribution(observations.map(p=>p?.status==="complete"?p.ms:null),eligible&&clocks.size===1)}];
+          distribution:distribution(observations.map(p=>p?.status==="complete"?p.ms:null),statistical&&clocks.size===1)}];
       }));
       const outcomes = { accepted: 0, rejected: 0, cancelled: 0 };
       for (const t of measured) for (const o of t.inputOutcomes) outcomes[o]++;

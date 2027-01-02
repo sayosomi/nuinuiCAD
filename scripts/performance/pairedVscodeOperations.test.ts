@@ -14,7 +14,7 @@ const commit = (char: string) => char.repeat(40);
 const surface = { cssWidthPx: 423, cssHeightPx: 677, backingWidthPx: 846, backingHeightPx: 1354, devicePixelRatio: 2 };
 const spec = () => {
   const manifest: PairedOperationManifest = {
-    schema: PAIRED_VSCODE_SCHEMA,
+    schema: PAIRED_VSCODE_SCHEMA,purpose:"measurement",expectedSurface:surface,windowContentSize:{legacy:[1440,900],typescript:[1440,904]},
     fixture: { id: "synthetic-pair", equivalenceSha256: sha("a"), sourceSha256: { legacy: sha("b"), typescript: sha("c") } },
     cases: [{
       id: "source-edit", recipeSha256: sha("d"), geometrySha256: sha("e"),
@@ -33,7 +33,7 @@ const spec = () => {
     schema: PAIRED_VSCODE_SCHEMA, side, manifestSha256: pairedManifestSha256(manifest),
     fixtureSourceSha256: manifest.fixture.sourceSha256[side], fixtureEquivalenceSha256: manifest.fixture.equivalenceSha256,
     sourceCommitSha: commit(side === "legacy" ? "a" : "b"), extensionBundleSha256: sha(side === "legacy" ? "a" : "b"),
-    runtimeArtifactSha256: sha(side === "legacy" ? "a" : "b"), runtimeBuild: "release",
+    runtimeArtifactSha256: sha(side === "legacy" ? "a" : "b"), runtimeBuild: "release",windowContentSize:manifest.windowContentSize[side],
     environment: {
       machine: { platform: "darwin", arch: "arm64", osRelease: "synthetic", cpuModel: "synthetic", logicalCpuCount: 8 },
       machineKey: "opaque-same-host", vscodeVersion: "synthetic-test-only", vscodeCommit: commit("d"), webviewUserAgent: "same-test-agent",
@@ -190,4 +190,13 @@ test("CLI preserves raw paired evidence, writes invalid comparison report, and n
     assert.equal(invalidReport.comparable,false);
     assert.equal(invalidReport.captures.typescript.trials.length,3);
   }finally{rmSync(root,{recursive:true,force:true})}
+});
+
+test("correctness smoke reports observed counts without representative percentile distributions",()=>{
+  const data=spec();
+  data.manifest.purpose="smoke";
+  for(const c of [data.legacy,data.typescript])c.manifestSha256=pairedManifestSha256(data.manifest);
+  const result=compare(data),c=result.cases[0]!;
+  assert.equal(result.comparable,true);assert.equal(c.legacy.metrics.currentRaf.count,2);
+  assert.equal(c.legacy.metrics.currentRaf.statistics,null);assert.equal(c.p95Ratios.currentRaf,null);
 });

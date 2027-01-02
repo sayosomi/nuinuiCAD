@@ -146,6 +146,25 @@ describe("Canvas-open VS Code capture CLI", () => {
     expect(now).toBeGreaterThanOrEqual(100);
   });
 
+  it("paired capture retains prime/warmups and refuses missing or reused panel evidence",async()=>{
+    const pairedConfig:CanvasOpenHostConfig={...config,capturePairedGeometry:true,warmupCount:1,measuredSampleCount:1};
+    const base=validResult.samples[0]!;
+    const geometry={rows:Array.from({length:1024},(_,i)=>({path:String(i),kind:"point" as const,coordinates:[0,0]})),transportRows:1024,derivedRows:0};
+    const pairedSamples=[
+      {...base,phase:"prime" as const,sampleIndex:-1,openId:"prime",pairedGeometry:geometry},
+      {...base,phase:"warmup" as const,sampleIndex:0,openId:"warmup",pairedGeometry:geometry},
+      {...base,phase:"measured" as const,sampleIndex:0,openId:"measured",pairedGeometry:geometry}
+    ];
+    const complete={...validResult,warmupCount:1,measuredSampleCount:1,samples:[base],pairedSamples};
+    const run=(raw:unknown)=>runCanvasOpenHost({...hostInput,config:pairedConfig},{
+      launchHost:()=>({exit:Promise.resolve(0),terminate:vi.fn()}),fileExists:p=>p===config.resultPath,
+      readFile:()=>JSON.stringify(raw),now:()=>0,delay:async()=>{},removeTempDirectory:vi.fn(),cleanupPath:"/tmp/owned"
+    });
+    expect(await run(complete)).toEqual(complete);
+    await expect(run({...complete,pairedSamples:pairedSamples.slice(1)})).rejects.toThrow("invalid result identity or sample count");
+    await expect(run({...complete,pairedSamples:[pairedSamples[0],{...pairedSamples[1],openId:"prime"},pairedSamples[2]]})).rejects.toThrow("invalid result identity or sample count");
+  });
+
   it("bounds host readiness and includes the latest Webview status in timeout diagnostics", async () => {
     const terminate = vi.fn();
     const removeTempDirectory = vi.fn();
