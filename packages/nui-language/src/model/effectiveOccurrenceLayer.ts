@@ -42,4 +42,3 @@ export function resolveOccurrenceLayer(
   }
   return nearestGroup?effectiveMembership(nearestGroup):defaultLayer;
 }
-
