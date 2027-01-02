@@ -146,7 +146,7 @@ pub(in crate::evaluation) fn move_polyline_endpoint(
         .ok_or("Invalid moved polyline")?;
     if result["length"]
         .as_f64()
-        .is_none_or(|n| !n.is_finite() || n <= EPSILON)
+        .map_or(true, |n| !n.is_finite() || n <= EPSILON)
     {
         return Err("Endpoint move would produce a zero-length polyline".into());
     }
