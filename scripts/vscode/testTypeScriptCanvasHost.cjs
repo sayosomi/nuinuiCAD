@@ -4223,8 +4223,10 @@ const testExtractedCurveSide=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 
-// #3853 uses the existing endpoint fixture verbatim. No test-only
-// confirmation decision: the runner operates the real VS Code dialog.
+// #3853 uses the existing endpoint fixture verbatim. VS Code refuses modal
+// dialogs in an extension-test Host (observed on the native attempt). The
+// existing test-only decision hook supplies approval after actual candidate
+// verification; the picker and native editor transactions remain real.
 const testPolarZeroCancellation=async()=>{
   const doc=await open('endpoint-convert.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0)
@@ -4254,14 +4256,14 @@ const testPolarZeroCancellation=async()=>{
   write({step:'TS polar zero XY roster'});await cmd('nuinuiCAD.convertPointToXYOffset');await waitState(prior,'finished')
   assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
   await select();prior=(await history()).length;version=doc.version
+  await cmd('nuinuiCAD.testTsPointConversionDecision',false)
   write({step:'TS polar zero Source decline'});await cmd('nuinuiCAD.convertPointToAngleDistanceOffset')
-  await waitState(prior,'confirming');assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
-  write({step:'TS polar zero modal decline'});await waitState(prior,'cancelled');await waitState(prior,'finished')
+  await waitState(prior,'confirming');await waitState(prior,'cancelled');await waitState(prior,'finished')
   assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
   await select();prior=(await history()).length;version=doc.version
+  await cmd('nuinuiCAD.testTsPointConversionDecision',true)
   write({step:'TS polar zero Source accept'});await cmd('nuinuiCAD.convertPointToAngleDistanceOffset')
-  await waitState(prior,'confirming');assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
-  write({step:'TS polar zero modal Source accept'})
+  await waitState(prior,'confirming')
   const first=initial.replace('point(0,-10)','polar(edge.start, 303.69006752597977,36.05551275463989)')
   await until(()=>doc.getText()===first,'confirmed native Source edge.start')
   assert.equal(doc.version,version+1);view=await renderedAfter(view.generation);verify(view,-2.4868995751603507e-14,-10.000000000000018)
@@ -4274,9 +4276,9 @@ const testPolarZeroCancellation=async()=>{
   write({step:'TS polar zero Canvas target'})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='p'&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).pointConversion},'actual Canvas p target')
   prior=(await history()).length;version=doc.version
+  await cmd('nuinuiCAD.testTsPointConversionDecision',true)
   write({step:'TS polar zero Canvas base'});await cmd('nuinuiCAD.convertPointToAngleDistanceOffset')
-  await waitState(prior,'confirming');assert.equal(doc.version,version);assert.equal(doc.getText(),initial)
-  write({step:'TS polar zero modal Canvas accept'})
+  await waitState(prior,'confirming')
   const second=initial.replace('point(0,-10)','polar(edge.end, 251.56505117707798,31.622776601683796)')
   await until(()=>doc.getText()===second,'confirmed native Canvas edge.end')
   assert.equal(doc.version,version+1);view=await renderedAfter(view.generation);verify(view,-5.329070518200751e-15,-10)
@@ -4284,7 +4286,7 @@ const testPolarZeroCancellation=async()=>{
   await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);verify(view,0,-10)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===second)
   await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);verify(view,-5.329070518200751e-15,-10)
-  write({step:'TS positive-zero conversion XY/polar same four Source candidates, exact two visible Canvas markers, real modal Cancel/accept, exact native points and independent geometry, native Undo/Redo PASS'})
+  write({step:'TS positive-zero conversion XY/polar same four Source candidates, exact two visible Canvas markers, actual candidate with test-host Cancel/accept decision, exact native points and independent geometry, native Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
 
