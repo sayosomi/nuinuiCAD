@@ -8318,3 +8318,31 @@ test('private computed overlay receipt reuses actual native producer geometry wi
   assert.equal(accept([{...raw[0],origin:raw[1]!.origin},raw[1]]),undefined)
   assert.equal(accept([{...raw[0],geometry:{...raw[0]!.geometry,point:{x:111,y:222}}},raw[1]]),undefined)
 })
+
+test('combined private plain Part range and already-demanded computed overlay remain separate on one live publication',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Leaf=definePart({draw:()=>{const mark=point(0,0),end=offset(mark,4,0),stroke=segment(mark,end);return {drawing:{mark,stroke}}}})
+const Root=definePart({draw:()=>{const leaf=Leaf({}),unused=Leaf({});const hidden=point(3,4),shown=offset(hidden,5,0),cold=point(97,98);return {drawing:{leaf,shown}}}})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot:PatternSnapshot={projectId:'combined-part-range-computed',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
+  if(eager.result.status!=='success'||!eager.tree)assert.fail(JSON.stringify(eager.result))
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(actual.status!=='success'||!actual.demand)assert.fail(JSON.stringify(actual))
+  assert.equal(actual.demand.counts.parts,2);assert.equal(actual.demand.counts.constructions,5)
+  assert.ok(actual.demand.partRanges);assert.equal(actual.demand.presentation,undefined)
+  assert.deepEqual(actual.canvasGeometry,eager.result.canvasGeometry)
+  assert.equal(actual.sourceOutputs,undefined)
+  const evidence=await page.evaluate(()=>({ranges:window.patternTest.selectiveRanges(),computed:window.patternTest.computedReveals(),ordinary:window.patternTest.membership()}))
+  const {canvasRangeMembership}=await import('../src/returned-parts.ts')
+  assert.deepEqual(evidence.ranges,canvasRangeMembership(eager.tree));assert.equal(evidence.ordinary,undefined)
+  assert.deepEqual(evidence.computed?.map(row=>[row.name,row.geometry]),[['hidden',{path:[],kind:'point',point:{x:3,y:4}}]])
+  assert.ok(!observedSourceOutputs(actual.demand)!.some(row=>row.path.includes('hidden')||row.path.includes('cold')))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['hidden']})),undefined)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth({...snapshot,revision:'2'}))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveRanges()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
+}))

@@ -2421,7 +2421,7 @@ test('multifile private previews demand the precise imported constructions and m
     assert.equal(selected.json,ordinary.json)
     assert.ok(privatePattern.selective&&selected.demand?.sourceObservation)
     assert.equal(privatePattern.sourceSites,undefined)
-    assert.ok(validDemand(privatePattern.selective,selected.demand,'test',selected.canvasGeometry))
+    assert.ok(validDemand(privatePattern.selective,selected.demand,'test',selected.canvasGeometry,JSON.parse(selected.json)))
     const calls=selected.calls.reduce<Record<string,number>>((counts,call)=>{
       const source=call.site.split(':')[0]!
       assert.equal(call.native.length,1)
