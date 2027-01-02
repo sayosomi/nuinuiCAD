@@ -28,3 +28,9 @@ test("a release transport refusal is not replayed or converted into another nati
     {x:0,y:0},{x:20,y:20},{clock:{now:()=>time,wait:async ms=>{time+=ms}},cancelBeforeRelease:async()=>{cancels++}}),/release uncertain/);
   assert.equal(ups,1);assert.equal(cancels,0);
 });
+
+test("predeclared cancel control sends native Escape exactly once before the actual pointer lift",async()=>{
+  let time=0;const terminal:string[]=[];
+  const receipt=await streamNativeDragPointer({move:async()=>{},down:async()=>{},up:async()=>{terminal.push("up");time++}},{x:0,y:0},{x:20,y:20},{terminal:"native-cancel",clock:{now:()=>time,wait:async ms=>{time+=ms}},cancelBeforeRelease:async()=>{terminal.push("Escape");time++}});
+  assert.deepEqual(terminal,["Escape","up"]);assert.equal(receipt.terminal,"native-cancel");assert.equal(receipt.dispatches.length,60);assert(receipt.escapeSentAt!==undefined&&receipt.escapeReturnedAt!==undefined&&receipt.escapeReturnedAt<=receipt.upSentAt);
+});

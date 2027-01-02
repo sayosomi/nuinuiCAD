@@ -4,7 +4,7 @@ import type { DragPoint } from "./preparePairedDragFixture";
 import { PAIRED_NATIVE_DRAG_PLAN } from "./pairedNativeDragProtocol";
 
 export type PointerDispatchReceipt={sequence:number;plannedAt:number;sentAt:number;transportReturnedAt:number;client:DragPoint};
-export type PointerStreamDriverReceipt={clock:"driver";downReturnedAt:number;plannedStartAt:number;dispatches:readonly PointerDispatchReceipt[];upSentAt:number;upReturnedAt:number};
+export type PointerStreamDriverReceipt={clock:"driver";terminal:"native-release"|"native-cancel";downReturnedAt:number;plannedStartAt:number;dispatches:readonly PointerDispatchReceipt[];escapeSentAt?:number;escapeReturnedAt?:number;upSentAt:number;upReturnedAt:number};
 export type PointerStreamAbortReceipt={clock:"driver";attemptedSequence:number|null;attemptedAt:number|null;completedDispatches:readonly PointerDispatchReceipt[];releaseAttempted:boolean;error:string;cleanup:"not-replayed"|"cancelled-and-lifted"|"close-host-required"};
 export type PointerClock={now:()=>number;wait:(ms:number)=>Promise<void>};
 const systemClock:PointerClock={now:()=>performance.now(),wait:ms=>new Promise(resolve=>setTimeout(resolve,ms))};
@@ -13,7 +13,7 @@ const systemClock:PointerClock={now:()=>performance.now(),wait:ms=>new Promise(r
  * synthetic DOM PointerEvent. Only transport completion is awaited on the
  * fixed monotonic cadence, never evaluation, rendering or receipt polling. */
 export async function streamNativeDragPointer(mouse:Pick<Mouse,"move"|"down"|"up">,start:DragPoint,end:DragPoint,options:{
-  cancelBeforeRelease:()=>Promise<void>;clock?:PointerClock;onDispatch?:(receipt:PointerDispatchReceipt)=>void;onAbort?:(receipt:PointerStreamAbortReceipt)=>void
+  cancelBeforeRelease:()=>Promise<void>;terminal?:"native-release"|"native-cancel";clock?:PointerClock;onDispatch?:(receipt:PointerDispatchReceipt)=>void;onAbort?:(receipt:PointerStreamAbortReceipt)=>void
 }):Promise<PointerStreamDriverReceipt>{
   assert([start.x,start.y,end.x,end.y].every(Number.isFinite));
   const clock=options.clock??systemClock;
@@ -33,8 +33,11 @@ export async function streamNativeDragPointer(mouse:Pick<Mouse,"move"|"down"|"up
     // latest matching geometry has not arrived; that absence is evidence.
     const releaseAt=clock.now()+PAIRED_NATIVE_DRAG_PLAN.settleMs;
     while(clock.now()<releaseAt)await clock.wait(releaseAt-clock.now());
-    const upSentAt=clock.now();attemptedSequence=null;attemptedAt=null;releaseAttempted=true;await mouse.up({button:"left"});
-    return {clock:"driver",downReturnedAt,plannedStartAt,dispatches,upSentAt,upReturnedAt:clock.now()};
+    const terminal=options.terminal??"native-release";attemptedSequence=null;attemptedAt=null;releaseAttempted=true;
+    let escapeSentAt:number|undefined,escapeReturnedAt:number|undefined;
+    if(terminal==="native-cancel"){escapeSentAt=clock.now();await options.cancelBeforeRelease();escapeReturnedAt=clock.now();}
+    const upSentAt=clock.now();await mouse.up({button:"left"});
+    return {clock:"driver",terminal,downReturnedAt,plannedStartAt,dispatches,...(escapeSentAt===undefined?{}:{escapeSentAt,escapeReturnedAt}),upSentAt,upReturnedAt:clock.now()};
   }catch(error){
     // On pre-release failure cancel by the actual Escape route before lifting
     // the pointer. If cancellation fails the isolated Host owner closes it.

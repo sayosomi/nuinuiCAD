@@ -54,7 +54,7 @@ export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):Nat
   if(raw.writesBeforeRelease!==0)fail("pre-release-native-write");
   const sent=raw.driver.dispatches,driverSentMoves=sent.length;
   const localClient=(p:DragPoint):DragPoint=>({x:p.x-raw.driverPageOrigin.x,y:p.y-raw.driverPageOrigin.y});
-  if(raw.driver.clock!=="driver"||driverSentMoves!==PAIRED_NATIVE_DRAG_PLAN.moves||raw.driver.plannedStartAt!==raw.driver.downReturnedAt)fail("driver-move-count");
+  if(raw.driver.clock!=="driver"||raw.driver.terminal!=="native-release"||raw.driver.escapeSentAt!==undefined||raw.driver.escapeReturnedAt!==undefined||driverSentMoves!==PAIRED_NATIVE_DRAG_PLAN.moves||raw.driver.plannedStartAt!==raw.driver.downReturnedAt)fail("driver-move-count");
   let previousTransport=raw.driver.plannedStartAt;
   for(const [i,d] of sent.entries()){
     if(d.sequence!==i+1||d.plannedAt!==raw.driver.plannedStartAt+(i+1)*PAIRED_NATIVE_DRAG_PLAN.intervalMs||!finite(d.sentAt)||!finite(d.transportReturnedAt)||
@@ -146,11 +146,11 @@ export function pairedNativeDragSchedule(purpose:"smoke"|"measurement"):readonly
 }
 
 export type CancelledNativeDragRaw=Readonly<{clock:"webview";gesture:string;ordinary:boolean;admitted:boolean;trustedEscape:boolean;cancelAt:number;beforeVersion:number;afterVersion:number;
-  beforeSourceSha256:string;afterSourceSha256:string;sourceWrites:number;restoredFrame:DragFrame;laterFrames:readonly DragFrame[];surface:BenchmarkRenderSurface}>;
+  beforeSourceSha256:string;afterSourceSha256:string;sourceWrites:number;restoredFrame:UnboundFormalDragFrame;laterFrames:readonly (DragFrame|UnboundFormalDragFrame)[];surface:BenchmarkRenderSurface}>;
 /** Cancellation/delayed-response negative control, never a timing sample. */
 export function verifyCancelledNativeDrag(raw:CancelledNativeDragRaw,oracle:NativeDragOracle):boolean{
   const initial=oracle.geometryAt({x:0,y:0});
-  const restored=(frame:DragFrame)=>frame.gesture===raw.gesture&&frame.current&&frame.kind==="formal"&&frame.sourceVersion===raw.beforeVersion&&
+  const restored=(frame:DragFrame|UnboundFormalDragFrame)=>!("inputSequence" in frame)&&frame.gesture===raw.gesture&&frame.current&&frame.kind==="formal"&&frame.sourceVersion===raw.beforeVersion&&
     sameSurface(frame.surface,raw.surface)&&verifyPairedDragRows(frame.geometry,initial)&&finite(frame.at);
   return raw.clock==="webview"&&!!raw.gesture&&raw.ordinary&&raw.admitted&&raw.trustedEscape&&finite(raw.cancelAt)&&raw.sourceWrites===0&&raw.afterVersion===raw.beforeVersion&&
     raw.beforeSourceSha256===oracle.initialSourceSha256&&raw.afterSourceSha256===oracle.initialSourceSha256&&restored(raw.restoredFrame)&&raw.restoredFrame.at>=raw.cancelAt&&

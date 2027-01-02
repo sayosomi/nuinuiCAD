@@ -14,7 +14,7 @@ const pointer=(sequence:number,at:number,buttons:number)=>({sequence,at,buttons,
 const frame=(sequence:number,at:number,kind:DragFrame["kind"]="preview",sourceVersion=10):DragFrame=>({gesture,inputSequence:sequence,paintId:`paint-${sequence}-${at}`,at,kind,sourceVersion,geometry:oracle.geometryAt(deltaAt(sequence)),surface,current:true});
 const rawFixture=():NativeDragRaw=>({clock:"webview",gesture,targetPath:"Motion.A",ordinary:true,admitted:true,zoom:1,surface,snapOff:true,writesBeforeRelease:0,
   down:pointer(0,100,1),moves:Array.from({length:60},(_,i)=>pointer(i+1,100+(i+1)*50,1)),up:pointer(61,4100,0),
-  driverPageOrigin:{x:25,y:40},driver:{clock:"driver",downReturnedAt:10000,plannedStartAt:10000,dispatches:Array.from({length:60},(_,i)=>({sequence:i+1,plannedAt:10000+(i+1)*50,sentAt:10000+(i+1)*50,transportReturnedAt:10001+(i+1)*50,client:{x:pointAt(i+1).x+25,y:pointAt(i+1).y+40}})),upSentAt:14001,upReturnedAt:14002},
+  driverPageOrigin:{x:25,y:40},driver:{clock:"driver",terminal:"native-release",downReturnedAt:10000,plannedStartAt:10000,dispatches:Array.from({length:60},(_,i)=>({sequence:i+1,plannedAt:10000+(i+1)*50,sentAt:10000+(i+1)*50,transportReturnedAt:10001+(i+1)*50,client:{x:pointAt(i+1).x+25,y:pointAt(i+1).y+40}})),upSentAt:14001,upReturnedAt:14002},
   frames:[frame(1,170,"projected"),frame(20,1120),frame(40,2120),frame(60,3120)],unboundFormalFrames:[],
   source:{gesture,operation:"native-release",beforeVersion:10,afterVersion:11,writes:1,beforeRootText:before,afterRootText:final,beforeSourceSha256:initialHash,afterSourceSha256:finalHash,webviewReceivedAt:4130,host:{clock:"extension-host",requestReceivedAt:50000,sourceWrittenAt:50007}},
   finalFrame:frame(60,4150,"formal",11),
@@ -80,8 +80,10 @@ test("predeclared smoke/measurement order is alternating paired AB/BA with exact
 });
 
 test("cancel and delayed-response negative require zero native writes and original current geometry; late projected geometry is refused",()=>{
+  const base=frame(0,250,"formal",10),{inputSequence,...unbound}=base;assert.equal(inputSequence,0);
+  const restored={...unbound,kind:"formal" as const};
   const good={clock:"webview" as const,gesture,ordinary:true,admitted:true,trustedEscape:true,cancelAt:200,beforeVersion:10,afterVersion:10,beforeSourceSha256:initialHash,afterSourceSha256:initialHash,
-    sourceWrites:0,restoredFrame:frame(0,250,"formal",10),laterFrames:[frame(0,350,"formal",10)],surface};
+    sourceWrites:0,restoredFrame:restored,laterFrames:[{...restored,paintId:"after-cancel",at:350}],surface};
   assert(verifyCancelledNativeDrag(good,oracle));assert(!verifyCancelledNativeDrag({...good,sourceWrites:1},oracle));assert(!verifyCancelledNativeDrag({...good,afterVersion:11},oracle));
   assert(!verifyCancelledNativeDrag({...good,laterFrames:[frame(20,350,"preview",10)]},oracle));
   assert(!verifyCancelledNativeDrag({...good,restoredFrame:frame(20,250,"formal",10)},oracle));

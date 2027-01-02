@@ -32,7 +32,7 @@ export function createPairedDragBrowserObserver(clock:()=>number,raf:(callback:(
       state={arm:{...arm},version:arm.sourceVersion,releases:[],lifecycle:[],cancellations:[],pointers:[],inputs:[],paints:[],unboundFormalPaints:[],discardedPaints:0,source:[],unmatchedPaints:0,keys:new Map()};return true;
     },
     snapshot,
-    diagnostics:()=>({paintSequence,formalAttempts,formalSourceRefusals,formalDiscarded,formalAccepted,formalNormalizationRefusals,latestSourceVersion:latestSource?.version,latestFormalSourceVersion:latestFormal?.sourceVersion,lastNotifiedCancellation:state?.cancellations.find(c=>c.notify)}),
+    diagnostics:()=>({paintSequence,formalAttempts,formalSourceRefusals,formalDiscarded,formalAccepted,formalNormalizationRefusals,latestSourceVersion:latestSource?.version,latestFormalSourceVersion:latestFormal?.sourceVersion,lastNotifiedCancellation:state?.cancellations.find(c=>c.notify),lastNativeEscape:state?.lifecycle.find(e=>e.type==="key:Escape"&&e.trusted),lastUnboundFormalAt:state?.unboundFormalPaints.at(-1)?.at}),
     noteFormalNormalizationRefusal(){formalNormalizationRefusals++},
     settled:()=>latestFormal&&latestSource?.version===latestFormal.sourceVersion&&contradictoryVersion!==latestFormal.sourceVersion?latestFormal:undefined,
     disarm(){state=undefined},

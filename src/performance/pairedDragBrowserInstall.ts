@@ -15,6 +15,7 @@ export function installPairedDragBrowserObserver(root:HTMLElement):PairedDragBro
   for(const kind of ["pointerdown","pointermove","pointerup","pointercancel"] as const)root.addEventListener(kind,event=>{if(kind==="pointerdown")activePointerId=event.pointerId;observer.pointer(event,pairedDragFocusEvidence(root,event,activePointerId));},{capture:true});
   const lifecycle=(event:Event)=>observer.lifecycle({type:event.type,trusted:event.isTrusted,focus:pairedDragFocusEvidence(root,event,activePointerId),...(event instanceof PointerEvent?{pointerId:event.pointerId}:{})});
   for(const kind of ["gotpointercapture","lostpointercapture","focusin","focusout","pointercancel"] as const)root.addEventListener(kind,lifecycle,{capture:true});
+  root.addEventListener("keydown",event=>{if(event.key==="Escape"&&!event.repeat)observer.lifecycle({type:"key:Escape",trusted:event.isTrusted,focus:pairedDragFocusEvidence(root,event,activePointerId)})},{capture:true});
   for(const kind of ["focus","blur"] as const)window.addEventListener(kind,lifecycle,{capture:true});
   document.addEventListener("visibilitychange",lifecycle,{capture:true});
   // Test-only passive observation of isolation frame creation/removal. No
