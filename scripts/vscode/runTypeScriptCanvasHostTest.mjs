@@ -1348,6 +1348,42 @@ try{
     await waitCommandStep('numeric caret move')
     await window.keyboard.press('Home')
     writeFileSync(join(workspace,'numeric-caret-moved'),'ready')
+    if(process.env.NUI_TS_NUMERIC_WINDOW_BLUR==='1'){
+      await waitCommandStep('numeric whole-window blur')
+      const primaryHandle=await app.browserWindow(window)
+      const primaryId=await primaryHandle.evaluate(primary=>primary.id)
+      // Emulation is only for normal CDP Source driving; the blur witness
+      // uses the isolated real native BrowserWindow and an owned auxiliary.
+      await control.send('Emulation.setFocusEmulationEnabled',{enabled:false})
+      const focusWindow=await app.evaluate(async({app,BrowserWindow},id)=>{
+        const primary=BrowserWindow.fromId(id)
+        if(!primary)throw Error('isolated VS Code primary window missing')
+        app.focus({steal:true});primary.show();primary.focus()
+        const waitFocus=async(window,focused)=>{
+          const deadline=Date.now()+5000
+          while(window.isFocused()!==focused&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20))
+          if(window.isFocused()!==focused)throw Error('native BrowserWindow focus state unavailable: '+focused)
+        }
+        await waitFocus(primary,true)
+        const auxiliary=new BrowserWindow({width:320,height:200,show:true,focusable:true})
+        try{
+          await auxiliary.loadURL('about:blank')
+          auxiliary.focus();primary.blur()
+          await waitFocus(primary,false)
+          await waitFocus(auxiliary,true)
+          return {primary:primary.id,auxiliary:auxiliary.id,primaryFocused:primary.isFocused(),auxiliaryFocused:auxiliary.isFocused()}
+        }catch(error){auxiliary.destroy();throw error}
+      },primaryId)
+      console.log('numeric native BrowserWindow focus witness',JSON.stringify(focusWindow))
+      try{await waitCommandStep('numeric whole-window blur refusal PASS')}
+      finally{
+        await app.evaluate(({BrowserWindow},ids)=>{
+          BrowserWindow.fromId(ids.auxiliary)?.destroy()
+          BrowserWindow.fromId(ids.primary)?.focus()
+        },focusWindow)
+        await control.send('Emulation.setFocusEmulationEnabled',{enabled:true})
+      }
+    }
     await burst('readonly physical',1)
     writeFileSync(join(workspace,'numeric-readonly-physical'),'ready')
     await burst('retired physical',1)

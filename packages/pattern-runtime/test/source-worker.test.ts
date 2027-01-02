@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, selectiveCartesianRoster, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, selectiveCartesianRoster, selectiveCartesianTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -5206,6 +5206,39 @@ export const view=canvas({draw:()=>Draw({})})
     assert.equal(result.demand?.counts.constructions,1)
   }
   assert.deepEqual((await page.evaluate(()=>window.patternTest.stats())).traffic,[{requests:3,responses:3}])
+}))
+
+test('private Cartesian motion advertises only bare axes beside transparent numeric wrappers',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,numeric} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const mark=point(numeric(1,{step:1}),2)
+  const fixed=point(numeric(3,{min:0}),numeric(4,{max:5}))
+  return {drawing:{mark,fixed}}
+}})
+export const view=canvas({draw:()=>Draw({})})
+`
+  const snapshot:PatternSnapshot={projectId:'private-wrapped-fixed-axis',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const authority=auth(snapshot),opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const before=await preparePattern(snapshot,entry,authority,opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  const rendered=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:before,wasm:wasmBase64})
+  if(rendered.status!=='success')assert.fail(JSON.stringify(rendered))
+  const plan=before.selective!,outputs=observedSourceOutputs(rendered.demand!)!
+  const mark=outputs.find(o=>o.path.join('.')==='mark')!,fixed=outputs.find(o=>o.path.join('.')==='fixed')!
+  assert.ok(mark&&fixed)
+  assert.deepEqual(selectiveCartesianRoster(plan,snapshot,entry,authority,outputs),[['mark']])
+  const target=selectiveCartesianTarget(plan,snapshot,entry,authority,mark)!
+  assert.deepEqual(target.request.roles,['y']);assert.deepEqual(target.target.writable,['dy'])
+  assert.equal(target.target.dx,undefined)
+  assert.equal(selectiveCartesianTarget(plan,snapshot,entry,authority,mark,'dx'),undefined)
+  assert.equal(selectiveCartesianTarget(plan,snapshot,entry,authority,fixed),undefined)
+  await assert.rejects(prepareSelectiveMotion(plan,snapshot,entry,authority,{...target.request,roles:['x']}),/Unproven selective numeric motion literal/)
+  const motion=await prepareSelectiveMotion(plan,snapshot,entry,authority,target.request)
+  assert.deepEqual(motion.selective!.motion!.operands.map(o=>o.role),['y'])
+  const moved=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{values:[7]}),{pattern:motion,wasm:wasmBase64})
+  if(moved.status!=='success')assert.fail(JSON.stringify(moved))
+  const p=moved.canvasGeometry?.find(row=>row.path.join('.')==='mark')
+  assert.ok(p?.kind==='point');assert.deepEqual(p.point,{x:1,y:7})
 }))
 
 test('selective retained motion skips 1024 unrelated native constructions in large Hand witness',()=>withSourceWorker(async page=>{

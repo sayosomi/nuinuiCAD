@@ -3864,6 +3864,27 @@ const testNumericMetadataSource=async()=>{
   }finally{await cmd('nuinuiCAD.testTsSourceStepHold',false)}
   await until(async()=>!(await context()).nativeSourcePending,'caret transition held action retired')
   assert.equal(doc.version,caretVersion+1);assert.equal(value('ordinary'),String(ordinaryFinal+3))
+  // Native OS focus is an explicit opt-in witness; a background automation
+  // environment without a genuinely focused window cannot claim this case.
+  if(process.env.NUI_TS_NUMERIC_WINDOW_BLUR==='1'){
+    // A real OS window focus change leaves the same editor/tab and caret.
+    // A direct registered command models stale arrival while unfocused.
+    const blurEditor=await select('ordinary',String(ordinaryFinal+3),true,true,true)
+    const blurVersion=doc.version,blurText=doc.getText(),blurCount=await counts()
+    write({step:'numeric whole-window blur'})
+    await until(()=>!vscode.window.state.focused,'actual native VS Code window lost focus')
+    assert.equal(vscode.window.activeTextEditor,blurEditor)
+    await cmd('nuinuiCAD.stepSourceValueForward')
+    assert.equal(doc.version,blurVersion);assert.equal(doc.getText(),blurText)
+    const blurAt=blurText.indexOf('16.5',blurText.indexOf('const bounded='))
+    assert.ok(blurAt>=0)
+    blurEditor.selection=new vscode.Selection(doc.positionAt(blurAt),doc.positionAt(blurAt+4))
+    await cmd('nuinuiCAD.stepSourceValueBackward')
+    assert.equal(doc.version,blurVersion);assert.equal(doc.getText(),blurText)
+    assert.equal((await counts()).native,blurCount.native);assert.equal((await counts()).bounded,blurCount.bounded)
+    write({step:'numeric whole-window blur refusal PASS'})
+    await until(()=>vscode.window.state.focused,'actual native VS Code window returned focus')
+  }
   // Read-only session is native workbench authority, not only FS metadata.
   await select('bounded','16.5',true,true,true)
   const readonlyVersion=doc.version,readonlyText=doc.getText()

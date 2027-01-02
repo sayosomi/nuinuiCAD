@@ -255,7 +255,12 @@ export function cartesianDragLiterals(call:CallSite,text:string,proof?:ReusableC
   const dyArg=call.arguments.find(a=>a.role===(call.operation==='point'?'y':'dy'))
   if(!dxArg||!dyArg||dxArg.type!=='number'||dyArg.type!=='number'||
     dxArg.value.start<dyArg.value.end&&dyArg.value.start<dxArg.value.end)return
-  return {dx:numericLiteral(text,dxArg,undefined,proof?{file:call.file,proof}:undefined) as DragLiteral|undefined,dy:numericLiteral(text,dyArg,undefined,proof?{file:call.file,proof}:undefined) as DragLiteral|undefined}
+  // The experimental selective Cartesian lane owns only direct bare
+  // literal spans. Ordinary certified drag can additionally use a wrapper
+  // only when its actual call was admitted by the static reuse proof.
+  const literal=(argument:ArgumentSite)=>!proof&&argument.numericMetadata?undefined:
+    numericLiteral(text,argument,undefined,proof?{file:call.file,proof}:undefined) as DragLiteral|undefined
+  return {dx:literal(dxArg),dy:literal(dyArg)}
 }
 
 export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof,inspections?:readonly SourceInspection[],curveSideStep:boolean|'choice'=false,step?:ExpressionStep,frame?:StepFrame):readonly (StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget|StaticCurveSideTarget)[]{

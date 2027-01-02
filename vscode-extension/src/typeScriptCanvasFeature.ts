@@ -256,7 +256,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   }
   const dispatchNativeSourceStep=async(editor:vscode.TextEditor,direction:1|-1,range:{start:number;end:number})=>{
     const doc=editor.document,index=numericIndex(doc)
-    if(!index||activeEntryEditor()!==editor||nativeFlight)return
+    if(!index||!vscode.window.state.focused||activeEntryEditor()!==editor||nativeFlight)return
     const flight={editor,doc}
     nativeFlight=flight
     const admission={index,range}
@@ -469,7 +469,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const step=async(editor:vscode.TextEditor,direction:1|-1)=>{
     // The private CAD chord, Palette and context menu share this exact
     // invocation. No delayed discovery can dispatch stock to a new caret.
-    if(activeEntryEditor()!==editor||editor.selections.length!==1||!stepSourceOwned(editor.document)||
+    if(!vscode.window.state.focused||activeEntryEditor()!==editor||editor.selections.length!==1||!stepSourceOwned(editor.document)||
       vscode.workspace.fs.isWritableFileSystem(editor.document.uri.scheme)===false)return
     const doc=editor.document,version=doc.version,selection=editor.selection
     if(nativeFlight){numericBusyRejectedCount++;noteCommand('sourceNumeric:busyRejected');return}
@@ -483,7 +483,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const {metadata,range}=numeric
       const next=steppedNumberWithinBounds(metadata.value.text,metadata.step,direction,metadata.min,metadata.max)
       if(next===null||next===metadata.value.text){numericBoundaryCount++;noteCommand('sourceNumeric:boundary');return}
-      if(activeEntryEditor()!==editor||doc.version!==version||!editor.selection.isEqual(selection)||
+      if(!vscode.window.state.focused||activeEntryEditor()!==editor||doc.version!==version||!editor.selection.isEqual(selection)||
         doc.getText().slice(range.start,range.end)!==metadata.value.text||!nativeCanvasWritePermissionIsCurrent(doc))return
       nativeStepQuiet.set(doc,{version,start:range.start,end:range.end,until:Date.now()+160})
       const edit=new vscode.Range(doc.positionAt(range.start),doc.positionAt(range.end))
@@ -1703,7 +1703,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           const target=compiler.selectedNumericDragLiteral(sites,file,text,selection)
           // Only direct point/offset literals on a statically unique current
           // source occurrence enter this experimental certified Step lane.
-          if(!target||!published.readPlan?.sourceUniquePaths?.some(row=>row.site===target.site)||sites.calls.some(call=>!privateDemandCartesianMotionOperation(call.operation)))return
+          if(!target||target.literal.wrapper||!published.readPlan?.sourceUniquePaths?.some(row=>row.site===target.site)||sites.calls.some(call=>!privateDemandCartesianMotionOperation(call.operation)))return
           return {target,curveSide:undefined,expressionStep:undefined}
         }
         const curveSide=compiler.selectedCurveSideStepLiteral(sites,file,text,selection)
