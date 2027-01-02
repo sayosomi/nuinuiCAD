@@ -1,6 +1,7 @@
 import { authorized } from './contracts.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, TransportFactory } from './contracts.ts'
 import { PatternSession } from './session.ts'
+import { snapshotWasm } from './artifact.ts'
 import {captureFormalPreparation,formalPreparationSeal} from './formal-preparation-seal.ts'
 import type { PreparedFormalComputation, FormalComputationAuthority, FormalOutputDeclaration } from './formal-output.ts'
 
@@ -20,6 +21,11 @@ export async function runFormalDrawing(prepared:PreparedFormalComputation,curren
   // Own the complete handoff synchronously before the asynchronous digest.
   // The input object is not trusted compiler custody after serialization.
   if(signal?.aborted)return cancelled
+  // Match the existing PatternSession artifact contract at this earlier
+  // async handoff: the caller cannot change executable bytes while the
+  // private preparation digest is pending.
+  let artifact:Uint8Array
+  try{artifact=snapshotWasm(wasm)}catch(cause){return error(cause instanceof Error?cause.message:String(cause))}
   let seal:string
   try{
     const captured=captureFormalPreparation(prepared)
@@ -51,7 +57,7 @@ export async function runFormalDrawing(prepared:PreparedFormalComputation,curren
   const abort=()=>session.stop()
   signal?.addEventListener('abort',abort,{once:true})
   try{
-    const result=await session.run(execution,wasm,{})
+    const result=await session.run(execution,artifact,{})
     if(signal?.aborted||!authority().trusted||result.status==='cancelled')return cancelled
     if(result.status==='error')return error(result.diagnostic)
     // PatternSession has consumed the exact demand receipt and proved the

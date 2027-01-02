@@ -111,7 +111,7 @@ test('formal selection refuses applicable static errors, unresolved or unsaved d
   await assert.rejects(pending,/saved source/)
 })
 
-async function actualBrowser(check:(run:(prepared:PreparedFormalComputation,authority:ReturnType<typeof formalComputationAuthority>,mode?:'cancel'|'stale'|'cloned'|'abort'|'no-dispatch'|'revoke-seal'|'mutate-candidate')=>Promise<FormalDrawingResult>)=>Promise<void>){
+async function actualBrowser(check:(run:(prepared:PreparedFormalComputation,authority:ReturnType<typeof formalComputationAuthority>,mode?:'cancel'|'stale'|'cloned'|'abort'|'no-dispatch'|'revoke-seal'|'mutate-candidate'|'mutate-wasm')=>Promise<FormalDrawingResult>)=>Promise<void>){
   const js=(await build({stdin:{contents:`
     import { runFormalDrawing } from './packages/pattern-runtime/src/formal-execution.ts'
     import { BrowserWorkerTransport } from './packages/pattern-runtime/src/browser.ts'
@@ -133,6 +133,12 @@ async function actualBrowser(check:(run:(prepared:PreparedFormalComputation,auth
       if(mode==='stale')authority=undefined
       if(mode==='abort')signal.abort()
       if(mode==='mutate-candidate')prepared.execution.bundle+=' // later caller mutation'
+      // Byte 7 is the final byte of the actual WASM version header. Change
+      // it only after invocation, before the asynchronous seal resolves.
+      if(mode==='mutate-wasm'){
+        if(wasm[7]!==0)throw Error('Expected real WebAssembly version header')
+        wasm[7]=255
+      }
       return pending
     }`,resolveDir:root,loader:'ts'},bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
   const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
@@ -199,6 +205,11 @@ test('formal required drawing runs only selected native closure, rejects require
   assert.equal((await run(prepared,authority,'revoke-seal')).status,'cancelled')
   const owned=await run(prepared,authority,'mutate-candidate')
   assert.equal(owned.status,'drawing-computed')
+  const ownedArtifact=await run(prepared,authority,'mutate-wasm')
+  assert.equal(ownedArtifact.status,'drawing-computed')
+  if(ownedArtifact.status!=='drawing-computed')throw Error('Expected owned artifact result')
+  assert.deepEqual(ownedArtifact.drawing.canvasGeometry,result.drawing.canvasGeometry)
+  assert.equal(ownedArtifact.drawing.demand?.counts.dispatches,3)
   const bad=host({...files,'body.ts':files['body.ts'].replace('point(2,5)','point(1/0,5)')})
   const invalid=await prepareFormalComputation(discoverFormalOutput(declaration,bad.state()),bad.state)
   const failure=await run(invalid,formalComputationAuthority(invalid,bad.state()))
