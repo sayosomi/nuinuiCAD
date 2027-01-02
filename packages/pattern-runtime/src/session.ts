@@ -22,7 +22,7 @@ import { isTransform, validResultKind, isEndpointOperation, validSourceProjectio
 import { authorized, validOffsetWarnings, selectiveMotionValues, motionNumber, observedMotionNumber } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
-import { literalRecordMemberKind } from './source-record-shape.ts'
+import { literalRecordMemberKind,localNamedBindingValidator } from './source-record-shape.ts'
 import type { SourceSites, ArgumentEdit, CallSite } from './source-sites.ts'
 import {verifySelectiveReferenceProposal} from './reference-pick.ts'
 import type {SelectivePlan,PrivateDraftScope} from './contracts.ts'
@@ -679,7 +679,7 @@ export class PatternSession {
       }
       if(result.status==='success'&&sites){
         const styled=preview&&sites.calls.some(call=>call.operation==='style'||call.operation==='inLayer'||call.operation==='layer')
-        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview,result.pairPaths,result.canvasGeometry)||preview&&(!matchingConstructionLedgers(sites,result.endpointInvocations,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)||(result.offsetInvocations!==undefined&&!validOffsetInvocationCensus(result.offsetInvocations))||!matchingOffsetLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.offsetInvocations)||(result.betweenInvocations!==undefined&&!validOffsetInvocationCensus(result.betweenInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.betweenInvocations,'between')||(result.polarLineInvocations!==undefined&&!validOffsetInvocationCensus(result.polarLineInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.polarLineInvocations,'polarLine'))){
+        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview,result.pairPaths,result.canvasGeometry,result.sourceInspections)||preview&&(!matchingConstructionLedgers(sites,result.endpointInvocations,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)||(result.offsetInvocations!==undefined&&!validOffsetInvocationCensus(result.offsetInvocations))||!matchingOffsetLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.offsetInvocations)||(result.betweenInvocations!==undefined&&!validOffsetInvocationCensus(result.betweenInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.betweenInvocations,'between')||(result.polarLineInvocations!==undefined&&!validOffsetInvocationCensus(result.polarLineInvocations))||!matchingFixedConstructionLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.polarLineInvocations,'polarLine'))){
           if(styled)throw Error('Style occurrence proof unavailable')
           // The geometry result is still useful, but it carries no edit authority.
           const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
@@ -757,7 +757,7 @@ function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUs
   }
   return true
 }
-function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,preview:boolean,serializedPairs?:readonly string[],geometry?:readonly CanvasGeometry[]):boolean {
+function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,preview:boolean,serializedPairs?:readonly string[],geometry?:readonly CanvasGeometry[],inspections?:readonly SourceInspection[]):boolean {
   if(serializedPairs===undefined&&sites.calls.some(call=>call.operation==='corner'||call.operation==='edge'||call.operation==='split'))return false
   const pairPaths=serializedPairs??[]
   if(!Array.isArray(pairPaths)||pairPaths.length>10000)return false
@@ -775,6 +775,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
   const bindings=new Map(sites.bindings?.filter(b=>b.inspection!=='number').map(b=>[b.id,b])??[])
   const seen=new Set<string>()
   const validConstructionBinding=directConstructionBindingValidator(sites,uses,preview)
+  const validNamedBinding=localNamedBindingValidator(sites,inspections,true)
   const reverseKinds=new Map(uses?.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!.result])??[])
   for(const output of outputs){
     const call=calls.get(output.site)
@@ -791,7 +792,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
         ||b.instance!==(b.frames.at(-1)?.instance??'entry')
         ||b.frames.some((frame:SourceOutput['frames'][number],index:number)=>frame.site==='selected-entry'?index!==0||!sites.entryDefinition
           :calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition)
-        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')||!validConstructionBinding(output,b)
+        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')||!validConstructionBinding(output,b)||!validNamedBinding(output,b)
         ||bindings.get(b.binding)?.recordLiteral!==undefined&&literalRecordMemberKind(bindings.get(b.binding)!.recordLiteral!,b.members)!==sourceReferenceKind(call.operation,output)))return false
     }
     if(!validSourceProjection(call.operation,output.projection)||(isPairProjection(output.projection)?!Number.isSafeInteger(output.splitId)||output.splitId!<0:output.splitId!==undefined))return false

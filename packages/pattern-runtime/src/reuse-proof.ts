@@ -2,6 +2,8 @@ import ts from 'typescript'
 import { posix } from 'node:path'
 import type { Entry } from './contracts.ts'
 import { sourcePath } from './dependencies.ts'
+import {nameIsSafe,sourceKeyIsUnsafe} from './source-names.ts'
+export {nameIsSafe} from './source-names.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
 import {admitsNumericWrapper,numericWrapperGraphCurrent,type NumericWrapperProof} from './source-sites.ts'
 
@@ -26,7 +28,7 @@ export type ReusableCanvasProof = Readonly<{
 }>
 const GEOMETRY = new Set(['point', 'offset', 'polar', 'segment', 'bezier'])
 const STATION_GEOMETRY=new Set(['split','tangentOffset','between','onLine','arc','polyline','join','offsetLine','reverse','polarLine','extract'])
-const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'toJSON', 'valueOf', 'toString'])
+
 export const binary = new Set([
   ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,
   ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken,
@@ -37,14 +39,13 @@ export const binary = new Set([
 function supported(condition: unknown): asserts condition {
   if (!condition) throw new Error('Unproven author code')
 }
-export function nameIsSafe(name: string) { return !UNSAFE_KEYS.has(name) && name !== 'Error' && name !== 'undefined' }
 function literal(node: ts.Expression): boolean {
   return ts.isStringLiteral(node) || ts.isNumericLiteral(node) || node.kind === ts.SyntaxKind.TrueKeyword
     || node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword
     || ts.isIdentifier(node) && node.text === 'undefined'
 }
 function propertyName(node: ts.PropertyName): boolean {
-  return (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNumericLiteral(node)) && !UNSAFE_KEYS.has(node.text)
+  return (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNumericLiteral(node)) && !sourceKeyIsUnsafe(node.text)
 }
 function modifiersAllowed(node: ts.Node, allowed: readonly ts.SyntaxKind[]) {
   return !ts.canHaveModifiers(node) || (ts.getModifiers(node) ?? []).every(m => allowed.includes(m.kind))
@@ -255,8 +256,8 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           if(literal(n))return
           if(ts.isIdentifier(n)){supported(bindings.get(n.text)==='value');return}
           if(ts.isParenthesizedExpression(n)||ts.isAsExpression(n)||ts.isNonNullExpression(n)||ts.isSatisfiesExpression(n)){expr(n.expression);return}
-          if(ts.isPropertyAccessExpression(n)){supported(!UNSAFE_KEYS.has(n.name.text));expr(n.expression);return}
-          if(ts.isElementAccessExpression(n)){supported((ts.isStringLiteral(n.argumentExpression)||ts.isNumericLiteral(n.argumentExpression))&&!UNSAFE_KEYS.has(n.argumentExpression.text));expr(n.expression);return}
+          if(ts.isPropertyAccessExpression(n)){supported(!sourceKeyIsUnsafe(n.name.text));expr(n.expression);return}
+          if(ts.isElementAccessExpression(n)){supported((ts.isStringLiteral(n.argumentExpression)||ts.isNumericLiteral(n.argumentExpression))&&!sourceKeyIsUnsafe(n.argumentExpression.text));expr(n.expression);return}
           if(ts.isObjectLiteralExpression(n)){
             for(const p of n.properties){
               if(ts.isPropertyAssignment(p)){supported(propertyName(p.name));expr(p.initializer)}

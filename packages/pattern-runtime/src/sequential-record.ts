@@ -1,7 +1,7 @@
 import ts from 'typescript'
 import {posix} from 'node:path'
-import {nameIsSafe} from './reuse-proof.ts'
-import {referenceType,isSdkNamedType} from './source-sites.ts'
+import {nameIsSafe} from './source-names.ts'
+import {referenceType,isSdkNamedType} from './sdk-source-types.ts'
 
 export type SequentialFieldNode=ts.PropertyAssignment|ts.ShorthandPropertyAssignment|ts.BinaryExpression
 export type SequentialField=Readonly<{
@@ -72,7 +72,8 @@ function proveSequentialRecordBody(checker:ts.TypeChecker,callback:ts.ArrowFunct
   const roots=new Map<ts.VariableDeclaration,SequentialRecord>()
   const statements=new Set<ts.ExpressionStatement>()
   const reads:Readonly<{root:ts.VariableDeclaration;field:SequentialField;range:Readonly<{start:number;end:number}>}>[]=[]
-  if(!ts.isBlock(callback.body))return {roots,statements,reads}
+  const projectionReads:Readonly<{root:ts.VariableDeclaration;field:SequentialField;projection:'start'|'end';range:Readonly<{start:number;end:number}>}>[]=[]
+  if(!ts.isBlock(callback.body))return {roots,statements,reads,projectionReads}
   const body=callback.body
   let budget=0
   // A typed empty Record is standard TS shorthand. The assertion is not
@@ -149,7 +150,7 @@ function proveSequentialRecordBody(checker:ts.TypeChecker,callback:ts.ArrowFunct
     fields.push(field(last,write,write.right,path.names.length))
     statements.add(statement)
   }
-  if(!roots.size)return {roots,statements,reads}
+  if(!roots.size)return {roots,statements,reads,projectionReads}
   function returned(node:ts.Node){
     let child=node
     for(let parent=child.parent;parent;child=parent,parent=parent.parent){
@@ -202,12 +203,17 @@ function proveSequentialRecordBody(checker:ts.TypeChecker,callback:ts.ArrowFunct
           if(reads.length>=10000)return invalid(value)
           reads.push({root:root.declaration,field,range:{start:property.getStart(),end:property.end}})
         }
+        if(selected?.kind==='path'&&found.rest.length===1&&(found.rest[0]==='start'||found.rest[0]==='end')){
+          const property=access(value)!.names.at(-1)!
+          if(projectionReads.length>=10000)return invalid(value)
+          projectionReads.push({root:root.declaration,field:selected,projection:found.rest[0],range:{start:property.getStart(),end:property.end}})
+        }
       }
     }
     ts.forEachChild(node,visit)
   }
   visit(body)
-  return {roots,statements,reads}
+  return {roots,statements,reads,projectionReads}
 }
 
 type NamedSpan=Readonly<{start:number;end:number}>
@@ -249,6 +255,26 @@ function queryBodyEligible(checker:ts.TypeChecker,callback:ts.ArrowFunction,proo
   for(const root of proof.roots.values())if(!ts.isIdentifier(root.declaration.name)||!fits(root.initializer,root.declaration.name)||!fieldsFit(root.fields))return false
   return true
 }
+type CompleteRecordProof=ReturnType<typeof proveSequentialRecordBody>
+type CompleteRecordResult=Readonly<{proof?:CompleteRecordProof;unresolved?:ts.PropertyAccessExpression}>
+const checkedRecordCache=new WeakMap<ts.TypeChecker,WeakMap<ts.ArrowFunction,CompleteRecordResult>>()
+function checkedCompleteRecord(checker:ts.TypeChecker,callback:ts.ArrowFunction):CompleteRecordResult{
+  let cache=checkedRecordCache.get(checker)
+  if(!cache){cache=new WeakMap();checkedRecordCache.set(checker,cache)}
+  const previous=cache.get(callback);if(previous)return previous
+  let result:CompleteRecordResult={},unresolved:ts.PropertyAccessExpression|undefined
+  try{
+    const proof=proveSequentialRecordBody(checker,callback,undefined,property=>{unresolved=property})
+    if(proof.roots.size&&queryBodyEligible(checker,callback,proof))result={proof}
+  }catch{if(unresolved)result={unresolved}}
+  cache.set(callback,result);return result
+}
+// Both UI discovery and ordinary runtime instrumentation share one complete
+// proof on the original checked Program. The UI-only partial read exception
+// is never cached as runtime authority.
+export function completeSequentialRecordBody(checker:ts.TypeChecker,callback:ts.ArrowFunction){
+  return checkedCompleteRecord(checker,callback).proof
+}
 function queryRow(checker:ts.TypeChecker,callback:ts.ArrowFunction,property:ts.PropertyAccessExpression,proof:ReturnType<typeof proveSequentialRecordBody>):QueryRow|undefined{
   if(property.questionDotToken||!ts.isIdentifier(property.name))return
   let scope:ts.Node=property
@@ -280,16 +306,16 @@ function memberQuery({before,fields,...row}:QueryRow):SequentialMemberQuery{
  * In a broken callback, only a single independently checked direct missing
  * read can earn a diagnostic/completion; unrelated failures stay silent. */
 export function discoverSequentialMemberRows(checker:ts.TypeChecker,callback:ts.ArrowFunction):SequentialMemberDiscovery{
-  let unresolved:ts.PropertyAccessExpression|undefined
+  const {proof,unresolved}=checkedCompleteRecord(checker,callback)
   const rows:QueryRow[]=[]
   const diagnostics:SequentialMemberDiscovery['diagnostics'][number][]=[]
   try{
-    const proof=proveSequentialRecordBody(checker,callback,undefined,property=>{unresolved=property})
-    if(!proof.roots.size||!queryBodyEligible(checker,callback,proof))return {rows,diagnostics}
+    if(!proof)throw Error('No complete Named record proof')
+    const complete=proof
     function visit(node:ts.Node){
       if(ts.isFunctionLike(node)&&node!==callback)return
       if(ts.isPropertyAccessExpression(node)){
-        const row=queryRow(checker,callback,node,proof)
+        const row=queryRow(checker,callback,node,complete)
         if(row){if(rows.length>=10000)throw Error('Named source roster exceeds limit');rows.push(row)}
       }
       ts.forEachChild(node,visit)
