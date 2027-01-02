@@ -1,6 +1,7 @@
 import type {ColdProbeIntent,ColdProbePreparation} from '../../packages/pattern-runtime/src/cold-probe-contract'
 import type {ComputedReveal} from '../../packages/pattern-runtime/src/computed-reveal'
 import {privateCreationPlan} from '../../packages/pattern-runtime/src/selective-point-creation'
+import type { PairedNativeDragHostRequestInput } from "./pairedNativeDragHostObservation";
 import {privateDemandCartesianMotionGraph} from '../../packages/pattern-runtime/src/source-operation'
 import {cartesianRole,motionNumber,selectiveMotionValues} from '../../packages/pattern-runtime/src/contracts'
 import type {SelectivePlan,SelectiveMotionRequest,PrivateDraftScope} from '../../packages/pattern-runtime/src/contracts'
@@ -128,7 +129,7 @@ function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel,d
 
 type RibbonPresentation = {positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
 type RibbonHost = {get:()=>RibbonPresentation;commit:(ribbonId:string,x:number,y:number)=>Promise<void>}
-export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,getGrid:()=>CanvasGridSettings=()=>DEFAULT_CANVAS_GRID_SETTINGS,ribbonHost?:RibbonHost,focus?:WebviewEditableFocusContext,busy?:()=>void) {
+export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,getGrid:()=>CanvasGridSettings=()=>DEFAULT_CANVAS_GRID_SETTINGS,ribbonHost?:RibbonHost,focus?:WebviewEditableFocusContext,busy?:()=>void,observePairedDragHost?:(request:PairedNativeDragHostRequestInput)=>void) {
   let runtime:Promise<{compiler:Compiler;wasm:number[];artifactId:string}>|undefined
   let sourceCompiler:Compiler|undefined
   // Coalesce ordinary Canvas recompilation during a burst of native Source
@@ -2031,6 +2032,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const receiveDragCommit=async(raw:Extract<PreviewViewMessage,{type:'numericDragCommit'}>)=>{
         const request=pendingDrag,target=request?.target,doc=request?.document
         if(!request||!target||!doc||request.state!=='moving'||!matchesNumericDrag(raw,request)||!dragCurrent(request))return
+        if(!request.step&&!request.selectiveMotion&&request.version!==undefined)observePairedDragHost?.({side:'typescript',documentUri:doc.uri.toString(),version:request.version,operationId:request.id})
         let values='curveSide' in target?'distance' in raw.values&&!('angle' in raw.values)?restoreCurveSideStepMotion(raw.values,raw.curveSideNegativeZero):undefined:target.operation==='bezier'?'length' in raw.values?restoreBezierMotionZeros(raw.values,raw.bezierZeros):undefined:(target.operation==='polar'||target.operation==='tangentOffset')?'angle' in raw.values&&'distance' in raw.values?restoreMotionZeros(raw.values,raw.polarZeros):undefined:target.operation==='onLine'||target.operation==='between'?'station' in raw.values?restoreStationMotion(raw.values,raw.stationNegativeZero):undefined:raw.values
         if(!values){finishDrag(request);return}
         if(request.selectiveMotion){

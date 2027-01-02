@@ -1,3 +1,4 @@
+import { createPairedNativeDragHostObservation } from "./pairedNativeDragHostObservation";
 import { readPairedSourceOracle, verifyImportedPairGeometry } from "../../src/performance/pairedNamedGeometryOracle.cjs";
 import { isPairedNativeSourceCycleConfig, pairedNativeSourceCycleSlots } from "../../src/performance/pairedNativeSourceCycles";
 import { registerTypeScriptPointConversionRefactor } from "./typeScriptPointConversionRefactor";
@@ -831,10 +832,12 @@ export const activate = (
 ): void => {
   activeCanvasThemeGeneration = 0;
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
+  const pairedDragHost=context.extensionMode===vscode.ExtensionMode.Test&&process.env.NUINUICAD_VSCODE_PAIRED_DRAG_CAPTURE==='1'
+    ?createPairedNativeDragHostObservation(()=>performance.now()):undefined;
   const typeScriptCanvas = createTypeScriptCanvasFeature(context, normalizedCanvasGridConfiguration, {
     get:()=>({positions:canvasRibbonPositions(),presentation:webviewPresentationFor(extensionDisplayLanguage()),display:resolveCanvasDisplayDefaults(setting=>canvasConfiguration()?.get<unknown>(setting))}),
     commit:(ribbonId,x,y)=>commitCanvasRibbonPosition(ribbonId,x,y)
-  },webviewEditableFocusContext,()=>reportNativeEditBusy());
+  },webviewEditableFocusContext,()=>reportNativeEditBusy(),pairedDragHost?.observe);
   context.subscriptions.push(typeScriptCanvas);
   context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.addReturnGeometry",typeScriptCanvas.addReturnGeometry),
     vscode.commands.registerCommand("nuinuiCAD.cancelTypeScriptPaintSourceIntent",typeScriptCanvas.cancelPaintSourceIntent));
@@ -857,6 +860,7 @@ export const activate = (
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasKeyboardRoster", typeScriptCanvas.testKeyboardRoster),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasDraggableRoster", typeScriptCanvas.testDraggableRoster));
   }
+  if(pairedDragHost)context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testPairedNativeDragHostRequests",pairedDragHost.read));
   const openDocumentAnalysis = sharedOpenDocumentAnalysis ?? createOpenDocumentAnalysisRegistry();
   // The Host registry owns interpretation for the entire session, including
   // provisional/fatal Source. The Webview never infers a mode from syntax.
@@ -5816,6 +5820,7 @@ export const activate = (
         } else if (message.nativeReleaseCapture?.purpose === "reset") {
           nativeReleaseHostTimelines.delete(session);
         }
+        if(pairedDragHost&&message.dragOrigin&&message.operationId!==undefined)pairedDragHost.observe({side:"legacy",documentUri:session.document.uri.toString(),version:message.expectedDocumentVersion,operationId:message.operationId});
         await applyCanvasCommit(session, message);
         return;
       }

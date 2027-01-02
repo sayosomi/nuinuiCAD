@@ -45,3 +45,11 @@ test("record private or wrong native target as nonordinary; terminal pointer can
   pointer("pointermove",1);pointer("pointerup",1,0);pointer("pointermove",2,0);
   expect(observer.snapshot()?.pointers.map(p=>p.type)).toEqual(["pointerdown","pointermove","pointerup"]);
 });
+
+test("release receipt originates only after admitted native pointerup and preserves the exact operation id",()=>{
+  const {observer,pointer,setup}=harness();setup();pointer("pointermove",5);
+  observer.release("p1",42);expect(observer.snapshot()?.releases).toEqual([]);
+  pointer("pointerup",5,0);observer.release("another",42);expect(observer.snapshot()?.releases).toEqual([]);
+  observer.release("p1",42);expect(observer.snapshot()?.releases).toEqual([{producer:"p1",operationId:42,sourceVersion:1,at:expect.any(Number)}]);
+  observer.refuseOrdinary("p1");observer.release("p1",43);expect(observer.snapshot()?.releases).toHaveLength(1);
+});

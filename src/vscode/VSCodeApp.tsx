@@ -1,4 +1,5 @@
-import { installPairedDragBrowserObserver, type PairedDragBrowserObserver } from "../performance/pairedDragBrowserObserver";
+import { installPairedDragBrowserObserver } from "../performance/pairedDragBrowserInstall";
+import type { PairedDragBrowserObserver } from "../performance/pairedDragBrowserObserver";
 import { legacyPairedDragPaintGeometry, legacyPairedDragPathForRuntimeElement, type LegacyPairedDragInputObservation, type LegacyPairedDragPaintObservation } from "../performance/pairedDragGeometry";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import { projectLogicalContainerReveal,type LogicalContainerRevealPresentation } from "./logicalContainerReveal";
@@ -1435,6 +1436,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           target: releaseTarget
         }
       : null);
+    if(releaseTarget&&!benchmarkConfig&&mutationKind==="model-patch"&&operationId!==undefined)pairedDragObserverRef.current?.release(releaseTarget.elementId,operationId);
     api.postMessage({
       type: "canvasCommit",
       sourceText,

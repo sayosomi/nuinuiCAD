@@ -30,7 +30,7 @@ function namedRows(actual:readonly PairedNamedGeometry[],expected:readonly Paire
   if(expected.some(want=>{const got=rows.get(want.path);return !got||got.kind!==want.kind||got.coordinates.length!==want.coordinates.length||!got.coordinates.every(Number.isFinite)}))return;
   return rows;
 }
-function verifyRows(actual:readonly PairedNamedGeometry[],expected:readonly PairedNamedGeometry[],backgroundOnly=false){
+export function verifyPairedDragRows(actual:readonly PairedNamedGeometry[],expected:readonly PairedNamedGeometry[],backgroundOnly=false){
   const rows=namedRows(actual,expected);if(!rows)return false;
   return expected.every(want=>backgroundOnly&&isMotion(want.path)||sameNumbers(rows.get(want.path)!.coordinates,want.coordinates,isMotion(want.path)?PAIRED_DRAG_GEOMETRY_TOLERANCE_MM:PAIRED_DRAG_BACKGROUND_TOLERANCE_MM));
 }
@@ -88,7 +88,7 @@ export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):Nat
   for(const frame of raw.frames){
     if(!frame.paintId||seenPaint.has(frame.paintId)||!finite(frame.at)||frame.at<lastPaintAt||frame.at>raw.up.at||frame.gesture!==raw.gesture||frame.sourceVersion!==base||!sameSurface(frame.surface,raw.surface)||!frame.current||!["projected","preview","formal"].includes(frame.kind)){fail("invalid-motion-frame");continue;}
     seenPaint.add(frame.paintId);lastPaintAt=frame.at;
-    if(!verifyRows(frame.geometry,initial,true)){fail("background-or-roster-changed");continue;}
+    if(!verifyPairedDragRows(frame.geometry,initial,true)){fail("background-or-roster-changed");continue;}
     const move=byMove.get(frame.inputSequence);
     if(!move||frame.at<move.at){fail("unrelated-frame-input");continue;}
     const expected=oracle.geometryAt(pointDelta(raw.down,move,raw.zoom));
@@ -99,7 +99,7 @@ export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):Nat
       if(progress+PAIRED_DRAG_GEOMETRY_TOLERANCE_MM<maxTargetProgress){staleFrames++;fail("reversed-visible-target");continue;}
       maxTargetProgress=Math.max(maxTargetProgress,progress);
     }
-    if(!verifyRows(frame.geometry,expected)){partialFrames++;continue;}
+    if(!verifyPairedDragRows(frame.geometry,expected)){partialFrames++;continue;}
     if(frame.inputSequence<lastAdvanced){staleFrames++;fail("stale-motion-frame");continue;}
     if(frame.inputSequence===lastAdvanced||sameTarget(actualTarget,lastAdvancedTarget)){duplicateFrames++;}
     else{advanceTimes.push(frame.at);lastAdvanced=frame.inputSequence;lastAdvancedTarget=actualTarget;}
@@ -112,10 +112,10 @@ export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):Nat
   }
   if(!expectedSource||!validReceipt(raw.source,raw.gesture,"native-release",base,oracle.initialSourceSha256,expectedSource)||raw.source.webviewReceivedAt<raw.up.at)fail("native-release-source-receipt");
   if(raw.finalFrame.gesture!==raw.gesture||raw.finalFrame.kind!=="formal"||!raw.finalFrame.current||!raw.finalFrame.paintId||seenPaint.has(raw.finalFrame.paintId)||
-    !finite(raw.finalFrame.at)||raw.finalFrame.sourceVersion!==base+1||raw.finalFrame.inputSequence!==lastMove?.sequence||raw.finalFrame.at<raw.source.webviewReceivedAt||!sameSurface(raw.finalFrame.surface,raw.surface)||!verifyRows(raw.finalFrame.geometry,expectedAfter))fail("release-current-frame");
+    !finite(raw.finalFrame.at)||raw.finalFrame.sourceVersion!==base+1||raw.finalFrame.inputSequence!==lastMove?.sequence||raw.finalFrame.at<raw.source.webviewReceivedAt||!sameSurface(raw.finalFrame.surface,raw.surface)||!verifyPairedDragRows(raw.finalFrame.geometry,expectedAfter))fail("release-current-frame");
   if(!expectedSource||raw.reset.beforeRootText!==raw.source.afterRootText||raw.reset.afterRootText!==raw.source.beforeRootText||!validReceipt(raw.reset,raw.gesture,"native-undo",base+1,expectedSource,oracle.initialSourceSha256)||raw.reset.webviewReceivedAt<raw.finalFrame.at||
     raw.resetFrame.gesture!==raw.gesture||raw.resetFrame.kind!=="formal"||!raw.resetFrame.current||raw.resetFrame.sourceVersion!==base+2||!raw.resetFrame.paintId||seenPaint.has(raw.resetFrame.paintId)||raw.resetFrame.paintId===raw.finalFrame.paintId||
-    !finite(raw.resetFrame.at)||raw.resetFrame.at<raw.reset.webviewReceivedAt||!sameSurface(raw.resetFrame.surface,raw.surface)||!verifyRows(raw.resetFrame.geometry,initial))fail("native-undo-reset");
+    !finite(raw.resetFrame.at)||raw.resetFrame.at<raw.reset.webviewReceivedAt||!sameSurface(raw.resetFrame.surface,raw.surface)||!verifyPairedDragRows(raw.resetFrame.geometry,initial))fail("native-undo-reset");
   return {valid:problems.length===0,problems,deliveredMoves:raw.moves.length,driverSentMoves,advances:advanceTimes.length,partialFrames,duplicateFrames,staleFrames,
     firstAdvanceMs:firstMove&&advanceTimes.length?advanceTimes[0]!-firstMove.at:null,longestNoAdvanceGapMs,
     lastMoveToMatchingFrameMs:lastMove&&lastMatchingAt!==null?lastMatchingAt-lastMove.at:null,
@@ -142,7 +142,7 @@ export type CancelledNativeDragRaw=Readonly<{clock:"webview";gesture:string;ordi
 export function verifyCancelledNativeDrag(raw:CancelledNativeDragRaw,oracle:NativeDragOracle):boolean{
   const initial=oracle.geometryAt({x:0,y:0});
   const restored=(frame:DragFrame)=>frame.gesture===raw.gesture&&frame.current&&frame.kind==="formal"&&frame.sourceVersion===raw.beforeVersion&&
-    sameSurface(frame.surface,raw.surface)&&verifyRows(frame.geometry,initial)&&finite(frame.at);
+    sameSurface(frame.surface,raw.surface)&&verifyPairedDragRows(frame.geometry,initial)&&finite(frame.at);
   return raw.clock==="webview"&&!!raw.gesture&&raw.ordinary&&raw.admitted&&raw.trustedEscape&&finite(raw.cancelAt)&&raw.sourceWrites===0&&raw.afterVersion===raw.beforeVersion&&
     raw.beforeSourceSha256===oracle.initialSourceSha256&&raw.afterSourceSha256===oracle.initialSourceSha256&&restored(raw.restoredFrame)&&raw.restoredFrame.at>=raw.cancelAt&&
     raw.laterFrames.every(frame=>restored(frame)&&frame.at>=raw.restoredFrame.at);
