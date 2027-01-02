@@ -1,29 +1,27 @@
 import { isDeepStrictEqual } from 'node:util'
 import ts from 'typescript'
-import type { CanvasGeometry, SourceOutput, SourceUse, SourceInvocation } from '@nuinuicad/sdk/development'
+import type { SourceOutput } from '@nuinuicad/sdk/development'
 import type { PatternSnapshot } from './compiler.ts'
 import { authorized,type ExecutionIdentity } from './contracts.ts'
 import { sourceFingerprint } from './dependencies.ts'
-import { correspondsEdits, siteAfterEdits } from './reference-pick.ts'
+import { completeCoordinateEvidence, validCoordinateOwner, verifyCoordinateCorrespondence, type CoordinatePointEvidence, type CoordinateCreationScope } from './coordinate-point-evidence.ts'
 import { AUTHOR, analyzeProgramSites, canvasEntriesFromProgram, authoringReturnTargets, returnPartCall, createProgram, programInputsCurrent, returnMemberEdits, sdkValue, unwrapReturnExpression } from './source-sites.ts'
 import type { ArgumentEdit, SourceSites } from './source-sites.ts'
 
-export type CoordinatePointEvidence = Readonly<{
-  outputs:readonly SourceOutput[]; uses:readonly SourceUse[]; geometry:readonly CanvasGeometry[]
-}>
+export type {CoordinatePointEvidence,CoordinateCreationScope} from './coordinate-point-evidence.ts'
 export type CoordinatePointInsertionAnchor=Readonly<{file:string;offset:number}>
 export type CoordinatePointPlan = Readonly<{
   name:string; x:number; y:number; edits:readonly ArgumentEdit[]; snapshot:PatternSnapshot
   before:SourceSites; accepted:CoordinatePointEvidence; nextAnchor?:CoordinatePointInsertionAnchor
 }>
-const receipts=new WeakMap<CoordinatePointPlan,{root:string;start:number;end:number;original:ExecutionIdentity;proposed:ExecutionIdentity;program?:ts.Program;sdk:ReadonlyMap<string,string>}>()
+type CoordinatePlanLane='ordinary'|'private'
+const receipts=new WeakMap<CoordinatePointPlan,{lane:CoordinatePlanLane;root:string;start:number;end:number;original:ExecutionIdentity;proposed:ExecutionIdentity;program?:ts.Program;sdk:ReadonlyMap<string,string>}>()
 // These identities are receipt-owned, not aliases of the caller's mutable
 // SourceSites wrapper (or the proposal snapshot).
 function pointIdentity(identity:ExecutionIdentity):ExecutionIdentity{
   return Object.freeze({projectId:identity.projectId,revision:identity.revision,sourceFingerprint:identity.sourceFingerprint,
     entry:Object.freeze({...identity.entry}),dependencies:Object.freeze(identity.dependencies.map(dep=>Object.freeze({...dep})))})
 }
-const key=(item:{path:readonly string[]})=>JSON.stringify(item.path)
 
 function pointImport(source:ts.SourceFile,checker:ts.TypeChecker,location:ts.Node){
   const candidates:string[]=[]
@@ -67,13 +65,6 @@ export function rootCall(source:ts.SourceFile,table:SourceSites,checker:ts.TypeC
   return {site,reference:call.expression}
 }
 
-function complete(evidence:CoordinatePointEvidence){
-  if(!Array.isArray(evidence.outputs)||!Array.isArray(evidence.geometry)||!Array.isArray(evidence.uses))return false
-  const outputs=new Set(evidence.outputs.map(key)),paths=new Set(evidence.geometry.map(key))
-  return outputs.size===evidence.outputs.length&&paths.size===evidence.geometry.length
-    &&evidence.geometry.every(g=>outputs.has(key(g)))
-}
-
 // The optional native Source caret can select a safe statement boundary
 // inside the same eligible root block. Never split an expression, insert in
 // a nested scope, or separate a comment from its adjoining statement.
@@ -104,9 +95,10 @@ function statementInsertion(source:ts.SourceFile,body:ts.Block,statement:ts.Stat
 }
 
 export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,sources:Map<string,string>,
-  sdk:ReadonlyMap<string,string>,accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor,nextRevision=snapshot.revision,previousPlan?:CoordinatePointPlan):CoordinatePointPlan|undefined{
+  sdk:ReadonlyMap<string,string>,accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor,nextRevision=snapshot.revision,previousPlan?:CoordinatePointPlan,lane:CoordinatePlanLane='ordinary'):CoordinatePointPlan|undefined{
+  if(previousPlan&&receipts.has(previousPlan)&&receipts.get(previousPlan)?.lane!==lane)return
   const file=before.identity.entry.file
-  if(before.entryDefinition?.file!==file||!complete(accepted)||anchor&&(anchor.file!==file||!Number.isSafeInteger(anchor.offset)||anchor.offset<0||anchor.offset>(sources.get(file)?.length??-1)))return
+  if(before.entryDefinition?.file!==file||!completeCoordinateEvidence(accepted)||anchor&&(anchor.file!==file||!Number.isSafeInteger(anchor.offset)||anchor.offset<0||anchor.offset>(sources.get(file)?.length??-1)))return
   const previousProgram=previousPlan&&coordinatePointProgram(previousPlan,before.identity,sources,sdk)
   const program=previousProgram??createProgram(sources,sdk,file)
   const source=program.getSourceFile(AUTHOR+file)
@@ -114,8 +106,8 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
   const checker=program.getTypeChecker(),root=rootCall(source,before,checker)
   if(!root||!before.bindings)return
   const owner=root.site.id
-  if(accepted.outputs.some(o=>!validOwner(o,owner)||!before.calls.some(c=>c.id===o.site))
-    ||accepted.uses.some(u=>!validOwner(u.target,owner)||u.input&&!validOwner(u.input,owner)))return
+  if(accepted.outputs.some(o=>!validCoordinateOwner(o,owner)||!before.calls.some(c=>c.id===o.site))
+    ||accepted.uses.some(u=>!validCoordinateOwner(u.target,owner)||u.input&&!validCoordinateOwner(u.input,owner)))return
   const declaration=checker.getSymbolAtLocation(root.reference)?.valueDeclaration
   if(!declaration||!ts.isVariableDeclaration(declaration)||!ts.isIdentifier(declaration.name)
     ||declaration.getSourceFile()!==source||declaration.name.getStart(source)!==root.site.definition?.range.start
@@ -164,7 +156,8 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
   }
   let index=1
   while(taken.has('P'+index))index++
-  const name='P'+index,call=callee+'('+x+', '+y+')'
+  const number=(value:number)=>Object.is(value,-0)?'-0':String(value)
+  const name='P'+index,call=callee+'('+number(x)+', '+number(y)+')'
   const edits=returnMemberEdits(source,object,file,[statement?name:name+': '+call])
   if(!edits)return
   const text=source.text
@@ -197,7 +190,7 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
   const plan=Object.freeze({name,x,y,edits,snapshot:candidate,before,accepted,...(nextAnchor?{nextAnchor}:{})})
   const original=pointIdentity(before.identity)
   const proposed=pointIdentity({...original,revision:nextRevision,sourceFingerprint:sourceFingerprint(sources)})
-  receipts.set(plan,{root:root.site.id,start,end:start+call.length,original,proposed,program:patched,sdk:new Map(sdk)})
+  receipts.set(plan,{lane,root:root.site.id,start,end:start+call.length,original,proposed,program:patched,sdk:new Map(sdk)})
   return plan
 }
 
@@ -221,50 +214,18 @@ export function coordinatePointSourceSites(plan:CoordinatePointPlan,identity:Exe
   return analyzeProgramSites(identity,program,true)
 }
 
-// A Part instance embeds the source site, which moves when we insert
-// before the preview. Validate each instance in its own source coordinates.
-function validOwner(invocation:SourceInvocation,root:string){
-  let parent='entry'
-  for(const [index,frame] of invocation.frames.entries()){
-    if(index===0&&(frame.site!==root||frame.ordinal!==0))return false
-    const component=frame.definition+':'+frame.site
-    if(frame.instance!==parent+'/'+component.length+':'+component+'#'+frame.ordinal)return false
-    parent=frame.instance
-  }
-  return invocation.instance===parent
+// The compiler owns the exact source insertion and both identities; callers
+// may only obtain this scope from a real local authoring proposal.
+export function coordinatePointPlanLane(plan:CoordinatePointPlan){return receipts.get(plan)?.lane}
+export function coordinateCreationScope(plan:CoordinatePointPlan):CoordinateCreationScope|undefined{
+  const receipt=receipts.get(plan)
+  if(!receipt||!authorized({...receipt.original,trusted:true},plan.before.identity))return
+  return Object.freeze({before:receipt.original,after:receipt.proposed,root:receipt.root,start:receipt.start,end:receipt.end,
+    name:plan.name,x:plan.x,y:plan.y,edits:plan.edits})
 }
 
 export function verifyCoordinatePointCreation(plan:CoordinatePointPlan,after:SourceSites,actual:CoordinatePointEvidence):SourceOutput|undefined{
-  const receipt=receipts.get(plan)
-  const {before,edits,accepted,name,x,y}=plan
-  if(!receipt||!after.bindings||!authorized({...receipt.original,trusted:true},before.identity)
-    ||!authorized({...receipt.proposed,trusted:true},after.identity)
-    ||!complete(actual)||actual.geometry.length!==accepted.geometry.length+1
-    ||actual.outputs.length!==accepted.outputs.length+1||actual.uses.length!==accepted.uses.length)return
-  const root=siteAfterEdits(before,after,edits,receipt.root)
-  const calls=after.calls.filter(c=>c.file===receipt.original.entry.file&&c.operation==='point'
-    &&c.call.start===receipt.start&&c.call.end===receipt.end)
-  if(!root||calls.length!==1)return
-  const outputs=new Map(actual.outputs.map(o=>[key(o),o])),geometry=new Map(actual.geometry.map(g=>[key(g),g]))
-  const path=JSON.stringify([name]),added=outputs.get(path),point=geometry.get(path)
-  if(!added||added.site!==calls[0]!.id||added.projection!=='result'||added.ordinal!==0
-    ||added.member!==undefined||added.splitId!==undefined||added.pathKind!==undefined
-    ||added.frames.length!==1||!validOwner(added,root)
-    ||point?.kind!=='point'||point.point.x!==x||point.point.y!==y)return
-  const matches=(old:SourceInvocation,next:SourceInvocation)=>
-    validOwner(old,receipt.root)&&validOwner(next,root)
-    &&(!next.frames.length||next.frames[0]!.definition===added.frames[0]!.definition)
-    &&old.resultKind===next.resultKind&&old.pathKind===next.pathKind&&old.splitId===next.splitId
-    &&correspondsEdits(before,after,edits,old,next)
-  for(const old of accepted.outputs){
-    const next=outputs.get(key(old))
-    if(!next||next===added||!matches(old,next))return
-  }
-  for(const old of accepted.geometry)if(!isDeepStrictEqual(old,geometry.get(key(old))))return
-  for(const [i,{target,input,...rest}] of accepted.uses.entries()){
-    const {target:next,input:operand,...details}=actual.uses[i]!
-    if(!matches(target,next)||!isDeepStrictEqual(rest,details)
-      ||(input? !operand||!matches(input,operand):operand!==undefined))return
-  }
-  return added
+  if(coordinatePointPlanLane(plan)!=='ordinary')return
+  const scope=coordinateCreationScope(plan)
+  return scope&&verifyCoordinateCorrespondence(scope,plan.before,after,plan.accepted,actual,isDeepStrictEqual)
 }

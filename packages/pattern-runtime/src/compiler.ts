@@ -921,7 +921,7 @@ export function proposeReturnGeometry(snapshot:PatternSnapshot,file:string,offse
   return planReturnGeometryAddition(fileMap(snapshot.files),readSdk(),file,offset,selected)
 }
 
-import { coordinatePointPlan,coordinatePointSourceSites } from './coordinate-point.ts'
+import { coordinatePointPlan,coordinatePointSourceSites,coordinateCreationScope,coordinatePointPlanLane } from './coordinate-point.ts'
 import type { CoordinatePointEvidence, CoordinatePointInsertionAnchor, CoordinatePointPlan } from './coordinate-point.ts'
 export type { CoordinatePointEvidence, CoordinatePointInsertionAnchor, CoordinatePointPlan } from './coordinate-point.ts'
 export { verifyCoordinatePointCreation } from './coordinate-point.ts'
@@ -934,7 +934,36 @@ export function planCoordinatePointCreation(table:SourceSites,snapshot:PatternSn
   return coordinatePointPlan(table,snapshot,sources,readSdk(),accepted,x,y,anchor,nextRevision,previousPlan)
 }
 
+import {privateCreationPlan} from './selective-point-creation.ts'
+
+// Initial private authoring planner uses the same exact source insertions,
+// but the candidate is always a fresh private selective compilation. No
+// ordinary SourceSites receipt can be returned by this lane.
+export function planSelectiveCoordinatePointCreation(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  accepted:CoordinatePointEvidence,x:number,y:number,anchor?:CoordinatePointInsertionAnchor,nextRevision=snapshot.revision,previousPlan?:CoordinatePointPlan){
+  const compiled=readPrograms.get(plan),sites=plan.sourceObservationSites
+  if(!privateCreationPlan(plan)||!compiled||!sites||snapshot.dependencies.length||!Number.isFinite(x)||!Number.isFinite(y)||nextRevision===snapshot.revision||
+    previousPlan&&coordinatePointPlanLane(previousPlan)!=='private')return
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(!authorized(authority,identity)||!authorized(authority,compiled.identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity)||
+    sources.size!==compiled.sources.size||[...sources].some(([file,text])=>compiled.sources.get(file)!==text))return
+  const creation=coordinatePointPlan(sites,snapshot,sources,readSdk(),accepted,x,y,anchor,nextRevision,previousPlan,'private')
+  if(!creation)return
+  const scope=coordinateCreationScope(creation)
+  if(!scope||!plan.sourceObservationSites.calls.some(call=>call.id===scope.root&&call.explicitPart))return
+  return creation
+}
+export async function prepareSelectiveCoordinatePointCreation(plan:CoordinatePointPlan,entry:Entry,authority:ExecutionAuthority){
+  if(coordinatePointPlanLane(plan)!=='private')throw Error('Private coordinate point compiler proof is stale')
+  const scope=coordinateCreationScope(plan)
+  if(!scope)throw Error('Private coordinate point compiler proof is stale')
+  const pattern=await preparePatternOwned(plan.snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true},plan)
+  if(!pattern.selective||!privateCreationPlan(pattern.selective)||pattern.sourceSites)throw Error('Private coordinate point candidate scope is not certified')
+  return {pattern,scope}
+}
+
 export function prepareCoordinatePointCreation(plan:CoordinatePointPlan,entry:Entry,authority:ExecutionAuthority):Promise<PreparedPattern>{
+  if(coordinatePointPlanLane(plan)==='private')return Promise.reject(Error('Private coordinate point plan cannot prepare ordinary Source authority'))
   return preparePatternOwned(plan.snapshot,entry,authority,{canvasPreview:true},plan)
 }
 

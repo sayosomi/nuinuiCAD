@@ -280,6 +280,31 @@ const host = {
     const group=choices.find(choice=>choice.range.group!==undefined)
     return {choices:choices.map(choice=>({path:choice.path,paths:choice.paths})),selection:group&&{paths:group.paths}}
   },
+  selectiveCreationWitness:async (before:PreparedPattern,after:PreparedPattern,scope:import('../src/coordinate-point-evidence.ts').CoordinateCreationScope,wasm:FixtureArtifact)=>{
+    const oldAuthority:ExecutionAuthority={...before,trusted:true}
+    let staleAuthority=oldAuthority
+    const nextAuthority:ExecutionAuthority={...after,trusted:true}
+    const prior=new PatternSession(()=>oldAuthority,()=>new BrowserWorkerTransport(document),5000)
+    const candidate=new PatternSession(()=>nextAuthority,()=>new BrowserWorkerTransport(document),5000)
+    const stale=new PatternSession(()=>staleAuthority,()=>new BrowserWorkerTransport(document),5000)
+    try{
+      const original=await prior.run(before,decodeFixtureArtifact(wasm),{})
+      const updated=await candidate.run(after,decodeFixtureArtifact(wasm),{})
+      const oldAgain=await stale.run(before,decodeFixtureArtifact(wasm),{})
+      const wrong=prior.verifySelectivePointCreation(original,candidate,updated,{...scope,x:scope.x+1})
+      const copied=prior.verifySelectivePointCreation(structuredClone(original),candidate,updated,scope)
+      const same=prior.verifySelectivePointCreation(original,prior,original,scope)
+      // Stale predecessor cannot consume a candidate before a real current
+      // pair succeeds. Restore only test authority after explicitly retiring
+      // a separate session; its old result remains retired.
+      staleAuthority={...oldAuthority,revision:'retired'};stale.authorityChanged()
+      staleAuthority=oldAuthority
+      const retired=stale.verifySelectivePointCreation(oldAgain,candidate,updated,scope)
+      const verified=prior.verifySelectivePointCreation(original,candidate,updated,scope)
+      const repeated=prior.verifySelectivePointCreation(original,candidate,updated,scope)
+      return {original,updated,wrong,copied,same,verified,repeated,retired,ordinary:candidate.returnedParts(updated),ordinarySource:candidate.sourceOccurrence([scope.name])}
+    }finally{prior.stop();candidate.stop();stale.stop()}
+  },
   selectiveRanges:()=>session.result&&session.selectiveRangeMembership(session.result),
   membership:()=>session.result&&session.returnedParts(session.result),
   computedReveals:()=>session.result&&session.computedReveals(session.result),

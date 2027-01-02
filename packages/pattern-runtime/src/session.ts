@@ -3,6 +3,8 @@ import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '
 import { sameReferenceOccurrence, invocationOccurrenceKey as occurrenceKey } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts,type CanvasRangeMembership, type DrawingStyleProjection, type DrawingLayerProjection, type DrawingLayerOwners } from './returned-parts.ts'
+import {verifySelectiveCreation} from './selective-point-creation.ts'
+import type {CoordinateCreationScope} from './coordinate-point-evidence.ts'
 import { validDemand } from './demand-receipt.ts'
 import {validSelectiveMotionFrame,verifySelectiveCartesianProposal,sameCartesianPresentationAfterEdits,type SelectiveCartesianValue} from './selective-motion.ts'
 import { consumeDemandReceipt, preparePartPublication, readReturnedPartReceipt, readComputedBindingReceipt } from './browser.ts'
@@ -63,6 +65,7 @@ const paintSnapshots=new WeakMap<StylePaintCustody,NonNullable<PaintSnapshot>>()
 // Host-owned lifecycle. The transport is replaceable; this development
 // browser adapter starts a fresh isolation session for each requested run.
 // Future caching can preserve a session without changing revision authority.
+const verifiedPrivateCreations=new WeakSet<ExecutionResult>()
 export class PatternSession {
   private sequence = 0
   private active: ExecutionTransport | undefined
@@ -138,6 +141,20 @@ export class PatternSession {
       expected.status!=='success'||next.status!=='success'||!expected.demand||!next.demand)return false
     const currentTarget=before.selectiveReadNavigation.sites.calls.find(call=>call.id===target.id)
     return !!currentTarget&&verifySelectiveReferenceProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edit,currentTarget,role,selected)
+  }
+
+  // Two live, independently admitted private publications only. No raw
+  // receipt, cached paint, prior generation or ordinary source result
+  // can produce a creation proof. Successful candidate use is one-shot.
+  verifySelectivePointCreation(expected:ExecutionResult,candidate:PatternSession,next:ExecutionResult,scope:CoordinateCreationScope){
+    this.authorityChanged();candidate.authorityChanged()
+    const before=this.latest,after=candidate.latest
+    if(candidate===this||before?.result!==expected||after?.result!==next||!before.selectiveReadNavigation||!after.selectiveReadNavigation||
+      !before.selectivePlan||!after.selectivePlan||expected.status!=='success'||next.status!=='success'||!expected.demand||!next.demand||
+      !expected.canvasGeometry||!next.canvasGeometry||verifiedPrivateCreations.has(next))return
+    const verified=verifySelectiveCreation(scope,before.selectivePlan,after.selectivePlan,expected.demand,next.demand,expected.canvasGeometry,next.canvasGeometry)
+    if(verified)verifiedPrivateCreations.add(next)
+    return verified
   }
 
   retainSelectiveDraftPredecessor(expected:ExecutionResult,scope:PrivateDraftScope):SelectiveDraftPredecessor|undefined{

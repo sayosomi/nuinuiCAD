@@ -7776,3 +7776,78 @@ export const view=canvas({draw:()=>Root({})})`
   assert.deepEqual(actual.evidence.geometry,next.evidence.geometry)
   assert.ok(converted.snapshot.files[0]!.text.includes('refs:{tip}'))
 }))
+
+test('private explicit coordinate creation proves one new actual native Point between live sessions and skips cold work',()=>withSourceWorker(async page=>{
+  const {planSelectiveCoordinatePointCreation,prepareSelectiveCoordinatePointCreation,prepareCoordinatePointCreation,verifyCoordinatePointCreation}=await import('../src/compiler.ts')
+  const text=`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Root=definePart({draw:()=>{
+  const base=point(0,0),tip=offset(base,12,3)
+  const edge=segment(base,tip)
+  const cold=point(1/0,0)
+  return {drawing:{base,tip,edge},refs:{tip}}
+}})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot:PatternSnapshot={projectId:'private-coordinate-create',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const before=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:before,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.demand!.counts.constructions,3)
+  const evidence={outputs:observedSourceOutputs(result.demand!)!,uses:result.demand!.inputs,geometry:result.canvasGeometry!}
+  const plan=planSelectiveCoordinatePointCreation(before.selective!,snapshot,entry,auth(snapshot),evidence,-0,7,undefined,'2')
+  assert.ok(plan)
+  assert.ok(plan.snapshot.files[0]!.text.includes('const P1 = point(-0, 7)'))
+  assert.ok(plan.snapshot.files[0]!.text.includes('drawing:{base,tip,edge, P1},refs:{tip}'))
+  await assert.rejects(prepareCoordinatePointCreation(plan,entry,auth(plan.snapshot)),/cannot prepare ordinary/)
+  await assert.rejects(prepareSelectiveCoordinatePointCreation({...plan},entry,auth(plan.snapshot)),/stale/)
+  const next=await prepareSelectiveCoordinatePointCreation(plan,entry,auth(plan.snapshot))
+  const witness=await page.evaluate(({before,next,wasm})=>window.patternTest.selectiveCreationWitness(before,next.pattern,next.scope,wasm),{before,next,wasm:wasmBase64})
+  if(witness.original.status!=='success'||witness.updated.status!=='success')assert.fail(JSON.stringify(witness))
+  assert.equal(witness.updated.demand!.counts.constructions,4)
+  assert.equal(witness.updated.demand!.counts.dispatches,witness.original.demand!.counts.dispatches+1)
+  assert.equal(witness.updated.demand!.counts.parts,witness.original.demand!.counts.parts)
+  assert.deepEqual(witness.verified?.path,['P1'])
+  assert.equal(verifyCoordinatePointCreation(plan,next.pattern.selective!.sourceObservationSites!,{
+    outputs:observedSourceOutputs(witness.updated.demand!)!,uses:witness.updated.demand!.inputs,geometry:witness.updated.canvasGeometry!
+  }),undefined)
+  assert.equal(witness.wrong,undefined);assert.equal(witness.same,undefined);assert.equal(witness.copied,undefined);assert.equal(witness.repeated,undefined);assert.equal(witness.retired,undefined)
+  assert.equal(witness.ordinary,undefined);assert.equal(witness.ordinarySource,undefined)
+  const created=witness.updated.canvasGeometry!.find(g=>g.path[0]==='P1')
+  assert.ok(created?.kind==='point'&&Object.is(created.point.x,-0)&&created.point.y===7)
+  const ordinary={...plan.snapshot,files:[{path:'entry.ts',text:plan.snapshot.files[0]!.text.replace('const cold=point(1/0,0)','')}]}
+  const eager=await preparePattern(ordinary,entry,auth(ordinary),{canvasPreview:true})
+  const fresh=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:eager,wasm:wasmBase64})
+  if(fresh.result.status!=='success')assert.fail(JSON.stringify(fresh.result))
+  assert.deepEqual(witness.updated.canvasGeometry,fresh.result.canvasGeometry)
+  const undo={...snapshot,revision:'3'}
+  const restored=await preparePattern(undo,entry,auth(undo),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(undo))
+  const restoredResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:restored,wasm:wasmBase64})
+  if(restoredResult.status!=='success')assert.fail(JSON.stringify(restoredResult))
+  assert.deepEqual(restoredResult.canvasGeometry,result.canvasGeometry)
+  assert.equal(restoredResult.demand!.counts.constructions,3)
+  const undoEvidence={outputs:observedSourceOutputs(restoredResult.demand!)!,uses:restoredResult.demand!.inputs,geometry:restoredResult.canvasGeometry!}
+  assert.equal(planSelectiveCoordinatePointCreation(before.selective!,undo,entry,auth(undo),undoEvidence,1,2,undefined,'4'),undefined)
+  // Current unchanged text after Undo is independently admitted, not the
+  // original old proof. A newly selected creation may be planned only now.
+  assert.ok(planSelectiveCoordinatePointCreation(restored.selective!,undo,entry,auth(undo),undoEvidence,1,2,undefined,'4'))
+  const {verifySelectiveCreation}=await import('../src/selective-point-creation.ts')
+  const verify=(old:DemandReceipt,current:DemandReceipt,geometry=restoredResult.canvasGeometry!)=>verifySelectiveCreation(next.scope,before.selective!,next.pattern.selective!,old,current,geometry,witness.updated.status==='success'?witness.updated.canvasGeometry!:[])
+  const old=witness.original.demand!,newReceipt=witness.updated.demand!
+  assert.ok(verify(old,newReceipt,result.canvasGeometry!))
+  const oldGeometry=structuredClone(result.canvasGeometry!) as CanvasGeometry[]
+  const changedPoint=oldGeometry.find(g=>g.path[0]==='base')!
+  assert.ok(changedPoint.kind==='point');Object.assign(changedPoint,{point:{x:50,y:0}})
+  assert.equal(verify(old,newReceipt,oldGeometry),undefined)
+  const changedWork=structuredClone(newReceipt)
+  changedWork.work[0]!.native.push('point')
+  assert.equal(verify(old,changedWork,result.canvasGeometry!),undefined)
+  const wrongPresentation=structuredClone(newReceipt);wrongPresentation.presentation={returned:{},parts:[]}
+  assert.equal(verify(old,wrongPresentation,result.canvasGeometry!),undefined)
+  const ambiguous={...snapshot,files:[{path:'entry.ts',text:text+'\nexport const duplicate=canvas({draw:()=>Root({})})'}]}
+  const ambiguousPattern=await preparePattern(ambiguous,entry,auth(ambiguous),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  assert.equal(planSelectiveCoordinatePointCreation(ambiguousPattern.selective!,ambiguous,entry,auth(ambiguous),evidence,1,2,undefined,'2'),undefined)
+  const styled={...snapshot,files:[{path:'entry.ts',text:text.replace('point,offset,segment','point,offset,segment,style').replace('drawing:{base,tip,edge}','drawing:{base,tip,edge:style(edge,{widthPx:3})}')} ]}
+  const styledPattern=await preparePattern(styled,entry,auth(styled),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  assert.equal(planSelectiveCoordinatePointCreation(styledPattern.selective!,styled,entry,auth(styled),evidence,1,2,undefined,'2'),undefined)
+}))
