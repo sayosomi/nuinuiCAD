@@ -7,7 +7,7 @@ import type {CoordinateCreationScope} from '../../packages/pattern-runtime/src/c
 import {acceptedPointCreationArtifact} from './typeScriptPointCreationProof'
 import {PreviewArtifactReceiver,type PreviewArtifactKey,type PreviewArtifactPayload,type ResolvedPreviewArtifact} from './typeScriptPreviewArtifact'
 import {nativeDragShortcut} from './typeScriptCanvasNativeShortcut'
-import {NumericActivationLane,matchesNumericOwnerReply,type NumericCanvasState,type NumericCanvasScope} from './typeScriptCanvasActivation'
+import {NumericActivationLane,matchesNumericOwnerReply,canSynchronizeNumericEpoch,type NumericCanvasState,type NumericCanvasScope} from './typeScriptCanvasActivation'
 import {bindVscodeWebviewEditableFocus} from './webviewEditableFocus'
 import { TypeScriptReferencePick } from './typeScriptReferencePick'
 import { acceptedPickCandidates, choicesByElement, fitPickViewport, pickPointLabels, referencePickOutputs, type PickCandidate, type PickChoice, type PickMenu, type PickShape } from './typeScriptPickCandidates'
@@ -1027,9 +1027,20 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='numericCanvasState'){
     const state=message.state
-    if(message.generation!==generation||!state||!Number.isSafeInteger(state.epoch)||state.epoch<numericEpoch||state.epoch<(numericCanvasState?.epoch??numericEpoch)||typeof state.active!=='boolean')return
+    if(message.generation!==generation||!state||!Number.isSafeInteger(state.epoch)||state.epoch<numericEpoch||state.epoch<(numericCanvasState?.epoch??numericEpoch)||typeof state.active!=='boolean'||typeof state.enabled!=='boolean')return
     numericCanvasState=state
     if(state.active)awaitingCanvasOwner=false
+    // A newly accepted current ordinary state may overtake an older
+    // interaction receipt (e.g. a revision while it was in flight). This
+    // synchronizes/retire epochs, never grants a pending activation. Only a
+    // later real activation transition can admit a fresh inactive down.
+    if(canSynchronizeNumericEpoch(state,numericEpoch,{session:previewArtifacts.documentId,generation,fingerprint:navigationData?.sites.identity.sourceFingerprint??'',
+      ordinaryCurrent:!!navigationData&&lastDisplay?.generation===generation&&lastDisplay.data===navigationData&&!lastDisplay.privateResult&&!provisionalDisplay&&!commitDisplay,
+      visible:document.visibilityState==='visible',activeDrag:!!activeDrag})){
+      numericEpoch=state.epoch;numericEnabled=state.enabled;awaitingCanvasOwner=!state.active
+      if(drag?.activationIntent||drag?.candidate||drag?.paintMotion)clearPendingPointer()
+      return
+    }
     const intent=drag?.activationIntent
     if(intent){
       if(!activationFrameCurrent(intent)||!intent.lane.observe(state))clearPendingPointer()
@@ -1041,7 +1052,7 @@ window.addEventListener('message',async event=>{
     // A correlated read-only current-owner answer is not an epoch change
     // and never replaces the current state or affects a newer intent.
     if(!pointer||!held?.probeSent||message.generation!==generation||typeof message.intent!=='number'||typeof message.epoch!=='number'||
-      !matchesNumericOwnerReply(message.intent,held.id,message.epoch,numericEpoch)||numericCanvasState?.active!==true||numericCanvasState.epoch!==numericEpoch||
+      !matchesNumericOwnerReply(message.intent,held.id,message.epoch,numericEpoch)||numericCanvasState?.active!==true||!numericCanvasState.enabled||numericCanvasState.epoch!==numericEpoch||
       !activationFrameCurrent(held)||!held.lane.grantCurrent(message.state)){
       if(observe&&typeof message.intent==='number'&&typeof message.epoch==='number')send({type:'numericActivationOwnerIgnored',generation,epoch:message.epoch,intent:message.intent})
       return
@@ -1060,7 +1071,7 @@ window.addEventListener('message',async event=>{
     const granted=!!(!laterState&&intent&&message.enabled&&message.generation===generation&&message.canvasState?.epoch===nextEpoch&&
       activationFrameCurrent(intent)&&intent.lane.grant(message.canvasState,message.activationFrom))
     numericEpoch=nextEpoch;numericEnabled=message.enabled
-    numericCanvasState=laterState??(message.generation===generation?message.canvasState:message.canvasState?{epoch:nextEpoch,active:message.canvasState.active}:undefined)
+    numericCanvasState=laterState??(message.generation===generation?message.canvasState:message.canvasState?{epoch:nextEpoch,active:message.canvasState.active,enabled:message.canvasState.enabled}:undefined)
     awaitingCanvasOwner=numericCanvasState?.active===false
     // A pending activation is not an old candidate or issued request. Only
     // the exact ordinary activation offer may mint a new current candidate.

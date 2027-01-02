@@ -829,7 +829,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       if(!currentTarget()){noteCommand('open:runtime-target-rejected');return}
       const reader=canvasSourceReader(document,compiler)
       const {root,canonicalPath,entryFile,snapshot}=reader
-      let generation=0,numericEpoch=0
+      let generation=0,numericEpoch=0,numericEpochEnabled=false
       const initialVersion=document.version,initial=snapshot('discovery')
       const entries=compiler.inspectCanvasEntries(initial,entryFile);noteCommand('open:entries:'+entries.length)
       if(context.extensionMode===vscode.ExtensionMode.Test)discovered=entries
@@ -2583,7 +2583,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         return buffers.size===captured.buffers.size&&[...captured.buffers].every(([file,b])=>buffers.get(file)===b.doc&&!b.doc.isClosed&&b.doc.version===b.version)?captured.scope:undefined
       }
       const publishNumericCanvasState=()=>{
-        numericCanvasState={epoch:numericEpoch,active:numericActive&&panel.active,scope:numericCanvasScope()}
+        numericCanvasState={epoch:numericEpoch,active:numericActive&&panel.active,enabled:numericEpochEnabled,scope:numericCanvasScope()}
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericActivationHostState',generation,state:numericCanvasState})
         post({type:'numericCanvasState',generation,state:numericCanvasState})
       }
@@ -2594,11 +2594,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         // independently current exact Source guard in requestDrag.
         const scope=numericCanvasScope()
         const granted=Number.isSafeInteger(raw.intent)&&raw.intent>0&&raw.generation===generation&&raw.epoch===numericEpoch&&numericActive&&panel.active&&panel.visible&&
-          activeCanvas()===sessions.get(key)&&numericCanvasState?.active===true&&numericCanvasState.epoch===numericEpoch&&numericActivationContextAvailable()&&!!scope&&
+          activeCanvas()===sessions.get(key)&&numericCanvasState?.active===true&&numericCanvasState.enabled&&numericCanvasState.epoch===numericEpoch&&numericActivationContextAvailable()&&!!scope&&
           sameNumericCanvasScope(numericCanvasState.scope,scope)&&sameNumericCanvasScope(raw.scope,scope)
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericActivationOwnerObserved',generation,epoch:numericEpoch,intent:raw.intent,granted})
         if(granted){
-          const reply:PreviewHostMessage={type:'numericActivationOwnerReceipt',generation,epoch:numericEpoch,intent:raw.intent,state:{epoch:numericEpoch,active:true,scope}}
+          const reply:PreviewHostMessage={type:'numericActivationOwnerReceipt',generation,epoch:numericEpoch,intent:raw.intent,state:{epoch:numericEpoch,active:true,enabled:true,scope}}
           const hold=testOwnerReceiptHold
           if(context.extensionMode===vscode.ExtensionMode.Test&&hold&&!hold.deliver&&hold.state.epoch===numericEpoch&&sameNumericCanvasScope(hold.state.scope,scope))hold.deliver=()=>post(reply)
           else post(reply)
@@ -2607,13 +2607,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const syncNumericInteraction=(focused:boolean,retireUnclaimed=false,activationOnly=false,viewStateAt?:number)=>{
         const previous=numericCanvasState,scope=numericCanvasScope()
         const eligible=activationOnly&&!!scope&&numericActivationContextAvailable()&&
-          previous?.active===false&&previous.epoch===numericEpoch&&sameNumericCanvasScope(previous.scope,scope)
+          previous?.active===false&&previous.enabled&&previous.epoch===numericEpoch&&sameNumericCanvasScope(previous.scope,scope)
         numericVisible=panel.visible
         numericActive=panel.active
         numericFocused=focused
         const interaction=nextNumericInteraction(numericEpoch,focused,numericVisible)
-        numericEpoch=interaction.epoch
-        numericCanvasState={epoch:numericEpoch,active:numericActive&&panel.active,scope:focused?scope:undefined}
+        numericEpoch=interaction.epoch;numericEpochEnabled=interaction.enabled
+        numericCanvasState={epoch:numericEpoch,active:numericActive&&panel.active,enabled:numericEpochEnabled,scope:focused?scope:undefined}
         const step=pendingStep??pendingDrag?.step,pointer=pendingDrag&&!pendingDrag.step?pendingDrag:undefined
         const actions=typeScriptCanvasWindowBlurActions(interaction.enabled&&!retireUnclaimed,{stepPending:!!step,stepContinuation:!!stepContinuation,pointer:pointer?.state})
         if(actions.recoverStep&&step)recoverStep(step)

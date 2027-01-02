@@ -1,8 +1,8 @@
 import {describe,expect,it} from 'vitest'
-import {NumericActivationLane,matchesNumericOwnerReply,type NumericCanvasScope,type NumericCanvasState} from './typeScriptCanvasActivation'
+import {NumericActivationLane,matchesNumericOwnerReply,canSynchronizeNumericEpoch,type NumericCanvasScope,type NumericCanvasState} from './typeScriptCanvasActivation'
 const scope:NumericCanvasScope={session:'panel-a',generation:5,revision:3,fingerprint:'source-A'}
-const before:NumericCanvasState&{scope:NumericCanvasScope}={epoch:1,active:false,scope}
-const after:NumericCanvasState={epoch:2,active:true,scope}
+const before:NumericCanvasState&{scope:NumericCanvasScope}={epoch:1,active:false,enabled:true,scope}
+const after:NumericCanvasState={epoch:2,active:true,enabled:true,scope}
 const facts={context:true,captured:true,held:true,visible:true,focused:true}
 describe('single held native activation intent',()=>{
   it('accepts receipt before first move and after held motion, exactly once',()=>{
@@ -94,4 +94,22 @@ describe('tentative same-active owner confirmation',()=>{
     expect(matchesNumericOwnerReply(1,undefined,1,1)).toBe(false)
     expect(matchesNumericOwnerReply(2,2,1,1)).toBe(true)
   })
+})
+
+it('synchronizes only newer current ordinary observed epoch, never grants or revives a lane',()=>{
+  const context={session:scope.session,generation:scope.generation,fingerprint:scope.fingerprint,ordinaryCurrent:true,visible:true,activeDrag:false}
+  const current={...before,epoch:2}
+  expect(canSynchronizeNumericEpoch(current,1,context)).toBe(true)
+  const old=new NumericActivationLane(before)
+  old.retire()
+  expect(old.grant({...after,epoch:2},before)).toBe(false)
+  const next=new NumericActivationLane({...current,scope})
+  expect(next.consume(current,facts)).toBe('wait')
+  expect(next.grant({...after,epoch:3},current)).toBe(true)
+  expect(next.consume({...after,epoch:3},facts)).toBe('consume')
+  for(const invalid of [{...current,enabled:false},{...current,epoch:1},{...current,scope:{...scope,session:'other'}},{...current,scope:{...scope,generation:6}},{...current,scope:{...scope,fingerprint:'other'}}]){
+    expect(canSynchronizeNumericEpoch(invalid,1,context)).toBe(false)
+  }
+  expect(canSynchronizeNumericEpoch(current,1,{...context,activeDrag:true})).toBe(false)
+  expect(canSynchronizeNumericEpoch(current,1,{...context,visible:false})).toBe(false)
 })
