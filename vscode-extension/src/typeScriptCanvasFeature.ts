@@ -793,6 +793,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const heldCandidates:Array<()=>void>=[]
   let holdPickVerification=false
   const heldPickVerifications:Array<()=>void>=[]
+  let testActivationHold:{predecessor:NumericCanvasState;deliver?:()=>void}|undefined
   let holdNumericStart=false
   const heldNumericStarts:Array<()=>Promise<void>>=[]
   let holdKeyboardRoster=false
@@ -2602,8 +2603,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(actions.finishPointer&&pointer)finishDrag(pointer)
         const activationFrom=eligible&&interaction.enabled&&numericCanvasState.active?previous:undefined
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericActivationHostState',generation,state:numericCanvasState,...(activationFrom?{activationFrom}:{})})
-        post({type:'numericInteraction',generation,...interaction,canvasState:numericCanvasState,...(activationFrom?{activationFrom}:{}),
-          claimed:pendingDrag?.state==='claimed'?pendingDrag.id:expectedDragCommit?.request})
+        const message:PreviewHostMessage={type:'numericInteraction',generation,...interaction,canvasState:numericCanvasState,...(activationFrom?{activationFrom}:{}),
+          claimed:pendingDrag?.state==='claimed'?pendingDrag.id:expectedDragCommit?.request}
+        const hold=testActivationHold
+        if(context.extensionMode===vscode.ExtensionMode.Test&&hold&&!hold.deliver&&activationFrom&&hold.predecessor.epoch===activationFrom.epoch&&sameNumericCanvasScope(hold.predecessor.scope,activationFrom.scope)){
+          // Preserve the exact outgoing activation receipt, never mint or
+          // replay an artificial epoch. Single-use diagnostic only.
+          hold.deliver=()=>post(message)
+        }else post(message)
       }
       subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc=>{refreshPickSources();if(privateDraft&&relevant(doc.uri)&&!privateDraftBuffersCurrent(privateDraft)){privateDraft=undefined;schedule()}}),
         panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{
@@ -3125,8 +3132,18 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     setPointConversionDecision:(decision:boolean|readonly boolean[])=>{if(context.extensionMode===vscode.ExtensionMode.Test){const values=typeof decision==='boolean'?[decision]:Array.isArray(decision)?[...decision]:[];testPointConversionDecisions=values.every(value=>typeof value==='boolean')?values:[]}},
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
     setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}},
-    testNumericStart:async(action:'hold'|'count'|'release-one'|'release-all')=>{
+    testNumericStart:async(action:'hold'|'count'|'release-one'|'release-all'|'hold-activation'|'count-activation'|'release-activation',predecessor?:NumericCanvasState)=>{
       if(context.extensionMode!==vscode.ExtensionMode.Test)return 0
+      if(action==='hold-activation'){
+        if(testActivationHold||!predecessor?.scope||predecessor.active!==false)return -1
+        testActivationHold={predecessor};return 0
+      }
+      if(action==='count-activation')return testActivationHold?.deliver?1:0
+      if(action==='release-activation'){
+        const held=testActivationHold;testActivationHold=undefined
+        if(!held?.deliver)return 0
+        held.deliver();return 1
+      }
       if(action==='hold')holdNumericStart=true
       else if(action==='release-one')await heldNumericStarts.shift()?.()
       else if(action==='release-all'){holdNumericStart=false;for(const deliver of heldNumericStarts.splice(0))await deliver()}

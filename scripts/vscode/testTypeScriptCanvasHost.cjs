@@ -2308,31 +2308,70 @@ const testNumericActivation=async()=>{
     await cmd('nuinuiCAD.openCanvas')
     let view=await renderedAfter(0)
     await until(canvasActive,'native seed Canvas active')
-    for(const kind of ['seed','direct','blank-control']){
+    for(const kind of ['seed','direct','blank-control','held-positive','held-early-up','held-blur','held-revision']){
       const label='TS activation '+kind
       const point=view.geometry.find(g=>g.path.join('.')==='hand.tip').point
       const origin={x:view.size.width/2+view.viewport.panX+point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-point.y*view.viewport.zoom}
       const delta={x:12,y:-8}
-      const start=(await history()).length,version=doc.version,changedCount=nativeChanges.length
+      const priorHistory=await history(),start=priorHistory.length,priorStarts=priorHistory.filter(o=>o.type==='numericDragStart').length,version=doc.version,changedCount=nativeChanges.length
       const inactive=(await history()).filter(o=>o.type==='numericActivationHostState').at(-1)?.state
       assert.equal(inactive.scope.generation,view.generation);assert.equal(inactive.scope.revision,version);assert.equal(inactive.active,kind==='seed')
+      const gated=kind.startsWith('held-'),gate=(action,scope)=>cmd('nuinuiCAD.testTsCanvasNumericStart',action,scope)
+      if(gated)assert.equal(await gate('hold-activation',inactive),0)
       write({step:label+' ready',origin,delta,viewport:view.viewport,size:view.size,geometry:view.geometry,inactive})
       if(kind==='blank-control'){
         const activation=await until(async()=>(await history()).slice(start).find(o=>o.type==='numericActivationHostState'&&o.activationFrom?.epoch===inactive.epoch&&o.state.active===true),'native blank point activates ordinary current Canvas')
         assert.equal(activation.state.scope.revision,version)
         write({step:label+' activated',activation})
       }
+      if(gated){
+        await until(async()=>await gate('count-activation')===1&&(await history()).slice(start).some(o=>o.type==='numericActivationTrace'&&o.stage==='pending'),'actual held pointer awaiting real activation receipt')
+        assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,priorStarts)
+        write({step:label+' held'})
+        if(kind==='held-early-up'){
+          await until(async()=>(await history()).slice(start).some(o=>o.type==='numericActivationTrace'&&o.stage==='retired'),'actual early pointerup retires the held intent')
+          assert.equal(await gate('release-activation'),1)
+        }else if(kind==='held-blur'){
+          await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
+          await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&(await history()).slice(start).some(o=>o.type==='numericActivationTrace'&&o.stage==='retired'),'actual Source focus retires held pointer')
+          assert.equal(await gate('release-activation'),1)
+        }else if(kind==='held-revision'){
+          // Actual native document event invalidates the still-held intent
+          // without focusing Source or changing Canvas pointer ownership.
+          await replace(doc,initial+'// new source revision\n')
+          const revised=await renderedAfter(view.generation)
+          assert.equal(doc.version,version+1)
+          view=revised
+          assert.equal(await gate('release-activation'),1)
+        }else assert.equal(await gate('release-activation'),1)
+        if(kind!=='held-positive'){
+          write({step:label+' retired'})
+          await until(()=>fs.existsSync(path.join(root,'activation-'+kind+'-up')),'native physical pointer fully released')
+          assert.equal((await history()).filter(o=>o.type==='numericDragStart').length,priorStarts)
+          assert.equal(doc.version,version+(kind==='held-revision'?1:0))
+          assert.equal(nativeChanges.length,changedCount+(kind==='held-revision'?1:0))
+          if(kind==='held-revision')view=await nativeSource('undo',initial)
+          else{
+            await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
+            await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&(await history()).filter(o=>o.type==='numericActivationHostState').at(-1)?.state.active===false,'next genuine Source activation context')
+          }
+          assert.equal(doc.getText(),initial)
+          write({step:label+' complete',nativeWrites:nativeChanges.length-changedCount,oldStartCount:priorStarts})
+          continue
+        }
+      }
       const frame=await until(async()=>(await history()).slice(start).findLast(o=>o.type==='numericDragFrame'&&o.generation===view.generation&&Math.abs(o.geometry?.find(g=>g.path.join('.')==='hand.tip')?.point.x-point.x-delta.x/view.viewport.zoom)<.05&&Math.abs(o.geometry?.find(g=>g.path.join('.')==='hand.tip')?.point.y-point.y+delta.y/view.viewport.zoom)<.05),'actual held first gesture frame '+kind)
       const rows=(await history()).slice(start),starts=rows.filter(o=>o.type==='numericDragStart')
       assert.equal(starts.length,1);assert.equal(starts[0].request,frame.request);assert.equal(starts[0].selected.path.join('.'),'hand.tip')
       assert.ok(!rows.some(o=>o.type==='numericDragRefused'))
       const traces=rows.filter(o=>o.type==='numericActivationTrace'),activation=rows.find(o=>o.type==='numericActivationHostState'&&o.activationFrom?.epoch===inactive.epoch)
-      if(kind==='direct'){
+      if(kind==='direct'||kind==='held-positive'){
         assert.equal(starts[0].epoch,inactive.epoch+1)
         assert.ok(activation?.state.active&&activation.state.scope.revision===version)
         // If the native event loop delivered the offer before pointerdown,
         // the already-active route is valid; when down won, prove the exact
         // pending -> grant -> consumed lifecycle (not a stale retry).
+        if(kind==='held-positive')assert.equal(traces.length,3)
         if(traces.length){assert.deepEqual(traces.map(t=>t.stage),['pending','offer','consumed']);assert.equal(traces[0].epoch,inactive.epoch);assert.equal(traces[2].epoch,starts[0].epoch);assert.equal(traces[0].pointerId,traces[2].pointerId)}
       }else assert.equal(traces.length,0)
       assert.equal(doc.version,version);assert.equal(nativeChanges.length,changedCount)
@@ -2349,7 +2388,7 @@ const testNumericActivation=async()=>{
       write({step:label+' complete',version:doc.version,request:starts[0].request,source:edited,nativeChanges:nativeChanges.slice(changedCount),restoredGeneration:view.generation})
     }
     write({step:'TS direct first native ordinary drag, blank activation and active control exact Source/write/Undo/Redo PASS'})
-  }finally{listener.dispose()}
+  }finally{await cmd('nuinuiCAD.testTsCanvasNumericStart','release-activation');listener.dispose()}
 }
 const testNumericEpoch=async()=>{
   const doc=await open('drag-positional.ts'),initial=doc.getText(),version=doc.version
