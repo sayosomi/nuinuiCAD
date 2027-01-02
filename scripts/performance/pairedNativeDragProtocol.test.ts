@@ -14,7 +14,7 @@ const pointer=(sequence:number,at:number,buttons:number)=>({sequence,at,buttons,
 const frame=(sequence:number,at:number,kind:DragFrame["kind"]="preview",sourceVersion=10):DragFrame=>({gesture,inputSequence:sequence,paintId:`paint-${sequence}-${at}`,at,kind,sourceVersion,geometry:oracle.geometryAt(deltaAt(sequence)),surface,current:true});
 const rawFixture=():NativeDragRaw=>({clock:"webview",gesture,targetPath:"Motion.A",ordinary:true,admitted:true,zoom:1,surface,snapOff:true,writesBeforeRelease:0,
   down:pointer(0,100,1),moves:Array.from({length:60},(_,i)=>pointer(i+1,100+(i+1)*50,1)),up:pointer(61,4100,0),
-  driverPageOrigin:{x:25,y:40},driver:{clock:"driver",terminal:"native-release",downReturnedAt:10000,plannedStartAt:10000,dispatches:Array.from({length:60},(_,i)=>({sequence:i+1,plannedAt:10000+(i+1)*50,sentAt:10000+(i+1)*50,transportReturnedAt:10001+(i+1)*50,client:{x:pointAt(i+1).x+25,y:pointAt(i+1).y+40}})),upSentAt:14001,upReturnedAt:14002},
+  driverPageOrigin:{x:25,y:40},driver:{clock:"driver",transport:"sequential-playwright-mouse",terminal:"native-release",downReturnedAt:10000,plannedStartAt:10000,dispatches:Array.from({length:60},(_,i)=>({sequence:i+1,plannedAt:10000+(i+1)*50,sentAt:10000+(i+1)*50,transportReturnedAt:10001+(i+1)*50,client:{x:pointAt(i+1).x+25,y:pointAt(i+1).y+40}})),upSentAt:14001,upReturnedAt:14002},
   frames:[frame(1,170,"projected"),frame(20,1120),frame(40,2120),frame(60,3120)],unboundFormalFrames:[],postReleaseFrames:[],
   source:{gesture,operation:"native-release",beforeVersion:10,afterVersion:11,writes:1,beforeRootText:before,afterRootText:final,beforeSourceSha256:initialHash,afterSourceSha256:finalHash,webviewReceivedAt:4130,host:{clock:"extension-host",requestReceivedAt:50000,sourceWrittenAt:50007}},
   finalFrame:frame(60,4150,"formal",11),
@@ -25,14 +25,14 @@ test("actual frame correlation counts independent full dependent advances, separ
   const raw=rawFixture(),r=analyzeNativeDrag(raw,oracle);assert.equal(r.valid,true,JSON.stringify(r.problems));assert.equal(r.advances,4);
   assert.equal(r.firstAdvanceMs,20);assert.equal(r.lastMoveToMatchingFrameMs,20);assert.equal(r.longestNoAdvanceGapMs,1000);
   assert.equal(r.releaseToSourceNotificationMs,30);assert.equal(r.sourceRequestToNativeWriteMs,7);assert.equal(r.releaseToFinalFrameMs,50);
-  assert.equal(r.deliveredMoves,60);assert.equal(r.driverSentMoves,60);
+  assert.equal(r.deliveredMoves,60);assert.equal(r.driverSentMoves,60);assert.equal(r.deliveredSpanMs,2950);assert.equal(r.offeredSpanMs,2950);assert.equal(r.inStreamAdvances,3);assert.equal(r.holdAdvances,1);assert.equal(r.lastMatchPhase,"hold");assert.equal(r.dispatchLags.sendToAckMs.length,60);
 });
 
 test("zero complete dependent advancements is explicit missing timing and full stream gap, not a frame success",()=>{
   const raw=rawFixture(),base=oracle.geometryAt({x:0,y:0});
   raw.frames=[frame(10,620),frame(60,3120)].map(f=>({...f,geometry:base.map(row=>row.path==="Motion.A"?f.geometry.find(g=>g.path===row.path)!:row)}));
   const r=analyzeNativeDrag(raw,oracle);assert.equal(r.valid,true,JSON.stringify(r.problems));assert.equal(r.advances,0);assert.equal(r.partialFrames,2);
-  assert.equal(r.firstAdvanceMs,null);assert.equal(r.lastMoveToMatchingFrameMs,null);assert.equal(r.longestNoAdvanceGapMs,3000);assert.equal(r.releaseToFinalFrameMs,50);
+  assert.equal(r.firstAdvanceMs,null);assert.equal(r.lastMoveToMatchingFrameMs,null);assert.equal(r.longestNoAdvanceGapMs,2950);assert.equal(r.releaseToFinalFrameMs,50);
 });
 
 test("duplicates and coalesced delivered events are accounted without manufacturing additional frames",()=>{
@@ -109,7 +109,7 @@ test("unbound stationary formal paints are not motion advances and cannot hide a
 
 test("late final-motion preview may prove last matching timing, but stale repaint after current release is refused",()=>{
   const raw=rawFixture();raw.frames=raw.frames.slice(0,-1);raw.postReleaseFrames=[frame(60,4110)];
-  const result=analyzeNativeDrag(raw,oracle);assert(result.valid,JSON.stringify(result.problems));assert.equal(result.lastMoveToMatchingFrameMs,1010);
+  const result=analyzeNativeDrag(raw,oracle);assert(result.valid,JSON.stringify(result.problems));assert.equal(result.lastMoveToMatchingFrameMs,1010);assert.equal(result.lastMatchPhase,"post-release-preview");
   raw.postReleaseFrames=[frame(60,4140,"projected",11)];assert(analyzeNativeDrag(raw,oracle).valid,"exact released target projection before formal is distinct from stale paint");
   raw.postReleaseFrames=[frame(40,4140,"projected",11)];assert(analyzeNativeDrag(raw,oracle).problems.includes("stale-post-release-frame"));
   raw.postReleaseFrames=[frame(60,4160)];assert(analyzeNativeDrag(raw,oracle).problems.includes("stale-post-release-frame"));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { streamNativeDragPointer, type PointerStreamAbortReceipt } from "./pairedNativePointerStream";
+import { streamNativeDragPointer,streamOfferedNativeDragPointer, type PointerStreamAbortReceipt } from "./pairedNativePointerStream";
 
 test("native movement uses exactly 60 single pointer transports at absolute cadence; delayed transport never skips or retries",async()=>{
   let time=0,moved=0,downs=0,ups=0,cancelled=0;
@@ -33,4 +33,19 @@ test("predeclared cancel control sends native Escape exactly once before the act
   let time=0;const terminal:string[]=[];
   const receipt=await streamNativeDragPointer({move:async()=>{},down:async()=>{},up:async()=>{terminal.push("up");time++}},{x:0,y:0},{x:20,y:20},{terminal:"native-cancel",clock:{now:()=>time,wait:async ms=>{time+=ms}},cancelBeforeRelease:async()=>{terminal.push("Escape");time++}});
   assert.deepEqual(terminal,["Escape","up"]);assert.equal(receipt.terminal,"native-cancel");assert.equal(receipt.dispatches.length,60);assert(receipt.escapeSentAt!==undefined&&receipt.escapeReturnedAt!==undefined&&receipt.escapeReturnedAt<=receipt.upSentAt);
+});
+
+test("offered native transport does not wait for earlier acknowledgments, preserves planned sends and actual ack lags",async()=>{
+  let time=0;const pending:(()=>void)[]=[],sent:number[]=[],terminal:string[]=[];
+  const result=await streamOfferedNativeDragPointer({position:async()=>{},down:async()=>{},move:()=>{sent.push(time);return new Promise<void>(resolve=>{pending.push(resolve);if(pending.length===60)for(const ack of [...pending].reverse())ack()})},up:async()=>{terminal.push("up")}},
+    {x:0,y:0},{x:20,y:20},{clock:{now:()=>time,wait:async ms=>{time+=ms}},cancelBeforeRelease:async()=>{terminal.push("Escape")}});
+  assert.equal(result.transport,"offered-native-cdp");assert.deepEqual(sent,Array.from({length:60},(_,i)=>(i+1)*50));assert.deepEqual(result.dispatches.map(d=>d.sequence),Array.from({length:60},(_,i)=>i+1));
+  assert.equal(result.dispatches[0]!.transportReturnedAt-result.dispatches[0]!.sentAt,2950);assert.equal(result.upSentAt,4000);assert.deepEqual(terminal,["up"]);
+});
+
+test("offered transport refusal stops further sends and cancels only after all submitted acknowledgments",async()=>{
+  let time=0,moves=0;const terminal:string[]=[];let aborted:PointerStreamAbortReceipt|undefined;
+  await assert.rejects(streamOfferedNativeDragPointer({position:async()=>{},down:async()=>{},move:async()=>{if(++moves===5)throw Error("refused native dispatch")},up:async()=>{terminal.push("up")}},
+    {x:0,y:0},{x:20,y:20},{clock:{now:()=>time,wait:async ms=>{time+=ms}},cancelBeforeRelease:async()=>{terminal.push("Escape")},onAbort:r=>{aborted=r}}),/refused native dispatch/);
+  assert.equal(moves,5);assert.deepEqual(terminal,["Escape","up"]);assert.equal(aborted?.attemptedDispatches?.length,5);assert.equal(aborted?.completedDispatches.length,4);assert.equal(aborted?.cleanup,"cancelled-and-lifted");
 });

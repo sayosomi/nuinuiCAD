@@ -17,7 +17,9 @@ export type NativeDragRaw={clock:"webview";gesture:string;targetPath:string;admi
   source:DragSourceReceipt;finalFrame:DragFrame;reset:DragSourceReceipt;resetFrame:DragFrame};
 export type NativeDragOracle={scenario:PairedDragScenario;initialSourceSha256:string;verifyReleaseSource:(delta:DragPoint,beforeRootText:string,afterRootText:string)=>string|undefined;
   geometryAt:(delta:DragPoint)=>readonly PairedNamedGeometry[]};
-export type NativeDragAnalysis={valid:boolean;problems:string[];deliveredMoves:number;driverSentMoves:number;advances:number;partialFrames:number;duplicateFrames:number;staleFrames:number;
+export type NativeDragAnalysis={valid:boolean;problems:string[];driverTransport:PointerStreamDriverReceipt["transport"];deliveredMoves:number;driverSentMoves:number;advances:number;inStreamAdvances:number;holdAdvances:number;partialFrames:number;duplicateFrames:number;staleFrames:number;
+  offeredSpanMs:number|null;offeredDownToLastSendMs:number|null;deliveredSpanMs:number|null;deliveredDownToLastMoveMs:number|null;deliveredLastMoveToReleaseMs:number|null;
+  dispatchLags:{plannedToSendMs:readonly number[];plannedToAckMs:readonly number[];sendToAckMs:readonly number[]};lastMatchPhase:"stream"|"hold"|"post-release-preview"|null;
   firstAdvanceMs:number|null;longestNoAdvanceGapMs:number|null;lastMoveToMatchingFrameMs:number|null;releaseToSourceNotificationMs:number|null;
   sourceRequestToNativeWriteMs:number|null;releaseToFinalFrameMs:number|null;raw:NativeDragRaw};
 const finite=(n:number)=>Number.isFinite(n)&&n>=0;
@@ -50,20 +52,20 @@ export function inspectNativeDragPointerStream(raw:NativeDragPointerRaw,terminal
   const problems:string[]=[];const fail=(reason:string)=>{if(!problems.includes(reason))problems.push(reason)};const base=raw.down.sourceVersion;
   const sent=raw.driver.dispatches,driverSentMoves=sent.length;
   const localClient=(p:DragPoint):DragPoint=>({x:p.x-raw.driverPageOrigin.x,y:p.y-raw.driverPageOrigin.y});
-  if(raw.driver.clock!=="driver"||raw.driver.terminal!==terminal||driverSentMoves!==PAIRED_NATIVE_DRAG_PLAN.moves||raw.driver.plannedStartAt!==raw.driver.downReturnedAt)fail("driver-move-count");
-  let previousTransport=raw.driver.plannedStartAt;
+  if(raw.driver.clock!=="driver"||!["sequential-playwright-mouse","offered-native-cdp"].includes(raw.driver.transport)||raw.driver.terminal!==terminal||driverSentMoves!==PAIRED_NATIVE_DRAG_PLAN.moves||raw.driver.plannedStartAt!==raw.driver.downReturnedAt)fail("driver-move-count");
+  let previousTransport=raw.driver.plannedStartAt,previousSend=raw.driver.plannedStartAt,latestAck=raw.driver.plannedStartAt;
   for(const [i,d] of sent.entries()){
     if(d.sequence!==i+1||d.plannedAt!==raw.driver.plannedStartAt+(i+1)*PAIRED_NATIVE_DRAG_PLAN.intervalMs||!finite(d.sentAt)||!finite(d.transportReturnedAt)||
-      d.sentAt<d.plannedAt||d.sentAt<previousTransport||d.transportReturnedAt<d.sentAt)fail("driver-cadence");
+      d.sentAt<d.plannedAt||d.sentAt<previousSend||raw.driver.transport==="sequential-playwright-mouse"&&d.sentAt<previousTransport||d.transportReturnedAt<d.sentAt)fail("driver-cadence");
     const local=localClient(d.client),t=(i+1)/PAIRED_NATIVE_DRAG_PLAN.moves;
     if(!Number.isFinite(local.x)||!Number.isFinite(local.y)||Math.hypot(local.x-raw.down.client.x-PAIRED_DRAG_DELTA.x*raw.zoom*t,local.y-raw.down.client.y+PAIRED_DRAG_DELTA.y*raw.zoom*t)>1)fail("driver-planned-position");
-    previousTransport=d.transportReturnedAt;
+    previousTransport=d.transportReturnedAt;previousSend=d.sentAt;latestAck=Math.max(latestAck,d.transportReturnedAt);
   }
   if(terminal==="native-release"){
-    if(raw.driver.escapeSentAt!==undefined||raw.driver.escapeReturnedAt!==undefined||raw.driver.upSentAt<previousTransport+PAIRED_NATIVE_DRAG_PLAN.settleMs)fail("driver-release-hold");
+    if(raw.driver.escapeSentAt!==undefined||raw.driver.escapeReturnedAt!==undefined||raw.driver.upSentAt<latestAck+PAIRED_NATIVE_DRAG_PLAN.settleMs)fail("driver-release-hold");
   }else{
     const {escapeSentAt,escapeReturnedAt}=raw.driver;
-    if(escapeSentAt===undefined||escapeReturnedAt===undefined||!finite(escapeSentAt)||!finite(escapeReturnedAt)||escapeSentAt<previousTransport+PAIRED_NATIVE_DRAG_PLAN.settleMs||escapeReturnedAt<escapeSentAt||raw.driver.upSentAt<escapeReturnedAt)fail("driver-cancel-order");
+    if(escapeSentAt===undefined||escapeReturnedAt===undefined||!finite(escapeSentAt)||!finite(escapeReturnedAt)||escapeSentAt<latestAck+PAIRED_NATIVE_DRAG_PLAN.settleMs||escapeReturnedAt<escapeSentAt||raw.driver.upSentAt<escapeReturnedAt)fail("driver-cancel-order");
   }
   if(!finite(raw.driver.upSentAt)||!finite(raw.driver.upReturnedAt)||raw.driver.upReturnedAt<raw.driver.upSentAt)fail("driver-release-hold");
   if(!raw.moves.length||raw.moves.length>driverSentMoves)fail("delivered-moves");
@@ -154,7 +156,7 @@ export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):Nat
   }
   let longestNoAdvanceGapMs:number|null=null;
   if(firstMove&&lastMove){
-    const edges=[raw.down.at,...advanceTimes.filter(t=>t<=lastMove.at),lastMove.at];
+    const edges=[firstMove.at,...advanceTimes.filter(t=>t>=firstMove.at&&t<=lastMove.at),lastMove.at];
     longestNoAdvanceGapMs=Math.max(...edges.slice(1).map((t,i)=>t-edges[i]!));
   }
   if(!expectedSource||!validReceipt(raw.source,raw.gesture,"native-release",base,oracle.initialSourceSha256,expectedSource)||raw.source.webviewReceivedAt<raw.up.at)fail("native-release-source-receipt");
@@ -163,7 +165,13 @@ export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):Nat
   if(!expectedSource||raw.reset.beforeRootText!==raw.source.afterRootText||raw.reset.afterRootText!==raw.source.beforeRootText||!validReceipt(raw.reset,raw.gesture,"native-undo",base+1,expectedSource,oracle.initialSourceSha256)||raw.reset.webviewReceivedAt<raw.finalFrame.at||
     raw.resetFrame.gesture!==raw.gesture||raw.resetFrame.kind!=="formal"||!raw.resetFrame.current||raw.resetFrame.sourceVersion!==base+2||!raw.resetFrame.paintId||seenPaint.has(raw.resetFrame.paintId)||raw.resetFrame.paintId===raw.finalFrame.paintId||
     !finite(raw.resetFrame.at)||raw.resetFrame.at<raw.reset.webviewReceivedAt||!sameSurface(raw.resetFrame.surface,raw.surface)||!verifyPairedDragRows(raw.resetFrame.geometry,initial))fail("native-undo-reset");
-  return {valid:problems.length===0,problems,deliveredMoves:raw.moves.length,driverSentMoves,advances:advanceTimes.length,partialFrames,duplicateFrames,staleFrames,
+  const firstSent=raw.driver.dispatches[0],lastSent=raw.driver.dispatches.at(-1);
+  const inStreamAdvances=lastMove?advanceTimes.filter(t=>t<=lastMove.at).length:0,holdAdvances=advanceTimes.length-inStreamAdvances;
+  return {valid:problems.length===0,problems,driverTransport:raw.driver.transport,deliveredMoves:raw.moves.length,driverSentMoves,advances:advanceTimes.length,inStreamAdvances,holdAdvances,partialFrames,duplicateFrames,staleFrames,
+    offeredSpanMs:firstSent&&lastSent?lastSent.sentAt-firstSent.sentAt:null,offeredDownToLastSendMs:lastSent?lastSent.sentAt-raw.driver.downReturnedAt:null,
+    deliveredSpanMs:firstMove&&lastMove?lastMove.at-firstMove.at:null,deliveredDownToLastMoveMs:lastMove?lastMove.at-raw.down.at:null,deliveredLastMoveToReleaseMs:lastMove?raw.up.at-lastMove.at:null,
+    dispatchLags:{plannedToSendMs:raw.driver.dispatches.map(d=>d.sentAt-d.plannedAt),plannedToAckMs:raw.driver.dispatches.map(d=>d.transportReturnedAt-d.plannedAt),sendToAckMs:raw.driver.dispatches.map(d=>d.transportReturnedAt-d.sentAt)},
+    lastMatchPhase:lastMove&&lastMatchingAt!==null?lastMatchingAt<=lastMove.at?"stream":lastMatchingAt<=raw.up.at?"hold":"post-release-preview":null,
     firstAdvanceMs:firstMove&&advanceTimes.length?advanceTimes[0]!-firstMove.at:null,longestNoAdvanceGapMs,
     lastMoveToMatchingFrameMs:lastMove&&lastMatchingAt!==null?lastMatchingAt-lastMove.at:null,
     releaseToSourceNotificationMs:problems.includes("native-release-source-receipt")?null:raw.source.webviewReceivedAt-raw.up.at,

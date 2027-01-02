@@ -9,7 +9,7 @@ import {preparePairedDragFixture,verifyPairedDragReleaseSource,PAIRED_DRAG_TARGE
 import {analyzeNativeDrag,verifyPairedDragRows,verifyCancelledNativeDrag,type NativeDragRaw,type UnboundFormalDragFrame} from "./pairedNativeDragProtocol";
 import {installPairedOuterFocusTrace} from "./pairedOuterFocusTrace";
 import {calibrateNativeDragPointer} from "./pairedNativeDragCalibration";
-import {streamNativeDragPointer,type PointerDispatchReceipt,type PointerStreamAbortReceipt} from "./pairedNativePointerStream";
+import {streamNativeDragPointer,streamOfferedNativeDragPointer,cdpNativePointerTransport,type PointerDispatchReceipt,type PointerStreamAbortReceipt} from "./pairedNativePointerStream";
 import {browserPaintFrame,pairedDragSourceReceipts,firstCurrentFormalDragFrame,type DragHostSnapshot} from "./pairedNativeDragReceipt";
 import {packDragEvidence,type PairedDragGeometryArchive} from "./pairedDragGeometryArchive";
 import type {DragCohortSide,DragCohortSlot,DragCohortResult,DragBackendCounters} from "./pairedNativeDragCohort";
@@ -90,7 +90,8 @@ export async function openPairedNativeDragHost(options:Options):Promise<PairedNa
           const {driverPageOrigin,start,end}=calibrateNativeDragPointer(canvasBox,localBox,initial.surface,{zoom:initial.zoom,...initial.viewport},PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA);partial.pointerCalibration={canvasBox,localBox,start,end,driverPageOrigin};
           const outerTrace=await installOuterFocusTrace(workbenchFrame),wrapperTrace=await installOuterFocusTrace(wrapperFrame);readOuterFocus=async()=>({workbench:await outerTrace(),wrapper:await wrapperTrace()});
           const gesture=randomUUID(),armed=await canvas.evaluate((el,arm)=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.arm(arm),{gesture,targetPath:"Motion.A",sourceVersion:before.version});assert(armed);
-          const driver=await streamNativeDragPointer(window.mouse,start,end,{terminal:slot.operation==="cancel"?"native-cancel":"native-release",cancelBeforeRelease:()=>window.keyboard.press("Escape"),onDispatch:d=>dispatches.push(d),onAbort:a=>{abort=a}});partial.driver=driver;
+          const streamOptions={terminal:slot.operation==="cancel"?"native-cancel" as const:"native-release" as const,cancelBeforeRelease:()=>window.keyboard.press("Escape"),onDispatch:(d:PointerDispatchReceipt)=>dispatches.push(d),onAbort:(a:PointerStreamAbortReceipt)=>{abort=a}};
+          const driver=persistent?await streamOfferedNativeDragPointer(cdpNativePointerTransport(cdp),start,end,streamOptions):await streamNativeDragPointer(window.mouse,start,end,streamOptions);partial.driver=driver;
           let metrics:DragCohortResult["metrics"],backendCounters:DragBackendCounters|undefined;
           if(slot.operation==="cancel"){
             await wait(async()=>{const status=await canvas.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.diagnostics());return status?.lastNativeEscape&&status.lastUnboundFormalAt!==undefined&&status.lastUnboundFormalAt>=status.lastNativeEscape.at?status:undefined},"actual native Escape restored current formal frame");

@@ -428,10 +428,21 @@ idle Mac requirements above. The predeclared schedule is two independent
 native Escape controls (legacy then TS) followed by 3 warm-up and 21
 measured release/Undo cycles per side, alternating AB/BA order. Both
 persistent Hosts retain the same actual Webview and canonical native Source
-document throughout. Each gesture delivers 60 native Mouse moves on a
-fixed 50ms driver cadence and a fixed 1s hold; actual delivered moves and
-transport delays are retained, with no wait on each geometry evaluation,
-no discarded planned input and no performance threshold. Release requires
+document throughout. Each persistent gesture offers 60 native Chromium `Input.dispatchMouseEvent`
+commands on one isolated workbench CDP session, at absolute 50ms driver
+intervals without awaiting earlier acknowledgments. This is the underlying
+Playwright Mouse native input route, not DOM event synthesis. The driver's
+physical CSS coordinates are the actual page-space Canvas rect origin plus
+the renderer's exact logical viewport transform; native pointer observations
+must match the ordered planned stream and final position. The driver awaits
+all known acknowledgments before a fixed 1s hold and actual end-position
+release, never replaying uncertain transport. The single diagnostic/smoke
+entry keeps the original sequential Playwright Mouse transport. Both engines
+receive the same intended offered recipe, **not an assumption of equal
+realized input delivery**. Actual offered span, renderer-delivered span,
+coalesced moves, planned-to-send/ack and send-to-ack lag are retained and
+reported separately. There is no product evaluation wait per movement, no
+replacement of refused input and no performance threshold. Release requires
 one exact native Source write, current formal next-rAF and exact native
 Undo restoration before the next slot. Escape is a separate zero-write
 control with actual current restored geometry and a 1s post-restoration
@@ -441,13 +452,17 @@ The raw evidence distinguishes a complete dependent advancing paint from
 partial projections, duplicates and unbound stationary redraws. No later
 pointer may relabel an earlier Worker result. A genuine release-phase
 projection is not the final current source frame; stale or regressing
-publication refuses the cohort. First advance, longest movement gap,
-last-move-to-matching-motion-frame, release-to-Source notification and
+publication refuses the cohort. First advance and longest movement gap use the first delivered move as
+origin; in-stream vs post-last-move hold advances are separate. Actual
+last-move-to-matching-motion-frame (stream/hold/late preview), release-to-Source notification and
 release-to-current formal frame use the Webview clock; Host request-to-write
 uses only the Host clock. No cross-clock subtraction or physical scanout
 claim is made. Zero complete advances is an observed outcome, not a zero
 latency; unavailable first/last-match metrics stay null with separate
-availability counts. TS motion-frame Part trace and retained Worker
+availability counts. Per-trial and pooled offered-dispatch lag summaries
+explicitly name their sample units. The test-only passive painter/geometry
+normalization and evidence overhead remains instrumentation; no claim of
+uninstrumented operation throughput is made. TS motion-frame Part trace and retained Worker
 request/response counts are actual observations; unobserved legacy Rust,
 native construction and IPC-byte counters stay unavailable. In persistent
 capture, redundant test-only full-frame IPC is suppressed (the ordinary

@@ -50,14 +50,16 @@ export function validateNativeDragCohort(mode:DragCohortMode,results:readonly Dr
     const prior=previous.get(result.slot.side);if(prior){assert.equal(result.hostId,prior.hostId);assert.equal(result.documentId,prior.documentId);assert.equal(result.beforeVersion,prior.afterVersion)}
     if(result.slot.operation==="release"){
       assert(result.metrics?.valid&&result.metrics.driverSentMoves===PAIRED_NATIVE_DRAG_PLAN.moves&&result.backendCounters);
+      assert.equal(result.metrics.driverTransport,dragCohortPersistent(mode)?"offered-native-cdp":"sequential-playwright-mouse");
+      for(const lags of Object.values(result.metrics.dispatchLags))assert(lags.length===PAIRED_NATIVE_DRAG_PLAN.moves&&lags.every(n=>Number.isFinite(n)&&n>=0));
       for(const count of Object.values(result.backendCounters))assert(count===null||Number.isSafeInteger(count)&&count>=0);
     }else {assert.equal(result.metrics,undefined,"cancel control must not enter timing distribution");assert.equal(result.backendCounters,undefined); }
     previous.set(result.slot.side,result);
   }
   if(previous.size===2){assert.notEqual(previous.get("legacy")!.hostId,previous.get("typescript")!.hostId);assert.notEqual(previous.get("legacy")!.documentId,previous.get("typescript")!.documentId)}
 }
-const timingKeys=["firstAdvanceMs","longestNoAdvanceGapMs","lastMoveToMatchingFrameMs","releaseToSourceNotificationMs","sourceRequestToNativeWriteMs","releaseToFinalFrameMs"] as const;
-const countKeys=["deliveredMoves","driverSentMoves","advances","partialFrames","duplicateFrames","staleFrames"] as const;
+const timingKeys=["offeredSpanMs","offeredDownToLastSendMs","deliveredSpanMs","deliveredDownToLastMoveMs","deliveredLastMoveToReleaseMs","firstAdvanceMs","longestNoAdvanceGapMs","lastMoveToMatchingFrameMs","releaseToSourceNotificationMs","sourceRequestToNativeWriteMs","releaseToFinalFrameMs"] as const;
+const countKeys=["deliveredMoves","driverSentMoves","advances","inStreamAdvances","holdAdvances","partialFrames","duplicateFrames","staleFrames"] as const;
 /** Protected measurement callers only. Null is an explicitly unavailable
  * observation (for example zero complete advances), not a failed/replaced
  * trial and never a manufactured zero latency. */
@@ -69,6 +71,9 @@ export function summarizeNativeDragMeasurement(mode:DragCohortMode,results:reado
     const counts=Object.fromEntries(countKeys.map(key=>[key,calculateBenchmarkStatistics(rows.map(r=>r[key]))]));
     const backendKeys=Object.keys(measured[0]!.backendCounters!) as (keyof DragBackendCounters)[];
     const backend=Object.fromEntries(backendKeys.map(key=>{const values=measured.flatMap(r=>r.backendCounters![key]===null?[]:[r.backendCounters![key]!]);return [key,{attempts:measured.length,available:values.length,unavailable:measured.length-values.length,statistics:values.length?calculateBenchmarkStatistics(values):null}]}));
-    return [side,{measuredAttempts:rows.length,timing,counts,backend}];
+    const lagKeys=["plannedToSendMs","plannedToAckMs","sendToAckMs"] as const;
+    const dispatchLags=Object.fromEntries(lagKeys.map(key=>{const samples=rows.flatMap(r=>r.dispatchLags[key]);return [key,{measuredTrials:rows.length,offeredDispatches:samples.length,pooledDispatchStatistics:calculateBenchmarkStatistics(samples),perTrialP95Statistics:calculateBenchmarkStatistics(rows.map(r=>calculateBenchmarkStatistics(r.dispatchLags[key]).p95))}]}));
+    const lastMatchPhases=Object.fromEntries((["stream","hold","post-release-preview",null] as const).map(phase=>[phase??"unavailable",rows.filter(r=>r.lastMatchPhase===phase).length]));
+    return [side,{measuredAttempts:rows.length,timing,counts,backend,dispatchLags,lastMatchPhases}];
   }));
 }
