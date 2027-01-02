@@ -4838,6 +4838,14 @@ const testForeignHistory=async()=>{
     assert.equal((await sameDocumentNativeFrame(child)).scope.session,childScope.session)
     assert.equal(rootDoc.version,rootVersion);assert.equal(rootDoc.getText(),original)
     assert.deepEqual(writes.map(row=>row.uri),[child.uri.toString(),child.uri.toString(),child.uri.toString()])
+    if(process.env.NUI_TS_NATIVE_HISTORY_ALIAS==='1'){
+      for(const doc of [rootDoc,child]){
+        const actual=fs.realpathSync(doc.uri.fsPath)
+        assert.notEqual(doc.uri.fsPath,actual)
+        assert.deepEqual(vscode.workspace.textDocuments.filter(d=>d.uri.scheme==='file'&&fs.existsSync(d.uri.fsPath)&&fs.realpathSync(d.uri.fsPath)===actual),[doc],'one exact native document for workspace alias')
+      }
+      write({step:'foreign workspace alias exact root and target native URI',root:rootDoc.uri.toString(),target:child.uri.toString()})
+    }
     await child.save();await cmd('workbench.action.closeAllEditors')
     const missingRoot=await open('history-no-entry-root.ts'),missing=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'history-no-entry.ts')))
     const missingVersion=missing.version,missingRootVersion=missingRoot.version

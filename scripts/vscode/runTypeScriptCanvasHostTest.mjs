@@ -56,8 +56,11 @@ for(const testScenario of scenario.length?[selectedScenario]:['canvas','freshPic
 
 async function runHost(testScenario){
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
-const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
+const aliasHistory=process.env.NUI_TS_NATIVE_HISTORY_ALIAS==='1'
+if(aliasHistory)assert.ok(customHistoryPrototype&&process.platform==='darwin'&&scratch.startsWith('/private/var/'),'explicit actual native workspace directory alias')
+const workspace=join(aliasHistory?scratch.slice('/private'.length):scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
+if(aliasHistory)assert.notEqual(workspace,realpathSync(workspace));
 if(testScenario==='selectiveMultifile')cpSync(join(repository,'test/fixtures/selective-multifile'),join(workspace,'multifile'),{recursive:true});
 writeFileSync(join(workspace,'preview-artifact.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
 import {width} from './preview-width.ts'
