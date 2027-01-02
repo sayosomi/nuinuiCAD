@@ -2646,7 +2646,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             raw.sourceFingerprint===accepted.fingerprint&&published===lastAccepted&&published?.sites&&accepted.version===document.version&&current(false)){
             const buffers=privateBufferPaths(published)
             if(buffers.size===accepted.buffers.size&&[...accepted.buffers].every(([file,b])=>buffers.get(file)===b.doc&&!b.doc.isClosed&&b.doc.version===b.version)){
-              latestObservation={...raw,hostReceivedAt:receivedAt,hostPanelOpenedAt:pairedPanelOpenedAt,hostReadyAt:pairedReadyAt,sourceVersion:accepted.version}
+              latestObservation={...raw,hostReceivedAt:receivedAt,hostAcceptedAt:performance.now(),hostPanelOpenedAt:pairedPanelOpenedAt,hostReadyAt:pairedReadyAt,sourceVersion:accepted.version}
               pickHistory.push(latestObservation)
             }
           }

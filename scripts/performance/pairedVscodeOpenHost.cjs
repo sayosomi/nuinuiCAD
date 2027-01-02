@@ -47,7 +47,7 @@ exports.run=async()=>{
       const commandAt=now()
       await cmd('nuinuiCAD.openCanvas')
       const observed=await frame(config.beforeFingerprint)
-      assert(observed.hostReceivedAt>=observed.hostReadyAt&&observed.hostReadyAt>=observed.hostPanelOpenedAt&&observed.hostPanelOpenedAt>=commandAt)
+      assert(observed.hostAcceptedAt>=observed.hostReceivedAt&&observed.hostReceivedAt>=observed.hostReadyAt&&observed.hostReadyAt>=observed.hostPanelOpenedAt&&observed.hostPanelOpenedAt>=commandAt)
       opens.push({phase,index,commandAt,...observed})
       // Persist success of every completed sample even if the next fails.
       fs.writeFileSync(config.progressPath,JSON.stringify({hostPid:process.pid,opens,sourceEdits},null,2))
@@ -81,7 +81,7 @@ exports.run=async()=>{
         const observed=await frame(config.afterFingerprint)
         assert.equal(observed.documentId,previous.documentId);assert(observed.generation>previous.generation)
         assert.equal(observedChanges,1);assert(sourceCommitAt>=inputAt&&observed.hostReceivedAt>=sourceCommitAt)
-        sourceEdits.push({inputAt,sourceCommitAt,beforeVersion,afterVersion:doc.version,sourceWrites:observedChanges,...observed})
+        sourceEdits.push({inputAt,sourceCommitAt,beforeVersion,afterVersion:doc.version,sourceWrites:observedChanges,bufferSourceText:doc.getText(),...observed})
       }finally{listener.dispose()}
     }
     fs.writeFileSync(config.resultPath,JSON.stringify({status:'complete',hostPid:process.pid,mode:config.mode,opens,sourceEdits},null,2))

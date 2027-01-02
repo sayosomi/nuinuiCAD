@@ -25,9 +25,9 @@ const settings=JSON.stringify({"workbench.startupEditor":"none","workbench.color
 type Side="legacy"|"typescript";
 type Mode="cold"|"warm";
 type TsFrame={phase:"prime"|"warmup"|"measured";index:number;generation:number;documentId:string;sourceFingerprint:string;sourceVersion:number;
-  commandAt:number;hostReceivedAt:number;hostReadyAt:number;hostPanelOpenedAt:number;drawToRafMs:number;geometry:PairedCanvasGeometry;
+  commandAt:number;hostReceivedAt:number;hostAcceptedAt:number;hostReadyAt:number;hostPanelOpenedAt:number;drawToRafMs:number;geometry:PairedCanvasGeometry;
   surface:BenchmarkRenderSurface;webviewUserAgent:string;partEvaluations?:number;partReuses?:number;nativeConstructions?:number};
-type TsSourceEdit=TsFrame&{inputAt:number;sourceCommitAt:number;beforeVersion:number;afterVersion:number;sourceWrites:number};
+type TsSourceEdit=TsFrame&{inputAt:number;sourceCommitAt:number;beforeVersion:number;afterVersion:number;sourceWrites:number;bufferSourceText:string};
 type TsRun={status:"complete"|"failed";mode:Mode;hostPid:number;opens:TsFrame[];sourceEdits:TsSourceEdit[];error?:string};
 type RawRun={side:Side;mode:Mode;data:CanvasOpenHostRunResult|TsRun;driverElapsedToResultMs:number;windowContentSize:readonly number[]};
 
@@ -81,11 +81,11 @@ async function main(){
           ...(side==="legacy"?{NUINUICAD_VSCODE_CANVAS_OPEN_CAPTURE_CONFIG:JSON.stringify(legacyConfig)}:{NUINUICAD_VSCODE_PAIRED_CAPTURE:"1"})}});
       const win=await app.firstWindow({timeout:30000});
       const cd=await win.context().newCDPSession(win);await cd.send("Emulation.setFocusEmulationEnabled",{enabled:true});
-      // Previous same-Mac UI calibration: different shell chrome requires
-      // different content sizes for the same CSS Canvas. This is setup
-      // before any measured panel opens, and actual surface equality is
-      // mandatory below. Never resize/retry a failed sample.
-      const requested=side==="legacy"?[1440,900]:[1500,804];
+      // Same-Mac setup calibration from the initial protocol smoke:
+      // legacy 1440x900 -> 393x777 Canvas, TS 1500x804 -> 423x677.
+      // Different shell chrome needs different fixed content sizes.
+      // Actual surface equality is mandatory; no sample is resized/retried.
+      const requested=side==="legacy"?[1500,800]:[1500,804];
       windowContentSize=await app.evaluate(({BrowserWindow},size)=>{
         const target=BrowserWindow.getAllWindows().find((w:{isVisible:()=>boolean})=>w.isVisible())??BrowserWindow.getAllWindows()[0]!;
         target.setContentSize(size[0]!,size[1]!);return target.getContentSize();
@@ -161,7 +161,7 @@ async function main(){
     const trials:PairedOperationTrial[]=[];let surface:BenchmarkRenderSurface|undefined,userAgent:string|undefined;
     for(const run of rawRuns.filter(r=>r.side===side)){
       const after=JSON.parse(readFileSync(join(output,side+"-"+run.mode,"source-after.json"),"utf8")) as [string,string][];
-      assert.equal(sourceFingerprint(new Map(after)),side==="typescript"&&run.mode==="warm"?pair.afterEdit.typescript:pair.sourceSha256[side],"actual isolated Source graph after capture");
+      assert.equal(sourceFingerprint(new Map(after)),pair.sourceSha256[side],"actual on-disk Source graph must remain unchanged in unsaved-edit smoke");
       if(side==="legacy"){
         const data=run.data as CanvasOpenHostRunResult;
         assert(data.pairedSamples);
@@ -194,12 +194,14 @@ async function main(){
           trials.push({...s,ordinal,hostId:String(data.hostPid),operationId:frameToken,rawEvidenceSha256:hash(JSON.stringify(raw)),recipeSha256,status:"complete",
             inputOutcomes:["accepted"],sourceWrites:0,beforeSourceGraphSha256:raw.sourceFingerprint,afterSourceGraphSha256:raw.sourceFingerprint,beforeVersion:raw.sourceVersion,afterVersion:raw.sourceVersion,
             finalFrame:{token:frameToken,current:true,sourceVersion:raw.sourceVersion,sourceGraphSha256:raw.sourceFingerprint,geometrySha256,surface:raw.surface},
-            milestones:{clock:"extension-host",input:raw.hostPanelOpenedAt,firstResponse:raw.hostReadyAt,currentRaf:raw.hostReceivedAt,sourceCommit:null},
+            milestones:{clock:"extension-host",input:raw.hostPanelOpenedAt,firstResponse:raw.hostReadyAt,currentRaf:raw.hostAcceptedAt,sourceCommit:null},
             counters:{partEvaluations:raw.partEvaluations??null,partReuses:raw.partReuses??null,nativeConstructions:raw.nativeConstructions??null},
             phases:{"webview.drawToRaf":{clock:"webview",status:"complete",ms:raw.drawToRafMs},"host.commandToPanel":{clock:"extension-host",status:"complete",ms:raw.hostPanelOpenedAt-raw.commandAt}}});
         }
         for(const edit of data.sourceEdits){
           assert.equal(edit.sourceFingerprint,pair.afterEdit.typescript);
+          const actualBuffer=new Map(pair.typescriptFiles.map(([path,text])=>[path,path==="imported-root.ts"?edit.bufferSourceText:text]));
+          assert.equal(sourceFingerprint(actualBuffer),pair.afterEdit.typescript,"actual unsaved buffer and unchanged dependency");
           assert.equal(verifyImportedPairGeometry(edit.geometry.rows,pair.changedGeometry),pair.afterGeometrySha256);
           assert.equal(edit.sourceWrites,1);assert.equal(edit.afterVersion,edit.beforeVersion+1);
         }
