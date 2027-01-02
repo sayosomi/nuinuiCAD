@@ -8390,3 +8390,94 @@ export const view=canvas({draw:()=>Draw({})})`
     assert.equal(inspectColdComputedTopology(candidate.selective!,next,entry,auth(next),'entry.ts',source.indexOf('hidden=offset')),undefined)
   }
 }))
+
+test('actual isolated Chromium cold probe uses exact current independent session and leaves accepted Canvas untouched',()=>withSourceWorker(async page=>{
+  const {prepareColdComputedProbe,verifyColdComputedProbe}=await import('../src/compiler.ts')
+  const {decodeColdProbeReceipt}=await import('@nuinuicad/sdk/development')
+  const text=`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const scalar=2+3
+ const base=point(scalar,0)
+ const hidden=offset({from:base,dx:scalar,dy:2})
+ const visible=point(90,90)
+ const poison=point(1/0,0)
+ return {drawing:{visible}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'actual-cold-probe',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]},authority=auth(snapshot)
+  const baseline=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  const setup=(slot:number,forged=false)=>page.evaluate(({slot,baseline,wasm,forged})=>window.patternTest.coldSetup(slot,baseline,wasm,forged),{slot,baseline,wasm:wasmBase64,forged})
+  const issue=(slot:number,offset:number)=>page.evaluate(({slot,offset})=>window.patternTest.coldIssue(slot,'entry.ts',offset),{slot,offset})
+  const prepare=async(slot:number,offset:number)=>{
+    const intent=await issue(slot,offset);assert.ok(intent)
+    return prepareColdComputedProbe(baseline.selective!,snapshot,entry,authority,'entry.ts',offset,Uint8Array.from(wasm),intent)
+  }
+  const run=(slot:number,prepared:Awaited<ReturnType<typeof prepare>>,offset=prepared.offset,bytes=wasmBase64)=>page.evaluate(({slot,prepared,offset,wasm})=>window.patternTest.coldRun(slot,prepared,wasm,'entry.ts',offset),{slot,prepared,offset,wasm:bytes})
+  const state=(slot:number)=>page.evaluate(slot=>window.patternTest.coldState(slot),slot)
+  const base=text.indexOf('base=point'),hidden=text.indexOf('hidden=offset'),poison=text.indexOf('poison=point')
+  const initial=await setup(0),separate=await setup(1)
+  for(const result of [initial,separate]){
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    assert.equal(result.demand?.counts.constructions,1)
+    assert.deepEqual(result.canvasGeometry,[{path:['visible'],kind:'point',point:{x:90,y:90}}])
+  }
+  assert.equal(await issue(0,text.indexOf('visible=point')),undefined)
+  const ordinaryText=text.replace('point(1/0,0)','point(99,99)').replace('drawing:{visible}','drawing:{visible,base,hidden}')
+  const ordinarySnapshot={...snapshot,revision:'ordinary',files:[{path:'entry.ts',text:ordinaryText}]}
+  const ordinary=await preparePattern(ordinarySnapshot,entry,auth(ordinarySnapshot),{canvasPreview:true})
+  const oracle=await page.evaluate(({ordinary,wasm,authority})=>window.patternTest.coldOracle(ordinary,wasm,authority),{ordinary,wasm:wasmBase64,authority:auth(ordinarySnapshot)})
+  if(oracle.status!=='success')assert.fail(JSON.stringify(oracle))
+  const independentlyPrepared=await Promise.all([prepare(0,base),prepare(1,hidden)])
+  for(const [slot,at,name,count] of [[0,base,'base',1],[1,hidden,'hidden',2]] as const){
+    const prepared=independentlyPrepared[slot]!
+    const wrong=await run(slot===0?1:0,prepared);assert.equal(wrong.result,undefined)
+    const result=await run(slot,prepared);assert.ok(result.result)
+    const expected:CanvasGeometry|undefined=oracle.canvasGeometry?.find(g=>g.path[0]===name)
+    assert.ok(expected);assert.deepEqual(result.overlay?.geometry,{...expected,path:[]})
+    assert.equal(result.current,true);assert.equal(result.readUnchanged,true);assert.equal(result.ordinaryReveals,undefined)
+    const receipt=decodeColdProbeReceipt(result.result.reply.coldProbeWire)
+    assert.equal(receipt.counts.dispatches,count);assert.deepEqual(receipt.work.map(row=>row.site).sort(),[...prepared.target.producers].sort())
+    assert.deepEqual(verifyColdComputedProbe(prepared,baseline.selective!,snapshot,entry,authority,'entry.ts',at,Uint8Array.from(wasm),result.result.reply),result.overlay)
+    const replay=await run(slot,prepared);assert.equal(replay.result,undefined);assert.deepEqual(replay.overlay,result.overlay)
+  }
+  const changed=await prepare(0,hidden),badBytes=Buffer.from(wasm);badBytes[0]=badBytes[0]!^1
+  const beforeMismatch=await state(0)
+  const mismatch=await run(0,changed,hidden,badBytes.toString('base64'));assert.equal(mismatch.result,undefined);assert.equal(mismatch.current,true)
+  assert.deepEqual(mismatch.traffic,beforeMismatch.traffic)
+  assert.equal((await run(0,changed)).result,undefined,'invalid exact-intent attempt cannot be reused')
+  const wrongCaret=await prepare(0,hidden);assert.equal((await run(0,wrongCaret,base)).result,undefined)
+  for(const tamper of [
+    (p:Awaited<ReturnType<typeof prepare>>)=>({...p,bundle:p.bundle+'\n// changed'}),
+    (p:Awaited<ReturnType<typeof prepare>>)=>({...p,predecessorBundleHash:'0'.repeat(64)}),
+    (p:Awaited<ReturnType<typeof prepare>>)=>({...p,plan:{...p.plan,identity:{...p.plan.identity,entry:{...p.plan.identity.entry,exportName:'other'}}}}),
+  ]){
+    const exact=await prepare(0,hidden),before=await state(0),refused=await run(0,tamper(exact))
+    assert.equal(refused.result,undefined);assert.deepEqual(refused.traffic,before.traffic);assert.equal(refused.current,true)
+  }
+  const old=await prepare(0,base)
+  await page.evaluate(()=>window.patternTest.coldHold(0))
+  const oldRun=run(0,old)
+  await page.waitForFunction(()=>window.patternTest.coldHeld(0))
+  const newer=await prepare(0,hidden)
+  const latest=await run(0,newer);assert.ok(latest.result);assert.deepEqual((await state(0)).overlay,latest.overlay)
+  // The older actual isolated reply was held after arrival, not fabricated.
+  // Releasing it after a new accepted overlay must preserve the newer one.
+  await page.evaluate(()=>window.patternTest.coldRelease(0))
+  const oldCompletion=await oldRun;assert.equal(oldCompletion.result,undefined);assert.deepEqual(oldCompletion.overlay,latest.overlay)
+  const oldReplay=await run(0,old);assert.equal(oldReplay.result,undefined);assert.deepEqual(oldReplay.overlay,latest.overlay)
+  const retired=await prepare(0,base)
+  await page.evaluate(()=>window.patternTest.coldHold(0));const retiredRun=run(0,retired)
+  await page.waitForFunction(()=>window.patternTest.coldHeld(0))
+  await page.evaluate(()=>{window.patternTest.coldCancel(0);window.patternTest.coldRelease(0)})
+  const cancelled=await retiredRun;assert.equal(cancelled.result,undefined);assert.equal(cancelled.overlay,undefined);assert.equal(cancelled.current,true)
+  const wrongKind=await page.evaluate(({prepared,ordinary,wasm})=>window.patternTest.coldWrongKind(prepared,ordinary,wasm),{prepared:retired,ordinary,wasm:wasmBase64})
+  assert.equal(wrongKind.status,'error')
+  const invalid=await prepare(0,poison),failed=await run(0,invalid);assert.equal(failed.result,undefined);assert.equal(failed.current,true)
+  await setup(2,true);const forged=await prepare(2,base),forgedResult=await run(2,forged);assert.equal(forgedResult.result,undefined);assert.equal(forgedResult.current,true)
+  const stale=await prepare(0,hidden)
+  await page.evaluate(()=>window.patternTest.coldHold(0));const staleRun=run(0,stale)
+  await page.waitForFunction(()=>window.patternTest.coldHeld(0))
+  await page.evaluate(a=>{window.patternTest.coldChangeAuthority(a);window.patternTest.coldRelease(0)},{...authority,sourceFingerprint:'different-source'})
+  assert.equal((await staleRun).result,undefined);assert.equal((await state(0)).current,false)
+}))

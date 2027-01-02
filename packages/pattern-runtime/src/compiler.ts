@@ -369,7 +369,7 @@ export function consumePrivateBetweenFinalPreparation(motion:PreparedPattern,can
 export function consumePrivateWrappedFinalPreparation(motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){return consumePrivateDirectFinalPreparation('wrapped',motion,candidate,edits)}
 // One current normal compiler-owned plan can seed successive gestures if
 // every input remains identical. Weak keys do not retain historical plans.
-const readPrograms=new WeakMap<SelectivePlan,DemandProgramReceipt>()
+const readPrograms=new WeakMap<SelectivePlan,DemandProgramReceipt&{bundle:string}>()
 // Cold Reveal admission only. Do not execute or mint an ordinary Canvas
 // artifact. The next protocol stage must additionally bind a live browser
 // predecessor and independently validate the target-only demand receipt.
@@ -384,21 +384,31 @@ export function inspectColdComputedTopology(plan:SelectivePlan,snapshot:PatternS
 // Compiler-only preparation handle, kept distinct from PreparedPattern.
 // The Host must eventually pin its own accepted predecessor/publication;
 // this raw engine handle is not a committed session or Canvas authority.
-export type ColdProbePreparation=Readonly<{bundle:string;id:string;wasmHash:string;target:ColdComputedTopology;plan:SelectivePlan}>
-const coldProbeGenerations=new WeakMap<SelectivePlan,symbol>()
-const coldProbePreparations=new WeakMap<ColdProbePreparation,{predecessor:SelectivePlan;generation:symbol;plan:SelectivePlan;target:ColdComputedTopology;bundleHash:string}>()
+export type ColdProbePreparation=import('./cold-probe-contract.ts').ColdProbePreparation
+const coldProbeGenerations=new WeakMap<SelectivePlan,Map<string,{token:symbol;serial:number}>>()
+const coldProbePreparations=new WeakMap<ColdProbePreparation,{predecessor:SelectivePlan;generation:symbol;generationKey:string;plan:SelectivePlan;target:ColdComputedTopology;bundleHash:string;intent?:import('./cold-probe-contract.ts').ColdProbeIntent}>()
 const digest=(bytes:string|Uint8Array)=>createHash('sha256').update(bytes).digest('hex')
-export function retireColdComputedProbe(plan:SelectivePlan){coldProbeGenerations.delete(plan)}
-export async function prepareColdComputedProbe(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,offset:number,wasm:Uint8Array):Promise<ColdProbePreparation>{
-  const generation=Symbol();coldProbeGenerations.set(plan,generation)
-  const target=inspectColdComputedTopology(plan,snapshot,entry,authority,file,offset),owned=readPrograms.get(plan)
-  if(!target||!owned)throw Error('Unproven cold probe target')
-  const id=randomUUID(),wasmHash=digest(wasm)
-  const prepared=await preparePatternOwned(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true},undefined,owned.program,{id,wasmHash,target})
-  if(coldProbeGenerations.get(plan)!==generation||!prepared.selective||!isDeepStrictEqual(prepared.selective,plan))throw Error('Cold probe compiler topology changed or superseded')
-  const handle=Object.freeze({bundle:prepared.bundle,id,wasmHash,target:structuredClone(target),plan:structuredClone(plan)})
-  coldProbePreparations.set(handle,{predecessor:plan,generation,plan:structuredClone(plan),target:structuredClone(target),bundleHash:digest(prepared.bundle)})
-  return handle
+export function retireColdComputedProbe(plan:SelectivePlan,predecessor?:string){
+  if(predecessor===undefined)coldProbeGenerations.delete(plan)
+  else coldProbeGenerations.get(plan)?.delete(predecessor)
+}
+export async function prepareColdComputedProbe(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,offset:number,wasm:Uint8Array,intent?:import('./cold-probe-contract.ts').ColdProbeIntent):Promise<ColdProbePreparation>{
+  if(intent&&(!intent.id||!intent.predecessor||(!Number.isSafeInteger(intent.generation)||intent.generation<=0)||intent.file!==file||intent.offset!==offset))throw Error('Invalid cold probe host intent')
+  const capturedIntent=intent&&Object.freeze(structuredClone(intent)),id=capturedIntent?.id??randomUUID(),wasmHash=digest(wasm)
+  const generation=Symbol(),generationKey=capturedIntent?.predecessor??'',serial=capturedIntent?.generation??0
+  const pending=coldProbeGenerations.get(plan)??new Map<string,{token:symbol;serial:number}>()
+  const previous=pending.get(generationKey)
+  if(capturedIntent&&(previous&&serial<=previous.serial||!previous&&pending.size>=64))throw Error('Stale or excessive cold probe host intent')
+  pending.set(generationKey,{token:generation,serial});coldProbeGenerations.set(plan,pending)
+  try{
+    const target=inspectColdComputedTopology(plan,snapshot,entry,authority,file,offset),owned=readPrograms.get(plan)
+    if(!target||!owned)throw Error('Unproven cold probe target')
+    const prepared=await preparePatternOwned(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true},undefined,owned.program,{id,wasmHash,target})
+    if(coldProbeGenerations.get(plan)?.get(generationKey)?.token!==generation||!prepared.selective||!isDeepStrictEqual(prepared.selective,plan))throw Error('Cold probe compiler topology changed or superseded')
+    const handle=Object.freeze({bundle:prepared.bundle,bundleHash:digest(prepared.bundle),predecessorBundleHash:digest(owned.bundle),id,wasmHash,file,offset,...(capturedIntent?{intent:capturedIntent}:{}),target:structuredClone(target),plan:structuredClone(plan)})
+    coldProbePreparations.set(handle,{predecessor:plan,generation,generationKey,plan:structuredClone(plan),target:structuredClone(target),bundleHash:digest(prepared.bundle),...(capturedIntent?{intent:capturedIntent}:{})})
+    return handle
+  }catch(error){if(pending.get(generationKey)?.token===generation)pending.delete(generationKey);throw error}
 }
 
 // One-shot raw-engine verification only. Browser transport must still pin
@@ -407,11 +417,11 @@ export async function prepareColdComputedProbe(plan:SelectivePlan,snapshot:Patte
 export function verifyColdComputedProbe(prepared:ColdProbePreparation,plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,offset:number,wasm:Uint8Array,raw:unknown){
   const expected=coldProbePreparations.get(prepared)
   coldProbePreparations.delete(prepared)
-  if(!expected||expected.predecessor!==plan||coldProbeGenerations.get(plan)!==expected.generation)return
-  coldProbeGenerations.delete(plan)
+  if(!expected||expected.predecessor!==plan||coldProbeGenerations.get(plan)?.get(expected.generationKey)?.token!==expected.generation)return
+  coldProbeGenerations.get(plan)!.delete(expected.generationKey)
   try{
     if(!isDeepStrictEqual(expected.target,inspectColdComputedTopology(plan,snapshot,entry,authority,file,offset))||!isDeepStrictEqual(expected.plan,plan)||
-      !isDeepStrictEqual(expected.target,prepared.target)||!isDeepStrictEqual(expected.plan,prepared.plan)||digest(prepared.bundle)!==expected.bundleHash||digest(wasm)!==prepared.wasmHash||
+      !isDeepStrictEqual(expected.target,prepared.target)||!isDeepStrictEqual(expected.plan,prepared.plan)||!isDeepStrictEqual(expected.intent,prepared.intent)||prepared.file!==file||prepared.offset!==offset||digest(prepared.bundle)!==expected.bundleHash||prepared.bundleHash!==expected.bundleHash||digest(wasm)!==prepared.wasmHash||
       !raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==3||!Object.hasOwn(raw,'coldProbeWire')||Reflect.get(raw,'status')!=='cold-probe'||Reflect.get(raw,'requestId')!==prepared.id)return
     return validColdProbe(expected.plan,expected.target,decodeColdProbeReceipt(Reflect.get(raw,'coldProbeWire')),prepared.id)
   }catch{return}
@@ -648,7 +658,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const executableSites=sites&&rootLayerSites?.length?{...sites,rootLayerSites:Object.freeze(rootLayerSites)}:sites
   const prepared:PreparedPattern=Object.freeze({ ...identity, bundle, ...(selective?{selective}:{}), ...(certified?{reusable:true as const}:{}), ...(executableSites?{sourceSites:executableSites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='tangentOffset'?'curveSide' in dragTarget?{curveSideStepTarget:dragTarget}:{tangentDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
   if(demandPlan?.motion)motionPrograms.set(prepared,{program:demandPlan.program,identity,sources,motion:structuredClone(demandPlan.motion)})
-  else if(!coldProbe&&demandPlan&&prepared.selective?.sourceObservationSites)readPrograms.set(prepared.selective,{program:demandPlan.program,identity,sources})
+  else if(!coldProbe&&demandPlan&&prepared.selective?.sourceObservationSites)readPrograms.set(prepared.selective,{program:demandPlan.program,identity,sources,bundle})
   return prepared
 }
 
