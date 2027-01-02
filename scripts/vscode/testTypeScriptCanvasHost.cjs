@@ -203,7 +203,9 @@ const testGeometryAnnotations=async()=>{
     assert.equal(copy.expression,side+'.StartMark')
   }
   await select('left')
-  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,true,'visible left marker is selected before hiding')
+  // The test Copy result is emitted before the asynchronous finish message
+  // restores selection availability in the webview. Observe that gate.
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection===true,'visible left marker remains selected after Copy retirement')
   const renders=(await history()).filter(row=>row.type==='rendered').length
   write({step:'annotation hide left'})
   await until(()=>fs.existsSync(path.join(root,'annotation-left-hidden')),'actual Layer control toggled')
