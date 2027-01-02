@@ -44,6 +44,7 @@ export type CanvasOpenFrameObserverDependencies = {
   now: () => number;
   postAcknowledgement: (message: CanvasOpenFrameAcknowledgement) => void;
   pairedGeometryAtAcknowledgement?: () => PairedCanvasGeometry | undefined;
+  postPairedSourceReaction?: (identity:Pick<CanvasOpenFrameIdentity,"runId"|"openId"|"documentToken"|"documentVersion"> & {isCurrentDraw:boolean;isProjectedDraw:boolean})=>void;
   phaseEvidenceAtAcknowledgement?: (identity: CanvasOpenFrameIdentity, atMs: number) => CanvasOpenPhaseEvidence;
   postStatus: (input: {
     runId: string;
@@ -64,6 +65,7 @@ export const createCanvasOpenFrameObserver = (
   let configuredAt = 0;
   let generation = 0;
   let accepted = false;
+  let sourceReaction=false;
   let disposed = false;
   let pendingIdentity: CanvasOpenFrameIdentity | null = null;
   let lastStatusSignature = "";
@@ -95,6 +97,7 @@ export const createCanvasOpenFrameObserver = (
     configuredAt = dependencies.now();
     generation += 1;
     accepted = false;
+    sourceReaction=false;
     pendingIdentity = null;
     lastStatusSignature = "";
   };
@@ -107,6 +110,11 @@ export const createCanvasOpenFrameObserver = (
     if (!config || disposed || accepted) return;
     const currentConfig = config;
     const evidence = evidenceFor(drawablePrimitiveCount);
+    if(currentConfig.pairedSourceEdit&&!sourceReaction&&evidence.documentVersion===currentConfig.expectedDocumentVersion){
+      sourceReaction=true;
+      dependencies.postPairedSourceReaction?.({runId:currentConfig.runId,openId:currentConfig.openId,documentToken:currentConfig.documentToken,
+        documentVersion:evidence.documentVersion,isCurrentDraw,isProjectedDraw});
+    }
     if (!isCurrentDraw || isProjectedDraw) {
       generation += 1;
       pendingIdentity = null;

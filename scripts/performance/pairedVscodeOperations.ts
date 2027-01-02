@@ -33,9 +33,22 @@ export type PairedOperationCase = {
   source: Record<Side, SourceExpectation>;
   requiredCounters: Record<Side, readonly Counter[]>;
 };
+type BuildIdentity = {
+  sourceCommitSha:string;
+  extensionBundleSha256:string;
+  webviewBundleSha256:string;
+  runtimeArtifactSha256:string;
+  runtimeBuild:"release";
+};
+type ComparisonCohort =
+  | {kind:"same-protected";protectedSha:string}
+  | {kind:"same-candidate-smoke";protectedBaseSha:string}
+  | {kind:"historical";legacyProtectedSha:string;typescriptProtectedSha:string};
 export type PairedOperationManifest = {
   schema: typeof PAIRED_VSCODE_SCHEMA;
   purpose: "smoke" | "measurement";
+  cohort: ComparisonCohort;
+  build: Record<Side,BuildIdentity>;
   expectedSurface: BenchmarkRenderSurface;
   windowContentSize: Record<Side,readonly [number,number]>;
   fixture: { id: string; equivalenceSha256: string; sourceSha256: Record<Side, string> };
@@ -86,6 +99,7 @@ export type PairedOperationCapture = {
   fixtureEquivalenceSha256: string;
   sourceCommitSha: string;
   extensionBundleSha256: string;
+  webviewBundleSha256: string;
   runtimeArtifactSha256: string;
   runtimeBuild: "release";
   windowContentSize: readonly [number,number];
@@ -130,6 +144,21 @@ function assertManifest(value: unknown): asserts value is PairedOperationManifes
   assert(record(value) && value.schema === PAIRED_VSCODE_SCHEMA && (value.purpose==="smoke"||value.purpose==="measurement") &&
     surface(value.expectedSurface)&&record(value.windowContentSize)&&contentSize(value.windowContentSize.legacy)&&contentSize(value.windowContentSize.typescript)&&
     record(value.fixture), "Invalid pair manifest");
+  assert(record(value.cohort)&&record(value.build),"Missing predeclared comparison cohort/build");
+  const build=value.build;
+  const validBuild=(b:unknown):b is BuildIdentity=>record(b)&&hex(b.sourceCommitSha,40)&&hex(b.extensionBundleSha256)&&hex(b.webviewBundleSha256)&&hex(b.runtimeArtifactSha256)&&b.runtimeBuild==="release";
+  assert(validBuild(build.legacy)&&validBuild(build.typescript),"Invalid predeclared build provenance");
+  const cohort=value.cohort;
+  if(cohort.kind==="same-protected"){
+    assert(hex(cohort.protectedSha,40)&&build.legacy.sourceCommitSha===cohort.protectedSha&&build.typescript.sourceCommitSha===cohort.protectedSha&&
+      build.legacy.extensionBundleSha256===build.typescript.extensionBundleSha256,"Same-protected cohort must use the same exact protected source and extension");
+  }else if(cohort.kind==="same-candidate-smoke"){
+    assert(value.purpose==="smoke"&&hex(cohort.protectedBaseSha,40)&&build.legacy.sourceCommitSha===build.typescript.sourceCommitSha&&
+      build.legacy.extensionBundleSha256===build.typescript.extensionBundleSha256,"Candidate cohorts are same-build correctness smoke only");
+  }else{
+    assert(cohort.kind==="historical"&&hex(cohort.legacyProtectedSha,40)&&hex(cohort.typescriptProtectedSha,40)&&cohort.legacyProtectedSha!==cohort.typescriptProtectedSha&&
+      build.legacy.sourceCommitSha===cohort.legacyProtectedSha&&build.typescript.sourceCommitSha===cohort.typescriptProtectedSha,"Historical comparison requires distinct explicit protected revisions");
+  }
   const f = value.fixture;
   assert(string(f.id) && hex(f.equivalenceSha256) && record(f.sourceSha256) && PAIRED_VSCODE_SIDES.every(s => hex((f.sourceSha256 as Record<string, unknown>)[s])), "Invalid fixture pairing");
   assert(Array.isArray(value.cases) && value.cases.length > 0 && Array.isArray(value.schedule), "Missing cases/schedule");
@@ -162,7 +191,9 @@ function assertManifest(value: unknown): asserts value is PairedOperationManifes
 function assertCapture(value: unknown, expectedSide: Side, manifest: PairedOperationManifest): asserts value is PairedOperationCapture {
   assert(record(value) && value.schema === PAIRED_VSCODE_SCHEMA && value.side === expectedSide &&
     value.manifestSha256 === pairedManifestSha256(manifest) && value.fixtureSourceSha256 === manifest.fixture.sourceSha256[expectedSide] && value.fixtureEquivalenceSha256 === manifest.fixture.equivalenceSha256 &&
-    hex(value.sourceCommitSha, 40) && hex(value.extensionBundleSha256) && hex(value.runtimeArtifactSha256) && value.runtimeBuild === "release" &&
+    value.sourceCommitSha===manifest.build[expectedSide].sourceCommitSha&&value.extensionBundleSha256===manifest.build[expectedSide].extensionBundleSha256&&
+    value.webviewBundleSha256===manifest.build[expectedSide].webviewBundleSha256&&value.runtimeArtifactSha256===manifest.build[expectedSide].runtimeArtifactSha256&&
+    value.runtimeBuild===manifest.build[expectedSide].runtimeBuild&&
     isDeepStrictEqual(value.windowContentSize,manifest.windowContentSize[expectedSide]) &&
     record(value.environment) && Array.isArray(value.trials), "Invalid capture provenance");
   const env = value.environment;

@@ -70,8 +70,8 @@ exports.run=async()=>{
       await open('prime',-1)
       await open('warmup',0)
       const previous=await open('measured',0)
-      // TS-only native Source smoke until the legacy live-update adapter is
-      // implemented. Not a cross-engine Source latency comparison.
+      // Actual native Source edit in the same current panel, matching the
+      // legacy paired capture route; the unsaved document owns the edit.
       const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
       const match=/Panel000: Panel\(\{ x: (-?\d+)/.exec(doc.getText());assert(match)
       const begin=match.index+match[0].length-match[1].length
@@ -89,11 +89,12 @@ exports.run=async()=>{
         const inputAt=now()
         assert(await editor.edit(b=>b.replace(new vscode.Range(doc.positionAt(begin),doc.positionAt(begin+match[1].length)),String(Number(match[1])+1)),
           {undoStopBefore:true,undoStopAfter:true}))
+        const editorResultAt=now()
         assert.equal(doc.getText(),expected);assert.equal(doc.version,beforeVersion+1)
         const observed=await frame(config.afterFingerprint)
         assert.equal(observed.documentId,previous.documentId);assert(observed.generation>previous.generation)
-        assert.equal(observedChanges,1);assert(sourceCommitAt>=inputAt&&observed.hostReceivedAt>=sourceCommitAt)
-        sourceEdits.push({inputAt,sourceCommitAt,beforeVersion,afterVersion:doc.version,sourceWrites:observedChanges,bufferSourceText:doc.getText(),...observed,...await withTraffic(observed,beforeArtifacts)})
+        assert.equal(observedChanges,1);assert(sourceCommitAt>=inputAt&&Number.isFinite(observed.hostSourceFirstResponseAt)&&observed.hostSourceFirstResponseAt>=sourceCommitAt&&observed.hostAcceptedAt>=observed.hostSourceFirstResponseAt)
+        sourceEdits.push({inputAt,sourceCommitAt,editorResultAt,beforeVersion,afterVersion:doc.version,sourceWrites:observedChanges,bufferSourceText:doc.getText(),...observed,...await withTraffic(observed,beforeArtifacts)})
       }finally{listener.dispose()}
     }
     fs.writeFileSync(config.resultPath,JSON.stringify({status:'complete',hostPid:process.pid,mode:config.mode,opens,sourceEdits},null,2))

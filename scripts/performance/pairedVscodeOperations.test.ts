@@ -14,7 +14,10 @@ const commit = (char: string) => char.repeat(40);
 const surface = { cssWidthPx: 423, cssHeightPx: 677, backingWidthPx: 846, backingHeightPx: 1354, devicePixelRatio: 2 };
 const spec = () => {
   const manifest: PairedOperationManifest = {
-    schema: PAIRED_VSCODE_SCHEMA,purpose:"measurement",expectedSurface:surface,windowContentSize:{legacy:[1440,900],typescript:[1440,904]},
+    schema: PAIRED_VSCODE_SCHEMA,purpose:"measurement",cohort:{kind:"same-protected",protectedSha:commit("a")},
+    build:{legacy:{sourceCommitSha:commit("a"),extensionBundleSha256:sha("a"),webviewBundleSha256:sha("b"),runtimeArtifactSha256:sha("c"),runtimeBuild:"release"},
+      typescript:{sourceCommitSha:commit("a"),extensionBundleSha256:sha("a"),webviewBundleSha256:sha("d"),runtimeArtifactSha256:sha("e"),runtimeBuild:"release"}},
+    expectedSurface:surface,windowContentSize:{legacy:[1440,900],typescript:[1440,904]},
     fixture: { id: "synthetic-pair", equivalenceSha256: sha("a"), sourceSha256: { legacy: sha("b"), typescript: sha("c") } },
     cases: [{
       id: "source-edit", recipeSha256: sha("d"), geometrySha256: sha("e"),
@@ -32,8 +35,7 @@ const spec = () => {
   const make = (side: "legacy" | "typescript"): PairedOperationCapture => ({
     schema: PAIRED_VSCODE_SCHEMA, side, manifestSha256: pairedManifestSha256(manifest),
     fixtureSourceSha256: manifest.fixture.sourceSha256[side], fixtureEquivalenceSha256: manifest.fixture.equivalenceSha256,
-    sourceCommitSha: commit(side === "legacy" ? "a" : "b"), extensionBundleSha256: sha(side === "legacy" ? "a" : "b"),
-    runtimeArtifactSha256: sha(side === "legacy" ? "a" : "b"), runtimeBuild: "release",windowContentSize:manifest.windowContentSize[side],
+    ...manifest.build[side],windowContentSize:manifest.windowContentSize[side],
     environment: {
       machine: { platform: "darwin", arch: "arm64", osRelease: "synthetic", cpuModel: "synthetic", logicalCpuCount: 8 },
       machineKey: "opaque-same-host", vscodeVersion: "synthetic-test-only", vscodeCommit: commit("d"), webviewUserAgent: "same-test-agent",
@@ -199,4 +201,24 @@ test("correctness smoke reports observed counts without representative percentil
   const result=compare(data),c=result.cases[0]!;
   assert.equal(result.comparable,true);assert.equal(c.legacy.metrics.currentRaf.count,2);
   assert.equal(c.legacy.metrics.currentRaf.statistics,null);assert.equal(c.p95Ratios.currentRaf,null);
+});
+
+test("manifest pins all actual per-side build artifacts and distinguishes protected and historical cohorts",()=>{
+  for(const field of ["sourceCommitSha","extensionBundleSha256","webviewBundleSha256","runtimeArtifactSha256"] as const){
+    for(const side of ["legacy","typescript"] as const){
+      const data=spec();data[side][field]=field==="sourceCommitSha"?commit("f"):sha("f");
+      assert.throws(()=>compare(data),/Invalid capture provenance/);
+    }
+  }
+  const data=spec();
+  data.manifest.build.typescript.sourceCommitSha=commit("b");
+  data.typescript.sourceCommitSha=commit("b");
+  for(const c of [data.legacy,data.typescript])c.manifestSha256=pairedManifestSha256(data.manifest);
+  assert.throws(()=>compare(data),/Same-protected cohort/);
+  data.manifest.cohort={kind:"historical",legacyProtectedSha:commit("a"),typescriptProtectedSha:commit("b")};
+  for(const c of [data.legacy,data.typescript])c.manifestSha256=pairedManifestSha256(data.manifest);
+  assert.equal(compare(data).comparable,true);
+  data.manifest.cohort={kind:"same-candidate-smoke",protectedBaseSha:commit("a")};
+  for(const c of [data.legacy,data.typescript])c.manifestSha256=pairedManifestSha256(data.manifest);
+  assert.throws(()=>compare(data),/Candidate cohorts/);
 });

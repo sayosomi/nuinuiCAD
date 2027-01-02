@@ -56,7 +56,7 @@ const current = (): Omit<CanvasOpenFrameEvidence, "drawablePrimitiveCount"> => (
   webviewUserAgent: "test"
 });
 
-const setup = (pairedGeometryAtAcknowledgement?: Parameters<typeof createCanvasOpenFrameObserver>[0]["pairedGeometryAtAcknowledgement"]) => {
+const setup = (pairedGeometryAtAcknowledgement?: Parameters<typeof createCanvasOpenFrameObserver>[0]["pairedGeometryAtAcknowledgement"],postPairedSourceReaction?:Parameters<typeof createCanvasOpenFrameObserver>[0]["postPairedSourceReaction"]) => {
   let now = 100;
   let evidence = current();
   const frames: Array<(timestamp: number) => void> = [];
@@ -70,6 +70,7 @@ const setup = (pairedGeometryAtAcknowledgement?: Parameters<typeof createCanvasO
     },
     now: () => now,
     pairedGeometryAtAcknowledgement,
+    postPairedSourceReaction,
     postAcknowledgement: (message) => acknowledgements.push(message),
     phaseEvidenceAtAcknowledgement: (identity, atMs) => ({
       clockOrigin: "webview",
@@ -164,6 +165,25 @@ describe("Canvas-open frame observer", () => {
     harness.frames.shift()!(110);
     expect(harness.acknowledgements).toEqual([]);
     expect(harness.statuses).toContainEqual(expect.objectContaining({reason:"paired-geometry-unavailable"}));
+    harness.observer.dispose();
+  });
+
+  it("same-panel native Source observer reports first actual edit-version draw separately from current rAF",()=>{
+    const reactions:unknown[]=[];
+    const harness=setup(()=>({rows:[],transportRows:0,derivedRows:0}),reaction=>reactions.push(reaction));
+    harness.observer.configure({...config,capturePairedGeometry:true,pairedSourceEdit:true,expectedDocumentVersion:6});
+    harness.observer.notifyProductionDrawCompleted(80,true,false); // previous native document
+    expect(reactions).toEqual([]);
+    harness.setEvidence({...current(),documentVersion:6,graphCurrent:false});
+    harness.observer.notifyProductionDrawCompleted(80,false,true);
+    expect(reactions).toEqual([expect.objectContaining({documentVersion:6,isCurrentDraw:false,isProjectedDraw:true})]);
+    expect(harness.acknowledgements).toEqual([]);
+    harness.setEvidence({...current(),documentVersion:6,sourceRevision:4,graphRevision:9});
+    harness.observer.notifyProductionDrawCompleted(80,true,false);
+    expect(reactions).toHaveLength(1);
+    expect(harness.acknowledgements).toEqual([]);
+    harness.frames.shift()!(125);
+    expect(harness.acknowledgements[0]).toMatchObject({documentVersion:6,graphRevision:9});
     harness.observer.dispose();
   });
 

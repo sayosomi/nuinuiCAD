@@ -299,7 +299,7 @@ const copyFixtureWorkspace = (
 
 const validHostRunResult = (
   value: unknown,
-  expected: { runId: string; mode: CanvasOpenMode; fixture: CanvasOpenFixtureContract; measuredSampleCount: number; warmupCount?: number; capturePairedGeometry?: true }
+  expected: { runId: string; mode: CanvasOpenMode; fixture: CanvasOpenFixtureContract; measuredSampleCount: number; warmupCount?: number; capturePairedGeometry?: true; pairedNativeSourceEdit?: CanvasOpenHostConfig["pairedNativeSourceEdit"] }
 ): value is CanvasOpenHostRunResult => {
   if (typeof value !== "object" || value === null) return false;
   const result = value as Partial<CanvasOpenHostRunResult>;
@@ -321,6 +321,18 @@ const validHostRunResult = (
         return sample.phase===phase&&sample.sampleIndex===sampleIndex&&sample.hostPid===result.hostPid&&sample.fixtureHash===expected.fixture.hash&&
           Number.isFinite(sample.hostElapsedMs)&&sample.hostElapsedMs>=0&&sample.pairedGeometry?.rows?.length===1024;
       }))) &&
+    (expected.pairedNativeSourceEdit ? !!result.pairedSourceEdit &&
+      result.pairedSourceEdit.sourceWrites===1&&result.pairedSourceEdit.afterVersion===result.pairedSourceEdit.beforeVersion+1&&
+      result.pairedSourceEdit.panelOpenId===result.pairedSamples?.at(-1)?.openId&&result.pairedSourceEdit.operationId===result.pairedSourceEdit.frame.openId&&
+      result.pairedSourceEdit.operationId!==result.pairedSourceEdit.panelOpenId&&
+      result.pairedSourceEdit.frame.identity.documentVersion===result.pairedSourceEdit.afterVersion&&
+      result.pairedSourceEdit.frame.pairedGeometry.rows.length===1024&&
+      typeof result.pairedSourceEdit.bufferSourceText==="string"&&
+      createHash("sha256").update(result.pairedSourceEdit.bufferSourceText,"utf8").digest("hex")===expected.pairedNativeSourceEdit.afterRootSha256&&
+      [result.pairedSourceEdit.inputAt,result.pairedSourceEdit.sourceCommitAt,result.pairedSourceEdit.firstResponseAt,result.pairedSourceEdit.frameAcceptedAt,result.pairedSourceEdit.editorResultAt].every(Number.isFinite)&&
+      result.pairedSourceEdit.inputAt<=result.pairedSourceEdit.sourceCommitAt&&result.pairedSourceEdit.sourceCommitAt<=result.pairedSourceEdit.firstResponseAt&&
+      result.pairedSourceEdit.firstResponseAt<=result.pairedSourceEdit.frameAcceptedAt&&result.pairedSourceEdit.sourceCommitAt<=result.pairedSourceEdit.editorResultAt
+      :result.pairedSourceEdit===undefined)&&
     result.samples.every((sample) => sample.mode === expected.mode && sample.fixtureId === expected.fixture.id &&
       sample.fixtureHash === expected.fixture.hash && Number.isFinite(sample.hostElapsedMs) && sample.hostElapsedMs >= 0 &&
       sample.phaseEvidence?.host?.clockOrigin === "extension-host" && sample.phaseEvidence?.webview?.clockOrigin === "webview" &&
@@ -438,7 +450,8 @@ export const runCanvasOpenHost = async (
       fixture: input.config.fixture,
       measuredSampleCount: input.config.measuredSampleCount,
       warmupCount:input.config.warmupCount,
-      capturePairedGeometry:input.config.capturePairedGeometry
+      capturePairedGeometry:input.config.capturePairedGeometry,
+      pairedNativeSourceEdit:input.config.pairedNativeSourceEdit
     })) throw new Error("VS Code Canvas-open host returned an invalid result identity or sample count");
 
     const exitDeadline = dependencyOverrides.now() + CAPTURE_SHUTDOWN_TIMEOUT_MS;

@@ -1219,6 +1219,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       requestAnimationFrame: (callback) => window.requestAnimationFrame(callback),
       now: () => performance.now(),
       pairedGeometryAtAcknowledgement:()=>pairedCanvasOpenGeometryRef.current?.(),
+      postPairedSourceReaction:reaction=>{if(document.visibilityState==="visible")api.postMessage({type:"canvasOpenPairedSourceReaction",...reaction})},
       postAcknowledgement: (acknowledgement) => api.postMessage({
         type: "canvasOpenFrameAcknowledgement",
         acknowledgement
@@ -1239,6 +1240,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     });
     canvasOpenFrameObserverRef.current = observer;
     observer.configure(canvasOpenCaptureConfig);
+    if(canvasOpenCaptureConfig.pairedSourceEdit)api.postMessage({type:"canvasOpenPairedSourceArmed",runId:canvasOpenCaptureConfig.runId,
+      openId:canvasOpenCaptureConfig.openId,documentToken:canvasOpenCaptureConfig.documentToken});
     return () => {
       observer.dispose();
       if (canvasOpenFrameObserverRef.current === observer) canvasOpenFrameObserverRef.current = null;

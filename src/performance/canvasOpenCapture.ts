@@ -31,6 +31,7 @@ export type CanvasOpenPanelConfig = {
   sampleIndex: number;
   expectedDocumentVersion: number;
   capturePairedGeometry?: true;
+  pairedSourceEdit?: true;
   fixture: CanvasOpenFixtureContract;
 };
 
@@ -45,6 +46,7 @@ export type CanvasOpenHostConfig = {
   panelTimeoutMs: number;
   hostTimeoutMs: number;
   capturePairedGeometry?: true;
+  pairedNativeSourceEdit?: Readonly<{start:number;oldText:string;newText:string;afterRootSha256:string}>;
   fixture: CanvasOpenFixtureContract;
 };
 
@@ -243,6 +245,22 @@ export type CanvasOpenPairedSample = CanvasOpenRawSample & {
   openId: string;
   pairedGeometry: PairedCanvasGeometry;
 };
+export type CanvasOpenPairedSourceEdit = {
+  panelOpenId: string;
+  operationId: string;
+  beforeVersion: number;
+  afterVersion: number;
+  sourceWrites: 1;
+  inputAt: number;
+  sourceCommitAt: number;
+  firstResponseAt: number;
+  firstResponseCurrent: boolean;
+  firstResponseProjected: boolean;
+  editorResultAt: number;
+  frameAcceptedAt: number;
+  bufferSourceText: string;
+  frame: CanvasOpenPairedSample;
+};
 export type CanvasOpenHostRunResult = {
   schemaVersion: typeof CANVAS_OPEN_CAPTURE_SCHEMA_VERSION;
   runId: string;
@@ -255,6 +273,7 @@ export type CanvasOpenHostRunResult = {
   measuredSampleCount: number;
   samples: CanvasOpenRawSample[];
   pairedSamples?: CanvasOpenPairedSample[];
+  pairedSourceEdit?: CanvasOpenPairedSourceEdit;
 };
 
 export type CanvasOpenCaptureResult = {
