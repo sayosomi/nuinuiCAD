@@ -69,18 +69,9 @@ export function reviseStyleGeometry(
     if(!current||current.operation!==row.operation||sites.has(row.site)||oldKeys.has(row.key))return
     oldKeys.add(row.key);sites.set(row.site,current)
   }
-  const instances=new Map([['entry','entry']]),newFrames:SourceOutput['frames'][number][]=[]
-  for(const frame of frames){
-    const site=sites.get(frame.site)
-    if(!site||site.operation!=='part'||instances.has(frame.instance))return
-    const component=frame.definition+':'+frame.site,suffix='/'+component.length+':'+component+'#'+frame.ordinal
-    if(!frame.instance.endsWith(suffix))return
-    const parent=instances.get(frame.instance.slice(0,-suffix.length))
-    if(parent===undefined)return
-    const replacement=frame.definition+':'+site.site,instance=parent+'/'+replacement.length+':'+replacement+'#'+frame.ordinal
-    instances.set(frame.instance,instance)
-    newFrames.push({...frame,site:site.site,instance})
-  }
+  const remapped=remapDrawingFrames(frames,sites)
+  if(!remapped)return
+  const {instances,frames:newFrames}=remapped
   const projected:CanvasGeometry[]=[]
   for(const item of geometry){
     const clone=structuredClone(item)
@@ -97,10 +88,28 @@ export function reviseStyleGeometry(
   return {geometry:projected,frames:newFrames,sites,instances}
 }
 
+// Requalify actual emitted Part frames using an independently proved
+// authored call-site correspondence. No geometry or Source receipt is minted.
+export function remapDrawingFrames(frames:readonly SourceOutput['frames'][number][],sites:ReadonlyMap<string,{site:string;operation:string}>){
+  const instances=new Map([['entry','entry']]),newFrames:SourceOutput['frames'][number][]=[]
+  for(const frame of frames){
+    const site=sites.get(frame.site)
+    if(!site||site.operation!=='part'||instances.has(frame.instance))return
+    const component=frame.definition+':'+frame.site,suffix='/'+component.length+':'+component+'#'+frame.ordinal
+    if(!frame.instance.endsWith(suffix))return
+    const parent=instances.get(frame.instance.slice(0,-suffix.length))
+    if(parent===undefined)return
+    const replacement=frame.definition+':'+site.site,instance=parent+'/'+replacement.length+':'+replacement+'#'+frame.ordinal
+    instances.set(frame.instance,instance)
+    newFrames.push({...frame,site:site.site,instance})
+  }
+  return {sites,instances,frames:newFrames}
+}
+
 // All metadata came from a previously admitted actual Worker. A Style-only
 // source revision may shift call-site offsets, never the authored Layer roster.
 // Preserve identity by the same certified correspondence used for geometry.
-export function reviseStyleLayerProjection(previous:DrawingLayerProjection,oldFrames:readonly SourceOutput['frames'][number][],revised:NonNullable<ReturnType<typeof reviseStyleGeometry>>):DrawingLayerProjection|undefined{
+export function reviseStyleLayerProjection(previous:DrawingLayerProjection,oldFrames:readonly SourceOutput['frames'][number][],revised:NonNullable<ReturnType<typeof remapDrawingFrames>>):DrawingLayerProjection|undefined{
   const bodies=Object.freeze(previous.bodies.map(row=>Object.freeze({path:Object.freeze([...row.path]),instancePath:Object.freeze([...row.instancePath])})))
   if(!previous.layers)return Object.freeze({bodies})
   const {sites,instances,frames}=revised
@@ -141,7 +150,7 @@ export function reviseStyleLayerProjection(previous:DrawingLayerProjection,oldFr
 
 // Requalify concrete emitted Part labels using the same already verified
 // frame correspondence as native pair carriers and Layer identities.
-export function reviseStyleLayerOwners(previous:DrawingLayerOwners,revised:NonNullable<ReturnType<typeof reviseStyleGeometry>>):DrawingLayerOwners|undefined{
+export function reviseStyleLayerOwners(previous:DrawingLayerOwners,revised:NonNullable<ReturnType<typeof remapDrawingFrames>>):DrawingLayerOwners|undefined{
   const seen=new Set<string>(),owners:DrawingLayerOwners[number][]=[]
   for(const row of previous){
     const instance=revised.instances.get(row.instance)

@@ -123,17 +123,19 @@ const Drawing=definePart({draw:()=>{
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
-writeFileSync(join(workspace,'selective-motion.ts'),`import {canvas,definePart,point,offset,segment${process.env.NUI_TS_MOTION_MIXED==='1'?',polar,between,polarLine,polyline,bezier,arc,through,distance':''}} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'selective-motion.ts'),`import {canvas,definePart,point,offset,segment${process.env.NUI_TS_MOTION_MIXED==='1'?',polar,between,polarLine,polyline,bezier,arc,through,distance':''}${process.env.NUI_TS_MOTION_STYLED==='1'?',style,layer,inLayer':''}} from '@nuinuicad/sdk'
 import {Body} from './selective-motion-body.ts'
 const Drawing=definePart({draw:()=>{
   const base=${process.env.NUI_TS_MOTION_VECTOR==='1'?'point({y:10,x:10})':'point(5+5,10)'}
   const tip=${process.env.NUI_TS_MOTION_VECTOR==='1'?'offset({from:base,dy:0,dx:20})':'offset({from:base,dx:10+10,dy:0})'}
   const unused=Body({})
+  ${process.env.NUI_TS_MOTION_STYLED==='1'?`const line=segment(base,tip), points=layer('points'),cut=layer('cut'),hidden=point(17,4)
+  inLayer(base,points);inLayer(tip,points);inLayer(line,cut);style(line,{widthPx:5,color:'#ff0000'});style(hidden,{visible:false})`:''}
   ${process.env.NUI_TS_MOTION_MIXED==='1'?`const p=polar(base,90,8), mid=between(p,tip,{ratio:.5}), q=polar(tip,90,4)
   const ray=polarLine(mid,45,distance(base,tip)), outline=polyline([p,mid,q])
   const curved=bezier(p,q,{startAngle:0,endAngle:45,startLength:1,endLength:2})
   const circle=arc(p,2), passed=through(p,mid,q)`:''}
-  return {drawing:{base,tip,line:segment(base,tip)${process.env.NUI_TS_MOTION_MIXED==='1'?',p,mid,ray,outline,curved,circle,passed':''}}}
+  return {drawing:{base,tip,${process.env.NUI_TS_MOTION_STYLED==='1'?'line,hidden':'line:segment(base,tip)'}${process.env.NUI_TS_MOTION_MIXED==='1'?',p,mid,ray,outline,curved,circle,passed':''}}}
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
@@ -1538,6 +1540,21 @@ try{
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])')
     const rings=frame.locator('[data-draggable-point]')
+    const styled=process.env.NUI_TS_MOTION_STYLED==='1'
+    const marker=name=>writeFileSync(join(workspace,'styled-motion-'+name),'ok')
+    const waitPaint=()=>canvas.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+    if(styled){
+      await waitCommandStep('styled motion hide point layer')
+      const points=frame.locator('.canvas-layer-panel').getByRole('checkbox',{name:'Show all layers named points'})
+      await points.waitFor();await points.click();await waitPaint();assert.equal(await points.isChecked(),false)
+      assert.equal(await rings.count(),0)
+      const hit=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step==='styled motion hide point layer')
+      const box=await canvas.boundingBox();assert.ok(box)
+      await canvas.focus();await window.mouse.move(box.x+hit.x,box.y+hit.y);await window.mouse.down();await window.mouse.move(box.x+hit.x+10,box.y+hit.y-12);await window.mouse.up()
+      await waitPaint();marker('hidden')
+      await waitCommandStep('styled motion hidden refused')
+      await points.click();await waitPaint();assert.equal(await points.isChecked(),true);marker('shown')
+    }
     await waitCommandStep('selective motion rings')
     await rings.first().waitFor({state:'visible',timeout:7000})
     const names=await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')))
@@ -1567,6 +1584,17 @@ try{
       try{
         await window.mouse.move(box.x+row.x+dx,box.y+row.y-20,{steps:8})
         await waitCommandStep(name+' live')
+        if(styled){
+          const row=readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.step===name+' live')
+          const red=await canvas.evaluate((el,at)=>{
+            const rect=el.getBoundingClientRect(),x=Math.round(at.x*el.width/rect.width),y=Math.round(at.y*el.height/rect.height)
+            const bytes=el.getContext('2d').getImageData(x-3,y-3,7,7).data
+            let count=0;for(let i=0;i<bytes.length;i+=4)if(bytes[i]>220&&bytes[i+1]<50&&bytes[i+2]<50)count++
+            return count
+          },row.paintPoint)
+          assert.ok(red>0,'actual styled dependent red path is painted during held motion')
+          marker(name.replaceAll(' ','-')+'-red')
+        }
         if(vector&&name==='selective offset commit'){
           await window.keyboard.up('Shift')
           await waitCommandStep(name+' Shift released')

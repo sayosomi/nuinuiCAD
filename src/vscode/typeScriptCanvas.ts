@@ -402,7 +402,7 @@ function beginNumericDrag(candidate:SourceOutput,stepRequest?:number,handle?:Bez
   const tangentOperation=navigationData.sites.calls.some(call=>call.id===candidate.site&&call.operation==='tangentOffset')
   const selectedPoint=polarOperation||tangentOperation?geometry.find(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(candidate.path)):undefined
   const accepted=lastDisplay?.generation===generation&&lastDisplay.data===navigationData&&!commitDisplay?lastDisplay:undefined
-  if(!accepted)return undefined
+  if(!accepted||accepted.privateResult&&!visibleGeometry().some(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(candidate.path)))return undefined
   const drag:ActiveDrag={epoch:numericEpoch,request:++dragSequence,normal:navigationData,originalGeometry:geometry,selected:candidate,privateResult:accepted.privateResult,artifact:accepted.artifact,polarOperation,tangentOperation,...(stationOperation?{stationGesture:new RelativePathStationGesture()}:{}),...(handle?{handle}:{}),...(selectedPoint?.kind==='point'?{start:selectedPoint.point}:{}),delta:{x:0,y:0},rawDelta:{x:0,y:0},released:false}
   retireTemporaryReveal();activeDrag=drag;resetCopy(true);navigationData=undefined;navigation=undefined;pendingReveal=undefined;selection=canvasSelection([candidate.path])
   const stepFrame=expression&&stepRequest!==undefined&&(polarOperation||stationOperation||tangentOperation||handle!==undefined)?{
@@ -1251,7 +1251,18 @@ window.addEventListener('message',async event=>{
       complete:(frame:{consumed?:number;stepOperands?:readonly number[];values:DragMotionValues;geometry:readonly CanvasGeometry[]})=>{if(activeDrag!==drag)return;drag.final={values:frame.values,geometry:frame.geometry};status.textContent='Verifying drag…';paint();send({type:'numericDragCommit',generation,epoch:drag.epoch,request:drag.request,...drag.final,...(drag.selectiveRoles&&'dx' in frame.values?{selectiveValues:drag.selectiveRoles.map(role=>motionNumber((frame.values as NumericDragValues)[cartesianRole(role)]))}:{}),...(frame.consumed===undefined?{}:{consumed:Object.is(frame.consumed,-0)?'-0' as const:frame.consumed,stepOperands:frame.stepOperands?.map(n=>Object.is(n,-0)?'-0' as const:n)}),...('length' in frame.values?{bezierZeros:bezierMotionZeros(frame.values)}:'angle' in frame.values?{polarZeros:motionZeros(frame.values)}:'station' in frame.values?{stationNegativeZero:Object.is(frame.values.station,-0)}:'distance' in frame.values?{curveSideNegativeZero:Object.is(frame.values.distance,-0)}:{})})},
       failed:(reason:string)=>{if(activeDrag===drag)resetNumericDrag(true,true,reason)}
     }
-    drag.runner=motion&&drag.original?new TypeScriptSelectiveCartesianDrag(retained,prepared,artifact,drag.originalGeometry,drag.original,callbacks):drag.curveSide?new TypeScriptCurveSideStep(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.tangent?new TypeScriptTangentDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):prepared.stationDragTarget?new TypeScriptStationDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.bezier?new TypeScriptBezierDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.polar?new TypeScriptPolarDrag(retained,prepared,artifact,drag.originalGeometry,callbacks)
+    const motionPresentation=presentation,motionLayer=layerFrame
+    const visibleMotionTarget=(items:readonly CanvasGeometry[])=>styleVisibleGeometry(items,motionPresentation,motionLayer?.presentation)
+      .some(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(drag.selected.path))
+    const motionViewCurrent=()=>activeDrag===drag&&presentation===motionPresentation&&layerFrame===motionLayer
+    const motionRunner=motion?.presentation?{run:async(pattern:PreparedPattern,wasm:Uint8Array,input:unknown):Promise<ExecutionResult>=>{
+      if(!motionViewCurrent()||!visibleMotionTarget(geometry))return {status:'error',diagnostic:'Selective motion target is not current and visible'}
+      const result=await retained.run(pattern,wasm,input,{motionPredecessor:{session,result:drag.privateResult!}})
+      if(!motionViewCurrent())return {status:'cancelled'}
+      if(result.status==='success'&&(!result.canvasGeometry||!visibleMotionTarget(result.canvasGeometry)))return {status:'error',diagnostic:'Selective motion target is not current and visible'}
+      return result
+    },stop:()=>retained.stop()}:retained
+    drag.runner=motion&&drag.original?new TypeScriptSelectiveCartesianDrag(motionRunner,prepared,artifact,drag.originalGeometry,drag.original,callbacks):drag.curveSide?new TypeScriptCurveSideStep(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.tangent?new TypeScriptTangentDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):prepared.stationDragTarget?new TypeScriptStationDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.bezier?new TypeScriptBezierDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.polar?new TypeScriptPolarDrag(retained,prepared,artifact,drag.originalGeometry,callbacks)
       :new TypeScriptNumericDrag(retained,prepared,artifact,drag.originalGeometry,callbacks)
     drag.runner.start();updateNumericDrag(drag,drag.delta,drag.rawDelta)
     if(drag.released)drag.runner.release()

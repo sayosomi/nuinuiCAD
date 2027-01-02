@@ -1,3 +1,5 @@
+import type {SourceSites} from './source-sites.ts'
+
 // Source operation name is not necessarily the produced geometry kind.
 export function sourcePathKind(operation:string):'segment'|'bezier'|'arc'|'polyline'|'joinedPath'|'offsetLine'|undefined{
   if(operation==='segment'||operation==='bezier'||operation==='polyline'||operation==='offsetLine')return operation
@@ -124,10 +126,22 @@ export function privateDemandPathMembers(operation:string,actualKind?:string):re
 // Only passive computations with independently admitted source/native Work
 // may accompany the unique direct-literal point/offset target. This does not
 // grant those operations their own motion targets (or station/handle editing).
-// Pair, transform, presentation and other read-only families remain excluded
-// until their transient frame/final-publication composition is proven.
+// Pair, transform and other read-only families remain excluded. Presentation
+// is admitted only by the separate bounded joint graph proof below.
 export function privateDemandCartesianMotionOperation(operation:string):boolean{
   return sourceProducesScalar(operation)||['part','point','offset','segment','polar','between','polarLine','polyline','bezier','arc','through'].includes(operation)
+}
+
+// The checked literal Style equivalence analysis is used here for exclusive
+// metadata ownership only, not geometry reuse. Layer declarations/handles
+// already have their own checked compiler identities. The runtime still
+// verifies the actual presentation/owner projection against the accepted
+// same-revision normal private drawing on every transient frame.
+export function privateDemandCartesianMotionGraph(sites:SourceSites,staticStyles:boolean):boolean{
+  return sites.calls.every(call=>privateDemandCartesianMotionOperation(call.operation)
+    ||call.operation==='style'&&staticStyles&&!!call.presentation&&call.presentation.kind!=='group'&&!call.presentation.transformRecord
+    ||call.operation==='inLayer'&&!!call.layerOperand&&!!call.presentation&&call.presentation.kind!=='group'&&!call.presentation.transformRecord
+    ||call.operation==='layer'&&!!call.layerDeclaration)
 }
 
 // Pair containers have no geometry identity. The compiler can name possible

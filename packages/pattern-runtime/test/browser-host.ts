@@ -130,12 +130,46 @@ const host = {
       return {attempt,replay,duplicateClaim,duplicate:!!duplicate,retired,counts:[first.demand?.counts.constructions,next.demand?.counts.constructions]}
     }finally{a.stop();b.stop()}
   },
+  styledCartesianFrames:async(before:PreparedPattern,motion:PreparedPattern,wasm:FixtureArtifact,vectors:readonly unknown[],altered?:PreparedPattern)=>{
+    let current={...before.selective!.identity,trusted:true}
+    const make=()=>new PatternSession(()=>current,()=>new BrowserWorkerTransport(document),5000)
+    const base=make(),transient=make(),artifact=decodeFixtureArtifact(wasm)
+    try{
+      const initial=await base.run(before,artifact,{})
+      const style=base.selectivePresentation(initial),layers=base.selectiveLayerPresentation(initial),owners=base.selectiveLayerOwners(initial)
+      const absent=await transient.run(motion,artifact,{values:[0,4]})
+      const frames=[]
+      for(const values of vectors){
+        const result=await transient.run(motion,artifact,{values},{motionPredecessor:{session:base,result:initial}})
+        frames.push({result,nav:transient.selectiveReadContext(result),style:transient.selectivePresentation(result),layers:transient.selectiveLayerPresentation(result),owners:transient.selectiveLayerOwners(result)})
+      }
+      const wrongPresentation=altered?await transient.run(altered,artifact,{values:[0,4]},{motionPredecessor:{session:base,result:initial}}):undefined
+      const forged=await transient.run(motion,artifact,{values:[0,4]},{motionPredecessor:{session:base,result:structuredClone(initial)}})
+      const pending=transient.run(motion,artifact,{values:[0,4]},{motionPredecessor:{session:base,result:initial}})
+      base.stop()
+      const staleDuring=await pending
+      const stale=await transient.run(motion,artifact,{values:[0,4]},{motionPredecessor:{session:base,result:initial}})
+      return {initial,style,layers,owners,absent,frames,wrongPresentation,forged,stale,staleDuring}
+    }finally{base.stop();transient.stop()}
+  },
+  styledPaintOnlyMotion:async(before:PreparedPattern,painted:PreparedPattern,motion:PreparedPattern,wasm:FixtureArtifact)=>{
+    let current={...before.selective!.identity,trusted:true}
+    const make=()=>new PatternSession(()=>current,()=>new BrowserWorkerTransport(document),5000)
+    const base=make(),transient=make(),artifact=decodeFixtureArtifact(wasm)
+    try{
+      const initial=await base.run(before,artifact,{})
+      current={...painted.selective!.identity,trusted:true};base.authorityChanged()
+      const paint=await base.run(painted,artifact,{})
+      const rejected=await transient.run(motion,artifact,{values:[0,4]},{motionPredecessor:{session:base,result:paint}})
+      return {initial,paint,rejected,read:base.selectiveReadContext(paint)}
+    }finally{base.stop();transient.stop()}
+  },
   selectiveCartesianTransition:async(before:PreparedPattern,after:PreparedPattern,motion:PreparedPattern,wasm:FixtureArtifact,edits:readonly ArgumentEdit[],operands:readonly SelectiveCartesianValue[])=>{
     const make=(pattern:PreparedPattern)=>new PatternSession(()=>({...pattern.selective!.identity,trusted:true}),()=>new BrowserWorkerTransport(document),5000)
     const a=make(before),b=make(after),transient=make(motion),artifact=decodeFixtureArtifact(wasm)
     try{
       const first=await a.run(before,artifact,{}),last=await b.run(after,artifact,{})
-      const live=await transient.run(motion,artifact,{values:operands.map(o=>Object.is(o.value,-0)?'-0':o.value)})
+      const live=await transient.run(motion,artifact,{values:operands.map(o=>Object.is(o.value,-0)?'-0':o.value)},{...(motion.selective?.motion?.presentation?{motionPredecessor:{session:a,result:first}}:{})})
       const selected=a.selectiveReadContext(first)?.outputs.find(o=>JSON.stringify(o.path)===JSON.stringify(motion.selective!.motion!.path))
       if(!selected||first.status!=='success'||last.status!=='success'||live.status!=='success')throw Error(JSON.stringify({first,last,live}))
       const verified=a.verifySelectiveCartesianEdit(first,b,last,edits,selected,operands)

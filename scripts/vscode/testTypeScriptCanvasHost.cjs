@@ -783,7 +783,7 @@ const testSelectiveRead=async()=>{
 }
 const testSelectiveMotion=async()=>{
   const switchTheme=process.env.NUI_TS_MOTION_SWITCH_THEME==='1',vector=process.env.NUI_TS_MOTION_VECTOR==='1',grid=vector&&process.env.NUI_TS_MOTION_VECTOR_GRID==='1'
-  const mixed=process.env.NUI_TS_MOTION_MIXED==='1',expectedCalls=mixed?12:3
+  const mixed=process.env.NUI_TS_MOTION_MIXED==='1',styled=process.env.NUI_TS_MOTION_STYLED==='1',expectedCalls=(mixed?12:3)+(styled?1:0)
   const initialTheme=vscode.workspace.getConfiguration('workbench').get('colorTheme')
   if(switchTheme){assert.equal(vscode.window.activeColorTheme.kind,vscode.ColorThemeKind.Dark);assert.equal(typeof initialTheme,'string');write({step:'selective initial native theme',name:initialTheme})}
   const checkMixed=rows=>{
@@ -806,6 +806,17 @@ const testSelectiveMotion=async()=>{
   assert.equal(view.selectiveNativeCalls,expectedCalls);checkMixed(view.geometry)
   assert.ok(!view.diagnostic)
   await until(canvasActive,'selective motion actual Canvas active')
+  if(styled){
+    const traffic=async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return {renders:h.filter(o=>o.type==='rendered').length,workers:h.filter(o=>o.type==='previewArtifactObserved'&&o.phase==='workerStart').length,drags:h.filter(o=>o.type==='numericDragPrepared').length}}
+    const before=await traffic(),base=view.geometry.find(g=>g.path.join('.')==='base').point
+    write({step:'styled motion hide point layer',x:view.size.width/2+view.viewport.panX+base.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-base.y*view.viewport.zoom})
+    await until(()=>fs.existsSync(path.join(root,'styled-motion-hidden')),'actual hidden point layer pointer attempt')
+    assert.deepEqual(await traffic(),before);assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+    write({step:'styled motion hidden refused'})
+    await until(()=>fs.existsSync(path.join(root,'styled-motion-shown')),'actual point Layer restored')
+    assert.deepEqual(await traffic(),before)
+    write({step:'styled motion view-only zero Worker/native and hidden pointer refused PASS',traffic:before})
+  }
   await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
   write({step:'selective motion rings'})
   await until(()=>fs.existsSync(path.join(root,'selective-motion-rings')),'actual ring reflects only single literal targets')
@@ -830,7 +841,10 @@ const testSelectiveMotion=async()=>{
     if(free)assert.ok(frame.geometry.find(g=>g.path.join('.')===target).point.x>origin.x,'both free axes must move')
     else assert.equal(frame.geometry.find(g=>g.path.join('.')===target).point.x,origin.x,'fixed/Shift constrained X must not move')
     assert.equal(doc.getText(),before);assert.equal(doc.version,expectedVersion)
-    write({step:name+' live'})
+    const line=styled?frame.geometry.find(g=>g.path.join('.')==='line'):undefined
+    const paintPoint=line?{x:view.size.width/2+view.viewport.panX+(line.start.x+line.end.x)/2*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-(line.start.y+line.end.y)/2*view.viewport.zoom}:undefined
+    write({step:name+' live',...(paintPoint?{paintPoint}:{})})
+    if(styled)await until(()=>fs.existsSync(path.join(root,'styled-motion-'+name.replaceAll(' ','-')+'-red')),'actual transient styled path red pixels')
     if(noop){
       await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).find(o=>o.type==='numericDragFrame'&&o.observedAt>frame.observedAt&&o.geometry?.some(g=>g.path.join('.')===target&&Math.abs(g.point.x-origin.x)<1e-8&&Math.abs(g.point.y-origin.y)<1e-8)),'actual both operands return to exact starting geometry')
       write({step:name+' returned'})
