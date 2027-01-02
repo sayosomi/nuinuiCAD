@@ -206,9 +206,11 @@ function assertManifest(value: unknown): asserts value is PairedOperationManifes
       const expected:Slot[]=(["warmup","measured"] as const).flatMap((phase):Slot[]=>Array.from({length:phase==="warmup"?forward.warmups:forward.measured},(_,index)=>
         [forward,reset].map(c=>({side:s,caseId:c.id,phase,index}))).flat());
       assert.deepEqual(actual,expected,"Source cycle schedule must alternate exact forward/reset slots");
-      for(let i=0;i<schedule.length;i++)if(schedule[i]!.side===s&&schedule[i]!.caseId===forward.id){
-        assert.deepEqual(schedule[i+1],{...schedule[i]!,caseId:reset.id},"Reset must immediately follow its forward slot");
-      }
+      const first=schedule.indexOf(actual[0]!);
+      assert(first>0&&actual.every((slot,i)=>schedule[first+i]===slot),"No other operations between a Source cohort's forward/reset slots");
+      const prior=schedule[first-1]!,setup=(value.cases as PairedOperationCase[]).find(c=>c.id===prior.caseId);
+      assert(prior.side===s&&setup?.hostGroup===forward.hostGroup&&setup.cycleRole===undefined&&setup.sourceWrites===0&&
+        setup.source[s].afterGraphSha256===forward.source[s].beforeGraphSha256,"Source cohort must start from a predeclared current setup frame in the same Host");
     }
   }
 }
@@ -315,8 +317,15 @@ export function comparePairedVscodeOperations(manifestInput: unknown, legacyInpu
       }
       if(c.cycleRole!==undefined){
         const cycleTrials=capture.trials.filter(t=>manifest.cases.find(other=>other.id===t.caseId)?.cycleRole!==undefined);
-        let predecessor:Complete|undefined;
-        const seenCycleFrames=new Set<string>();
+        const first=cycleTrials[0];
+        const setup=first?capture.trials.find(t=>t.ordinal===first.ordinal-1):undefined;
+        let predecessor:Complete|undefined=setup?.status==="complete"?setup:undefined;
+        if(!predecessor||mismatches(predecessor,manifest.cases.find(other=>other.id===predecessor!.caseId)!,s,capture.environment.surface).length||first?.status!=="complete"||first.beforeVersion!==predecessor.afterVersion||first.beforeSourceGraphSha256!==predecessor.afterSourceGraphSha256||first.finalFrame.token===predecessor.finalFrame.token)
+          problems.push({phase:"measured",index:0,reasons:["source-cycle-setup-predecessor"]});
+        // Setup's panel-open timings may use a panel-relative host origin;
+        // do not subtract its timestamps from the native-operation clock.
+        predecessor=undefined;
+        const seenCycleFrames=new Set<string>(setup?.status==="complete"?[setup.finalFrame.token]:[]);
         for(const t of cycleTrials){
           if(t.status!=="complete"){predecessor=undefined;continue}
           if(seenCycleFrames.has(t.finalFrame.token))problems.push({phase:t.phase,index:t.index,reasons:["source-cycle-reused-frame"]});
