@@ -15,7 +15,7 @@ const frame=(sequence:number,at:number,kind:DragFrame["kind"]="preview",sourceVe
 const rawFixture=():NativeDragRaw=>({clock:"webview",gesture,targetPath:"Motion.A",ordinary:true,admitted:true,zoom:1,surface,snapOff:true,writesBeforeRelease:0,
   down:pointer(0,100,1),moves:Array.from({length:60},(_,i)=>pointer(i+1,100+(i+1)*50,1)),up:pointer(61,4100,0),
   driverPageOrigin:{x:25,y:40},driver:{clock:"driver",terminal:"native-release",downReturnedAt:10000,plannedStartAt:10000,dispatches:Array.from({length:60},(_,i)=>({sequence:i+1,plannedAt:10000+(i+1)*50,sentAt:10000+(i+1)*50,transportReturnedAt:10001+(i+1)*50,client:{x:pointAt(i+1).x+25,y:pointAt(i+1).y+40}})),upSentAt:14001,upReturnedAt:14002},
-  frames:[frame(1,170,"projected"),frame(20,1120),frame(40,2120),frame(60,3120)],unboundFormalFrames:[],
+  frames:[frame(1,170,"projected"),frame(20,1120),frame(40,2120),frame(60,3120)],unboundFormalFrames:[],postReleaseFrames:[],
   source:{gesture,operation:"native-release",beforeVersion:10,afterVersion:11,writes:1,beforeRootText:before,afterRootText:final,beforeSourceSha256:initialHash,afterSourceSha256:finalHash,webviewReceivedAt:4130,host:{clock:"extension-host",requestReceivedAt:50000,sourceWrittenAt:50007}},
   finalFrame:frame(60,4150,"formal",11),
   reset:{gesture,operation:"native-undo",beforeVersion:11,afterVersion:12,writes:1,beforeRootText:final,afterRootText:before,beforeSourceSha256:finalHash,afterSourceSha256:initialHash,webviewReceivedAt:4200,host:{clock:"extension-host",requestReceivedAt:50100,sourceWrittenAt:50105}},
@@ -105,4 +105,12 @@ test("unbound stationary formal paints are not motion advances and cannot hide a
   const raw=rawFixture();const {inputSequence,...before}=frame(0,130,"formal");assert.equal(inputSequence,0);
   raw.unboundFormalFrames=[{...before,kind:"formal"}];const valid=analyzeNativeDrag(raw,oracle);assert(valid.valid);assert.equal(valid.advances,4);
   raw.unboundFormalFrames=[{...before,paintId:"late-stationary",at:1130,kind:"formal"}];assert(analyzeNativeDrag(raw,oracle).problems.includes("reversed-visible-target"));
+});
+
+test("late final-motion preview may prove last matching timing, but stale repaint after current release is refused",()=>{
+  const raw=rawFixture();raw.frames=raw.frames.slice(0,-1);raw.postReleaseFrames=[frame(60,4110)];
+  const result=analyzeNativeDrag(raw,oracle);assert(result.valid,JSON.stringify(result.problems));assert.equal(result.lastMoveToMatchingFrameMs,1010);
+  raw.postReleaseFrames=[frame(60,4140,"projected",11)];assert(analyzeNativeDrag(raw,oracle).valid,"exact released target projection before formal is distinct from stale paint");
+  raw.postReleaseFrames=[frame(40,4140,"projected",11)];assert(analyzeNativeDrag(raw,oracle).problems.includes("stale-post-release-frame"));
+  raw.postReleaseFrames=[frame(60,4160)];assert(analyzeNativeDrag(raw,oracle).problems.includes("stale-post-release-frame"));
 });

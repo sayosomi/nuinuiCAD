@@ -13,7 +13,7 @@ export type DragSourceReceipt={gesture:string;operation:"native-release"|"native
   // actual native write and request timestamps below use only Host clock.
   webviewReceivedAt:number;host:{clock:"extension-host";requestReceivedAt:number;sourceWrittenAt:number};};
 export type NativeDragRaw={clock:"webview";gesture:string;targetPath:string;admitted:boolean;ordinary:boolean;zoom:number;surface:BenchmarkRenderSurface;snapOff:boolean;
-  down:DeliveredPointer;moves:readonly DeliveredPointer[];up:DeliveredPointer;driver:PointerStreamDriverReceipt;driverPageOrigin:DragPoint;writesBeforeRelease:number;frames:readonly DragFrame[];unboundFormalFrames:readonly UnboundFormalDragFrame[];
+  down:DeliveredPointer;moves:readonly DeliveredPointer[];up:DeliveredPointer;driver:PointerStreamDriverReceipt;driverPageOrigin:DragPoint;writesBeforeRelease:number;frames:readonly DragFrame[];unboundFormalFrames:readonly UnboundFormalDragFrame[];postReleaseFrames:readonly (DragFrame|UnboundFormalDragFrame)[];
   source:DragSourceReceipt;finalFrame:DragFrame;reset:DragSourceReceipt;resetFrame:DragFrame};
 export type NativeDragOracle={scenario:PairedDragScenario;initialSourceSha256:string;verifyReleaseSource:(delta:DragPoint,beforeRootText:string,afterRootText:string)=>string|undefined;
   geometryAt:(delta:DragPoint)=>readonly PairedNamedGeometry[]};
@@ -128,6 +128,29 @@ export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):Nat
     if(frame.inputSequence===lastAdvanced||sameTarget(actualTarget,lastAdvancedTarget)){duplicateFrames++;}
     else{advanceTimes.push(frame.at);lastAdvanced=frame.inputSequence;lastAdvancedTarget=actualTarget;}
     if(lastMove&&frame.inputSequence===lastMove.sequence&&lastMatchingAt===null)lastMatchingAt=frame.at;
+  }
+  // Post-release paints are retained separately: late legitimate final-motion
+  // previews may arrive before the new Source frame, but cannot regress or
+  // repaint stale geometry after formal release/Undo publication.
+  let postAt=raw.up.at;
+  for(const frame of raw.postReleaseFrames){
+    if(!finite(frame.at)||frame.at<postAt||frame.at<=raw.up.at||frame.gesture!==raw.gesture||!frame.current||!frame.paintId||seenPaint.has(frame.paintId)||!sameSurface(frame.surface,raw.surface)){fail("invalid-post-release-frame");continue;}
+    seenPaint.add(frame.paintId);postAt=frame.at;
+    if(frame.kind==="formal"&&frame.sourceVersion===base+1){if(!verifyPairedDragRows(frame.geometry,expectedAfter)||frame.at<raw.finalFrame.at||frame.at>raw.resetFrame.at)fail("release-frame-regression");continue;}
+    if(frame.kind==="formal"&&frame.sourceVersion===base+2){if(!verifyPairedDragRows(frame.geometry,initial)||frame.at<raw.resetFrame.at)fail("reset-frame-regression");continue;}
+    // Legacy can retain the exact released target as a projected visual
+    // while real Source has advanced and current Rust formal geometry is
+    // pending. This is observed release-phase projection, not final or
+    // in-motion advancement. Only the exact final producer/target qualifies.
+    if(frame.kind==="projected"&&frame.sourceVersion===base+1&&frame.at>=raw.source.webviewReceivedAt&&frame.at<raw.finalFrame.at&&"inputSequence" in frame&&frame.inputSequence===lastMove?.sequence&&verifyPairedDragRows(frame.geometry,initial,true)&&sameTarget(targetCoordinates(oracle.scenario,frame.geometry),finalTarget))continue;
+    if(frame.sourceVersion!==base||frame.at>=raw.finalFrame.at||!verifyPairedDragRows(frame.geometry,initial,true)){staleFrames++;fail("stale-post-release-frame");continue;}
+    if(!("inputSequence" in frame)){if(!verifyPairedDragRows(frame.geometry,initial)||maxTargetProgress>PAIRED_DRAG_GEOMETRY_TOLERANCE_MM){staleFrames++;fail("reversed-visible-target");}continue;}
+    const move=byMove.get(frame.inputSequence);if(!move||frame.at<move.at){fail("unrelated-frame-input");continue;}
+    const actualTarget=targetCoordinates(oracle.scenario,frame.geometry);
+    if(initialTarget&&finalTarget&&actualTarget){const dx=finalTarget[0]!-initialTarget[0]!,dy=finalTarget[1]!-initialTarget[1]!,length=Math.hypot(dx,dy),progress=length>0?((actualTarget[0]!-initialTarget[0]!)*dx+(actualTarget[1]!-initialTarget[1]!)*dy)/length:0;
+      if(progress+PAIRED_DRAG_GEOMETRY_TOLERANCE_MM<maxTargetProgress){staleFrames++;fail("reversed-visible-target");continue;}maxTargetProgress=Math.max(maxTargetProgress,progress);}
+    if(frame.inputSequence<lastAdvanced){staleFrames++;fail("stale-motion-frame");continue;}
+    if(lastMove&&frame.inputSequence===lastMove.sequence&&lastMatchingAt===null&&verifyPairedDragRows(frame.geometry,expectedAfter))lastMatchingAt=frame.at;
   }
   let longestNoAdvanceGapMs:number|null=null;
   if(firstMove&&lastMove){
