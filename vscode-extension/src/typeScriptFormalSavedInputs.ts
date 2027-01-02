@@ -1,4 +1,4 @@
-import {readFileSync,realpathSync,statSync} from 'node:fs'
+import {closeSync,constants,fstatSync,openSync,readSync,realpathSync,statSync,type BigIntStats} from 'node:fs'
 import {isAbsolute,relative,resolve,sep} from 'node:path'
 import type {FormalHostState,FormalOutputDeclaration,FormalSavedSource} from '../../packages/pattern-runtime/src/formal-output'
 
@@ -16,6 +16,9 @@ export type FormalSavedInputOwner=Readonly<{
 }>
 
 const maxSourceBytes=4*1024*1024
+const sameFile=(a:BigIntStats,b:BigIntStats)=>a.dev===b.dev&&a.ino===b.ino
+const sameSavedBytes=(a:BigIntStats,b:BigIntStats)=>sameFile(a,b)&&
+  a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs
 const within=(root:string,path:string)=>{
   const rel=relative(root,path)
   return !!rel&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep)
@@ -32,29 +35,54 @@ export function formalSavedInputState(owner:FormalSavedInputOwner):FormalHostSta
     return {projectId:'',revision:selected.revision,trusted:false,permitted:false,...(selected.selectedOutput?{selectedOutput:selected.selectedOutput}:{}),
       read:()=>{throw Error('Formal saved source permission unavailable')}}
   const configured=resolve(owner.projectRoot),root=realpathSync(configured)
-  if(!statSync(root).isDirectory())throw Error('Formal project root is not a directory')
+  const rootIdentity=statSync(root,{bigint:true})
+  if(!rootIdentity.isDirectory())throw Error('Formal project root is not a directory')
+  const rootCurrent=()=>realpathSync(configured)===root&&sameFile(rootIdentity,statSync(root,{bigint:true}))
   const read=(file:string):FormalSavedSource=>{
     const actual=resolve(root,...file.split('/'))
     if(!within(root,actual)||relative(root,actual).split(sep).join('/')!==file||
-      realpathSync(configured)!==root||realpathSync(actual)!==actual)
+      !rootCurrent()||realpathSync(actual)!==actual)
       throw Error('Formal module escapes the selected project or uses a symlink')
-    const before=statSync(actual,{bigint:true})
-    if(!before.isFile()||before.size>BigInt(maxSourceBytes))throw Error('Formal module is not a bounded regular file')
-    const text=readFileSync(actual,'utf8')
-    const after=statSync(actual,{bigint:true})
-    if(realpathSync(actual)!==actual||before.dev!==after.dev||before.ino!==after.ino||
-      before.size!==after.size||before.mtimeNs!==after.mtimeNs||before.ctimeNs!==after.ctimeNs)
-      throw Error('Formal saved source changed while reading')
-    for(const document of owner.workspace.textDocuments){
-      if(document.isClosed||document.uri.scheme!=='file')continue
-      const candidate=resolve(document.uri.fsPath)
-      let same=candidate===actual
-      if(!same){try{same=realpathSync(candidate)===actual}catch{/* unrelated unavailable buffer */}}
-      if(same&&(document.isDirty||document.getText()!==text))return {saved:false,text}
-    }
-    return {saved:true,text}
+    // One descriptor owns the bytes. Compare the opened inode to the
+    // inspected pathname and verify its continuity after the bounded read.
+    // A transient directory/path replacement can't substitute bytes and
+    // restore the original path before the post-read stat.
+    const namedBefore=statSync(actual,{bigint:true})
+    if(!namedBefore.isFile()||namedBefore.size>BigInt(maxSourceBytes))throw Error('Formal module is not a bounded regular file')
+    const fd=openSync(actual,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0))
+    try{
+      const before=fstatSync(fd,{bigint:true})
+      if(!before.isFile()||!sameSavedBytes(namedBefore,before)||!rootCurrent()||realpathSync(actual)!==actual)
+        throw Error('Formal saved source changed while opening')
+      const size=Number(before.size),bytes=Buffer.alloc(size+1)
+      let length=0
+      while(length<bytes.length){
+        const count=readSync(fd,bytes,length,bytes.length-length,length)
+        if(count===0)break
+        length+=count
+      }
+      if(length!==size)throw Error('Formal saved source changed while reading')
+      const after=fstatSync(fd,{bigint:true})
+      if(!rootCurrent()||realpathSync(actual)!==actual||!sameSavedBytes(before,after)||
+        !sameSavedBytes(after,statSync(actual,{bigint:true})))
+        throw Error('Formal saved source changed while reading')
+      const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,length))
+      for(const document of owner.workspace.textDocuments){
+        if(document.isClosed||document.uri.scheme!=='file')continue
+        const candidate=resolve(document.uri.fsPath)
+        let same=candidate===actual
+        if(!same){try{same=sameFile(before,statSync(candidate,{bigint:true}))}catch{/* unrelated unavailable buffer */}}
+        if(same&&(document.isDirty||document.getText()!==text))return {saved:false,text}
+      }
+      // Disk bytes and all matching open-buffer checks above belong to this
+      // exact descriptor, not whatever happens to be at the path afterward.
+      if(!rootCurrent()||realpathSync(actual)!==actual||!sameSavedBytes(after,fstatSync(fd,{bigint:true}))||
+        !sameSavedBytes(after,statSync(actual,{bigint:true})))throw Error('Formal saved source changed while reading')
+      return {saved:true,text}
+    }finally{closeSync(fd)}
   }
-  return {projectId:root,revision:selected.revision,trusted:true,permitted:true,...(selected.selectedOutput?{selectedOutput:selected.selectedOutput}:{}),read}
+  const projectId=JSON.stringify([root,String(rootIdentity.dev),String(rootIdentity.ino)])
+  return {projectId,revision:selected.revision,trusted:true,permitted:true,...(selected.selectedOutput?{selectedOutput:selected.selectedOutput}:{}),read}
 }
 
 type FormalCompiler=Pick<typeof import('../../packages/pattern-runtime/src/formal-output'),

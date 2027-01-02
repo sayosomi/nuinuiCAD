@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync,symlinkSync} from 'node:fs'
+import fs,{readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync,symlinkSync,linkSync} from 'node:fs'
+import {syncBuiltinESMExports} from 'node:module'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import * as compiler from '../src/compiler.ts'
@@ -259,6 +260,20 @@ test('formal saved Host bridge uses real disk, refuses editor overlays and stale
     await assert.rejects(prepareSavedFormalSelection(owner,compiler),/saved source/)
     assert.equal((await run(first.prepared,first.authority(),'no-dispatch')).status,'cancelled')
     workspace.textDocuments.pop()
+    const hardAlias=join(projectRoot,'hard-alias.ts')
+    linkSync(dependency,hardAlias)
+    assert.equal(fs.statSync(dependency).ino,fs.statSync(hardAlias).ino)
+    const hard={...buffer,uri:{scheme:'file',fsPath:hardAlias},isDirty:false}
+    workspace.textDocuments.push(hard)
+    const cleanAlias=await prepareSavedFormalSelection(owner,compiler)
+    assert.ok(cleanAlias.authority())
+    hard.isDirty=true
+    assert.equal(cleanAlias.authority(),undefined,'dirty same-inode alias, same text')
+    await assert.rejects(prepareSavedFormalSelection(owner,compiler),/saved source/)
+    assert.equal((await run(cleanAlias.prepared,cleanAlias.authority(),'no-dispatch')).status,'cancelled')
+    hard.isDirty=false;hard.getText=()=>files['body.ts']+'\n// stale alias bytes'
+    await assert.rejects(prepareSavedFormalSelection(owner,compiler),/saved source/)
+    workspace.textDocuments.pop()
     assert.equal(first.authority(),undefined,'observed revocation cannot revive at the same revision')
     const clean=await prepareSavedFormalSelection(owner,compiler)
     assert.ok(clean.authority())
@@ -306,3 +321,58 @@ test('formal saved Host bridge uses real disk, refuses editor overlays and stale
     assert.equal(fresh.authority(),undefined)
   }finally{rmSync(projectRoot,{recursive:true,force:true})}
 }))
+
+
+test('formal saved-source bytes belong to one opened inode under deterministic task-local pathname substitution',()=>{
+  const task=mkdtempSync(join(tmpdir(),'nui-formal-inode-')),projectRoot=join(task,'project'),foreign=join(task,'foreign'),held=join(task,'held')
+  fs.mkdirSync(projectRoot);fs.mkdirSync(foreign)
+  const authored=join(projectRoot,'entry.ts'),other=join(foreign,'entry.ts')
+  const text=files['entry.ts']
+  writeFileSync(authored,text);writeFileSync(other,'// different task-local contents')
+  const owner={projectRoot,workspace:{isTrusted:true,textDocuments:[]},selection:()=>({revision:'1',permitted:true,selectedOutput:declaration})}
+  const state=formalSavedInputState(owner),actual=fs.realpathSync(authored)
+  const originalOpen=fs.openSync,originalRead=fs.readSync
+  const substitute=<T>(operation:()=>T):T=>{
+    fs.renameSync(projectRoot,held);fs.symlinkSync(foreign,projectRoot,'dir')
+    try{return operation()}finally{fs.unlinkSync(projectRoot);fs.renameSync(held,projectRoot)}
+  }
+  let opened:number|undefined,swapOpen=false,swapRead=false
+  try{
+    // Deterministic fault at open: even if the inspected pathname is restored
+    // before fstat, the foreign descriptor may not be used and must close.
+    fs.openSync=((path,...args)=>{
+      if(path!==actual||swapOpen)return (originalOpen as (...values:unknown[])=>number)(path,...args)
+      swapOpen=true
+      opened=substitute(()=>(originalOpen as (...values:unknown[])=>number)(path,...args))
+      return opened
+    }) as typeof fs.openSync
+    syncBuiltinESMExports()
+    assert.throws(()=>state.read('entry.ts'),/changed while opening/)
+    assert.equal(swapOpen,true);assert.notEqual(opened,undefined)
+    assert.throws(()=>fs.fstatSync(opened!),/EBADF/)
+    fs.openSync=originalOpen;syncBuiltinESMExports()
+
+    // Deterministic fault at read: path is temporarily redirected, but
+    // a descriptor read still receives the original task-owned source.
+    const identity=fs.statSync(authored,{bigint:true})
+    fs.readSync=((fd,...args)=>{
+      const current=fs.fstatSync(fd,{bigint:true})
+      const read=()=> (originalRead as (...values:unknown[])=>number)(fd,...args)
+      if(swapRead||current.dev!==identity.dev||current.ino!==identity.ino)return read()
+      swapRead=true
+      return substitute(read)
+    }) as typeof fs.readSync
+    syncBuiltinESMExports()
+    assert.deepEqual(state.read('entry.ts'),{saved:true,text})
+    assert.equal(swapRead,true)
+    assert.equal(readFileSync(authored,'utf8'),text)
+    // A replacement root with identical path and source text is a different
+    // project identity, and an earlier captured state's reader refuses it.
+    fs.renameSync(projectRoot,held);fs.mkdirSync(projectRoot);writeFileSync(authored,text)
+    assert.notEqual(formalSavedInputState(owner).projectId,state.projectId)
+    assert.throws(()=>state.read('entry.ts'),/escapes/)
+  }finally{
+    fs.openSync=originalOpen;fs.readSync=originalRead;syncBuiltinESMExports()
+    rmSync(task,{recursive:true,force:true})
+  }
+})
