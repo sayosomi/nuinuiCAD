@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {canvas,definePart,group,point,segment,transform,mirrorMove,type Path,type Point} from '@nuinuicad/sdk'
+import {canvas,definePart,group,point,segment,transform,mirrorMove,defaultLayer,type Path,type Point,type Named,type Part} from '@nuinuicad/sdk'
 import {initializeGeometryWasm,beginSourceEvaluation,endSourceEvaluation,runCanvas,runReusableEvaluation,serializeSourceResult,canvasGeometry} from '@nuinuicad/sdk/development'
 const file=process.env.NUI_GEOMETRY_WASM
 if(!file)throw Error('Expected locked geometry WASM')
@@ -101,4 +101,71 @@ try{
  serializeSourceResult(runCanvas(canvas({draw:()=>snapshot})),JSON.stringify,(value,path)=>{if(path.join('.')==='outline.edge')observed=value},undefined,undefined,true)
  assert.equal(observed,root.top)
 }finally{endSourceEvaluation()}
+// A standalone consumer still uses ordinary objects and standard eager TS.
+// Named<T> is no runtime factory, and only the explicit drawing is serialized.
+const NamedPiece=definePart({draw:()=>{
+  const dimensions:Named<number>={}
+  const cutting:Named<Path>={}
+  const mixed:Named<Point|Path>={}
+  dimensions.width=10
+  mixed.base=point(0,0)
+  cutting.side=segment(mixed.base,point(dimensions.width,5))
+  mixed.side=cutting.side
+  return {drawing:{cutting},refs:{cutting,mixed,dimensions}}
+}})
+const named=NamedPiece({})
+assert.ok(named.cutting.side&&named.mixed.side===named.cutting.side)
+assert.equal(named.dimensions.width,10)
+assert.equal(named.cutting.side.length,Math.hypot(10,5))
+beginSourceEvaluation()
+try{
+ const result=serializeSourceResult(runCanvas(canvas({draw:()=>named})),JSON.stringify,undefined,undefined,undefined,true)
+ assert.deepEqual(Object.keys(JSON.parse(result.json!)),['cutting'])
+ assert.deepEqual(Object.keys(JSON.parse(result.json!).cutting),['side'])
+ assert.equal(JSON.parse(result.json!).cutting.side.end.x,10)
+}finally{endSourceEvaluation()}
+// Only the actual explicit drawing is strict. Eager Part construction and
+// public data reads stay ordinary until a Canvas selects the drawing.
+function projected(draw:()=>Part<object>){
+  beginSourceEvaluation()
+  try{
+    const result=serializeSourceResult(runCanvas(canvas({draw})),JSON.stringify,undefined,undefined,undefined,true)
+    return JSON.parse(result.json!)
+  }finally{endSourceEvaluation()}
+}
+const mixedDrawing=definePart({draw:()=>{
+  const box:Named<Path|number>={}
+  box.line=segment(point(0,0),point(10,0));box.width=12
+  return {drawing:{nested:{box}},refs:{width:12}}
+}})
+const mixedPart=mixedDrawing({})
+assert.equal(mixedPart.width,12)
+function nonDrawable(path:readonly string[]){return (error:unknown)=>error instanceof Error&&error.message==='Non-drawable selected member: '+JSON.stringify(path)}
+assert.throws(()=>projected(()=>mixedPart),nonDrawable(['nested','box','width']))
+const translatedMixed=transform(mixedPart,{from:point(0,0),to:point(2,3)})
+const mirroredMixed=mirrorMove(mixedPart,point(0,0),point(0,1))
+for(const changed of [translatedMixed,mirroredMixed]){
+  assert.equal(changed.width,12)
+  assert.throws(()=>projected(()=>changed),nonDrawable(['nested','box','width']))
+}
+for(const scalar of [12,'text',false,null,undefined]){
+  const Literal=definePart({draw:()=>({drawing:{nested:{data:[point(0,0),scalar]}}})})
+  assert.throws(()=>projected(()=>Literal({})),nonDrawable(['nested','data','1']))
+}
+const Unselected=definePart({draw:()=>{
+  const child=mixedDrawing({})
+  return {drawing:{selected:point(child.width,0)}}
+}})
+assert.deepEqual(projected(()=>Unselected({})),{selected:{x:12,y:0}})
+const LegacyScalar=definePart(()=>({measure:12,line:segment(point(0,0),point(1,0))}))
+const legacyScalar=projected(()=>LegacyScalar({}))
+assert.equal(legacyScalar.measure,12)
+const LegacyInsideExplicit=definePart({draw:()=>({drawing:{legacy:LegacyScalar({})}})})
+assert.deepEqual(projected(()=>LegacyInsideExplicit({})),{legacy:legacyScalar})
+const Metadata=definePart({draw:()=>({drawing:{shape:point(1,2),layers:{published:defaultLayer}},refs:{selectedLayer:defaultLayer}})})
+const metadata=Metadata({})
+assert.equal(metadata.selectedLayer,defaultLayer)
+assert.deepEqual(projected(()=>metadata).layers,{published:{}})
+const Fake=definePart({draw:()=>({drawing:{shape:point(1,2),fake:{name:'default'}}})})
+assert.throws(()=>projected(()=>Fake({})),nonDrawable(['fake','name']))
 console.log('PASS native explicit Part reference projection')

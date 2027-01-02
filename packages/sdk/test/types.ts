@@ -1,6 +1,7 @@
 import { transform,mirrorMove,corner,polyline,edge as connect,extendTrim,type Segment,type Arc,type Bezier,type Polyline } from '../src/index.ts'
 import { join, reverse, type ExtractedPath, type JoinedPath, offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, spreadAngle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
-import type { BezierOptions, Point } from '@nuinuicad/sdk'
+import type { BezierOptions, Point, Path, Named } from '@nuinuicad/sdk'
+import { definePart } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
 type Assert<T extends true> = T
@@ -442,4 +443,57 @@ export function spreadAngleTypes(){
   // @ts-expect-error extra option
   spreadAngle({length:50,spread:50,angle:60})
   return [positional,named]
+}
+
+// A transparent standard Record alias does not widen constructor/literal
+// inference or promise finite index keys to stock TypeScript.
+export function checkNamedTypes() {
+  const a=point(0,0),b=point(10,0),target=point(5,0)
+  const cutting:Named<Path>={}
+  cutting.side=segment(a,b)
+  const anchors:Named<Point>={}
+  anchors.base=a
+  const dimensions:Named<number>={}
+  dimensions.width=12
+  const mixed:Named<Point|Path>={}
+  mixed.base=a
+  mixed.side=cutting.side
+  const nested={cutting:{} as Named<Path>,anchors:{} as Named<Point>,dimensions:{} as Named<number>}
+  nested.cutting.side=cutting.side
+  nested.anchors.base=a
+  nested.dimensions.width=dimensions.width
+  // @ts-expect-error homogeneous Path box rejects Point
+  cutting.bad=a
+  // @ts-expect-error homogeneous Point box rejects Path
+  anchors.bad=cutting.side
+  // @ts-expect-error numeric data box rejects geometry
+  dimensions.bad=cutting.side
+  // @ts-expect-error explicit geometry union rejects numeric data
+  mixed.bad=dimensions.width
+  // @ts-expect-error broad Path does not preserve the assigned Segment subtype
+  extendTrim(cutting.side,'end',target)
+  const precise={side:segment(a,b)} satisfies Named<Path>
+  const exact:Assert<Equal<typeof precise.side,Segment>>=true
+  const refined=extendTrim(precise.side,'end',target)
+  const segments:Named<Segment>={}
+  segments.side=segment(a,b)
+  const narrow=extendTrim(segments.side,'end',target)
+  const Piece=definePart({draw:()=>{
+    const box:Named<Path>={}
+    box.side=segment(a,b)
+    const inferred={side:segment(a,b)} satisfies Named<Path>
+    return {drawing:{box,inferred},refs:{box,inferred}}
+  }})
+  const part=Piece({})
+  const external=part.box.side
+  const typo:Path|undefined=part.box.typo
+  // @ts-expect-error finite external index keys are not inferred
+  const notOptional:Path=external
+  // @ts-expect-error checking existence does not restore a concrete subtype
+  const broad=external&&extendTrim(external,'end',target)
+  // @ts-expect-error Path is not a discriminated union of concrete subtypes
+  const kindGuard=external?.kind==='segment'&&extendTrim(external,'end',target)
+  const exactPublic:Assert<Equal<typeof part.inferred.side,Segment>>=true
+  const publicTrim=extendTrim(part.inferred.side,'end',target)
+  void [exact,refined,narrow,nested,typo,notOptional,broad,kindGuard,exactPublic,publicTrim]
 }

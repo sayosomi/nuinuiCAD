@@ -51,6 +51,14 @@ have this persistence.
 
 ## Private drawings and public references
 
+The explicit `drawing` record selects actual geometry for Canvas. A named
+record can also organize numeric or other ordinary data, but a selected
+explicit drawing member containing a non-drawable scalar is an error at its
+actual member path. Keep calculation-only data outside the selected drawing
+or publish supported values through `refs`. Existing certified Layer
+metadata remains available; it is not a new geometry kind. This rule does
+not change the legacy plain `definePart(input => ({ ... }))` return shape.
+
 Use the object form of `definePart` to choose which names callers can use.
 
 ```ts

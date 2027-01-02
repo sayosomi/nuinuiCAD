@@ -2,7 +2,7 @@ import { createDemand } from './demand.ts'
 import { namedTargetMembers, normalizeNamedTarget } from './named-target.ts'
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordPresentationApplication, rememberPresentationSnapshot, transientPresentationActive, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection, recordComputedGeometryProducer, layerHandles, recordLayerDeclaration, captureLayerOperand, recordLayerApplication } from './part-reuse.ts'
+import { type StationGeometry, expressionStepActive, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, partDrawings, explicitDrawingContainers, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSelectiveCenter, recordPresentationApplication, rememberPresentationSnapshot, transientPresentationActive, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection, recordComputedGeometryProducer, layerHandles, recordLayerDeclaration, captureLayerOperand, recordLayerApplication } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -1683,9 +1683,12 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
         const owner=(shape.owner&&derived.get(shape.owner))??activeInvocation
         copies.set(original,registerGroup(shape.members.map(member=>copies.get(member) as GroupMember),owner))
       }else if(shape.array){
-        copies.set(original,Object.freeze(shape.entries.map(([,member])=>resolve(member))))
+        const array=Object.freeze(shape.entries.map(([,member])=>resolve(member)))
+        if(explicitDrawingContainers.has(original))explicitDrawingContainers.add(array)
+        copies.set(original,array)
       }else{
         const fields=Object.fromEntries(shape.entries.map(([name,member])=>[name,resolve(member)]))
+        if(explicitDrawingContainers.has(original))explicitDrawingContainers.add(fields)
         if(shape.identity&&partDrawings.has(original)){
           const refs=Object.fromEntries(Object.keys(original).map(name=>[name,resolve(Object.getOwnPropertyDescriptor(original,name)!.value)]))
           copies.set(original,registerPart(refs,shape.identity,fields))
@@ -2224,6 +2227,7 @@ function privateDrawingRecord(root:object){
     }
     active.delete(value)
     const snapshot=Object.freeze(array?Object.values(fields):fields)
+    explicitDrawingContainers.add(snapshot)
     seen.set(value,snapshot)
     rememberPresentationSnapshot(snapshot,value)
     return snapshot
@@ -2235,7 +2239,10 @@ function registerPart<O extends object>(result: O, identity: object, drawing?:ob
   const value = Object.freeze({ ...result, [partKind]: true as const })
   partResults.set(value, identity)
   rememberPresentationSnapshot(value,result)
-  if(drawing)partDrawings.set(value,Object.freeze(drawing))
+  if(drawing){
+    explicitDrawingContainers.add(drawing)
+    partDrawings.set(value,Object.freeze(drawing))
+  }
   return value
 }
 

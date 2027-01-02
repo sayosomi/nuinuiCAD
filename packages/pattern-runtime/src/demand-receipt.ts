@@ -346,12 +346,35 @@ export function validColdProbe(plan:SelectivePlan,target:ColdComputedTopology,re
   }catch{return}
 }
 
+// Independent strict selected-tree check. Geometry body paths are the
+// actual admitted Canvas rows; their SDK numeric members are not author
+// drawing leaves. Do not inspect unrelated/stored/public-only data.
+function strictNamedDrawingValue(value:unknown,geometry:readonly CanvasGeometry[]):boolean{
+  const bodies=new Set(geometry.map(row=>JSON.stringify(row.path)))
+  let budget=100_000
+  function visit(current:unknown,path:readonly string[]):boolean{
+    if(--budget<0||path.length>128||!current||typeof current!=='object')return false
+    if(bodies.has(JSON.stringify(path)))return true
+    if(!Array.isArray(current)&&Object.getPrototypeOf(current)!==Object.prototype)return false
+    for(const key of Object.keys(current)){
+      const field=Object.getOwnPropertyDescriptor(current,key)
+      if(!field||!('value' in field)||!visit(field.value,[...path,key]))return false
+    }
+    return true
+  }
+  return visit(value,[])
+}
+
 // This proves work in one admitted generation only. It grants neither
 // ordinary source authority nor permission to retain a deferred result.
 export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection,owners:DrawingLayerOwners)=>void,onRanges?:(projection:CanvasRangeMembership)=>void){
   if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
     ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
     ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
+  if(plan.sequentialMembers?.length&&!plan.strictNamedDrawing||
+    plan.strictNamedDrawing!==undefined&&(plan.strictNamedDrawing!==true||!!plan.motion||!!plan.presentationSites||
+      !!plan.layerPresentation||!!plan.sourceGroups?.length||!!plan.styleRevision||!!plan.sourceUniquePaths?.length||
+      !strictNamedDrawingValue(value,geometry)))return false
   if((plan.sourceObservationSites!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourcePublicPaths!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourceUniquePaths!==undefined)!==(receipt.sourceObservation!==undefined))return false
   const layerSites=plan.presentationSites
   const certifiedLayers=!!layerSites?.layerPublications?.length||layerSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')

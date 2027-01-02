@@ -8493,3 +8493,106 @@ export const view=canvas({draw:()=>Draw({})})`
   const surviving=await run(1,other);assert.ok(surviving.result)
   assert.deepEqual(verifyColdComputedProbe(other,baseline.selective!,snapshot,entry,authority,'entry.ts',base,Uint8Array.from(wasm),surviving.result.reply),surviving.overlay)
 }))
+
+test('private sequential named box authenticates selected nested leaf and branch in actual Browser Worker, without ordinary or write authority',()=>withSourceWorker(async page=>{
+  const piece=`import {definePart,point,offset,segment,type Path,type Named} from '@nuinuicad/sdk'
+type Paths=Named<Path>
+export const Piece=definePart({draw:()=>{
+  const cutting={outline:{} as Paths,notches:{} as Named<Path>,data:{} as Named<number>}
+  cutting.data.width=10
+  cutting.data.unused=1/0
+  const base=point(0,0)
+  const tip=offset(base,cutting.data.width,5)
+  cutting.outline.sideLine=segment(base,tip)
+  const upper=offset(cutting.outline.sideLine.end,-3,7)
+  cutting.outline.upperLine=segment(cutting.outline.sideLine.end,upper)
+  cutting.notches.neckMark=segment(point(1/0,0),point(3,4))
+  return {drawing:{cutting},refs:{cutting}}
+}})`
+  const text=`import {canvas,definePart} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart({draw:()=>{
+  const first=Piece({}), second=Piece({}), unused=Piece({})
+  return {drawing:{leaf:first.cutting.outline.sideLine,branch:second.cutting.outline}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'sequential-box',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  assert.ok(pattern.selective?.sequentialMembers?.length)
+  assert.deepEqual(pattern.selective.sourceUniquePaths,[])
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const run=(pattern:PreparedPattern)=>page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  const result=await run(pattern)
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const receipt=result.demand!,plan=pattern.selective
+  assert.equal(result.sourceOutputs,undefined);assert.equal(receipt.counts.dispatches,8);assert.equal(receipt.counts.parts,3)
+  assert.ok(validDemand(plan,receipt,receipt.id,result.canvasGeometry!,result.value))
+  assert.deepEqual(result.canvasGeometry!.filter(row=>row.kind==='segment').map(row=>[row.path.join('.'),row.start,row.end]),[
+    ['leaf',{x:0,y:0},{x:10,y:5}],['branch.sideLine',{x:0,y:0},{x:10,y:5}],['branch.upperLine',{x:10,y:5},{x:7,y:12}]
+  ])
+  const side=plan.sequentialMembers!.find(member=>member.members.join('.')==='outline.sideLine')!
+  const notch=plan.sequentialMembers!.find(member=>member.members.join('.')==='notches.neckMark')!
+  assert.equal(piece.slice(side.key.start,side.key.end),'sideLine')
+  assert.equal(piece.slice(side.initializer.start,side.initializer.end),'segment(base,tip)')
+  assert.deepEqual(side.reads.filter(read=>read.file==='entry.ts').map(read=>text.slice(read.range.start,read.range.end)),['sideLine'])
+  assert.equal(receipt.reads.some(read=>read.slot===notch.slot),false)
+  const outputs=observedSourceOutputs(receipt)!
+  const leaf=outputs.find(row=>row.path.join('.')==='leaf')!,branch=outputs.find(row=>row.path.join('.')==='branch.sideLine')!
+  assert.equal(leaf.site,'piece.ts:'+side.initializer.start);assert.equal(branch.site,leaf.site);assert.notEqual(leaf.instance,branch.instance)
+  const location=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['branch','sideLine']}))
+  assert.deepEqual(location?.location,{file:'piece.ts',range:side.initializer})
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['branch','sideLine'])),undefined)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),{...auth(snapshot),trusted:false})
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['branch','sideLine']})),undefined)
+  const badSnapshot={...snapshot,revision:'mixed data selected',files:[{path:'entry.ts',text:text.replace('leaf:first.cutting.outline.sideLine,branch:second.cutting.outline','data:first.cutting.data')},{path:'piece.ts',text:piece}]}
+  const badPattern=await preparePattern(badSnapshot,entry,auth(badSnapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(badSnapshot))
+  const badResult=await run(badPattern)
+  assert.equal(badResult.status,'error')
+  if(badResult.status==='error')assert.equal(badResult.diagnostic,'Non-drawable selected member: '+JSON.stringify(['data','width']))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['data','width']})),undefined)
+  // Independent ordinary eager computation with the cold-only invalid value
+  // replaced: the actually selected native geometry must be identical.
+  const ordinarySource={...snapshot,revision:'fresh oracle',files:[{path:'entry.ts',text},{path:'piece.ts',text:piece.replace('point(1/0,0)','point(2,0)').replace('cutting.data.unused=1/0','cutting.data.unused=123')}]}
+  const ordinary=await preparePattern(ordinarySource,entry,auth(ordinarySource),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(ordinarySource))
+  const fresh=await run(ordinary)
+  if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
+  assert.deepEqual(result.canvasGeometry,fresh.canvasGeometry)
+}))
+
+test('actual Chromium ordinary and private explicit drawing reject only selected scalar members at their exact paths',()=>withSourceWorker(async page=>{
+  const make=(sequential:boolean,displayChild:boolean)=>`import {canvas,definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
+const Child=definePart({draw:()=>{
+  ${sequential?'const box:Named<Path|number>={};box.edge=segment(point(0,0),point(10,0));box.width=12':'const box={edge:segment(point(0,0),point(10,0)),width:12}'}
+  return {drawing:{nested:{box}},refs:{width:12}}
+}})
+const Drawing=definePart({draw:()=>{
+  const child=Child({})
+  return {drawing:{${displayChild?'child':'selected:point(child.width,0)'}}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const run=async(text:string,selective:boolean)=>{
+    const snapshot:PatternSnapshot={projectId:'strict-explicit-drawing',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,...(selective?{selective:true,selectiveObserveSource:true}:{})})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    return {pattern,result:await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})}
+  }
+  for(const sequential of [false,true]){
+    for(const selective of [false,true]){
+      const bad=await run(make(sequential,true),selective)
+      assert.equal(bad.result.status,'error')
+      if(bad.result.status==='error')assert.equal(bad.result.diagnostic,'Non-drawable selected member: '+JSON.stringify(['child','nested','box','width']))
+      assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['child','nested','box','edge']})),undefined)
+    }
+    const {result:ordinary}=await run(make(sequential,false),false)
+    const {pattern,result:selected}=await run(make(sequential,false),true)
+    if(ordinary.status!=='success')assert.fail(JSON.stringify(ordinary))
+    if(selected.status!=='success')assert.fail(JSON.stringify(selected))
+    assert.deepEqual(selected.canvasGeometry,ordinary.canvasGeometry)
+    assert.deepEqual(selected.canvasGeometry,[{kind:'point',path:['selected'],point:{x:12,y:0}}])
+    assert.equal(selected.demand?.counts.dispatches,1)
+    assert.ok(validDemand(pattern.selective!,selected.demand!,selected.demand!.id,selected.canvasGeometry!,selected.value))
+  }
+}))

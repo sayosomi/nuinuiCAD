@@ -410,8 +410,11 @@ test('module Part call cannot defer an eagerly captured later binding past initi
  for(const [early,selection] of [['const early=Early({})','early'],['const early={one:Early({})}','early.one']]){
    const files={...modules,'Face.ts':declaration+early+'\n'+ending+'export const view=canvas({draw:()=>'+selection+'})'}
    const ordinary=await run(await fixture('Face.ts',false,files))
-   assert.equal(ordinary.status,'success',ordinary.diagnostic)
-   assert.deepEqual(JSON.parse(ordinary.json),{})
+   // The actual earlier binding remains undefined: strict selected drawing
+   // now diagnoses that member rather than silently serializing an empty Part.
+   assert.equal(ordinary.status,'error')
+   assert.equal(ordinary.diagnostic,'Non-drawable selected member: '+JSON.stringify(['p']))
+   assert.equal(ordinary.demand,undefined)
    await assert.rejects(fixture('Face.ts',true,files),/Unsupported selective Canvas expression/)
  }
  // Calling through the selected draw after the module initialized preserves
@@ -2523,4 +2526,277 @@ export const view=canvas({draw:()=>Draw({})})`
   const invalid=await execute(poison);assert.equal(invalid.status,'error');assert.deepEqual(invalid.calls.flatMap(c=>c.native),[])
   assert.ok(!('coldProbeWire' in invalid))
 
+})
+
+test('sequential named members share canonical literal demand, exact original slots and actual occurrence identity',async()=>{
+  const sequential=`import type {Named} from '@nuinuicad/sdk'
+  type Paths=Named<Path>
+  const Hand=definePart({draw:()=>{
+    const anchors:Named<Point>={}
+    const cutting={} as Paths
+    const nested={marks:{} as Named<Point>}
+    anchors.base=point(0,0)
+    const corner=offset(anchors.base,5,7)
+    cutting.sideLine=segment(anchors.base,corner)
+    const tip=offset(cutting.sideLine.end,2,3)
+    cutting.upperLine=segment(cutting.sideLine.end,tip)
+    nested.marks.twin=point(0,0)
+    cutting.cold=segment(point(88,0),point(89,0))
+    return {drawing:{cutting,nested},refs:{cutting,nested,anchors}}
+  }})
+  const Drawing=definePart({draw:()=>{
+    const first=Hand({}),second=Hand({})
+    return {drawing:{first:first.cutting.upperLine,second:second.cutting.upperLine}}
+  }})
+  export const view=canvas({draw:()=>Drawing({})})`
+  const literal=`const Hand=definePart({draw:()=>{
+    const base=point(0,0)
+    const corner=offset(base,5,7)
+    const sideLine=segment(base,corner)
+    const tip=offset(sideLine.end,2,3)
+    const upperLine=segment(sideLine.end,tip)
+    const twin=point(0,0)
+    const cold=segment(point(88,0),point(89,0))
+    const cutting={sideLine,upperLine,cold}
+    const nested={marks:{twin}}
+    const anchors={base}
+    return {drawing:{cutting,nested},refs:{cutting,nested,anchors}}
+  }})
+  const Drawing=definePart({draw:()=>{
+    const first=Hand({}),second=Hand({})
+    return {drawing:{first:first.cutting.upperLine,second:second.cutting.upperLine}}
+  }})
+  export const view=canvas({draw:()=>Drawing({})})`
+  const files={'Hand.ts':sequential},prepared=await fixture('Hand.ts',true,files,true)
+  const observed=await run(prepared),baseline=await run(await fixture('Hand.ts',true,{'Hand.ts':literal},true)),eager=await run(await fixture('Hand.ts',false,files))
+  for(const result of [observed,baseline,eager])assert.equal(result.status,'success',result.diagnostic)
+  assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
+  assert.deepEqual(observed.canvasGeometry,eager.canvasGeometry)
+  assert.equal(observed.json,baseline.json)
+  assert.equal(observed.calls.length,10);assert.equal(eager.calls.length,18)
+  assert.deepEqual(observed.calls.map(c=>c.op),['point','offset','segment','offset','segment','point','offset','segment','offset','segment'])
+  assert.equal(new Set(observed.calls.filter(c=>c.op==='segment').map(c=>c.instance)).size,2)
+  assert.deepEqual(observed.outside,[])
+  const plan=prepared.selective,receipt=observed.demand
+  assert.ok(plan&&receipt&&receipt.sourceObservation&&validDemand(plan,receipt,'test',observed.canvasGeometry,JSON.parse(observed.json)))
+  assert.equal(prepared.sourceSites,undefined)
+  assert.deepEqual(plan.sourceUniquePaths,[],'sequential proof grants no current write topology')
+  const text=fixtureHeader+sequential,member=(name:string)=>plan.sequentialMembers!.find(m=>m.members.join('.')===name)!
+  const side=member('sideLine'),upper=member('upperLine'),cold=member('cold'),twin=member('marks.twin')
+  assert.equal(text.slice(side.key.start,side.key.end),'sideLine')
+  assert.equal(text.slice(side.initializer.start,side.initializer.end),'segment(anchors.base,corner)')
+  assert.equal(text.slice(upper.key.start,upper.key.end),'upperLine')
+  assert.deepEqual(upper.reads.map(r=>text.slice(r.range.start,r.range.end)),['upperLine','upperLine'])
+  assert.equal(text.slice(twin.key.start,twin.key.end),'twin')
+  assert.deepEqual(side.reads.map(r=>text.slice(r.range.start,r.range.end)),['sideLine','sideLine'])
+  assert.equal(receipt.reads.filter(r=>r.slot===side.slot).length>=2,true)
+  assert.equal(receipt.reads.filter(r=>r.slot===upper.slot).length,2)
+  assert.equal(receipt.reads.some(r=>r.slot===cold.slot||r.slot===twin.slot),false)
+  const published=plan.sourcePublicPaths!.find(p=>p.members.join('.')==='cutting.upperLine')!
+  assert.equal(published.site,'Hand.ts:'+upper.initializer.start)
+  assert.ok(published.fieldSlots.includes(upper.slot))
+  // Two same-coordinate paths remain two actual, distinct Part occurrences.
+  const full=receipt.outputs.filter(row=>row.projection==='result'&&row.site===published.site)
+  assert.equal(full.length,2);assert.notEqual(full[0]!.instance,full[1]!.instance)
+  const bindings=receipt.sourceObservation.bindings.filter(row=>row.binding.members.join('.')==='cutting.upperLine')
+  assert.equal(bindings.length,2)
+  assert.notEqual(bindings[0]!.origin.instance,bindings[1]!.origin.instance)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...receipt.sourceObservation,bindings:receipt.sourceObservation.bindings.map(row=>row===bindings[0]?{...row,origin:bindings[1]!.origin}:row)}},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  const stale=await fixture('Hand.ts',true,{'Hand.ts':sequential.replace('cutting.upperLine=','cutting.upperLine = ')},true)
+  assert.equal(validDemand(stale.selective!,receipt,'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  for(const observe of [false,true])await assert.rejects(fixture('Hand.ts',true,{'Hand.ts':sequential.replace('first.cutting.upperLine','first.cutting.missing')},observe),/Unsupported selective/)
+  const bad=sequential.replace('point(88,0)','point(1/0,0)')
+  const coldPrepared=await fixture('Hand.ts',true,{'Hand.ts':bad},true),coldResult=await run(coldPrepared)
+  assert.equal(coldResult.status,'success',coldResult.diagnostic)
+  assert.equal(coldResult.calls.length,10)
+  assert.deepEqual(coldResult.canvasGeometry,observed.canvasGeometry)
+  assert.equal((await run(await fixture('Hand.ts',false,{'Hand.ts':bad}))).status,'error')
+})
+
+test('sequential whole named box uses authored order and genuine mixed Point/Path members without duplicated work',async()=>{
+  const source=`type Box={ [name:string]:Point|Path|Box }
+  const Hand=definePart({draw:()=>{
+    const cutting:Box={}
+    cutting.base=point(0,0)
+    const hidden=offset(cutting.base,5,7)
+    cutting.sideLine=segment(cutting.base,hidden)
+    cutting.twin=point(0,0)
+    cutting.nested={}
+    cutting.nested.tip=offset(cutting.twin,2,3)
+    return {drawing:{cutting},refs:{cutting}}
+  }})
+  export const view=canvas({draw:()=>Hand({})})`
+  const pattern=await fixture('Hand.ts',true,{'Hand.ts':source},true),result=await run(pattern)
+  const eager=await run(await fixture('Hand.ts',false,{'Hand.ts':source}))
+  assert.equal(result.status,'success',result.diagnostic);assert.equal(eager.status,'success',eager.diagnostic)
+  assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
+  assert.deepEqual(result.calls.map(c=>c.op),['point','offset','segment','point','offset'])
+  assert.ok(pattern.selective&&result.demand&&validDemand(pattern.selective,result.demand,'test',result.canvasGeometry,JSON.parse(result.json)))
+  assert.deepEqual(result.canvasGeometry.map(row=>row.path.join('.')),['cutting.base','cutting.sideLine','cutting.sideLine.start','cutting.sideLine.end','cutting.twin','cutting.nested.tip'])
+  assert.ok(pattern.selective.sequentialMembers?.some(row=>row.members.join('.')==='nested.tip'&&row.kind==='point'))
+  const a=result.demand.outputs[0]!,b=result.demand.outputs[4]!
+  assert.notEqual(a.site,b.site)
+})
+
+test('sequential named member proof refuses dynamic or ambiguous mutation, escape and premature reads',async()=>{
+  const prefix=`const Hand=definePart({draw:()=>{
+    const cutting:Record<string,Path>={}
+    const a=point(0,0),b=point(1,0)
+    cutting.sideLine=segment(a,b)
+  `
+  const suffix=`return {drawing:{cutting},refs:{cutting}} }})
+  export const view=canvas({draw:()=>Hand({})})`
+  for(const extra of [
+    'cutting.sideLine=segment(b,a);',
+    'const name="later";cutting[name]=segment(a,b);',
+    'const alias=cutting;alias.other=segment(a,b);',
+    'if (true) cutting.other=segment(a,b);',
+    'for (let i=0;i<1;i++) cutting.other=segment(a,b);',
+    'delete cutting.sideLine;',
+    'const before=cutting.later;cutting.later=segment(a,b);',
+    'const missing=cutting.never;',
+    'cutting.__proto__=segment(a,b);',
+    'const identity=(x:Record<string,Path>)=>x;const escape=identity(cutting);',
+    'const strings:Record<string,string>={};strings.value="unsupported";',
+    'type Fake<T>=Record<string,T>;const fake={} as Fake<Path>;fake.value=segment(a,b);',
+    'const fake={} as unknown as Record<string,Path>;fake.value=segment(a,b);',
+    'const nonempty={x:segment(a,b)} as Record<string,Path>;nonempty.y=segment(a,b);'
+  ])await assert.rejects(fixture('Hand.ts',true,{'Hand.ts':prefix+extra+suffix},true),/Unsupported selective|Unsupported sequential/)
+})
+
+test('Named numeric data is needed-only outside selected drawing; mixed selected paths fail explicitly',async()=>{
+  const part=`import type {Named} from '@nuinuicad/sdk'
+const Body=definePart({draw:()=>{
+  const values:Named<number>={}
+  const anchors:Named<Point>={}
+  const geometry:Named<Path>={}
+  const mixed:Named<Point|Path|number>={}
+  values.base=3
+  values.width=values.base+7
+  values.cold=1/0
+  anchors.base=point(0,0)
+  geometry.line=segment(anchors.base,point(values.width,values.base))
+  mixed.tip=point(77,77)
+  mixed.width=values.width
+  return {drawing:{geometry},refs:{geometry,values,width:values.width,mixed}}
+}})`
+  const entry=(drawing:string)=>`
+const Drawing=definePart({draw:()=>{
+  const body=Body({})
+  return {drawing:{${drawing}}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const selected=part+entry('line:body.geometry.line,marker:point(body.width,body.values.base??0)')
+  const prepared=await fixture('Hand.ts',true,{'Hand.ts':selected},true),r=await run(prepared)
+  assert.equal(r.status,'success',r.diagnostic)
+  const plan=prepared.selective!,receipt=r.demand!
+  const value=JSON.parse(r.json)
+  assert.ok(plan.strictNamedDrawing&&validDemand(plan,receipt,'test',r.canvasGeometry,value))
+  assert.equal(validDemand(plan,receipt,'test',r.canvasGeometry,{...value,unexpected:12}),false,'a forged successful receipt cannot conceal a scalar drawing leaf')
+  assert.equal(validDemand(plan,receipt,'test',r.canvasGeometry,{...value,nested:{unexpected:12}}),false)
+  assert.deepEqual(r.calls.map(c=>c.op),['point','point','segment','point'])
+  assert.deepEqual(r.canvasGeometry.filter(row=>row.kind==='segment'),[{kind:'segment',path:['line'],start:{x:0,y:0},end:{x:10,y:3}}])
+  assert.deepEqual(r.canvasGeometry.find(row=>row.path.join('.')==='marker'),{kind:'point',path:['marker'],point:{x:10,y:3}})
+  const numeric=plan.sequentialMembers!.filter(m=>m.kind==='number')
+  const width=numeric.find(row=>row.members.join('.')==='width'&&
+    (fixtureHeader+selected).slice(row.initializer.start,row.initializer.end)==='values.base+7')!
+  const cold=numeric.find(row=>row.members.join('.')==='cold')!
+  assert.ok(receipt.reads.some(row=>row.slot===width.slot))
+  assert.equal(receipt.reads.some(row=>row.slot===cold.slot),false)
+  assert.ok(receipt.sourceObservation!.inspections.some(row=>row.role==='x'&&row.value.kind==='number'&&row.value.value===10))
+  const oracle=await run(await fixture('Hand.ts',false,{'Hand.ts':selected.replace('values.cold=1/0','values.cold=123')}))
+  assert.equal(oracle.status,'success',oracle.diagnostic);assert.deepEqual(oracle.canvasGeometry,r.canvasGeometry)
+  assert.equal((await run(await fixture('Hand.ts',false,{'Hand.ts':selected}))).status,'error')
+  // A valid data field is not a drawable. Neither an entire mixed record
+  // nor a direct selected data leaf may silently disappear from the result.
+  for(const [drawing,path] of [
+    ['mixed:body.mixed',['mixed','width']],
+    ['nested:{mixed:body.mixed}',['nested','mixed','width']],
+    ['literal:{width:body.width,line:body.geometry.line}',['literal','width']],
+    ['width:body.values.width',['width']]
+  ] as const){
+    for(const observe of [false,true]){
+      const failed=await run(await fixture('Hand.ts',true,{'Hand.ts':part+entry(drawing)},observe))
+      assert.equal(failed.status,'error')
+      assert.equal(failed.diagnostic,'Non-drawable selected member: '+JSON.stringify(path))
+      assert.equal(failed.demand,undefined)
+      assert.equal(failed.calls.some(call=>call.site.startsWith('Hand.ts:'+(fixtureHeader+part+entry(drawing)).indexOf('point(0,0)'))),false)
+    }
+  }
+  // A required *invalid* scalar is not rescued by selective execution.
+  const required=await run(await fixture('Hand.ts',true,{'Hand.ts':selected.replace('values.width=values.base+7','values.width=1/0')},true))
+  assert.equal(required.status,'error');assert.equal(required.demand,undefined)
+})
+
+test('strict selected explicit drawing matches eager and private literal/sequential forms without forcing unselected data',async()=>{
+  const root=(scalar:string)=>`
+const Drawing=definePart({draw:()=>({
+  drawing:{line:segment(point(0,0),point(10,0)),nested:{data:{bad:${scalar}}}}
+})})
+export const view=canvas({draw:()=>Drawing({})})`
+  for(const scalar of ['12','false','"text"','null']){
+    for(const selective of [false,true]){
+      const result=await run(await fixture('Hand.ts',selective,{'Hand.ts':root(scalar)},selective))
+      assert.equal(result.status,'error')
+      assert.equal(result.diagnostic,'Non-drawable selected member: '+JSON.stringify(['nested','data','bad']))
+      assert.equal(result.demand,undefined)
+    }
+  }
+  const omitted=await run(await fixture('Hand.ts',false,{'Hand.ts':root('undefined')}))
+  assert.equal(omitted.status,'error')
+  assert.equal(omitted.diagnostic,'Non-drawable selected member: '+JSON.stringify(['nested','data','bad']))
+  // The existing private compiler does not admit the ambient undefined
+  // identifier. Keep that earlier rejection rather than broaden syntax.
+  await assert.rejects(()=>fixture('Hand.ts',true,{'Hand.ts':root('undefined')},true),/Unsupported selective Canvas expression/)
+  const sequential=`
+import type {Named} from '@nuinuicad/sdk'
+const Body=definePart({draw:()=>{
+  const data:Named<number>={},cutting:Named<Path>={}
+  data.width=12
+  cutting.side=segment(point(0,0),point(10,0))
+  return {drawing:{nested:{data,cutting}},refs:{width:data.width}}
+}})
+const Drawing=definePart({draw:()=>{
+  const child=Body({})
+  return {drawing:{child}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  for(const selective of [false,true]){
+    const result=await run(await fixture('Hand.ts',selective,{'Hand.ts':sequential},selective))
+    assert.equal(result.status,'error')
+    assert.equal(result.diagnostic,'Non-drawable selected member: '+JSON.stringify(['child','nested','data','width']))
+    assert.equal(result.demand,undefined)
+  }
+  const unselected=sequential.replace('return {drawing:{child}}','return {drawing:{selected:point(child.width,0)}}')
+  const ordinary=await run(await fixture('Hand.ts',false,{'Hand.ts':unselected}))
+  const plan=await fixture('Hand.ts',true,{'Hand.ts':unselected},true),selected=await run(plan)
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(selected.status,'success',selected.diagnostic)
+  assert.deepEqual(selected.canvasGeometry,ordinary.canvasGeometry)
+  assert.deepEqual(selected.calls.map(call=>call.op),['point'],'the invalid unselected child drawing must stay completely cold')
+  assert.ok(validDemand(plan.selective!,selected.demand!,'test',selected.canvasGeometry,JSON.parse(selected.json)))
+})
+
+test('strict selected explicit drawing retains certified Layer publication and rejects fake scalar metadata',async()=>{
+  const text=`
+import {layer,defaultLayer,inLayer} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const cut=layer('cut')
+  return {drawing:{shape:inLayer(point(2,3),cut),layers:{cut,base:defaultLayer}}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const ordinary=await run(await fixture('Hand.ts',false,{'Hand.ts':text}))
+  const plan=await fixture('Hand.ts',true,{'Hand.ts':text},true),selected=await run(plan)
+  assert.equal(ordinary.status,'success',ordinary.diagnostic)
+  assert.equal(selected.status,'success',selected.diagnostic)
+  assert.deepEqual(selected.canvasGeometry,ordinary.canvasGeometry)
+  let published:readonly {id:string;path:readonly string[]}[]|undefined
+  assert.ok(validDemand(plan.selective!,selected.demand!,'test',selected.canvasGeometry,JSON.parse(selected.json),undefined,layer=>{published=layer.layers?.published}))
+  assert.deepEqual(published?.map(row=>row.path.join('.')).sort(),['layers.base','layers.cut'])
+  const bad=text.replace('layers:{cut,base:defaultLayer}','layers:{fake:{name:"cut"}}')
+  for(const selective of [false,true]){
+    const result=await run(await fixture('Hand.ts',selective,{'Hand.ts':bad},selective))
+    assert.equal(result.status,'error')
+    assert.equal(result.diagnostic,'Non-drawable selected member: '+JSON.stringify(['layers','fake','name']))
+  }
 })

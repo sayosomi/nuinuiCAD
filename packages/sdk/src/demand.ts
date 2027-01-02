@@ -1,6 +1,6 @@
 import { finite, observeNativeDispatch } from './binding.ts'
 import type {ExtractionStations} from './geometry.ts'
-import { captureSourceProducer, partDrawings, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive, recordSourceBinding } from './part-reuse.ts'
+import { captureSourceProducer, partDrawings, nonDrawableSelectedMember, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive, recordSourceBinding } from './part-reuse.ts'
 import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SourceBindingObservation, SourceInspection, BindingInspection, SpreadAngleInvocation } from './part-reuse.ts'
 
 const MAX_EVIDENCE=2*1024*1024
@@ -144,11 +144,21 @@ export function createDemand(context:{
     if((pairs.has(value)||aggregateRecords.has(value)||context.geometry(value))&&Object.hasOwn(value,key))return Reflect.get(value,key)
     throw Error('Unsupported selective member: '+key)
   }
-  function materialize(value:unknown,drawing:boolean,depth=0):unknown{
+  function materialize(value:unknown,drawing:boolean,depth=0,strictPath?:readonly string[]):unknown{
     current()
     if(depth>128)throw Error('Selective drawing depth exceeded')
-    if(!value||typeof value!=='object'||context.geometry(value)||pairs.has(value)||aggregateRecords.has(value))return value
-    if(context.layer(value)||context.group(value))return value
+    // Validate the actual selected explicit drawing subtree, not every
+    // declared/public data field. This is independent of the authored
+    // literal or sequential initialization form.
+    if(!value||typeof value!=='object'){
+      if(drawing&&strictPath)return nonDrawableSelectedMember(strictPath)
+      return value
+    }
+    if(context.geometry(value)||pairs.has(value)||aggregateRecords.has(value))return value
+    // Existing branded Layer publications are certified metadata, not
+    // author scalar drawing leaves or synthetic geometry.
+    if(context.layer(value))return value
+    if(context.group(value))return value
     const elements=arrays.get(value)
     if(elements){
       if(!drawing)return Object.freeze(elements.map(item=>materialize(item.read(),false,depth+1)))
@@ -157,7 +167,7 @@ export function createDemand(context:{
       // its actual projected container on aliases, never the private refs.
       const actual=current().drawingRecords.get(value)
       if(actual)return actual
-      const projected=Object.freeze(elements.map(item=>materialize(item.read(),true,depth+1)))
+      const projected=Object.freeze(elements.map((item,index)=>materialize(item.read(),true,depth+1,strictPath&&[...strictPath,String(index)])))
       current().drawingRecords.set(value,projected)
       return projected
     }
@@ -170,7 +180,7 @@ export function createDemand(context:{
         for(const declaration of current().layerDeclarations.get(instance)??[])declaration.read()
         const root=part.drawing!.read()
         if(!root||typeof root!=='object'||!records.has(root))throw Error('Expected selective Part drawing')
-        const projected=materialize(root,true,depth+1) as object
+        const projected=materialize(root,true,depth+1,strictPath) as object
         // Presentation properties are forced only for a Part entering an
         // actual drawing. Apply explicit authored order, not deferred read order.
         for(const style of (current().presentations.get(instance)??[]).sort((a,b)=>a.order-b.order))style.apply()
@@ -183,7 +193,7 @@ export function createDemand(context:{
     if(drawing){
       const actual=current().drawingRecords.get(value)
       if(actual)return actual
-      const projected=Object.fromEntries(Object.keys(fields).map(key=>[key,materialize(field(value,key),true,depth+1)]))
+      const projected=Object.fromEntries(Object.keys(fields).map(key=>[key,materialize(field(value,key),true,depth+1,strictPath&&[...strictPath,key])]))
       current().drawingRecords.set(value,projected)
       return projected
     }
@@ -324,7 +334,7 @@ export function createDemand(context:{
       if(state?.probe)throw Error('Cold probe cannot project drawing')
       if(!parts.has(root))throw Error('Expected selective Part')
       current().root=root
-      return materialize(root,true)
+      return materialize(root,true,0,[])
     },
     branch(slot:string,value:unknown,nullish=false){
       if(state?.probe)throw Error('Cold probe cannot branch')

@@ -3,6 +3,7 @@ import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 import {proveDirectAggregateSource,type AggregateSourceLeaf} from './demand-aggregate-proof.ts'
 import {proveLocalDrawingGroups,type SelectiveGroupProof} from './demand-group-proof.ts'
 import {proveStyleRevision} from './style-revision.ts'
+import {hasSequentialMemberSyntax,proveSequentialRecords,sequentialAccess,type SequentialRecord,type SequentialField,type SequentialFieldNode} from './sequential-record.ts'
 import ts from 'typescript'
 import {literalNumericMetadata} from './numeric-metadata-syntax.ts'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer,numericWrapperProofFor,admitsNumericWrapper,numericWrapperGraphCurrent } from './source-sites.ts'
@@ -50,13 +51,22 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   }
   const motionEmissions=new Set<string>()
   const files=new Map<string,string>()
-  type Dependency=ts.VariableDeclaration|ts.SourceFile
+  type Dependency=ts.VariableDeclaration|ts.SourceFile|SequentialFieldNode
   const graph=new Map<Dependency,Set<Dependency>>()
   const slots=new Set<string>()
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
   const aggregateTransforms=new Map<string,readonly AggregateSourceLeaf[]>()
   const publicSourcePaths:SelectiveSourcePublicPath[]=[],sourceAliases:SelectiveSourceAlias[]=[],sourceRecordPaths:SelectiveSourceRecordPath[]=[]
   const groupProofs:SelectiveGroupProof[]=[]
+  const sequentialMembers:import('./contracts.ts').SequentialSourceMember[]=[]
+  // Known public record prefixes originate only from the same checked named
+  // field graph. Validate direct Part member reads after all modules emit.
+  const sequentialPublic=new Map<string,{prefix:readonly string[];fields:readonly SequentialField[]}[]>()
+  const publicReads:{definition:string;members:readonly ts.Identifier[];node:ts.Node}[]=[]
+  const sequentialReadRosters=new Map<SequentialField,import('./contracts.ts').SequentialSourceMember['reads'][number][]>()
+  const mayHaveSequential=program.getSourceFiles().some(file=>!!authorPath(file.fileName)&&hasSequentialMemberSyntax(file))
+  const definitionKey=(definition:import('./source-sites.ts').Definition)=>JSON.stringify([definition.file,definition.range.start,definition.range.end])
+  let sequentialReadCount=0
   const possibleEdges:PartEdge[]=[],geometryOwners=new Map<string,string>()
   let staticRoot:string|undefined,activeOwner:string|undefined
   let usesBuiltinLayer=false
@@ -81,6 +91,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     }
     const helper=fresh('__nuiDemand'),bind=fresh('__nuiBinding')
     const parameters=new Map<ts.Declaration,string>()
+    const sequentialRecords=new Map<ts.VariableDeclaration,SequentialRecord>()
     const lines=[`import { demand as ${helper}, traceSourceBinding as ${bind} } from "nui:source-trace";`]
     function declaration(id:ts.Identifier){
       let symbol=ts.isShorthandPropertyAssignment(id.parent)?checker.getShorthandAssignmentValueSymbol(id.parent):checker.getSymbolAtLocation(id)
@@ -204,6 +215,26 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       const fieldSlot=(node:ts.Node)=>path+':'+node.getStart(file)+'-'+node.end
       function emit(value:ts.Expression,members:readonly string[],fieldSlots:readonly string[],ancestry:ReadonlySet<ts.Node>){
         if(members.length>16||visited>4096||ancestry.has(value))return
+        const sequential=sequentialAccess(checker,sequentialRecords,value)
+        if(sequential&&!sequential.rest.length){
+          const last=sequential.fields.at(-1)
+          if(!last||last.kind==='record'){
+            const prefix=[...fieldSlots,fieldSlot(sequential.root.initializer),...sequential.fields.map(f=>fieldSlot(f.node))]
+            function walk(fields:readonly SequentialField[],path:readonly string[],slots:readonly string[]){
+              if(path.length>16||++visited>4096)return
+              for(const field of fields){
+                const next=[...path,field.name.text],nextSlots=[...slots,fieldSlot(field.node)]
+                if(field.kind==='record')walk(field.children!,next,nextSlots)
+                else emit(field.value,next,nextSlots,ancestry)
+              }
+            }
+            const fields=last?.children??sequential.root.fields
+            const key=definitionKey(definitionSite),published=sequentialPublic.get(key)??[]
+            published.push({prefix:members,fields});sequentialPublic.set(key,published)
+            walk(fields,members,prefix)
+            return
+          }
+        }
         const expression=unwrap(value,ancestry)
         if(!expression)return
         const seen=new Set(ancestry);seen.add(value);seen.add(expression)
@@ -244,7 +275,31 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       }
       emit(ts.isPropertyAssignment(refs)?refs.initializer:refs.name,[],[fieldSlot(refs)],new Set())
     }
-    function expression(node:ts.Expression,owner:ts.VariableDeclaration):string{
+    function publicMemberRead(node:ts.PropertyAccessExpression){
+      // Follow only immutable original local aliases of a genuine Part call.
+      // No container/object inference or structural TypeScript key guess.
+      let current:ts.Expression=node
+      const members:ts.Identifier[]=[],seen=new Set<ts.Node>()
+      for(let depth=0;depth<32;depth++){
+        if(seen.has(current))return
+        seen.add(current)
+        if(ts.isPropertyAccessExpression(current)&&!current.questionDotToken&&ts.isIdentifier(current.name)){members.unshift(current.name);current=current.expression;continue}
+        if(ts.isParenthesizedExpression(current)){current=current.expression;continue}
+        if(ts.isIdentifier(current)){
+          const decl=declaration(current)
+          if(!decl||!ts.isVariableDeclaration(decl)||decl.getSourceFile()!==file||!decl.initializer||
+            !ts.isVariableDeclarationList(decl.parent)||!(decl.parent.flags&ts.NodeFlags.Const)||decl.end>=current.getStart(file))return
+          current=decl.initializer;continue
+        }
+        if(ts.isCallExpression(current)){
+          const call=calls.get(current.getStart(file))
+          if(call?.operation==='part'&&call.definition&&call.call.end===current.end)
+            publicReads.push({definition:definitionKey(call.definition),members,node})
+        }
+        return
+      }
+    }
+    function expression(node:ts.Expression,owner:ts.VariableDeclaration|SequentialFieldNode):string{
       const emit=(child:ts.Expression)=>expression(child,owner)
       admit(!(checker.getTypeAtLocation(node).flags&ts.TypeFlags.Any),node)
       const motionOperand=motionSite?.file===path?operands.find(operand=>!operand.wrapper&&node.getStart(file)===operand.range.start&&node.end===operand.range.end):undefined
@@ -284,6 +339,9 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       }
       if(ts.isPropertyAccessExpression(node)){
         admit(!node.questionDotToken,node)
+        if(mayHaveSequential&&!(ts.isPropertyAccessExpression(node.parent)&&node.parent.expression===node))publicMemberRead(node)
+        const sequential=sequentialAccess(checker,sequentialRecords,node),field=sequential?.fields.at(-1)
+        if(field&&field.kind!=='record')graph.get(owner)!.add(field.node)
         return helper+'.field('+emit(node.expression)+','+key(node.name)+')'
       }
       if(ts.isElementAccessExpression(node)){
@@ -353,7 +411,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       if(site.operation==='layer'){
         // Direct literal declarations, with certified root or concrete
         // Part owner. No computed or opaque Layer constructor.
-        admit(ts.isFunctionDeclaration(target)&&site.layerDeclaration&&node.parent===owner&&owner.initializer===node&&node.arguments.length===1&&ts.isStringLiteral(node.arguments[0]!),node)
+        admit(ts.isFunctionDeclaration(target)&&site.layerDeclaration&&ts.isVariableDeclaration(owner)&&node.parent===owner&&owner.initializer===node&&node.arguments.length===1&&ts.isStringLiteral(node.arguments[0]!),node)
         return helper+'.layer('+JSON.stringify(site.id)+','+node.expression.getText(file)+','+node.arguments[0]!.getText(file)+')'
       }
       if(site.operation==='style'||site.operation==='inLayer'){
@@ -415,6 +473,21 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           const source=declaration(current)
           if(!source||!ts.isVariableDeclaration(source)||source.getSourceFile()!==file||scope(source)!==owner||!source.initializer||
             !ts.isVariableDeclarationList(source.parent)||!(source.parent.flags&ts.NodeFlags.Const))return
+          const sequential=sequentialRecords.get(source)
+          if(sequential){
+            let fields=sequential.fields,selected:SequentialField|undefined
+            fieldSlots.push(JSON.parse(slotOf(sequential.initializer)) as string)
+            while(members.length){
+              const name=members.shift()!
+              selected=fields.find(f=>f.name.text===name)
+              if(!selected)return
+              fieldSlots.push(JSON.parse(slotOf(selected.node)) as string)
+              if(selected.kind!=='record')break
+              fields=selected.children!
+            }
+            if(!selected||selected.kind==='record')return
+            current=selected.value;recordShape=undefined;continue
+          }
           recordShape=ts.isObjectLiteralExpression(source.initializer)?bindings.get(source.name.getStart(file))?.recordLiteral:undefined
           if(recordShape&&members.length)fieldSlots.push(JSON.parse(slotOf(source.initializer)) as string)
           current=source.initializer;continue
@@ -471,6 +544,17 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       graph.set(node,new Set())
       const prefix='const '+node.name.getText(file)+'='
       const part=factory(node,'definePart')
+      const sequential=sequentialRecords.get(node)
+      if(sequential){
+        function fields(values:readonly SequentialField[]):string{
+          return helper+'.record({'+values.map(field=>{
+            graph.set(field.node,new Set())
+            const value=field.kind==='record'?fields(field.children!):expression(field.value,field.node)
+            return key(field.name)+':'+memo(field.node,value)
+          }).join(',')+'})'
+        }
+        return prefix+memo(sequential.initializer,fields(sequential.fields))+';'
+      }
       if(!part&&!factory(node,'canvas')){
         const binding=bindings.get(node.name.getStart(file))
         const alias=observeSource&&binding&&(!ts.isCallExpression(init)||transparentPresentation(init))?sourceAlias(node,init):undefined
@@ -509,16 +593,41 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         if(!part&&path===identity.entry.file&&node.name.text===identity.entry.exportName)staticRoot=activeOwner
       }
       const body=callback.body,locals:string[]=[]
-      let result:ts.Expression
+      let result:ts.Expression,hasSequential=false
       if(ts.isBlock(body)){
         const last=body.statements.at(-1)
         admit(last&&ts.isReturnStatement(last)&&last.expression,body)
+        const sequential=proveSequentialRecords(checker,callback)
+        if(sequential.roots.size){
+          hasSequential=true
+          admit(part&&!motionRequest&&!sites.calls.some(call=>privateDemandPresentationOperation(call.operation)),body)
+          sequentialReadCount+=sequential.reads.length
+          admit(sequentialReadCount<=10000,body)
+          for(const read of sequential.reads){const spans=sequentialReadRosters.get(read.field)??[];spans.push({file:path!,range:read.range});sequentialReadRosters.set(read.field,spans)}
+          for(const [decl,record] of sequential.roots){
+            sequentialRecords.set(decl,record)
+            function members(fields:readonly SequentialField[],prefix:readonly string[]){
+              for(const field of fields){
+                const names=[...prefix,field.name.text]
+                admit(sequentialMembers.length<10000,field.node)
+                const reads=sequentialReadRosters.get(field)??[];sequentialReadRosters.set(field,reads)
+                sequentialMembers.push({file:path!,binding:{start:decl.name.getStart(file),end:decl.name.end},members:names,
+                  key:{start:field.name.getStart(file),end:field.name.end},initializer:{start:field.value.getStart(file),end:field.value.end},
+                  slot:path+':'+field.node.getStart(file)+'-'+field.node.end,kind:field.kind,
+                  reads})
+                if(field.children)members(field.children,names)
+              }
+            }
+            members(record.fields,[])
+          }
+        }
         if(part&&observeSource){
           const proof=proveLocalDrawingGroups(checker,file,{file:path!,range:{start:node.name.getStart(file),end:node.name.end}},callback,last.expression,calls)
           admit(groupProofs.length+proof.length<=1024,body)
           for(const row of proof){groups.add(row.call);groupProofs.push(row)}
         }
         for(const stmt of body.statements.slice(0,-1)){
+          if(ts.isExpressionStatement(stmt)&&sequential.statements.has(stmt))continue
           if(part&&ts.isExpressionStatement(stmt)&&ts.isCallExpression(stmt.expression)&&calls.get(stmt.expression.getStart(file))?.presentation?.mode==='statement'){
             locals.push(expression(stmt.expression,node)+';')
             continue
@@ -535,7 +644,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       if(part){
         admit(ts.isObjectLiteralExpression(result)&&result.properties.some(p=>p.name&&key(p.name)==='"drawing"')
           &&result.properties.every(p=>p.name&&['"drawing"','"refs"'].includes(key(p.name))),result)
-        if(observeSource)publicPaths(node,callback,result)
+        if(observeSource||hasSequential)publicPaths(node,callback,result)
       }
       const emitted=prefix+init.expression.getText(file)+'({draw:('+input+')=>{'+locals.join('\n')+'return '+expression(result,node)+';}});'
       activeOwner=priorOwner
@@ -561,6 +670,26 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     }
     files.set(path,lines.join('\n'))
   }
+  for(const read of publicReads){
+    for(const record of sequentialPublic.get(read.definition)??[]){
+      if(record.prefix.length>read.members.length||!record.prefix.every((key,index)=>read.members[index]?.text===key))continue
+      let fields=record.fields
+      for(const name of read.members.slice(record.prefix.length)){
+        const field=fields.find(item=>item.name.text===name.text)
+        admit(field,read.node)
+        const reads=sequentialReadRosters.get(field),file=authorPath(name.getSourceFile().fileName)
+        admit(reads&&file,read.node)
+        const range={start:name.getStart(),end:name.end}
+        if(!reads.some(row=>row.file===file&&row.range.start===range.start&&row.range.end===range.end)){
+          admit(++sequentialReadCount<=10000,read.node);reads.push({file,range})
+        }
+        // Beyond a proved native leaf, the existing geometry operation and
+        // typed projection checks remain the only authority.
+        if(field.kind!=='record')break
+        fields=field.children!
+      }
+    }
+  }
   const active=new Set<Dependency>(),done=new Set<Dependency>()
   function visit(node:Dependency){
     if(done.has(node))return
@@ -575,7 +704,9 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   for(const node of graph.keys())visit(node)
   const hasLayer=usesBuiltinLayer||!!sites.layerPublications?.length||sites.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
   if(observeSource&&!staticRoot)throw Error('Missing static selective Canvas topology')
-  const uniqueSourceGeometryPaths=staticRoot?uniqueStaticGeometryPaths(staticRoot,possibleEdges,geometryOwners):new Map<string,readonly string[]>()
+  // Sequential boxes earn read-only original Source occurrences here.
+  // Existing edit/drag/cold-probe unique write topology is a later scope.
+  const uniqueSourceGeometryPaths=staticRoot&&!sequentialMembers.length?uniqueStaticGeometryPaths(staticRoot,possibleEdges,geometryOwners):new Map<string,readonly string[]>()
   const motionFrames=motionSite&&uniqueSourceGeometryPaths.get(motionSite.id)
   const styleRevision=proveStyleRevision(program,sites,sdk,identity)
   const motionPresentation=hasLayer||sites.calls.some(call=>call.operation==='style')
@@ -584,5 +715,6 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const motion:SelectiveMotionPlan|undefined=motionRequest&&motionSite&&motionFrames?{
     site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands,...(operands.some(o=>o.wrapper)?{wrapped:true as const}:{}),...(motionSite.operation==='polar'?{polar:true as const}:motionSite.operation==='between'?{between:true as const}:{}),...(motionPresentation?{presentation:true as const}:{})
   }:undefined
-  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,groupProofs,motion,styleRevision:motion||groupProofs.length?undefined:styleRevision}
+  if(sequentialMembers.length&&(groupProofs.length||hasLayer||motion||sequentialMembers.length>10000))throw Error('Unsupported sequential named member presentation or motion')
+  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,sequentialMembers,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,groupProofs,motion,styleRevision:motion||groupProofs.length||sequentialMembers.length?undefined:styleRevision}
 }
