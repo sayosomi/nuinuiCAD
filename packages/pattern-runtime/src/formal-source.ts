@@ -1,8 +1,10 @@
 import ts from 'typescript'
 import type { FormalLayoutDescriptor,FormalLayoutLeaf,FormalLayoutSelectionProof } from './formal-layout.ts'
-import {formalFieldName} from './formal-layout.ts'
+import {formalFieldName,normalizeFormalLayout} from './formal-layout.ts'
+import {sourceFingerprint} from './dependencies.ts'
+import {captureFormalPreparation} from './formal-preparation-seal.ts'
 import type { Entry, ExecutionIdentity } from './contracts.ts'
-import {AUTHOR,authorPath,createProgram,sdkValue,valueDeclaration,referenceType,analyzeProgramSites,type CallSite} from './source-sites.ts'
+import {AUTHOR,authorPath,createProgram,sdkValue,valueDeclaration,referenceType,analyzeProgramSites,type CallSite,type Definition,type LayerHandleProof} from './source-sites.ts'
 
 // A host-designated Part root is an internal compatibility boundary, not
 // author-facing formal output syntax. Never infer that designation from a
@@ -31,13 +33,24 @@ export function inspectFormalPartRoot(sources:ReadonlyMap<string,string>,sdk:Rea
   if(!ts.isPropertyAssignment(draw)||!ts.isIdentifier(draw.name)||draw.name.text!=='draw'||!ts.isArrowFunction(draw.initializer)||
     draw.initializer.parameters.length!==0)
     throw Error('Formal output root must be an input-free explicit Part')
-  return {program,checker,file,draw:draw.initializer}
+  return {program,checker,file,draw:draw.initializer,definition:{file:entry.file,range:{start:declaration.name.getStart(file),end:declaration.name.end}}}
 }
 
 // Bounded original checked-source proof. Share the local immutable record
 // grammar between the existing direct root and one checked saved Part caller.
 const invalid=()=>{throw Error('Unproven formal public drawing selection')}
-type Leaf={path:readonly string[];call:ts.CallExpression;kind:FormalLayoutLeaf['kind']}
+type FormalLayerApplication=Readonly<{site:string;path:readonly string[];owner:Definition;handle:LayerHandleProof}>
+type DrawingTrace=Readonly<{mode:'drawing'|'refs';fields:readonly string[];application?:FormalLayerApplication}>
+type Leaf={path:readonly string[];call:ts.CallExpression;kind:FormalLayoutLeaf['kind'];trace?:DrawingTrace}
+type LayerStaticScope=Readonly<{definition:Definition;calls:ReadonlyMap<string,CallSite>;applications:Map<string,FormalLayerApplication>}>
+const sameSpan=(a:{start:number;end:number},b:{start:number;end:number})=>a.start===b.start&&a.end===b.end
+const samePath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((key,i)=>key===b[i])
+const fieldSlot=(value:ts.Expression)=>{
+  const prop=value.parent,file=value.getSourceFile(),path=authorPath(file.fileName)
+  if(!path||!ts.isPropertyAssignment(prop)&&!ts.isShorthandPropertyAssignment(prop))return invalid()
+  return path+':'+prop.getStart(file)+'-'+prop.end
+}
+
 type ParameterPoint=Readonly<{binding:ts.BindingElement;call:ts.CallExpression}>
 type VisitBudget={visited:number}
 const siteFor=(call:ts.CallExpression)=>{
@@ -59,7 +72,7 @@ function explicitPartDefinition(checker:ts.TypeChecker,callee:ts.Expression){
   if(!ts.isPropertyAssignment(draw)||!ts.isIdentifier(draw.name)||draw.name.text!=='draw'||!ts.isArrowFunction(draw.initializer))return
   return {declaration,draw:draw.initializer,file:declaration.getSourceFile()}
 }
-function formalScope(checker:ts.TypeChecker,file:ts.SourceFile,draw:ts.ArrowFunction,budget:VisitBudget,parameter?:ParameterPoint){
+function formalScope(checker:ts.TypeChecker,file:ts.SourceFile,draw:ts.ArrowFunction,budget:VisitBudget,parameter?:ParameterPoint,layer?:LayerStaticScope){
   if(!ts.isBlock(draw.body))return invalid()
   const body=draw.body,statements=body.statements,last=statements.at(-1)
   if(!last||!ts.isReturnStatement(last)||!last.expression||
@@ -123,7 +136,18 @@ function formalScope(checker:ts.TypeChecker,file:ts.SourceFile,draw:ts.ArrowFunc
   const result=fields(unwrap(last.expression)),drawing=result.get('drawing'),refs=result.get('refs')
   if(!drawing||!refs||result.size!==2)return invalid()
   function rejectPresentation(node:ts.Node){
-    if(ts.isCallExpression(node)&&['style','inLayer','layer','group'].some(op=>sdkValue(checker,node.expression,op)))invalid()
+    if(ts.isCallExpression(node)&&['style','inLayer','layer','group'].some(op=>sdkValue(checker,node.expression,op))){
+      const site=layer?.calls.get(siteFor(node))
+      if(!layer||!site||site.call.end!==node.end||site.file!==layer.definition.file)return invalid()
+      if(site.operation==='layer'){
+        if(!site.layerDeclaration?.part||!sameSpan(site.layerDeclaration.part,layer.definition.range))return invalid()
+      }else if(site.operation==='inLayer'){
+        const proof=site.presentation,operand=site.layerOperand
+        if(!proof||!sameSpan(proof.part,layer.definition.range)||!sameSpan(proof.owner,{start:draw.getStart(file),end:draw.end})||
+          (proof.kind!=='body'&&proof.kind!=='record')||proof.mode!=='inline'||proof.transformRecord||!operand||
+          !('builtin' in operand)&&operand.scope!=='local')return invalid()
+      }else return invalid()
+    }
     ts.forEachChild(node,rejectPresentation)
   }
   rejectPresentation(body)
@@ -151,31 +175,46 @@ function formalScope(checker:ts.TypeChecker,file:ts.SourceFile,draw:ts.ArrowFunc
     }
     return {path,call:value,kind:operation[1]}
   }
-  function walk(value:ts.Expression,path:readonly string[],ancestry:ReadonlySet<ts.Node>,emit:(value:ts.Expression,path:readonly string[])=>void){
+  function walk(value:ts.Expression,path:readonly string[],ancestry:ReadonlySet<ts.Node>,emit:(value:ts.Expression,path:readonly string[],trace?:DrawingTrace)=>void,trace?:DrawingTrace){
     if(path.length>16)return invalid()
     const resolved=unwrap(value,ancestry)
     if(ancestry.has(resolved))return invalid()
+    // Only the private checked research walk unwraps direct transparent
+    // applications on the original drawing, never on public refs or an
+    // arbitrary alias. This keeps the ordinary formal rejection intact.
+    if(layer&&trace?.mode==='drawing'&&ts.isCallExpression(resolved)&&sdkValue(checker,resolved.expression,'inLayer')){
+      const site=layer.calls.get(siteFor(resolved)),proof=site?.presentation,operand=site?.layerOperand
+      if(!site||!proof||!operand||!samePath(proof.path,path)||trace.application||layer.applications.has(site.id)||
+        resolved.arguments.length!==2)return invalid()
+      const application={site:site.id,path:[...path],owner:layer.definition,handle:operand}
+      layer.applications.set(site.id,application)
+      const seen=new Set(ancestry);seen.add(resolved)
+      walk(resolved.arguments[0]!,path,seen,emit,{...trace,application})
+      return
+    }
     if(ts.isObjectLiteralExpression(resolved)){
       const seen=new Set(ancestry);seen.add(resolved)
-      for(const [key,v] of fields(resolved))walk(v,[...path,key],seen,emit)
-    }else emit(resolved,path)
+      for(const [key,v] of fields(resolved))walk(v,[...path,key],seen,emit,trace?{...trace,fields:[...trace.fields,fieldSlot(v)]}:undefined)
+    }else emit(resolved,path,trace)
   }
-  function flatten(value:ts.Expression,path:readonly string[]):Leaf[]{
+  function flatten(value:ts.Expression,path:readonly string[],trace?:DrawingTrace):Leaf[]{
     const out:Leaf[]=[]
-    walk(value,path,new Set(),(v,p)=>out.push(leaf(v,p)))
+    walk(value,path,new Set(),(v,p,traced)=>out.push({...leaf(v,p),...(traced?{trace:traced}:{})}),trace)
     return out
   }
   function selected(path:readonly string[]){
     if(path.length>16)return invalid()
     let value=refs!
+    const slots=layer?[fieldSlot(value)]:[]
     for(const [i,key] of path.entries()){
       const resolved=unwrap(value)
-      if(ts.isPropertyAccessExpression(resolved))return {value:resolved,remaining:path.slice(i)}
+      if(ts.isPropertyAccessExpression(resolved))return {value:resolved,remaining:path.slice(i),slots}
       const field=fields(resolved).get(key)
       if(!field)return invalid()
+      if(layer)slots.push(fieldSlot(field))
       value=field
     }
-    return {value:unwrap(value),remaining:[] as readonly string[]}
+    return {value:unwrap(value),remaining:[] as readonly string[],slots}
   }
   return {drawing,unwrap,fields,leaf,walk,flatten,selected,isParameter,localInitializer,pointsToParameter}
 }
@@ -320,4 +359,73 @@ export function inspectFormalLayoutSelection(sources:ReadonlyMap<string,string>,
     receiver:{site:receiverSite,definition:{file:defPath,range:{start:definition.declaration.name.getStart(definition.file),end:definition.declaration.name.end}},
       inputSlot:entry.file+':'+input.properties[0]!.getStart(file)+'-'+input.properties[0]!.end,inputMember:inputName.text,
       callerPointSite:siteFor(callerPoint.call),publicOriginPath:originTarget.path,requiredPointUses}}
+}
+
+// Research-only static checked membership witness. No execution, current
+// saved authority, publishing, projection or Layer admission is minted.
+// The application owner/field paths come from the same original Program
+// and immutable walk as plain formal membership. A later authenticated
+// runtime reconciliation must prove these exact declared occurrences.
+export type FormalStaticLayerSelector=Readonly<{kind:'default'}|{kind:'refs';path:readonly string[]}>
+export function inspectFormalLayerMembership(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,entry:Entry,
+  layout:FormalLayoutDescriptor,identity:ExecutionIdentity,selector?:FormalStaticLayerSelector){
+  if(identity.entry.file!==entry.file||identity.entry.exportName!==entry.exportName||
+    identity.sourceFingerprint!==sourceFingerprint(sources))return invalid()
+  layout=normalizeFormalLayout(layout)
+  if(selector!==undefined){
+    selector=captureFormalPreparation(selector).owned
+    if(!selector||typeof selector!=='object'||selector.kind==='default'&&Object.keys(selector).length!==1||
+      selector.kind==='refs'&&(Object.keys(selector).length!==2||!Array.isArray(selector.path)))return invalid()
+  }
+  const {program,checker,file,draw,definition}=inspectFormalPartRoot(sources,sdk,entry)
+  const ownerRange={start:draw.getStart(file),end:draw.end}
+  const sites=analyzeProgramSites(identity,program,true,false,true)
+  const own=(call:CallSite)=>call.file===definition.file
+  const declarations=sites.calls.filter(call=>call.operation==='layer'&&own(call)&&call.layerDeclaration?.part&&sameSpan(call.layerDeclaration.part,definition.range))
+  const applications=new Map<string,FormalLayerApplication>(),calls=new Map(sites.calls.map(call=>[call.id,call]))
+  const root=formalScope(checker,file,draw,{visited:0},undefined,{definition,calls,applications})
+  const target=root.selected(layout.selection)
+  if(target.remaining.length||ts.isPropertyAccessExpression(target.value))return invalid()
+  const drawn=root.flatten(root.drawing,[],{mode:'drawing',fields:[fieldSlot(root.drawing)]})
+  const published=root.flatten(target.value,layout.selection,{mode:'refs',fields:target.slots})
+  // A single constructor repeated in separate original drawing paths is
+  // not enough to prove which presentation occurrence was selected.
+  if(new Set(drawn.map(leaf=>leaf.call)).size!==drawn.length||drawn.some(leaf=>leaf.kind!=='segment'&&leaf.kind!=='point'))return invalid()
+  const promised=sites.calls.filter(call=>call.operation==='inLayer'&&own(call)&&call.presentation&&sameSpan(call.presentation.part,definition.range))
+  if(promised.length!==applications.size||promised.some(call=>!applications.has(call.id)))return invalid()
+  for(const app of applications.values()){
+    const handle=app.handle
+    if(!('builtin' in handle)&&!declarations.some(d=>d.id===handle.site))return invalid()
+  }
+  const references=(sites.layerReferencePublications??[]).filter(row=>row.file===definition.file&&sameSpan(row.part,definition.range))
+  const knownRefs=references.filter(row=>{
+    const handle=row.handle
+    return 'builtin' in handle||handle.scope==='local'&&declarations.some(d=>d.id===handle.site)
+  })
+  if(knownRefs.length!==references.length)return invalid()
+  if(!selector&&declarations.length)throw Error('Named Layer declaration in selected owner: omission unproven')
+  let selectedHandle:LayerHandleProof={builtin:true}
+  if(selector?.kind==='refs'){
+    if(!selector.path.length||!selector.path.every(formalFieldName))return invalid()
+    const matches=knownRefs.filter(row=>samePath(row.path,selector.path))
+    if(matches.length!==1)return invalid()
+    selectedHandle=matches[0]!.handle
+  }else if(selector&&selector.kind!=='default')return invalid()
+  const leaves=selectedLeaves(drawn,published,p=>p,p=>p).map(leaf=>{
+    const body=drawn.find(item=>siteFor(item.call)===leaf.site),ref=published.find(item=>siteFor(item.call)===leaf.site&&samePath(item.path,leaf.publicPath))
+    if(!body?.trace||!ref?.trace||!leaf.drawingPath)return invalid()
+    return {...leaf,drawingFieldSlots:body.trace.fields,publicFieldSlots:ref.trace.fields,
+      ...(body.trace.application?{application:body.trace.application}:{})}
+  })
+  let origin:Readonly<{site:string;publicPath:readonly string[];publicFieldSlots:readonly string[]}>|undefined
+  if(layout.origin){
+    const selected=root.selected(layout.origin)
+    if(selected.remaining.length)return invalid()
+    const point=root.leaf(selected.value,layout.origin)
+    if(point.kind!=='point')return invalid()
+    origin={site:siteFor(point.call),publicPath:point.path,publicFieldSlots:selected.slots}
+  }
+  // Returned as static proof facts only; shared canonical Layer resolver
+  // remains a separate consumer. No guessed runtime identity.
+  return {definition,ownerRange,declarations,references,applications:[...applications.values()],selectedHandle,leaves,...(origin?{origin}:{}),sourceSites:sites}
 }

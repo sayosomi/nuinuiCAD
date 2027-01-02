@@ -13,7 +13,7 @@ import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 import { authorized } from './contracts.ts'
 import type { ExecutionIdentity } from './contracts.ts'
 import type { SourceRecordShape } from '@nuinuicad/sdk/development'
-import {presentationTargetProof,layerDeclarationProof,layerPublicationPath,type PresentationTargetProof,type LayerDeclarationProof} from './presentation-source.ts'
+import {presentationTargetProof,layerDeclarationProof,layerPublicationPath,layerReferencePublicationPath,type PresentationTargetProof,type LayerDeclarationProof} from './presentation-source.ts'
 
 export type Span = Readonly<{ start: number; end: number }>
 export type Definition = Readonly<{ file: string; range: Span }>
@@ -27,6 +27,7 @@ export type ArgumentSite = Readonly<{
 }>
 export type LayerHandleProof=Readonly<{site:string;scope:"root"|"local"}|{builtin:true}>
 export type LayerPublicationProof=Readonly<{file:string;part:Span;path:readonly string[];handle:LayerHandleProof}>
+export type LayerReferencePublicationProof=LayerPublicationProof&Readonly<{kind:"refs"}>
 export type CallSite = Readonly<{
   id: string; file: string; fileHash: string; call: Span; operation: string
   calleeEnd: number; argsStart: number; definition?:Definition; explicitPart?:true; presentation?:PresentationTargetProof|null;layerDeclaration?:LayerDeclarationProof|null;layerOperand?:LayerHandleProof
@@ -38,6 +39,8 @@ export type SourceSites = Readonly<{
   // Filled only by the executable bundle compiler, not the TS type graph.
   rootLayerSites?:readonly string[]
   layerPublications?:readonly LayerPublicationProof[]
+  // Requested only by the private static formal research entry, never a drawing receipt.
+  layerReferencePublications?:readonly LayerReferencePublicationProof[]
   pendingPicks?:readonly PendingPick[]
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
   helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]
@@ -569,13 +572,13 @@ export function numericWrapperProofFor(table:SourceSites,identity:ExecutionIdent
   const record=numericWrapperProofs.get(table.identity)
   return record&&authorized({...identity,trusted:true},record.identity)?record.proof:undefined
 }
-function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindingsEnabled=false,ordinaryNamed=false):SourceSites {
+function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindingsEnabled=false,ordinaryNamed=false,formalLayerReferences=false):SourceSites {
   const checker = program.getTypeChecker()
   let hasAuthorDiagnostics=false
   const calls: CallSite[] = []
   const numericWrappers=new Map<string,{text:string;calls:Span[]}>()
   const bindings:BindingSite[]=[]
-  const layerPublications:LayerPublicationProof[]=[]
+  const layerPublications:LayerPublicationProof[]=[],layerReferencePublications:LayerReferencePublicationProof[]=[]
   const pendingPicks:PendingPick[]=[]
   const helpers:{file:string;name:string;bindingName?:string;mapName?:string;styleName?:string}[]=[]
   const entryFile=program.getSourceFile(AUTHOR+identity.entry.file)
@@ -603,15 +606,21 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
     const visit = (node: ts.Node) => {
       if(ts.isIdentifier(node))identifiers.add(node.text)
       if(bindingsEnabled&&(ts.isIdentifier(node)||ts.isPropertyAccessExpression(node))&&!(ts.isPropertyAccessExpression(node.parent)&&node.parent.expression===node)){
-        const publication=layerPublicationPath(node,e=>!!sdkValue(checker,e,'definePart'),e=>{
+        const isPart=(e:ts.Expression)=>!!sdkValue(checker,e,'definePart')
+        const isHandle=(e:ts.Expression)=>{
           const declaration=valueDeclaration(checker,e)
           return !!declaration&&ts.isVariableDeclaration(declaration)&&ts.isIdentifier(declaration.name)
             &&(declaration.getSourceFile().fileName===SDK_GEOMETRY&&declaration.name.text==='defaultLayer'
               ||!!declaration.initializer&&ts.isCallExpression(declaration.initializer)&&!!sdkValue(checker,declaration.initializer.expression,'layer'))
-        })
+        }
+        const publication=layerPublicationPath(node,isPart,isHandle)
         if(publication){
           const handle=layerHandleProof(checker,node,publication.part,path)
           if(handle)layerPublications.push({file:path,...publication,handle})
+        }else if(formalLayerReferences){
+          const reference=layerReferencePublicationPath(node,isPart,isHandle)
+          const handle=reference&&layerHandleProof(checker,node,reference.part,path)
+          if(reference&&handle)layerReferencePublications.push({file:path,...reference,handle})
         }
       }
       if(bindingsEnabled&&ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer
@@ -700,7 +709,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
       dependencies:Object.freeze(identity.dependencies.map(dependency=>Object.freeze({...dependency})))})
     numericWrapperProofs.set(identity,{identity:original,proof:recordNumericWrapperProof(original,program,numericWrappers)})
   }
-  return { identity, calls, helpers, ...(layerPublications.length?{layerPublications}:{}), ...(pendingPicks.length?{pendingPicks}:{}), ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
+  return { identity, calls, helpers, ...(layerPublications.length?{layerPublications}:{}),...(formalLayerReferences?{layerReferencePublications}:{}), ...(pendingPicks.length?{pendingPicks}:{}), ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
 }
 
 // The cursor is allowed only in an actual omitted positional slot, not

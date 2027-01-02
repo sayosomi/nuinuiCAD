@@ -215,7 +215,7 @@ export function presentationTargetProof(checker:ts.TypeChecker,call:ts.CallExpre
 
 // A direct immutable Layer-valued return slot has no geometry body, but
 // its actual named publication is as mandatory as a drawable occurrence.
-export function layerPublicationPath(node:ts.Expression,isPart:ValuePredicate,isHandle:ValuePredicate){
+function layerPublicationTarget(node:ts.Expression,isPart:ValuePredicate,isHandle:ValuePredicate){
   // Cheap structural prefilter: do not rescan a Part for identifiers in
   // calculations, import lists, or local variable declarations.
   let cursor:ts.Node=node
@@ -232,8 +232,20 @@ export function layerPublicationPath(node:ts.Expression,isPart:ValuePredicate,is
   const owner=enclosingPart(node,isPart)
   if(!owner)return
   const path=resultPath(node,owner.root)
-  if(!path||!path.length||owner.explicit&&path[0]!=='drawing')return
-  return {part:{start:owner.part.getStart(),end:owner.part.getEnd()},path:owner.explicit?path.slice(1):path}
+  if(!path||!path.length||owner.explicit&&path[0]!=='drawing'&&path[0]!=='refs')return
+  const part={start:owner.part.getStart(),end:owner.part.getEnd()}
+  return owner.explicit&&path[0]==='refs'?{kind:'refs' as const,part,path:path.slice(1)}:
+    {kind:'drawing' as const,part,path:owner.explicit?path.slice(1):path}
+}
+export function layerPublicationPath(node:ts.Expression,isPart:ValuePredicate,isHandle:ValuePredicate){
+  const publication=layerPublicationTarget(node,isPart,isHandle)
+  if(publication?.kind!=='drawing')return
+  return {part:publication.part,path:publication.path}
+}
+// Private checked metadata only. Not a drawing publication or body path.
+export function layerReferencePublicationPath(node:ts.Expression,isPart:ValuePredicate,isHandle:ValuePredicate){
+  const publication=layerPublicationTarget(node,isPart,isHandle)
+  return publication?.kind==='refs'&&publication.path.length?publication:undefined
 }
 
 export type LayerDeclarationProof=Readonly<{name:string;part?:Readonly<{start:number;end:number}>}>
