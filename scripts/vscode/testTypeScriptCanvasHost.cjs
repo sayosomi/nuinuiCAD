@@ -5672,6 +5672,111 @@ const testNumericMetadataSource=async()=>{
   write({step:'numeric metadata Source-only physical 12+12 accounted (lossless only if zero busy rejects), boundary, palette/menu, Undo/Redo, invalid/dependency rejection, option and Canvas PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testFiniteChoiceCold=async extension=>{
+  const locale=process.env.NUI_TS_NUMERIC_LOCALE??'en'
+  assert.equal(vscode.env.language,locale)
+  const theme=process.env.NUI_TS_CANVAS_TEST_THEME
+  if(theme?.includes('Dark')||theme?.includes('Light')){const kind=theme.includes('Dark')?vscode.ColorThemeKind.Dark:vscode.ColorThemeKind.Light;await until(()=>vscode.window.activeColorTheme.kind===kind,'actual finite cold theme');write({step:'actual finite cold theme',theme,kind})}
+  assert.equal(extension.isActive,false,'cold extension before opening a TypeScript pattern')
+  const doc=await open('finite-choice-cold.ts'),initial=doc.getText()
+  await until(()=>extension.isActive,'ordinary TypeScript language activation (no forced extension activation)')
+  const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext'),history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  let text=initial,editor=vscode.window.activeTextEditor
+  const select=async(name,token,mode='whole',available=true)=>{
+    await cmd('workbench.action.focusActiveEditorGroup');editor=vscode.window.activeTextEditor
+    assert.equal(editor.document,doc)
+    const at=text.indexOf(token,text.indexOf('const '+name));assert.ok(at>=0)
+    const start=mode==='inner'?at+1:at,end=mode==='inner'?at+token.length-1:mode==='caret'?at:at+token.length
+    const chosen=new vscode.Selection(doc.positionAt(start),doc.positionAt(end))
+    let received=editor.selection.isEqual(chosen)
+    const listener=vscode.window.onDidChangeTextEditorSelection(e=>{if(e.textEditor===editor&&e.selections[0]?.isEqual(chosen))received=true})
+    try{editor.selection=chosen;await until(async()=>received&&editor.selection.isEqual(chosen)&&vscode.window.activeTextEditor===editor&&(await context()).step===available,'cold current finite Source target '+name)}finally{listener.dispose()}
+    return at
+  }
+  const step=async(name,token,next,direction,surface='key',mode='whole',previousCompile)=>{
+    const at=await select(name,token,mode),version=doc.version,prior=(await history()).length
+    if(previousCompile!==undefined)await until(async()=>{const c=await context();return c.step===true&&c.numericStepCounts.compile>previousCompile},'different target fresh proof '+name)
+    const expected=text.slice(0,at)+next+text.slice(at+token.length),times=[]
+    const listener=vscode.workspace.onDidChangeTextDocument(event=>{if(event.document===doc&&event.contentChanges.length)times.push({at:performance.timeOrigin+performance.now(),version:doc.version})})
+    const label='finite cold '+surface+' '+direction+' '+name
+    write({step:label,context:await context(),sourceOnly:panels('nuinuiCAD.tsCanvas')===0})
+    try{await until(()=>doc.getText()===expected,'actual native finite choice '+name+' '+direction)}finally{listener.dispose()}
+    assert.equal(doc.version,version+1);assert.deepEqual(times.map(t=>t.version),[version+1])
+    assert.ok(!(await history()).slice(prior).some(o=>o.type==='numericDragStart'||o.type==='numericDragPrepared'||o.type==='numericDragVerified'))
+    if(surface==='key'){
+      const file=path.join(root,'finite-key-'+direction+'-'+name+'.json')
+      await until(()=>fs.existsSync(file),'actual physical key evidence')
+      const input=JSON.parse(fs.readFileSync(file,'utf8'));assert.equal(input.length,1);assert.ok(input[0].trusted&&input[0].sourceFocus)
+      const latencyMs=times[0].at-input[0].at;assert.ok(Number.isFinite(latencyMs)&&latencyMs>=0)
+      write({step:'finite correctness input-to-Source sample',name,direction,latencyMs,clock:'performance.timeOrigin+performance.now, trusted renderer key and native change',notRepresentative:true})
+    }
+    text=expected
+  }
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  await step('p',"'convex'","'concave'",'Forward','key','inner')
+  const compile=(await context()).numericStepCounts.compile
+  await step('p',"'concave'","'convex'",'Backward','key','inner')
+  assert.equal((await context()).numericStepCounts.compile,compile,'same exact finite token did not recompile')
+  await step('mode',"'z'","'x'",'Forward','key','whole',compile)
+  const modeCompile=(await context()).numericStepCounts.compile
+  await step('enabled','false','true','Forward','palette','whole',modeCompile)
+  await step('ordinary','0','1','Forward','key','caret')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  await select('free',"'abc'",'whole',false)
+  const version=doc.version;await cmd('nuinuiCAD.stepSourceValueForward.keybinding');assert.equal(doc.version,version);assert.equal(doc.getText(),text)
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic)
+  const point=(frame,name)=>frame.geometry.find(g=>g.kind==='point'&&g.path.join('.')===name).point
+  assert.ok(Math.abs(point(view,'p').y-22.5)<1e-8);assert.deepEqual(point(view,'marker'),{x:20,y:2});assert.deepEqual(point(view,'normal'),{x:1,y:80})
+  const unrelated=view.geometry.filter(g=>g.path.join('.')!=='p')
+  await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  if(process.env.NUI_TS_FINITE_VISUAL_RETAIN==='1'){
+    const current=await until(async()=>{
+      const rendered=await observation(),state=(await history()).filter(row=>row.type==='numericActivationHostState').at(-1)?.state
+      return rendered?.type==='rendered'&&!rendered.diagnostic&&rendered.generation===view.generation&&state?.scope?.generation===rendered.generation&&state.scope.revision===doc.version?rendered:false
+    },'actual current finite Step Canvas baseline and Source version')
+    fs.writeFileSync(path.join(root,'finite-choice-visual.json'),JSON.stringify(current));write({step:'finite choice visual baseline ready'})
+    await until(()=>fs.existsSync(path.join(root,'finite-choice-visual-started')),'real independent bitmap sampler')
+  }
+  await step('p',"'convex'","'concave'",'Backward','context','caret')
+  view=await renderedAfter(view.generation);assert.ok(Math.abs(point(view,'p').y+7.5)<1e-8)
+  assert.deepEqual(view.geometry.filter(g=>g.path.join('.')!=='p'),unrelated)
+  if(process.env.NUI_TS_FINITE_VISUAL_RETAIN==='1'){
+    write({step:'finite choice visual accepted',view});await until(()=>fs.existsSync(path.join(root,'finite-choice-visual-done')),'actual pending finite-choice bitmap continuity')
+  }
+  const final=text,before=final.replace("curveSide:'concave'","curveSide:'convex'")
+  if(visibleHistory){
+    view=await sourceVisibleUndoOrRedo(doc,'undo',()=>doc.getText()===before,'finiteChoice',view,'guide')
+    view=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===final,'finiteChoice',view,'guide')
+  }else{
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===before)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===final)
+  }
+  await cmd('workbench.action.closeAllEditors')
+  const diagnostic=await open('finite-choice-diagnostic.ts'),original=diagnostic.getText(),v=diagnostic.version
+  const source=vscode.window.activeTextEditor,at=original.indexOf("'external'")
+  source.selection=new vscode.Selection(diagnostic.positionAt(at),diagnostic.positionAt(at+10))
+  await cmd('workbench.action.focusActiveEditorGroup')
+  await until(async()=>source.document===diagnostic&&diagnostic.getText(source.selection)==="'external'"&&(await context()).step===true,'typed diagnostic Source choice')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  write({step:'finite cold key Forward diagnostic'})
+  const invalid=original.replace("'external'","'internal'")
+  await until(()=>diagnostic.getText()===invalid,'typed Source value edit allowed before downstream geometry diagnostic')
+  assert.equal(diagnostic.version,v+1);assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  await cmd('nuinuiCAD.openCanvas');const failed=await renderedAfter(0)
+  assert.ok(failed.diagnostic&&failed.diagnostic.includes('internal'),failed.diagnostic)
+  assert.ok(!failed.geometry?.length,'no stale successful Canvas after failing geometry')
+  await sourceUndoOrRedo(diagnostic,'undo',()=>diagnostic.getText()===original)
+  await cmd('nuinuiCAD.openCanvas');const recovered=await renderedAfter(0);assert.ok(!recovered.diagnostic);assert.ok(recovered.geometry.some(g=>g.path.join('.')==='edge'))
+  const active=await vscode.window.showTextDocument(diagnostic,{viewColumn:vscode.ViewColumn.One,preserveFocus:false}),recoveredVersion=diagnostic.version
+  active.selection=new vscode.Selection(diagnostic.positionAt(at),diagnostic.positionAt(at+10));await cmd('workbench.action.focusActiveEditorGroup')
+  await until(async()=>vscode.window.activeTextEditor===active&&diagnostic.getText(active.selection)==="'external'"&&(await context()).step===true,'recovered current diagnostic choice')
+  write({step:'finite cold key Forward diagnostic current Canvas'})
+  await until(()=>diagnostic.getText()===invalid,'actual finite edit with current Canvas');assert.equal(diagnostic.version,recoveredVersion+1)
+  const terminal=await renderedAfter(recovered.generation);assert.ok(terminal.diagnostic?.includes('internal'));assert.ok(!terminal.geometry?.length,'terminal choice diagnostic retires visual pending history')
+  write({step:'finite cold real Source-only normal activation, typed imported choice, boolean, native numeric, Palette/context, current ordinary Canvas, downstream geometry diagnostic, native Undo/Redo PASS',locale})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testCurveSideStep=async()=>{
   const doc=await open('curve-side-step.ts'),initial=doc.getText(),initialVersion=doc.version
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -5744,80 +5849,70 @@ const testCurveSideStep=async()=>{
     await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
     write({step:'TS curve-side signed distance-only Step, pointer marker/no write, fixed formula, exact native edit and Undo/Redo PASS'})
   }else{
+    // Source-only choice Steps no longer create a staged numeric drag.
+    // Preserve the real signed distance oracle above; now prove the native
+    // edit and exact latest drawing are independently owned.
+    for(const group of vscode.window.tabGroups.all)for(const tab of [...group.tabs])if(tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))assert.ok(await vscode.window.tabGroups.close(tab))
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
-    const version=doc.version
-    const key=direction=>cmd('nuinuiCAD.stepSourceValue'+direction+'.keybinding')
-    const history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
-    const select=async(name,token)=>{
+    const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext'),history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+    const select=async(name,token,mode='whole',available=true)=>{
       await cmd('workbench.action.focusActiveEditorGroup')
-      const at=text.indexOf(token,text.indexOf('const '+name+'='))
-      assert.ok(at>=0)
-      const next=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+token.length))
+      const at=text.indexOf(token,text.indexOf('const '+name+'='));assert.ok(at>=0)
+      const start=mode==='inner'||mode==='partial'?at+1:at,end=mode==='inner'?at+token.length-1:mode==='partial'?at+token.length-2:mode==='caret'?at:at+token.length
+      const next=new vscode.Selection(doc.positionAt(start),doc.positionAt(end)),before=await context()
       let received=editor.selection.isEqual(next)
-      const listener=vscode.window.onDidChangeTextEditorSelection(event=>{
-        if(event.textEditor===editor&&event.selections.length===1&&event.selections[0].isEqual(next))received=true
-      })
+      const listener=vscode.window.onDidChangeTextEditorSelection(event=>{if(event.textEditor===editor&&event.selections[0]?.isEqual(next))received=true})
       try{
         editor.selection=next
-        await until(async()=>received&&vscode.window.activeTextEditor===editor&&editor.selection.isEqual(next)
-          &&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).settled===true
-          &&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).step===(token!=='3*5'),'current choice Source selection')
+        await until(async()=>received&&vscode.window.activeTextEditor===editor&&editor.selection.isEqual(next)&&(await context()).step===available,'current finite Source selection '+name+' '+mode)
       }finally{listener.dispose()}
+      write({step:'finite selection qualified',name,mode,before,after:await context()})
       return at
     }
-    await select('fixed','3*5')
-    const formulaCount=(await history()).length
-    await key('Forward')
-    assert.equal(doc.getText(),text);assert.equal(doc.version,version)
-    assert.ok(!(await history()).slice(formulaCount).some(o=>o.type==='numericStepStatus'&&o.state==='requested'))
-    const noWrite=async count=>{
-      await until(async()=>(await history()).slice(count).some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'choice Step retired')
-      assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    const step=async(name,token,next,direction,mode='whole',surface='key')=>{
+      const at=await select(name,token,mode),version=doc.version,prior=(await history()).length
+      const expected=text.slice(0,at)+next+text.slice(at+token.length)
+      write({step:'TS finite choice '+surface+' '+direction+' '+name,sourceOnly:panels('nuinuiCAD.tsCanvas')===0})
+      await until(()=>doc.getText()===expected,'real native finite Step '+name+' '+direction)
+      assert.equal(doc.version,version+1)
+      assert.ok(!(await history()).slice(prior).some(o=>o.type==='numericDragStart'||o.type==='numericDragPrepared'||o.type==='numericDragVerified'))
+      text=expected
+      return at
     }
-    await select('fixed','"concave"')
-    const count=(await history()).length
-    await key('Backward');await key('Backward')
-    await noWrite(count)
-    const even=(await history()).slice(count),evenRequest=even.find(o=>o.type==='numericStepStatus'&&o.state==='requested')?.request
-    assert.ok(evenRequest!==undefined)
-    assert.ok(even.some(o=>o.type==='numericStepStatus'&&o.state==='matched'&&o.request===evenRequest))
-    assert.ok(even.some(o=>o.type==='numericDragPrepared'&&o.request===evenRequest))
-    assert.ok(even.some(o=>o.type==='numericDragCommit'&&o.request===evenRequest&&o.values.curveSide==='concave'))
-    for(const cancel of [false,true]){
-      await select('fixed','"concave"')
-      const prior=(await history()).length
-      await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
-      await key('Forward')
-      await until(async()=>(await history()).slice(prior).some(o=>o.type==='numericDragVerified'&&o.outputs),'held choice proof')
-      if(cancel){
-        editor.selection=new vscode.Selection(doc.positionAt(0),doc.positionAt(0))
-        await noWrite(prior)
-      }else await key('Backward')
-      await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
-      if(cancel)view=await renderedAfter(view.generation)
-      else await noWrite(prior)
-    }
-    const states=[text.replace('distance:-1,curveSide:', 'distance:-0,curveSide:'),text]
-    for(const [name,token,next,direction,n,y] of [
-      ['convex',"'convex'","'concave'",'Forward',1,-10.5],
-      ['convex',"'concave'","'convex'",'Backward',1,25.5],
-      ['fixed','"concave"','"convex"','Forward',3,22.5],
-      ['fixed','"convex"','"concave"','Backward',3,-7.5],
-    ]){
-      const at=await select(name,token),before=doc.version
-      text=text.slice(0,at)+next+text.slice(at+token.length)
-      states.push(text)
-      for(let i=0;i<n;i++)await key(direction)
-      await until(()=>doc.getText()===text,'exact choice Step '+name)
-      view=await renderedAfter(view.generation)
-      assert.equal(doc.version,before+1)
-      assert.equal(doc.getText(editor.selection),next)
-      const point=view.geometry.find(g=>g.path.join('.')===name).point
-      assert.ok(Math.abs(point.x-5)<1e-8&&Math.abs(point.y-y)<1e-8)
-    }
-    for(const expected of states.slice(0,-1).reverse())await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===expected)
-    for(const expected of states.slice(1))await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expected)
-    write({step:'TS curve-side distance and choice Step, pointer no-op, burst parity, stale selection and Undo/Redo PASS'})
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+    const originalChoices=text
+    await select('fixed','"concave"','partial',false)
+    const negativeVersion=doc.version
+    await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+    assert.equal(doc.version,negativeVersion);assert.equal(doc.getText(),text)
+    await step('fixed','"concave"','"convex"','Forward','inner')
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+    const compile=(await context()).numericStepCounts.compile
+    await step('fixed','"convex"','"concave"','Backward','inner')
+    assert.equal((await context()).numericStepCounts.compile,compile,'same current finite target reuses checked Source proof')
+    assert.equal(text,originalChoices)
+    await select('convex',"'convex'",'whole')
+    await until(async()=>{const c=await context();return c.step===true&&c.numericStepCounts.compile>compile},'fresh checked proof for different Source target before Palette')
+    await step('convex',"'convex'","'concave'",'Forward','whole','palette')
+    const changed=text
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===originalChoices)
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===changed)
+    await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0)
+    assert.ok(!view.diagnostic)
+    const p=view.geometry.find(g=>g.path.join('.')==='convex').point
+    assert.ok(Math.abs(p.x-5)<1e-8&&Math.abs(p.y+10.5)<1e-8)
+    const normal=view.geometry.find(g=>g.path.join('.')==='normal')
+    await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    await step('convex',"'concave'","'convex'",'Backward','caret','context')
+    view=await renderedAfter(view.generation)
+    const result=view.geometry.find(g=>g.path.join('.')==='convex').point
+    assert.ok(Math.abs(result.x-5)<1e-8&&Math.abs(result.y-25.5)<1e-8)
+    assert.deepEqual(view.geometry.find(g=>g.path.join('.')==='normal'),normal)
+    assert.ok(text.includes('distance:3*5,curveSide:/* keep side */"concave"'))
+    assert.equal(text,originalChoices)
+    write({step:'TS finite choice native Source-only physical keys/Palette, inner/whole/caret selection, exact Undo/Redo and ordinary Canvas diagnostic/geometry follow-up PASS'})
+
   }
   await cmd('workbench.action.closeAllEditors')
 }
@@ -6951,8 +7046,13 @@ const testCommandBoundary=async()=>{
   await until(()=>vscode.window.activeTextEditor?.document===doc,'actual return to eligible Source group')
   // Do not wait for active host availability to settle before pressing the
   // chord. The already validated resource is the native keybinding target.
+  const coldEditor=vscode.window.activeTextEditor,coldAt=doc.getText().indexOf('point(24,14)')
+  assert.ok(coldEditor&&coldAt>=0);coldEditor.selection=new vscode.Selection(doc.positionAt(coldAt+2),doc.positionAt(coldAt+2))
+  const coldBefore=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='revealApplied').length
   write({step:'TS Open chord ready'})
-  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  const first=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='rendered'&&o.viewName==='hand'),'cold chord opens actual Canvas');assert.ok(!first.diagnostic)
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='revealApplied').slice(coldBefore).some(o=>o.paths.some(p=>p.join('.')==='upper')),'cold chord reveals actual target')
+  await until(canvasActive,'cold Reveal activates actual Canvas')
   assert.equal(panels('nuinuiCAD.tsCanvas'),1)
   const {pickSources}=await state()
   assert.ok(pickSources.includes(doc.uri.toString()))
@@ -6968,6 +7068,153 @@ const testCommandBoundary=async()=>{
   assert.equal(panels('nuinuiCAD.tsCanvas'),1)
   write({step:'actual Source shortcut initial Open then Reveal, ordinary TS refusal, no duplicate Canvas',revealed,passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
+}
+const testRestrictedSourceVisual=async()=>{
+  assert.equal(vscode.workspace.isTrusted,false,'actual restricted workspace required')
+  const doc=await open('hand.ts'),version=doc.version,text=doc.getText()
+  const extension=vscode.extensions.getExtension('yosomi.nuinuicad')
+  const editor=vscode.window.activeTextEditor,at=text.indexOf('point(24,14)')+2
+  editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at))
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  write({step:'Visual restricted Source ready',trusted:vscode.workspace.isTrusted,extensionActive:extension?.isActive??false})
+  await until(()=>fs.existsSync(path.join(root,'visual-restricted-keys')),'actual restricted Source visual chords')
+  // If the extension was admitted by VS Code's own trust policy, a direct
+  // registered dispatch must still refuse. If disabled by the Host, record
+  // that stronger boundary rather than forcing activation.
+  const registered=await vscode.commands.getCommands(true)
+  for(const id of ['nuinuiCAD.revealInCanvas','nuinuiCAD.pickReferenceFromCanvas']){
+    if(registered.includes(id)&&extension?.isActive)await cmd(id)
+  }
+  assert.equal(vscode.workspace.isTrusted,false)
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  assert.equal(doc.version,version);assert.equal(doc.getText(),text)
+  write({step:'Actual restricted Source visual keys no Canvas or write',trusted:false,extensionActive:extension?.isActive??false})
+}
+const testSourceVisualOpen=async extension=>{
+  const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext'),history=()=>cmd('nuinuiCAD.testTsCanvasHistory')
+  const started=extension.isActive
+  const doc=await open('hand.ts')
+  await until(()=>extension.isActive,'natural TS language activation without test activation command')
+  write({step:'Visual Source natural activation',started,locale:vscode.env.language})
+  assert.equal(vscode.env.language,process.env.NUI_TS_VISUAL_LOCALE??'en')
+  const select=async(source,token,offset=0,length=0)=>{
+    const editor=await vscode.window.showTextDocument(source,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const found=source.getText().indexOf(token);assert.ok(found>=0);const at=found+offset
+    editor.selection=new vscode.Selection(source.positionAt(at),source.positionAt(at+length))
+    await until(async()=>{const c=await state();return vscode.window.activeTextEditor===editor&&c.visualSources.includes(source.uri.toString())},'actual visual Source resource eligible')
+    return editor
+  }
+  const closeCanvases=async()=>{
+    for(const group of vscode.window.tabGroups.all)for(const tab of [...group.tabs])
+      if(tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))assert.ok(await vscode.window.tabGroups.close(tab))
+    await until(()=>panels('nuinuiCAD.tsCanvas')===0,'no prior Canvas remains')
+  }
+  const revealed=async(source,step,expected,action)=>{
+    const version=source.version,text=source.getText(),prior=(await history()).filter(o=>o.type==='revealApplied').length
+    write({step})
+    if(action)await action()
+    const result=await until(async()=>(await history()).filter(o=>o.type==='revealApplied').slice(prior).find(o=>o.paths?.some(p=>p.join('.')===expected)),'actual current Reveal '+step)
+    assert.equal(source.version,version);assert.equal(source.getText(),text)
+    await until(canvasActive,'Reveal owns actual Canvas focus')
+    return result
+  }
+  await select(doc,'point(24,14)',2)
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  await revealed(doc,'Visual cold Reveal key','upper')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+  // Current different preview is not the Pick target. Cold own entry opens
+  // a second Canvas and the existing hand stays unchanged.
+  const handText=doc.getText(),handVersion=doc.version
+  const pick=await open('pick.ts'),original=pick.getText(),version=pick.version
+  await select(pick,'/* keep */ end','/* keep */ '.length,3)
+  const prior=(await history()).filter(o=>o.type==='referencePickStatus').length,frames=(await history()).filter(o=>o.type==='rendered').length
+  write({step:'Visual cold Pick key'})
+  const ready=await until(async()=>(await history()).filter(o=>o.type==='referencePickStatus').slice(prior).find(o=>o.status==='ready'),'cold actual Pick ready')
+  await until(canvasActive,'cold Pick actual Canvas active')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),2)
+  const frame=await until(async()=>(await history()).filter(o=>o.type==='rendered').slice(frames).find(o=>o.viewName==='pick'&&!o.diagnostic),'cold Pick real frame')
+  const point=frame.geometry.find(g=>g.path.join('.')==='target').point
+  const click={x:ready.size.width/2+ready.viewport.panX+point.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-point.y*ready.viewport.zoom}
+  write({step:'Visual cold Pick target',...click})
+  await until(async()=>(await history()).filter(o=>o.type==='referencePickStatus').slice(prior).some(o=>o.request===ready.request&&o.status==='staged'),'actual Pick point staged')
+  write({step:'Visual cold Pick confirm'})
+  const expected=original.replace('/* keep */ end)','/* keep */ target)')
+  await until(()=>pick.getText()===expected,'cold Pick exact native Source')
+  assert.equal(pick.version,version+1);assert.equal(doc.version,handVersion);assert.equal(doc.getText(),handText)
+  const changed=await until(async()=>(await history()).filter(o=>o.type==='rendered').slice(frames).find(o=>o.viewName==='pick'&&o.geometry?.find(g=>g.path.join('.')==='positional')?.end?.x===20),'cold Pick accepted exact geometry')
+  assert.deepEqual(changed.geometry.find(g=>g.path.join('.')==='positional').end,{x:20,y:15})
+  // Hidden known hand Canvas must be reused, not opened as a third preview.
+  await select(doc,'point(24,14)',2)
+  await revealed(doc,'Visual hidden Reveal palette','upper')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),2)
+  // Native Source history, not Canvas-focused native history (#3852).
+  await sourceUndoOrRedo(pick,'undo',()=>pick.getText()===original)
+  await sourceUndoOrRedo(pick,'redo',()=>pick.getText()===expected)
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  // Cold native Source context menu invokes exact same owner.
+  await select(doc,'point(24,14)',2)
+  await revealed(doc,'Visual cold Reveal menu','upper',()=>cmd('editor.action.showContextMenu'))
+  await closeCanvases()
+  // Stale actual first Worker result is held. Selection returns to identical
+  // bytes/range, but the old intent must never regain authority.
+  const editor=await select(pick,'/* keep */ target','/* keep */ '.length,6)
+  const selected=editor.selection,staleVersion=pick.version,staleText=pick.getText(),h0=(await history()).filter(o=>o.type==='referencePickStatus').length,staleFrames=(await history()).filter(o=>o.type==='rendered').length
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  try{
+    write({step:'Visual stale Pick key'})
+    await until(async()=>{const o=await observation();return o?.type==='candidate'},'cold actual first candidate held')
+    const changed=new vscode.Selection(pick.positionAt(0),pick.positionAt(0))
+    const move=async(next)=>{
+      let seen=false;const listener=vscode.window.onDidChangeTextEditorSelection(event=>{if(event.textEditor===editor&&event.selections[0]?.isEqual(next))seen=true})
+      try{editor.selection=next;await until(()=>seen&&editor.selection.isEqual(next),'actual selection change')}finally{listener.dispose()}
+    }
+    await move(changed);await move(selected)
+  }finally{await cmd('nuinuiCAD.testTsCanvasHold',false)}
+  await until(async()=>(await history()).filter(o=>o.type==='rendered').slice(staleFrames).some(o=>o.viewName==='pick'),'held valid preview accepted after obsolete intent retired')
+  assert.ok(!(await history()).filter(o=>o.type==='referencePickStatus').slice(h0).some(o=>o.status==='ready'))
+  assert.equal(pick.version,staleVersion);assert.equal(pick.getText(),staleText)
+  assert.equal((await state()).visualPending,false)
+  await closeCanvases()
+  // A cold imported/non-entry file has no proven reverse-root owner.
+  // Direct registered invocation must refuse even if a key/context is bypassed.
+  const dependency=await open('param.ts'),dt=dependency.getText(),dv=dependency.version
+  await until(async()=>{const c=await state();return c.source===dependency.uri.toString()&&c.settled&&!c.available&&!c.visualSources.includes(dependency.uri.toString())},'cold dependency has no own entry or known Canvas')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const c=await state();return !c.visualPending&&c.commandEvents.at(-1)==='open:entries:0'},'registered Reveal refuses unresolved cold imported source')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0);assert.equal(dependency.getText(),dt);assert.equal(dependency.version,dv)
+  // Current configured read-only permission is real VS Code policy in
+  // this synthetic workspace. Pick must not auto-open via a direct command
+  // bypass or an actual key on the matching read-only source.
+  await select(pick,'/* keep */ target','/* keep */ '.length,6)
+  const config=vscode.workspace.getConfiguration('files',pick.uri)
+  await config.update('readonlyInclude',{'**/pick.ts':true},vscode.ConfigurationTarget.Workspace)
+  try{
+    const roVersion=pick.version,roText=pick.getText(),roFrames=(await history()).filter(o=>o.type==='rendered').length
+    await cmd('workbench.action.files.setActiveEditorReadonlyInSession')
+    await cmd('type',{text:'X'})
+    assert.equal(pick.getText(),roText);assert.equal(pick.version,roVersion)
+    await cmd('nuinuiCAD.pickReferenceFromCanvas')
+    write({step:'Visual readonly Pick key'})
+    await until(()=>fs.existsSync(path.join(root,'visual-readonly-key')),'actual read-only Pick key delivered')
+    assert.equal((await state()).visualPending,false)
+    assert.equal(panels('nuinuiCAD.tsCanvas'),0);assert.equal((await history()).filter(o=>o.type==='rendered').length,roFrames)
+    assert.equal(pick.getText(),roText);assert.equal(pick.version,roVersion)
+  }finally{
+    await config.update('readonlyInclude',undefined,vscode.ConfigurationTarget.Workspace)
+    await cmd('workbench.action.files.setActiveEditorWriteableInSession')
+  }
+  // Multiple own entries require the existing explicit chooser, never first.
+  const multi=await open('visual-multi.ts'),multiText=multi.getText(),mv=multi.version
+  await select(multi,'point(22,0)',2)
+  write({step:'Visual multi cancel'})
+  await until(()=>fs.existsSync(path.join(root,'visual-multi-cancel')),'native cancellation delivered')
+  await until(async()=>(await state()).visualPending===false,'cancelled native entry chooser retired')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0);assert.equal(multi.getText(),multiText);assert.equal(multi.version,mv)
+  await revealed(multi,'Visual multi choose','b')
+  const multiFrame=await until(async()=>(await history()).findLast(o=>o.type==='rendered'&&o.viewName==='second'),'selected second Canvas rendered')
+  assert.ok(multiFrame&&multiFrame.paths.some(p=>p.join('.')==='b'))
+  assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+  write({step:'Actual Source cold Reveal/Pick key/menu/Palette, exact native edit/UndoRedo, hidden reuse, stale selection and multi chooser PASS'})
 }
 const testEntryDiscoveryReuse=async()=>{
   const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
@@ -7083,9 +7330,15 @@ const testCommandMatrix=async(menu=false)=>{
   const shared=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'param.ts')))
   const sharedEditor=await vscode.window.showTextDocument(shared,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   await until(stateOf(shared,false,false),'shared source with two visible associated previews is ambiguous')
+  const ambiguousText=shared.getText(),ambiguousVersion=shared.version
+  assert.ok(!(await state()).visualSources.includes(shared.uri.toString()))
   await cmd('nuinuiCAD.revealInCanvas')
   assert.equal(vscode.window.activeTextEditor,sharedEditor)
+  await cmd('nuinuiCAD.pickReferenceFromCanvas')
+  assert.equal((await state()).visualPending,false)
+  assert.equal(vscode.window.activeTextEditor,sharedEditor)
   assert.equal(panels('nuinuiCAD.tsCanvas'),2)
+  assert.equal(shared.version,ambiguousVersion);assert.equal(shared.getText(),ambiguousText)
   const tabs=vscode.window.tabGroups.all.flatMap(g=>g.tabs)
   const secondPanel=tabs.find(t=>t.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')&&t.label.includes('second'))
   assert.ok(secondPanel);assert.ok(await vscode.window.tabGroups.close(secondPanel))
@@ -7202,8 +7455,70 @@ const testOnLine=async()=>{
   write({step:'real native station point and extension, hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testNamedSource=async()=>{
+  const doc=await open('named-source.ts'),original=doc.getText()
+  const selected='const selected=(box.',selectedAt=()=>doc.getText().indexOf(selected)+selected.length
+  const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  await until(async()=> (await context()).entrySources.includes(doc.uri.toString()),'actual valid Named Source entry')
+  const before=(await context()).entryDiscoveryCounts.independent
+  const completions=async()=>{
+    const result=await cmd('vscode.executeCompletionItemProvider',doc.uri,doc.positionAt(selectedAt()),'.')
+    return (result?.items??[]).filter(item=>item.detail==='Path').map(item=>typeof item.label==='string'?item.label:item.label.label)
+  }
+  assert.deepEqual(await completions(),['side'])
+  assert.deepEqual(await completions(),['side'])
+  assert.equal((await context()).entryDiscoveryCounts.independent,before,'same source version must reuse its actual discovery')
+  const definition=await cmd('vscode.executeDefinitionProvider',doc.uri,doc.positionAt(selectedAt()+1))
+  assert.ok(definition.some(item=>{
+    const uri=item.uri??item.targetUri,range=item.range??item.targetSelectionRange
+    return uri.toString()===doc.uri.toString()&&doc.offsetAt(range.start)===original.indexOf('box.side=')+'box.'.length&&doc.getText(range)==='side'
+  }))
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const sourceCaret=doc.positionAt(selectedAt()+1)
+  editor.selection=new vscode.Selection(sourceCaret,sourceCaret)
+  await cmd('workbench.action.focusActiveEditorGroup')
+  write({step:'Named F12 chord ready'})
+  const expectedDefinition=original.indexOf('box.side=')+'box.'.length
+  await until(()=>{
+    const actual=vscode.window.activeTextEditor
+    const at=actual?.document===doc?doc.offsetAt(actual.selection.active):-1
+    return at>=expectedDefinition&&at<=expectedDefinition+'side'.length
+  },'actual native F12 selects Named assignment')
+  const nativeDefinition=await cmd('vscode.executeDefinitionProvider',doc.uri,doc.positionAt(original.indexOf('normal.ordinary')+'normal.'.length+1))
+  assert.ok(nativeDefinition.some(item=>doc.getText(item.range??item.targetSelectionRange)==='ordinary'),'stock TS definition remains available')
+  const namedDiagnostics=()=>vscode.languages.getDiagnostics(doc.uri).filter(item=>item.source==='nuinuiCAD'&&/named member/i.test(item.message))
+  const editSelected=async(value)=>{
+    await replace(doc,original.replace('const selected=(box.side)','const selected=(box.'+value+')'))
+    const at=doc.positionAt(selectedAt()+value.length),editor=await vscode.window.showTextDocument(doc)
+    editor.selection=new vscode.Selection(at,at)
+  }
+  await editSelected('')
+  await until(async()=> (await completions()).join()==='side','actual native partial-dot completion')
+  await cmd('workbench.action.focusActiveEditorGroup')
+  write({step:'Named completion chord ready'})
+  await until(()=>fs.existsSync(path.join(root,'named-completion-chord-done')),'actual Monaco Named completion widget')
+  assert.deepEqual(namedDiagnostics(),[])
+  await editSelected('sdie')
+  const typo=await until(()=>namedDiagnostics().find(item=>item.message==='Unknown named member: sdie'),'actual named typo diagnostic')
+  assert.equal(doc.getText(typo.range),'sdie')
+  assert.deepEqual(await completions(),['side'])
+  await editSelected('future')
+  const late=await until(()=>namedDiagnostics().find(item=>item.message==='Named member is not initialized yet: future'),'actual preceding member diagnostic')
+  assert.equal(doc.getText(late.range),'future')
+  await editSelected('side')
+  await until(()=>namedDiagnostics().length===0,'current valid source clears Named diagnostic')
+  assert.equal(doc.getText(),original)
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  assert.equal((await observation())?.type==='rendered',false,'ordinary source provider must not invoke Canvas')
+  write({step:'actual native Named completion, exact F12 provider and diagnostics without Canvas',before,after:(await context()).entryDiscoveryCounts,source:doc.uri.fsPath})
+  await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
-  const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceVisualOpen'&&process.env.NUI_TS_VISUAL_UNTRUSTED==='1'){await testRestrictedSourceVisual();write({pass:true});return}
+  const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);
+  if(process.env.NUI_TS_FINITE_COLD_TEST==='1'&&process.env.NUI_TS_CANVAS_TEST_SCENARIO==='curveSideStep'){await testFiniteChoiceCold(extension);write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceVisualOpen'){await testSourceVisualOpen(extension);write({pass:true});return}
+  await extension.activate();
   const theme=process.env.NUI_TS_CANVAS_TEST_THEME
   if(['Default Dark Modern','Default Light Modern','Dark Modern','Light Modern'].includes(theme)){
     const canonical=theme.replace(/^Default /,'')
@@ -7213,6 +7528,7 @@ exports.run=async()=>{try{
     assert.equal(configured.replace(/^Default /,''),canonical)
     write({step:'actual requested VS Code theme',theme:configured,kind:vscode.window.activeColorTheme.kind})
   }
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='namedSource'){await testNamedSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='belongingRange'){await testBelongingRange();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectInstance'){await testSelectInstance();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='clearSelection'){await testClearSelection();write({pass:true});return}

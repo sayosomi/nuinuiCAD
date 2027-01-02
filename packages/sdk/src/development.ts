@@ -7,7 +7,7 @@ export function finiteStepOperand(value:number){return finite(value,'Step operan
 export { endpointStepOperands, tangentStepOperands, stationStepOperands, captureStationProducer, stationGeometryKey, runReusableEvaluation, runNumericDragEvaluation, readNumericDragLiteral, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, canvasPairOccurrence, captureLayerPublication, serializeSourceResult, captureColdComputedPoint } from './part-reuse.ts'
 export type { StationGeometry, CurveSideStepValues, CurveSideStepTarget, TangentDragTarget, StationDragTarget, StationDragValues, PartTrace, SpreadAngleInvocation, SourceOutput, SourceBindingObservation, BindingReference, SourceUse, SourceInspection, BindingInspection, ComputedBindingReveal, ComputedBindingCandidate, InspectionValue, SourceOccurrence, SourceInvocation, NumericDragTarget, NumericDragValues, PolarDragTarget, PolarDragValues, PolarEvidence, BezierDragTarget, BezierHandle, BezierEvidence, BezierDragValues } from './part-reuse.ts'
 export type { SourceRecordShape, CanvasGeometry, CanvasJoinedPrimitive, CanvasPosition, CanvasCubic } from './geometry.ts'
-export { demand } from './geometry.ts'
+export { demand, finiteStepChoices } from './geometry.ts'
 export type { DemandReceipt, DemandWorkEvidence, ColdProbeTarget, ColdProbeReceipt, DemandSourceObservation, AggregateSourceLeaf, AggregateTransformEvidence } from './demand.ts'
 
 export {encodeDemandReceipt,decodeDemandReceipt,encodeColdProbeReceipt,decodeColdProbeReceipt,DEMAND_WIRE_BYTES,DEMAND_WIRE_MAX_UNIQUE_NODES} from './demand-wire.ts'

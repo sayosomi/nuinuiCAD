@@ -63,6 +63,12 @@ export function hasSequentialMemberSyntax(file:ts.SourceFile):boolean{
  * Only direct, unconditional, one-time property initialization is admitted.
  * The record and its complete keys are compiler-owned from the original AST. */
 export function proveSequentialRecords(checker:ts.TypeChecker,callback:ts.ArrowFunction){
+  return proveSequentialRecordBody(checker,callback)
+}
+
+// Only the read-only source query may leave its exact property token
+// unresolved. The ordinary demand proof has no such exception.
+function proveSequentialRecordBody(checker:ts.TypeChecker,callback:ts.ArrowFunction,queriedRead?:ts.PropertyAccessExpression,onUnresolvedRead?:(property:ts.PropertyAccessExpression)=>void){
   const roots=new Map<ts.VariableDeclaration,SequentialRecord>()
   const statements=new Set<ts.ExpressionStatement>()
   const reads:Readonly<{root:ts.VariableDeclaration;field:SequentialField;range:Readonly<{start:number;end:number}>}>[]=[]
@@ -176,10 +182,17 @@ export function proveSequentialRecords(checker:ts.TypeChecker,callback:ts.ArrowF
         // No computed access, alias/escape, callback capture, or mutation.
         let scope:ts.Node=value.parent
         while(!ts.isFunctionLike(scope)&&!ts.isSourceFile(scope))scope=scope.parent
-        const found=sequentialAccess(checker,roots,value)
-        if(scope!==callback||written(value)||!found||root.initializer.end>=value.getStart()||
+        if(scope!==callback||written(value)||root.initializer.end>=value.getStart()||
           (ts.isElementAccessExpression(p)||ts.isPropertyAccessExpression(p))&&p.expression===value)return invalid(value)
-        if(found.fields.some(member=>member.node.end>=value.getStart()))return invalid(value)
+        const found=sequentialAccess(checker,roots,value)
+        if(!found||found.fields.some(member=>member.node.end>=value.getStart())){
+          // Only a missing/not-yet-initialized key in this one read may
+          // remain unresolved. Known complete reads still undergo the
+          // full canonical proof, including the record escape check.
+          if(value===queriedRead)return
+          if(ts.isPropertyAccessExpression(value))onUnresolvedRead?.(value)
+          return invalid(value)
+        }
         const selected=found.fields.at(-1)
         if(!selected||selected.kind==='record'){
           if(!returned(value))return invalid(value)
@@ -195,4 +208,113 @@ export function proveSequentialRecords(checker:ts.TypeChecker,callback:ts.ArrowF
   }
   visit(body)
   return {roots,statements,reads}
+}
+
+type NamedSpan=Readonly<{start:number;end:number}>
+type NamedCandidate=Readonly<{name:string;kind:SequentialField['kind'];key:NamedSpan}>
+export type SequentialMemberQuery=Readonly<{
+  range:NamedSpan
+  binding:NamedSpan
+  members:readonly string[]
+  candidates:readonly NamedCandidate[]
+  status:'initialized'|'definition'|'not-initialized'|'unknown'|'incomplete'
+  definition?:NamedSpan
+}>
+type QueryRow=Omit<SequentialMemberQuery,'candidates'>&Readonly<{before:number;fields:readonly (NamedCandidate&{initializedAt:number})[]}>
+export type SequentialMemberDiscovery=Readonly<{rows:readonly QueryRow[];diagnostics:readonly Readonly<{range:NamedSpan;message:string}>[]}>
+const span=(node:ts.Node)=>({start:node.getStart(),end:node.end})
+const queryFields=new WeakMap<readonly SequentialField[],QueryRow['fields']>()
+function fieldRows(fields:readonly SequentialField[]){
+  let rows=queryFields.get(fields)
+  if(!rows){rows=fields.map(field=>({name:field.name.text,kind:field.kind,key:span(field.name),initializedAt:field.node.end}));queryFields.set(fields,rows)}
+  return rows
+}
+function queryBodyEligible(checker:ts.TypeChecker,callback:ts.ArrowFunction,proof:ReturnType<typeof proveSequentialRecordBody>){
+  if(!ts.isBlock(callback.body))return false
+  const statements=callback.body.statements,last=statements.at(-1)
+  if(!last||!ts.isReturnStatement(last)||!last.expression||statements.slice(0,-1).some(statement=>
+    !ts.isVariableStatement(statement)&&!(ts.isExpressionStatement(statement)&&proof.statements.has(statement))))return false
+  // The eager source query deliberately tolerates unrelated TS diagnostics
+  // and a single incomplete read. Unlike executable demand, it does not
+  // reject an entire file for diagnostics. Still require the actual
+  // checked initializer and every admitted write to fit their own target
+  // types, so a wrong typed assignment never becomes a finite Named key.
+  const fits=(source:ts.Expression,target:ts.Expression)=>{
+    const actual=checker.getTypeAtLocation(source),expected=checker.getTypeAtLocation(target)
+    const unknown=ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never
+    return !((actual.flags|expected.flags)&unknown)&&checker.isTypeAssignableTo(actual,expected)
+  }
+  const fieldsFit=(fields:readonly SequentialField[]):boolean=>fields.every(field=>
+    (!ts.isBinaryExpression(field.node)||fits(field.value,field.node.left))&&(!field.children||fieldsFit(field.children)))
+  for(const root of proof.roots.values())if(!ts.isIdentifier(root.declaration.name)||!fits(root.initializer,root.declaration.name)||!fieldsFit(root.fields))return false
+  return true
+}
+function queryRow(checker:ts.TypeChecker,callback:ts.ArrowFunction,property:ts.PropertyAccessExpression,proof:ReturnType<typeof proveSequentialRecordBody>):QueryRow|undefined{
+  if(property.questionDotToken||!ts.isIdentifier(property.name))return
+  let scope:ts.Node=property
+  while(!ts.isFunctionLike(scope)&&!ts.isSourceFile(scope))scope=scope.parent
+  if(scope!==callback)return
+  const prefix=sequentialAccess(checker,proof.roots,property.expression)
+  if(!prefix||prefix.rest.length||prefix.root.initializer.end>=property.getStart()||
+    prefix.fields.some(field=>field.kind!=='record'||field.node.end>=property.getStart()))return
+  // Stock TypeScript already owns actual declared properties. Only fill
+  // the checked index-signature gap on a proven local named record.
+  const receiver=checker.getTypeAtLocation(property.expression),index=checker.getIndexTypeOfType(receiver,ts.IndexKind.String)
+  if(!index||index.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never)||checker.getPropertyOfType(receiver,property.name.text))return
+  const fields=prefix.fields.at(-1)?.children??prefix.root.fields
+  const field=memberOf(fields,property.name.text)
+  const definition=field?.name===property.name
+  // Never diagnose or complete a new assignment as an unknown read.
+  const parent=property.parent
+  if(ts.isBinaryExpression(parent)&&parent.left===property&&parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment&&!definition)return
+  const status=definition?'definition':!property.name.text?'incomplete':!field?'unknown':field.node.end>=property.getStart()?'not-initialized':'initialized'
+  return {range:span(property.name),binding:span(prefix.root.declaration.name),members:prefix.fields.map(member=>member.name.text),
+    before:property.getStart(),fields:fieldRows(fields),status,...(field&&status!=='not-initialized'?{definition:span(field.name)}:{})}
+}
+function memberQuery({before,fields,...row}:QueryRow):SequentialMemberQuery{
+  return {...row,candidates:fields.filter(candidate=>candidate.initializedAt<before).map(({name,kind,key})=>({name,kind,key}))}
+}
+
+/** Produce a compact UI roster from one already checked Program. Complete
+ * callbacks are proved once and every row shares its authored field roster.
+ * In a broken callback, only a single independently checked direct missing
+ * read can earn a diagnostic/completion; unrelated failures stay silent. */
+export function discoverSequentialMemberRows(checker:ts.TypeChecker,callback:ts.ArrowFunction):SequentialMemberDiscovery{
+  let unresolved:ts.PropertyAccessExpression|undefined
+  const rows:QueryRow[]=[]
+  const diagnostics:SequentialMemberDiscovery['diagnostics'][number][]=[]
+  try{
+    const proof=proveSequentialRecordBody(checker,callback,undefined,property=>{unresolved=property})
+    if(!proof.roots.size||!queryBodyEligible(checker,callback,proof))return {rows,diagnostics}
+    function visit(node:ts.Node){
+      if(ts.isFunctionLike(node)&&node!==callback)return
+      if(ts.isPropertyAccessExpression(node)){
+        const row=queryRow(checker,callback,node,proof)
+        if(row){if(rows.length>=10000)throw Error('Named source roster exceeds limit');rows.push(row)}
+      }
+      ts.forEachChild(node,visit)
+    }
+    visit(callback)
+  }catch{
+    rows.length=0
+    if(unresolved){
+      try{
+        const proof=proveSequentialRecordBody(checker,callback,unresolved)
+        if(!queryBodyEligible(checker,callback,proof))return {rows,diagnostics}
+        const row=queryRow(checker,callback,unresolved,proof)
+        if(row&&(row.status==='unknown'||row.status==='not-initialized'||row.status==='incomplete')){
+          rows.push(row)
+          if(row.status!=='incomplete')diagnostics.push({range:row.range,message:row.status==='unknown'?'Unknown named member: '+unresolved.name.text:'Named member is not initialized yet: '+unresolved.name.text})
+        }
+      }catch{/* Incomplete proof: never advertise a member on this callback. */}
+    }
+  }
+  return {rows,diagnostics}
+}
+
+export function sequentialMemberAt(discovery:SequentialMemberDiscovery,offset:number):SequentialMemberQuery|undefined{
+  const rows=discovery.rows.filter(row=>row.range.start<=offset&&offset<=row.range.end)
+  const exact=rows.filter(row=>offset<row.range.end||row.range.start===row.range.end)
+  const candidates=exact.length?exact:rows
+  return candidates.length===1?memberQuery(candidates[0]!):undefined
 }

@@ -1,3 +1,4 @@
+import {finiteLiteral,proveFiniteSourceChoice,type FiniteLiteral,type FiniteSourceChoice} from './finite-source-choice.ts'
 import ts from 'typescript'
 import type {Span} from './source-sites.ts'
 import {AUTHOR,createProgram,sdkValue,valueDeclaration,knownNonNumericSdkFunction,isSdkFunctionDeclaration,authorPath} from './source-sites.ts'
@@ -8,16 +9,18 @@ import {sourceFingerprint} from './dependencies.ts'
 
 export type NumericSourceSyntaxIndex=Readonly<{ranges:readonly Span[]}>
 export type NumericSourceScope=Readonly<{projectId:string;file:string;revision:string;graphGeneration:number}>
-export type NumericSourceReceipt=Readonly<{scope:NumericSourceScope;compiledIdentity:ExecutionIdentity}>
+export type NumericSourceReceipt=Readonly<{scope:NumericSourceScope;compiledIdentity:ExecutionIdentity;choiceContinuation?:Span;choicesStale?:true}>
 export type NumericSourceSelection=
   | Readonly<{kind:'ordinary';range:Span}>
   | Readonly<{kind:'bounded';range:Span;metadata:NumericMetadata}>
   | Readonly<{kind:'refused';range:Span;reason:'unresolved'|'invalid'|'stale'}>
+  | FiniteSourceChoice
+  | Readonly<{kind:'choiceRefused'|'choicePending'}>
   | Readonly<{kind:'unavailable'}>
 type Candidate={range:Span;calls:readonly ts.CallExpression[]}
-type Indexed={text:string;file:ts.SourceFile;candidates:readonly Candidate[];hasSyntaxError:boolean}
+type Indexed={text:string;file:ts.SourceFile;candidates:readonly Candidate[];choices:readonly {node:ts.Expression;literal:FiniteLiteral}[];hasSyntaxError:boolean}
 const indices=new WeakMap<NumericSourceSyntaxIndex,Indexed>()
-type ReceiptProof={indexed:Indexed;scope:NumericSourceScope;compiledIdentity:ExecutionIdentity;decisions:ReadonlyMap<string,NumericSourceSelection>;guarded:readonly Span[]}
+type ReceiptProof={sources:ReadonlyMap<string,string>;indexed:Indexed;scope:NumericSourceScope;compiledIdentity:ExecutionIdentity;decisions:ReadonlyMap<string,NumericSourceSelection>;choices:ReadonlyMap<string,FiniteSourceChoice>;guarded:readonly Span[]}
 const receipts=new WeakMap<NumericSourceReceipt,ReceiptProof>()
 const key=(range:Span)=>range.start+':'+range.end
 const sameRange=(a:Span,b:Span)=>a.start===b.start&&a.end===b.end
@@ -73,7 +76,7 @@ function directOrdinaryImports(file:ts.SourceFile){
   }
 }
 function index(file:ts.SourceFile):Indexed{
-  const candidates:Candidate[]=[]
+  const candidates:Candidate[]=[],choices:{node:ts.Expression;literal:FiniteLiteral}[]=[]
   let hasSyntaxError=false
   const ordinaryImport=directOrdinaryImports(file)
   const walk=(node:ts.Node,calls:readonly ts.CallExpression[])=>{
@@ -82,12 +85,15 @@ function index(file:ts.SourceFile):Indexed{
       const range=authoredNumericRange(node,file.text,file)
       if(range)candidates.push({range:freezeRange(range),calls})
     }
+    if(ts.isStringLiteral(node)||node.kind===ts.SyntaxKind.TrueKeyword||node.kind===ts.SyntaxKind.FalseKeyword){
+      const literal=finiteLiteral(node);if(literal)choices.push({node:node as ts.Expression,literal})
+    }
     // Only first arguments can carry outer metadata. A numeric literal
     // in an options object or a different argument never inherits it.
     ts.forEachChild(node,child=>walk(child,ts.isCallExpression(node)&&node.arguments[0]===child&&!ordinaryImport(node)?[...calls,node]:calls))
   }
   walk(file,[])
-  return {text:file.text,file,candidates,hasSyntaxError}
+  return {text:file.text,file,candidates,choices,hasSyntaxError}
 }
 export function indexNumericSource(text:string):NumericSourceSyntaxIndex{
   const indexed=index(ts.createSourceFile('pattern.ts',text,ts.ScriptTarget.Latest,true))
@@ -96,7 +102,8 @@ export function indexNumericSource(text:string):NumericSourceSyntaxIndex{
   return token
 }
 export function numericSourceNeedsReceipt(index:NumericSourceSyntaxIndex):boolean{
-  return indices.get(index)?.candidates.some(candidate=>candidate.calls.length>0)??false
+  const owned=indices.get(index)
+  return !!owned&&(owned.choices.some(c=>!ts.isImportDeclaration(c.node.parent)&&!ts.isExportDeclaration(c.node.parent)&&!ts.isLiteralTypeNode(c.node.parent))||owned.candidates.some(candidate=>candidate.calls.length>0))
 }
 // Resource routing only: an authored value import/re-export of the
 // canonical SDK identifies CAD authoring, never bounded edit authority.
@@ -193,11 +200,24 @@ export function inspectNumericSourceGraph(identity:ExecutionIdentity,sources:Rea
   // compiler reports a duplicate/conflicting local or re-export binding.
   const ambiguous=authored.some(source=>diagnostics(source).some(d=>[2300,2308,2440,2451].includes(d.code)))
   const decisions=new Map(indexed.candidates.filter(c=>c.calls.length).map(candidate=>[key(candidate.range),Object.freeze(ambiguous?{kind:'refused' as const,range:candidate.range,reason:'unresolved' as const}:classify(checker,candidate,diagnostics))]))
-  return issueReceipt(indexed,scope,identity,decisions)
+  const choices=new Map<string,FiniteSourceChoice>()
+  if(!ambiguous)for(const {node,literal} of indexed.choices){const proof=proveFiniteSourceChoice(checker,node,diagnostics);if(proof)choices.set(key(literal.range),proof)}
+  return issueReceipt(indexed,scope,identity,decisions,choices,undefined,sources)
 }
 export function selectNumericSource(index:NumericSourceSyntaxIndex,text:string,selection:Span,scope:NumericSourceScope,receipt?:NumericSourceReceipt):NumericSourceSelection{
   const indexed=indices.get(index)
-  if(!indexed||indexed.text!==text)return {kind:'unavailable'}
+  if(!indexed||indexed.text!==text||!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)||selection.start<0||selection.end<selection.start||selection.end>text.length)return {kind:'unavailable'}
+  const choice=indexed.choices.filter(({literal:{range}})=>range.start<=selection.start&&selection.end<=range.end)
+  if(choice.length){
+    if(choice.length!==1||indexed.hasSyntaxError)return {kind:'choiceRefused'}
+    const literal=choice[0]!.literal,{range,quote}=literal
+    const exact=selection.start===selection.end||sameRange(selection,range)||!!quote&&selection.start===range.start+1&&selection.end===range.end-1
+    const proof=receipt&&receipts.get(receipt)
+    if(!exact)return {kind:'choiceRefused'}
+    if(!proof)return {kind:receipt?'choiceRefused':'choicePending'}
+    if(proof.indexed.text!==text||proof.scope.projectId!==scope.projectId||proof.scope.file!==scope.file||proof.scope.revision!==scope.revision||proof.scope.graphGeneration!==scope.graphGeneration)return {kind:'choiceRefused'}
+    return proof.choices.get(key(range))??{kind:'choiceRefused'}
+  }
   const exact=selectedAuthoredNumericSourceRange(index.ranges,selection)
   // Stock in-place Replace can itself select a changed suffix of a
   // multi-digit number. Preserve its native selection semantics only
@@ -220,7 +240,7 @@ export function selectNumericSource(index:NumericSourceSyntaxIndex,text:string,s
   return decision??{kind:'refused',range,reason:'unresolved'}
 }
 
-function issueReceipt(indexed:Indexed,scope:NumericSourceScope,compiledIdentity:ExecutionIdentity,decisions:ReadonlyMap<string,NumericSourceSelection>):NumericSourceReceipt{
+function issueReceipt(indexed:Indexed,scope:NumericSourceScope,compiledIdentity:ExecutionIdentity,decisions:ReadonlyMap<string,NumericSourceSelection>,choices:ReadonlyMap<string,FiniteSourceChoice>=new Map(),choiceContinuation?:Span,sources:ReadonlyMap<string,string>=new Map(),choicesStale=false):NumericSourceReceipt{
   // Refused forms/options cannot be reclassified merely because their
   // numeric value changed. A fresh Program is required in those cases.
   const guarded:Span[]=[]
@@ -230,8 +250,8 @@ function issueReceipt(indexed:Indexed,scope:NumericSourceScope,compiledIdentity:
     else if(decision?.kind==='refused')for(const call of candidate.calls)guarded.push({start:call.getStart(indexed.file),end:call.end})
   }
   const exactScope=Object.freeze({...scope})
-  const receipt=Object.freeze({scope:exactScope,compiledIdentity})
-  receipts.set(receipt,{indexed,scope:exactScope,compiledIdentity,decisions,guarded})
+  const receipt=Object.freeze({scope:exactScope,compiledIdentity,...(choiceContinuation?{choiceContinuation:freezeRange(choiceContinuation)}:{}),...(choicesStale?{choicesStale:true as const}:{})})
+  receipts.set(receipt,{sources:new Map(sources),indexed,scope:exactScope,compiledIdentity,decisions,choices,guarded})
   return receipt
 }
 const decimal=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u
@@ -240,12 +260,16 @@ type ObservedNumericEdit=Readonly<{range:Span;oldText:string;newText:string}>
 // Compare the authored AST excluding exactly one replaceable literal.
 // In particular, a leading sign cannot capture a neighboring operator,
 // property access, exponent operand or distinct syntactic token.
-function exactLiteralRevision(before:Indexed,after:Indexed,range:Span,newRange:Span):boolean{
+function exactLiteralRevision(before:Indexed,after:Indexed,range:Span,newRange:Span,finite=false):boolean{
   const delta=newRange.end-range.end
   const shifted=(position:number)=>position<=range.start?position:position>=range.end?position+delta:NaN
   let replaced=0
   function compatible(a:ts.Node,b:ts.Node):boolean{
-    if((ts.isNumericLiteral(a)||ts.isPrefixUnaryExpression(a))&&(ts.isNumericLiteral(b)||ts.isPrefixUnaryExpression(b))&&
+    if(finite&&a.getStart(before.file)===range.start&&a.end===range.end&&b.getStart(after.file)===newRange.start&&b.end===newRange.end){
+      const old=finiteLiteral(a),next=finiteLiteral(b)
+      if(old&&next&&old.quote===next.quote&&typeof old.value===typeof next.value){replaced++;return true}
+    }
+    if(!finite&&(ts.isNumericLiteral(a)||ts.isPrefixUnaryExpression(a))&&(ts.isNumericLiteral(b)||ts.isPrefixUnaryExpression(b))&&
       a.getStart(before.file)===range.start&&a.end===range.end&&b.getStart(after.file)===newRange.start&&b.end===newRange.end){
       const old=numericLiteral(a),next=numericLiteral(b)
       if(old&&next&&sameRange(old.range,range)&&sameRange(next.range,newRange)){replaced++;return true}
@@ -314,5 +338,29 @@ export function advanceNumericSourceReceipt(receipt:NumericSourceReceipt,previou
     }else if(decision.kind==='ordinary'||decision.kind==='refused')decisions.set(key(mapped),Object.freeze({...decision,range:replacement.range}))
     else return
   }
-  return issueReceipt(fresh,updated,proof.compiledIdentity,decisions)
+  return issueReceipt(fresh,updated,proof.compiledIdentity,decisions,new Map(),undefined,new Map(proof.sources).set(updated.file,fresh.text),proof.indexed.choices.length>0||receipt.choicesStale===true)
+}
+
+// Only the same admitted finite token can continue without a new checker.
+// All other Source decisions are retired because changing a discriminant
+// or inferred generic argument can affect their contextual type.
+export function advanceFiniteSourceReceipt(receipt:NumericSourceReceipt,previous:NumericSourceSyntaxIndex,next:NumericSourceSyntaxIndex,
+  current:NumericSourceScope,updated:NumericSourceScope,edit:ObservedNumericEdit,choice:FiniteSourceChoice):NumericSourceReceipt|undefined{
+  const proof=receipts.get(receipt),old=indices.get(previous),fresh=indices.get(next)
+  if(!proof||!old||!fresh||old.text!==proof.indexed.text||old.hasSyntaxError||fresh.hasSyntaxError||
+    proof.scope.projectId!==current.projectId||proof.scope.file!==current.file||proof.scope.revision!==current.revision||proof.scope.graphGeneration!==current.graphGeneration||
+    updated.projectId!==current.projectId||updated.file!==current.file||updated.graphGeneration!==current.graphGeneration||
+    !Number.isSafeInteger(Number(current.revision))||String(Number(current.revision)+1)!==updated.revision||
+    !sameRange(edit.range,choice.range)||proof.choices.get(key(choice.range))!==choice||edit.oldText!==choice.literal.text||old.text.slice(edit.range.start,edit.range.end)!==edit.oldText||
+    fresh.text!==old.text.slice(0,edit.range.start)+edit.newText+old.text.slice(edit.range.end))return
+  const range={start:edit.range.start,end:edit.range.start+edit.newText.length}
+  const literal=fresh.choices.find(c=>sameRange(c.literal.range,range))?.literal
+  if(!literal||literal.quote!==choice.literal.quote||literal.value===choice.literal.value||!choice.values.includes(literal.value)||!exactLiteralRevision(old,fresh,edit.range,range,true))return
+  const continued:FiniteSourceChoice=Object.freeze({kind:'choice',range:freezeRange(range),literal:Object.freeze({...literal,range:freezeRange(range)}),values:choice.values})
+  return issueReceipt(fresh,updated,proof.compiledIdentity,new Map(),new Map([[key(range),continued]]),range,new Map(proof.sources).set(updated.file,fresh.text))
+}
+
+export function finiteSourceGraphCurrent(receipt:NumericSourceReceipt,identity:ExecutionIdentity,scope:NumericSourceScope):boolean{
+  const proof=receipts.get(receipt)
+  return !!proof&&proof.scope.projectId===scope.projectId&&proof.scope.file===scope.file&&proof.scope.revision===scope.revision&&proof.scope.graphGeneration===scope.graphGeneration&&identity.projectId===scope.projectId&&identity.entry.file===scope.file&&identity.revision===scope.revision&&!identity.dependencies.length&&identity.sourceFingerprint===sourceFingerprint(proof.sources)
 }

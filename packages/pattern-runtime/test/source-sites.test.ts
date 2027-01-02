@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import ts from 'typescript'
 import { readFileSync } from 'node:fs'
 import { analyzeCanvasSourceSites, analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
-import { selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
+import { inspectNamedMember, sequentialMemberAt, type SequentialMemberDiscovery, selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
 import type { Span } from '../src/source-sites.ts'
 
 const sdk = new Map(['binding.ts','geometry.ts','index.ts','development.ts','part-reuse.ts','demand.ts','demand-wire.ts','demand-path-data.ts','named-target.ts'].map(name =>
@@ -1123,4 +1124,175 @@ export const alternate=canvas({draw:()=>Part({})})`
   const missing={...changed,revision:'three',files:changed.files.map(f=>f.path===entry.file?{...f,text:f.text.replace('export const view','const view')}:f)}
   await assert.rejects(()=>preparePattern(missing,entry,{...inspectPatternIdentity(missing,entry),trusted:true},{canvasPreview:true,onCanvasDiscovery:data=>seen.push(data)}),/not an explicit Canvas/)
   assert.equal(seen.length,2,'invalid entry does not publish a shared discovery result')
+})
+
+const header=`import {canvas,definePart,point,segment,type Path,type Point,type Named} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const box:Named<Path>={}, other:Named<Path>={}
+ const nested={anchors:{} as Named<Point>}
+ nested.anchors.base=point(0,0)
+ box.side=segment(nested.anchors.base,point(10,0))
+ other.decoy=segment(point(0,0),point(10,0))
+`
+const footer=`
+ box.future=segment(point(0,1),point(10,1))
+ return {drawing:{box,other},refs:{box,nested}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+function snapshot(text:string){
+  return {projectId:'named-source',revision:'test',dependencies:[],files:[{path:'entry.ts',text}]}
+}
+function query(body:string,marker:string){
+  const text=header+body+footer
+  const offset=text.indexOf(marker)+marker.length
+  assert.ok(offset>=marker.length)
+  return {text,query:inspectNamedMember(snapshot(text),'entry.ts',offset)}
+}
+function names(result:ReturnType<typeof inspectNamedMember>){return result?.candidates.map(row=>row.name)}
+
+test('actual checked named source query distinguishes identical boxes and preceding keys at exact ranges',()=>{
+  const {text,query:result}=query(' const selected=box.side\n','selected=box.side')
+  assert.ok(result)
+  assert.equal(result.status,'initialized')
+  assert.deepEqual(names(result),['side'])
+  assert.equal(text.slice(result.range.start,result.range.end),'side')
+  assert.equal(text.slice(result.binding.start,result.binding.end),'box')
+  assert.equal(result.definition?.start,text.indexOf('box.side=')+'box.'.length)
+  assert.deepEqual(result.members,[])
+  const nested=query(' const selected=nested.anchors.base\n','selected=nested.anchors.base')
+  assert.equal(nested.query?.status,'initialized')
+  assert.deepEqual(nested.query?.members,['anchors'])
+  assert.deepEqual(names(nested.query),['base'])
+  assert.equal(nested.query?.definition?.start,nested.text.indexOf('nested.anchors.base=')+'nested.anchors.'.length)
+  const other=query(' const selected=other.decoy\n','selected=other.decoy')
+  assert.deepEqual(names(other.query),['decoy'])
+  assert.equal(other.query?.definition?.start,other.text.indexOf('other.decoy=')+'other.'.length)
+  const values=query(' const data:Named<number>={};data.width=12;const selected=data.width\n','selected=data.width')
+  assert.equal(values.query?.status,'initialized')
+  assert.deepEqual(values.query?.candidates.map(row=>[row.name,row.kind]),[['width','number']])
+  const lhs=query('','box.side')
+  assert.equal(lhs.query?.status,'definition')
+  assert.deepEqual(names(lhs.query),[])
+})
+
+test('incomplete member and typo query does not authorize an executable read or a later declaration',async()=>{
+  const empty=query(' const selected=(box.)\n','selected=(box.')
+  assert.equal(empty.query?.status,'incomplete')
+  assert.deepEqual(names(empty.query),['side'])
+  assert.equal(empty.query?.range.start,empty.query?.range.end)
+  const partial=query(' const selected=box.si\n','selected=box.si')
+  assert.equal(partial.query?.status,'unknown')
+  assert.deepEqual(names(partial.query),['side'])
+  assert.equal(partial.query?.definition,undefined)
+  const future=query(' const selected=box.future\n','selected=box.future')
+  assert.equal(future.query?.status,'not-initialized')
+  assert.deepEqual(names(future.query),['side'])
+  assert.equal(future.query?.definition,undefined)
+  const entry={file:'entry.ts',exportName:'view'}
+  const valid=snapshot(query(' const selected=box.side\n','selected=box.side').text)
+  const compiled=await preparePattern(valid,entry,{...inspectPatternIdentity(valid,entry),trusted:true},{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  assert.equal(compiled.sourceSites,undefined)
+  assert.deepEqual(compiled.selective?.sourceUniquePaths,[])
+  assert.ok(compiled.selective?.sequentialMembers?.some(row=>row.members.join('.')==='side'))
+  for(const {text} of [partial,future]){
+    const current=snapshot(text)
+    await assert.rejects(preparePattern(current,entry,{...inspectPatternIdentity(current,entry),trusted:true},{canvasPreview:true,selective:true,selectiveObserveSource:true}),/Unsupported sequential|Unsupported selective/)
+  }
+})
+
+test('named source query never takes ordinary TS members or unsafe record ownership',()=>{
+  const escaped=query(' const alias=nested.anchors\n','alias=nested.anchors')
+  assert.equal(escaped.query,undefined)
+  const ordinary=query(' const selected=box.side.end\n','selected=box.side.end')
+  assert.equal(ordinary.query,undefined)
+  const untyped=header.replace('box:Named<Path>','box:Record<string,any>')+' const selected=box.side\n'+footer
+  assert.equal(inspectNamedMember(snapshot(untyped),'entry.ts',untyped.indexOf('selected=box.side')+'selected=box.side'.length),undefined)
+  for(const extra of [' const alias=box\n',' box.side=other.decoy\n',' box["later"]=other.decoy\n',' delete box.side\n']){
+    const {query:result}=query(extra+' const selected=box.side\n','selected=box.side')
+    assert.equal(result,undefined,extra)
+  }
+  const earlyReturn=query(' return {drawing:{box}}\n const selected=box.side\n','selected=box.side')
+  assert.equal(earlyReturn.query,undefined)
+  const fake=header.replace('const Draw=definePart','const fake=(options:unknown)=>options;const Draw=fake')+' const selected=box.side\n'+footer
+  assert.equal(inspectNamedMember(snapshot(fake),'entry.ts',fake.indexOf('selected=box.side')+'selected=box.side'.length),undefined)
+  const text='const box:Record<string,number>={};box.side=12;const selected=box.side'
+  assert.equal(inspectNamedMember(snapshot(text),'entry.ts',text.length),undefined)
+})
+
+test('stock TypeScript index signature does not provide finite-key completion or navigation',()=>{
+  const file='/entry.ts',text='type Named<T>=Record<string,T>; const box:Named<number>={};box.side=12;const other:Named<number>={};other.side=18;const use=box.side;const typo=box.sdie;box.'
+  const options:ts.CompilerOptions={target:ts.ScriptTarget.ES2023,strict:true,noUncheckedIndexedAccess:true}
+  const service=ts.createLanguageService({
+    getCompilationSettings:()=>options,getScriptFileNames:()=>[file],getScriptVersion:()=> '1',
+    getScriptSnapshot:path=>{const source=path===file?text:ts.sys.readFile(path);return source===undefined?undefined:ts.ScriptSnapshot.fromString(source)},
+    getCurrentDirectory:()=> '/',getDefaultLibFileName:config=>ts.getDefaultLibFilePath(config),fileExists:ts.sys.fileExists,readFile:ts.sys.readFile
+  })
+  try{
+    const offset=text.indexOf('use=box.side')+'use=box.'.length
+    assert.deepEqual(service.getSemanticDiagnostics(file),[])
+    assert.deepEqual(service.getCompletionsAtPosition(file,text.length,{})?.entries,[])
+    assert.equal(service.getRenameInfo(file,offset,{}).canRename,false)
+    assert.deepEqual(service.getDefinitionAtPosition(file,offset),[])
+    assert.equal(service.getReferencesAtPosition(file,offset),undefined)
+  }finally{service.dispose()}
+})
+
+test('ordinary availability and Canvas discovery share the checked Named UI roster, not a second Program',async()=>{
+  const text=header+' const selected=box.side\n'+footer
+  const current=snapshot(text),entry={file:'entry.ts',exportName:'view'}
+  let independent:SequentialMemberDiscovery|undefined,fromCanvas:SequentialMemberDiscovery|undefined
+  assert.deepEqual(inspectCanvasEntries(current,entry.file,undefined,members=>{independent=members}),['view'])
+  await preparePattern(current,entry,{...inspectPatternIdentity(current,entry),trusted:true},{canvasPreview:true,onCanvasDiscovery:data=>{fromCanvas=data.namedMembers}})
+  assert.ok(independent)
+  assert.deepEqual(fromCanvas,independent)
+  assert.deepEqual(independent.diagnostics,[])
+  const selected=text.indexOf('selected=box.side')+'selected=box.'.length
+  assert.deepEqual(sequentialMemberAt(independent,selected),inspectNamedMember(current,entry.file,selected))
+  // A stock TypeScript declared property is not shadowed by this provider.
+  const existingProperty=text.indexOf('nested.anchors.base=')+'nested.'.length
+  assert.equal(sequentialMemberAt(independent,existingProperty),undefined)
+  // All reads of the same record share their fields rather than copying
+  // an entire named-box roster for each member access.
+  const rows=independent.rows.filter(row=>text.slice(row.binding.start,row.binding.end)==='box')
+  assert.ok(rows.length>=3)
+  assert.ok(rows.every(row=>row.fields===rows[0]!.fields))
+})
+
+test('derived Named diagnostics admit only one exact unresolved direct read; incomplete dots remain unmarked',()=>{
+  for(const [body,marker,status,message] of [
+    [' const selected=box.sdie\n','selected=box.sdie','unknown','Unknown named member: sdie'],
+    [' const selected=box.future\n','selected=box.future','not-initialized','Named member is not initialized yet: future'],
+    [' const selected=(box.)\n','selected=(box.','incomplete',undefined],
+  ] as const){
+    const text=header+body+footer,current=snapshot(text)
+    let discovered:SequentialMemberDiscovery|undefined
+    inspectCanvasEntries(current,'entry.ts',undefined,members=>{discovered=members})
+    assert.ok(discovered)
+    const selected=sequentialMemberAt(discovered,text.indexOf(marker)+marker.length)
+    assert.equal(selected?.status,status)
+    assert.deepEqual(names(selected),['side'])
+    assert.deepEqual(discovered.diagnostics,message?[{range:selected!.range,message}]:[])
+  }
+  const twoUnknown=header+' const first=box.sdie;const second=box.bogus\n'+footer
+  let refused:SequentialMemberDiscovery|undefined
+  inspectCanvasEntries(snapshot(twoUnknown),'entry.ts',undefined,members=>{refused=members})
+  assert.equal(refused,undefined)
+})
+
+test('Named UI roster requires actual checked initializer and write compatibility, not just geometry kind',()=>{
+  const wrongWrite=header.replace('box:Named<Path>','box:Named<number>')+' const selected=box.side\n'+footer
+  const wrongLiteral=header.replace('box:Named<Path>={}','box:Named<Path>={hidden:12}')+' const selected=box.side\n'+footer
+  const wrongNested=header.replace('anchors:{} as Named<Point>','anchors:{} as Named<number>')+' const selected=box.side\n'+footer
+  for(const text of [wrongWrite,wrongLiteral,wrongNested]){
+    const current=snapshot(text)
+    assert.equal(inspectNamedMember(current,'entry.ts',text.indexOf('selected=box.side')+'selected=box.side'.length),undefined)
+    let discovered:SequentialMemberDiscovery|undefined
+    inspectCanvasEntries(current,'entry.ts',undefined,members=>{discovered=members})
+    assert.equal(discovered,undefined,'incompatible typed initialization must not earn a Named roster')
+  }
+  const valid=header.replace('const Draw=','type Shapes=Named<Point|Path>\nconst Draw=').replace('box:Named<Path>','box:Shapes')+
+    ' const unrelated:string=12\n box.marker=point(2,3)\n const selected=(box.)\n'+footer
+  const result=inspectNamedMember(snapshot(valid),'entry.ts',valid.indexOf('selected=(box.')+'selected=(box.'.length)
+  assert.equal(result?.status,'incomplete')
+  assert.deepEqual(result?.candidates.map(row=>[row.name,row.kind]),[['side','path'],['marker','point']])
 })

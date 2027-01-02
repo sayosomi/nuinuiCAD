@@ -5,6 +5,9 @@ import {consumedStation} from './station-drag.ts'
 import {consumedPolar} from './polar-motion-evidence.ts'
 import {privateComputedCandidates} from './computed-reveal.ts'
 import { proveDemand } from './demand-proof.ts'
+import {inspectSequentialSourceMember,discoverNamedSourceMembers} from './sequential-source-query.ts'
+export {sequentialMemberAt} from './sequential-record.ts'
+export type {SequentialMemberDiscovery,SequentialMemberQuery} from './sequential-record.ts'
 import {plainPartRangeScope} from './demand-part-ranges.ts'
 import { inspectFormalPartRoot, inspectFormalLayoutSelection } from './formal-source.ts'
 import type { FormalLayoutDescriptor } from './formal-layout.ts'
@@ -25,7 +28,7 @@ import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
 import {inspectNumericSourceGraph,type NumericSourceScope} from './numeric-source.ts'
-export {indexNumericSource,selectNumericSource,advanceNumericSourceReceipt,observedNumericLiteralRevision,numericSourceNeedsReceipt,numericSourceImportsSdk} from './numeric-source.ts'
+export {indexNumericSource,selectNumericSource,finiteSourceGraphCurrent,advanceFiniteSourceReceipt,advanceNumericSourceReceipt,observedNumericLiteralRevision,numericSourceNeedsReceipt,numericSourceImportsSdk} from './numeric-source.ts'
 export type {NumericSourceSyntaxIndex,NumericSourceScope,NumericSourceReceipt,NumericSourceSelection} from './numeric-source.ts'
 export type {NumericMetadata,NumericLiteral,NumericOptionName} from './numeric-metadata-syntax.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
@@ -304,8 +307,13 @@ export function inspectFormalLayoutRoot(snapshot:PatternSnapshot,entry:Entry,lay
   return inspectFormalLayoutSelection(fileMap(snapshot.files),readSdk(),entry,layout,identity)
 }
 
-export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMarkers?:Parameters<typeof discoverCanvasEntries>[3]):readonly string[] {
-  return discoverCanvasEntries(fileMap(snapshot.files),readSdk(),file,onMarkers)
+export function inspectNamedMember(snapshot:PatternSnapshot,file:string,offset:number){
+  if(snapshot.dependencies.length)return
+  return inspectSequentialSourceMember(fileMap(snapshot.files),readSdk,file,offset)
+}
+
+export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMarkers?:Parameters<typeof discoverCanvasEntries>[3],onNamedMembers?:(members:ReturnType<typeof discoverNamedSourceMembers>)=>void):readonly string[] {
+  return discoverCanvasEntries(fileMap(snapshot.files),readSdk(),file,onMarkers,onNamedMembers?program=>onNamedMembers(discoverNamedSourceMembers(program,file)):undefined)
 }
 
 export type { CanvasSourceDiscovery } from './source-sites.ts'
@@ -534,7 +542,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
   const creationSites=pointCreation&&coordinatePointSourceSites(pointCreation,identity,sources,sdk)
   if(pointCreation&&!creationSites)throw Error('Coordinate point compiler proof is stale')
-  const sites = (demandPlan||deps.size!==0)?undefined:options.canvasPreview?creationSites??analyzeCanvasSourceSites(identity,sources,sdk,options.onCanvasDiscovery):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
+  const sites = (demandPlan||deps.size!==0)?undefined:options.canvasPreview?creationSites??analyzeCanvasSourceSites(identity,sources,sdk,options.onCanvasDiscovery,discoverNamedSourceMembers):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
   const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
   const step=dragTarget&&stepOf(dragTarget)
   const proof=dragTarget&&'stepProof' in dragTarget?dragTarget.stepProof:undefined

@@ -11546,13 +11546,13 @@ it("#3302 registered Source container authority, exact rendered frames and viewp
       expect(actual).toBe(targetAvailable);
       const flags = {editorTextFocus:true,editorLangId:"nui",nui:"nui",typescript:"typescript",resourceScheme:"file",file:"file",
         resourceExtname:".nui",resource:doc.uri.toString(),activeWebviewPanelId:undefined,inputFocus:false,
-        nuinuiCAD:{revealInCanvasSourceTarget:actual,tsCanvasRevealAvailable:false,tsCanvasEntrySources:{},tsCanvasPickSources:{},webviewEditableFocus:false}};
+        nuinuiCAD:{revealInCanvasSourceTarget:actual,tsCanvasRevealAvailable:false,tsCanvasEntrySources:{},tsCanvasPickSources:{},tsCanvasVisualSources:{},tsCanvasVisualAvailable:false,webviewEditableFocus:false}};
       // VS Code when clauses use unquoted file extensions; quote all
       // three actual source-extension literals for the JS context evaluator.
       const matches = (when?:string) => !when || runInNewContext(when.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"')
         // VS Code's resource membership has a distinct negative spelling.
         // Model the same roster, including the non-TS resource in this test.
-        .replace(/resource not in (nuinuiCAD\.tsCanvas(?:Entry|Pick)Sources)/g,'!(resource in $1)'), flags, {timeout:100}) === true;
+        .replace(/resource not in (nuinuiCAD\.tsCanvas(?:Entry|Pick|Visual)Sources)/g,'!(resource in $1)'), flags, {timeout:100}) === true;
       const ids = ["nuinuiCAD.revealInCanvas","nuinuiCAD.openCanvas"];
       for (const platform of ["mac","other"] as const) {
         const keys = manifest.keybindings.filter(binding=>ids.includes(binding.command)&&

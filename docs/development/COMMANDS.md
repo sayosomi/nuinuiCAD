@@ -12,6 +12,10 @@ shortcuts, command palette entries, and Canvas interactions should dispatch the
 same command implementation instead of duplicating business logic in UI
 components.
 
+Do not require an open Canvas for Source-only commands. Reuse canonical analysis
+or evaluation without opening a Canvas. Open or focus the exact Canvas only
+for an explicit visual interaction; never choose an ambiguous target.
+
 ## Command names and native localization
 
 Keep internal command IDs and canonical/original command titles in English.

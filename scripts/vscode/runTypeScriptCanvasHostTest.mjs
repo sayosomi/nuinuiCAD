@@ -10,13 +10,14 @@ import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--projection-names','--geometry-annotations','--selective-multifile','--numeric-wrapper-drag','--numeric-metadata-source','--selective-motion','--selective-read','--preview-artifact-draft','--preview-artifact','--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--fill-interior','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--entry-discovery-reuse','--command-boundary','--command-matrix','--command-menu','--numeric-activation','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--projection-names|--geometry-annotations|--selective-multifile|--numeric-wrapper-drag|--numeric-metadata-source|--selective-motion|--selective-read|--nested-record|--style-nested|--layer-nested|--style-visibility|--fill-interior|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-activation|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const selectedScenario=scenario[0]==='--projection-names'?'projectionNames':scenario[0]==='--geometry-annotations'?'geometryAnnotations':scenario[0]==='--selective-multifile'?'selectiveMultifile':scenario[0]==='--numeric-wrapper-drag'?'numericWrapperDrag':scenario[0]==='--numeric-metadata-source'?'numericMetadataSource':scenario[0]==='--selective-motion'?'selectiveMotion':scenario[0]==='--selective-read'?'selectiveRead':scenario[0]==='--preview-artifact-draft'?'previewArtifactDraft':scenario[0]==='--preview-artifact'?'previewArtifact':scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--fill-interior'?'fillInterior':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--entry-discovery-reuse'?'entryDiscoveryReuse':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-activation'?'numericActivation':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--named-source','--source-visual-open','--projection-names','--geometry-annotations','--selective-multifile','--numeric-wrapper-drag','--numeric-metadata-source','--selective-motion','--selective-read','--preview-artifact-draft','--preview-artifact','--source-convert','--source-residual','--qualified-absolute','--qualified-multi','--indexed-relative','--imported-convert','--shared-relative','--shared-absolute','--endpoint-convert','--endpoint-overlap','--curve-side-extracted','--curve-side-step','--point-create-menu','--point-create-anchor','--point-create','--tangent-drag','--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--nested-record','--style-nested','--layer-nested','--style-visibility','--fill-interior','--computed-reveal','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--pick-markers','--keyboard-pick','--space-pan','--viewport-grid','--entry-discovery-reuse','--command-boundary','--command-matrix','--command-menu','--numeric-activation','--numeric-epoch','--numeric-drag','--numeric-step','--expression-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--named-source|--source-visual-open|--projection-names|--geometry-annotations|--selective-multifile|--numeric-wrapper-drag|--numeric-metadata-source|--selective-motion|--selective-read|--nested-record|--style-nested|--layer-nested|--style-visibility|--fill-interior|--computed-reveal|--source-convert|--source-residual|--qualified-absolute|--qualified-multi|--indexed-relative|--imported-convert|--shared-relative|--shared-absolute|--endpoint-convert|--endpoint-overlap|--curve-side-extracted|--curve-side-step|--point-create-menu|--point-create-anchor|--point-create|--tangent-drag|--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--pick-markers|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-activation|--numeric-epoch|--numeric-drag|--numeric-step|--expression-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const selectedScenario=scenario[0]==='--named-source'?'namedSource':scenario[0]==='--source-visual-open'?'sourceVisualOpen':scenario[0]==='--projection-names'?'projectionNames':scenario[0]==='--geometry-annotations'?'geometryAnnotations':scenario[0]==='--selective-multifile'?'selectiveMultifile':scenario[0]==='--numeric-wrapper-drag'?'numericWrapperDrag':scenario[0]==='--numeric-metadata-source'?'numericMetadataSource':scenario[0]==='--selective-motion'?'selectiveMotion':scenario[0]==='--selective-read'?'selectiveRead':scenario[0]==='--preview-artifact-draft'?'previewArtifactDraft':scenario[0]==='--preview-artifact'?'previewArtifact':scenario[0]==='--source-convert'?'sourceConvert':scenario[0]==='--source-residual'?'sourceResidual':scenario[0]==='--qualified-absolute'?'qualifiedAbsolute':scenario[0]==='--qualified-multi'?'qualifiedMulti':scenario[0]==='--indexed-relative'?'indexedRelative':scenario[0]==='--imported-convert'?'importedConvert':scenario[0]==='--shared-relative'?'sharedRelative':scenario[0]==='--shared-absolute'?'sharedAbsolute':scenario[0]==='--endpoint-convert'?'endpointConvert':scenario[0]==='--endpoint-overlap'?'endpointOverlap':scenario[0]==='--curve-side-extracted'?'curveSideExtracted':scenario[0]==='--curve-side-step'?'curveSideStep':scenario[0]==='--point-create-menu'?'pointCreateMenu':scenario[0]==='--point-create-anchor'?'pointCreateAnchor':scenario[0]==='--point-create'?'pointCreate':scenario[0]==='--tangent-drag'?'tangentDrag':scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--nested-record'?'nestedRecord':scenario[0]==='--style-nested'?'styleNested':scenario[0]==='--layer-nested'?'layerNested':scenario[0]==='--style-visibility'?'styleVisibility':scenario[0]==='--fill-interior'?'fillInterior':scenario[0]==='--computed-reveal'?'computedReveal':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--pick-markers'?'pickMarkers':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--entry-discovery-reuse'?'entryDiscoveryReuse':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-activation'?'numericActivation':scenario[0]==='--numeric-epoch'?'numericEpoch':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--expression-step'?'expressionStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
 const native=process.env.NUINUICAD_RUST_EVALUATION_BINARY;
+const restrictedVisual=selectedScenario==='sourceVisualOpen'&&process.env.NUI_TS_VISUAL_UNTRUSTED==='1';
 for(const file of [executable,native,join(extension,'dist/pattern-runtime/geometry.wasm'),join(extension,'dist/pattern-webview/webview.js')]){
   if(!file||!existsSync(file))throw Error('Build packaged VS Code, locked geometry WASM and actual native evaluator before the test: '+file);
 }
@@ -160,13 +161,13 @@ const Drawing=definePart((_:object)=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `
-if(testScenario==='projectionNames'||testScenario==='geometryAnnotations'||testScenario==='numericWrapperDrag'||testScenario==='numericMetadataSource'||testScenario==='selectiveMotion'||testScenario==='selectiveRead'||testScenario==='qualifiedMulti'||testScenario==='indexedRelative'||testScenario==='qualifiedAbsolute'||testScenario==='expressionStep'||testScenario==='numericActivation'||testScenario==='numericEpoch'||testScenario==='numericDrag'||testScenario==='sourceConvert'||testScenario==='endpointConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideExtracted'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='pickMarkers'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
+if(testScenario==='sourceVisualOpen'||testScenario==='projectionNames'||testScenario==='geometryAnnotations'||testScenario==='numericWrapperDrag'||testScenario==='numericMetadataSource'||testScenario==='selectiveMotion'||testScenario==='selectiveRead'||testScenario==='qualifiedMulti'||testScenario==='indexedRelative'||testScenario==='qualifiedAbsolute'||testScenario==='expressionStep'||testScenario==='numericActivation'||testScenario==='numericEpoch'||testScenario==='numericDrag'||testScenario==='sourceConvert'||testScenario==='endpointConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideExtracted'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='tangentDrag'||testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='pickMarkers'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...((testScenario==='sourceVisualOpen'||testScenario==='curveSideStep'&&process.env.NUI_TS_FINITE_COLD_TEST==='1')?{'workbench.startupEditor':'none',...(restrictedVisual?{'security.workspace.trust.enabled':true,'security.workspace.trust.startupPrompt':'never','security.workspace.trust.banner':'never'}:{})}:{}),...((testScenario==='sourceVisualOpen'||testScenario==='numericActivation'&&process.env.NUI_TS_ACTIVATION_CASE==='active-terminal-context'||testScenario==='numericMetadataSource'||testScenario==='sourceConvert'||testScenario==='endpointOverlap'||testScenario==='curveSideStep'||testScenario==='pointCreateMenu'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     ...(testScenario==='projectionNames'?{'nuinuiCAD.canvas.display.showPointNames':true,'nuinuiCAD.canvas.display.showGeometryNames':true}:{}),
@@ -369,6 +370,12 @@ const Hand=definePart((_:object)=>{
 })
 export const hand=canvas({draw:()=>Hand({})})
 `);
+if(testScenario==='sourceVisualOpen')writeFileSync(join(workspace,'visual-multi.ts'),`import {canvas,definePart,point} from '@nuinuicad/sdk'
+const A=definePart(()=>({a:point(11,0)}))
+const B=definePart(()=>({b:point(22,0)}))
+export const first=canvas({draw:()=>A({})})
+export const second=canvas({draw:()=>B({})})
+`)
 writeFileSync(join(workspace,'second-canvas.ts'),`import {canvas,definePart,point} from '@nuinuicad/sdk'
 import {tipX} from './param.ts'
 const Part=definePart(()=>({p:point(tipX,40)}))
@@ -1301,6 +1308,25 @@ if(process.env.NUI_TS_CANVAS_TEST_THEME){
   const current=existsSync(settings)?JSON.parse(readFileSync(settings,'utf8')):{}
   writeFileSync(settings,JSON.stringify({...current,'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}))
 }
+if(testScenario==='namedSource'){
+  writeFileSync(join(workspace,'tsconfig.json'),JSON.stringify({compilerOptions:{
+    target:'ES2023',module:'ESNext',moduleResolution:'Bundler',noEmit:true,allowImportingTsExtensions:true,strict:true,noUncheckedIndexedAccess:true,
+    paths:{'@nuinuicad/sdk':[join(repository,'packages/sdk/src/index.ts')]}
+  }}))
+  writeFileSync(join(workspace,'named-source.ts'),`import {canvas,definePart,point,segment,type Named,type Path} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const box:Named<Path>={},other:Named<Path>={}
+ box.side=segment(point(0,0),point(10,0))
+ other.decoy=segment(point(0,0),point(10,0))
+ const normal={ordinary:12}
+ const n=normal.ordinary
+ const selected=(box.side)
+ box.future=segment(point(0,1),point(10,1))
+ return {drawing:{box,other},refs:{box}}
+}})
+export const view=canvas({draw:()=>Draw({})})
+`)
+}
 if(testScenario==='pickMarkers'){
   writeFileSync(join(workspace,'tsconfig.json'),JSON.stringify({compilerOptions:{
     target:'ES2023',module:'ESNext',moduleResolution:'Bundler',noEmit:true,allowImportingTsExtensions:true,
@@ -1324,7 +1350,9 @@ const Drawing=definePart({draw:()=>{
 }})
 export const view=canvas({draw:()=>Drawing({})})
 `)
-const numericJapanese=testScenario==='numericMetadataSource'&&process.env.NUI_TS_NUMERIC_LOCALE==='ja'
+const finiteCold=testScenario==='curveSideStep'&&process.env.NUI_TS_FINITE_COLD_TEST==='1'
+const finiteChoice=testScenario==='curveSideStep'&&(finiteCold||process.env.NUI_TS_CURVE_CHOICE_TEST==='1')
+const numericJapanese=((testScenario==='numericMetadataSource'||finiteChoice)&&process.env.NUI_TS_NUMERIC_LOCALE==='ja')||(testScenario==='sourceVisualOpen'&&process.env.NUI_TS_VISUAL_LOCALE==='ja')
 if(numericJapanese){
   // A real localized workbench, not merely translated test labels.
   // Copy only the explicitly selected installed language pack into the
@@ -1342,6 +1370,30 @@ if(numericJapanese){
     translations:Object.fromEntries(locale.translations.map(item=>[item.id,resolve(target,item.path)]))}}))
   writeFileSync(join(profile,'User','argv.json'),JSON.stringify({locale:'ja'}))
 }
+if(finiteCold){
+  writeFileSync(join(workspace,'finite-choice-types.ts'),"export type Mode='z'|'x'|'y'\n")
+  writeFileSync(join(workspace,'finite-choice-diagnostic.ts'),`import {canvas,definePart,point,arc,commonTangent} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{const a=arc(point(0,0),10),b=arc(point(10,0),10),edge=commonTangent(a,b,{kind:'external',side:'left'});return {edge}})
+export const view=canvas({draw:()=>Drawing({})})
+`)
+  writeFileSync(join(workspace,'finite-choice-cold.ts'),`import {canvas,definePart,point,segment,bezier,tangentOffset} from '@nuinuicad/sdk'
+import type {Mode} from './finite-choice-types.ts'
+const mode:Mode='z'
+const enabled:boolean=false
+const ordinary=0
+const free:string='abc'
+const Drawing=definePart(()=>{
+  const line=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  const base=point(5,7.5)
+  const p=tangentOffset(line,base,{distance:3*5,curveSide:'convex'})
+  const marker=point(enabled?20:10,mode==='z'?1:mode==='x'?2:3)
+  const normal=point(ordinary,80)
+  const guide=segment(point(-40,40),point(40,40))
+  return {p,marker,normal,guide}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`)
+}
 if(testScenario==='numericMetadataSource'){
   writeFileSync(join(workspace,'numeric-ordinary.ts'),'const unrelated=0\n')
   writeFileSync(join(workspace,'numeric-provider.ts'),"export {numeric as configured} from '@nuinuicad/sdk'\n")
@@ -1357,7 +1409,7 @@ export const view=canvas({draw:()=>Drawing({})})
 `)
 }
 const fenceDiagnostic=testScenario==='numericDrag'&&process.env.NUI_TS_FENCE_DIAGNOSTIC==='1'
-const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1'?['--locale=en']:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+const args=['--new-window',...(fenceDiagnostic?['--log','trace']:[]),...(testScenario==='numericMetadataSource'||finiteChoice?['--locale='+String(process.env.NUI_TS_NUMERIC_LOCALE??'en')]:testScenario==='sourceVisualOpen'?['--locale='+String(process.env.NUI_TS_VISUAL_LOCALE??'en')]:testScenario==='endpointConvert'&&process.env.NUI_TS_ENDPOINT_POLAR_CANCELLATION==='1'?['--locale=en']:[]),...((testScenario==='geometryAnnotations'||testScenario==='sourceConvert'||testScenario==='pointCreateMenu'||testScenario==='pointCreateAnchor'||testScenario==='pointCreate'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),...(numericJapanese?[]:['--disable-extensions']),'--skip-welcome','--skip-release-notes',...(restrictedVisual?[]:['--disable-workspace-trust']),workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
 // Use the actual Electron test window's focus emulation instead of
@@ -1455,6 +1507,71 @@ try{
     assertNativeSourceVisual(evidence)
     writeFileSync(join(workspace,'certified-expression-visual-done'),'ok')
     await visibleHistoryPair('expression')
+  }
+  if(testScenario==='sourceVisualOpen'&&restrictedVisual){
+    await waitCommandStep('Visual restricted Source ready')
+    await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
+    await window.keyboard.press(process.platform==='darwin'?'Control+Shift+C':'Control+Shift+Alt+C')
+    await window.keyboard.press('Alt+Enter')
+    writeFileSync(join(workspace,'visual-restricted-keys'),'ok')
+  }else if(testScenario==='sourceVisualOpen'){
+    const locale=process.env.NUI_TS_VISUAL_LOCALE??'en',ja=locale==='ja'
+    const revealLabel=ja?'Canvasで表示':'Reveal in Canvas'
+    const focusSource=async()=>window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
+    const chord=process.platform==='darwin'?'Control+Shift+C':'Control+Shift+Alt+C'
+    await waitCommandStep('Visual cold Reveal key');await focusSource();await window.keyboard.press(chord)
+    await waitCommandStep('Visual cold Pick key');await focusSource();await window.keyboard.press('Alt+Enter')
+    await waitCommandStep('Visual cold Pick target')
+    const row=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).find(r=>r.step==='Visual cold Pick target')
+    // Two retained webviews are expected. Identify the single actual
+    // Pick-mode webview, not the first iframe or the unrelated old Canvas.
+    const webviews=window.locator('iframe.webview'),pickCanvases=[]
+    for(let i=0;i<await webviews.count();i++){
+      if(!await webviews.nth(i).isVisible())continue
+      const frame=webviews.nth(i).contentFrame().frameLocator('iframe#active-frame')
+      if(await frame.locator('[data-canvas-mode-chrome=true]').isVisible())pickCanvases.push(frame.locator('canvas'))
+    }
+    assert.equal(pickCanvases.length,1,'one visible actual Pick-mode Canvas')
+    await pickCanvases[0].click({position:{x:row.x,y:row.y}})
+    await waitCommandStep('Visual cold Pick confirm');await window.keyboard.press('Enter')
+    await waitCommandStep('Visual hidden Reveal palette');await focusSource()
+    await window.keyboard.press('F1')
+    const palette=window.locator('.quick-input-widget:visible')
+    await palette.locator('input').fill('>nuinuiCAD: '+revealLabel)
+    await palette.getByText('nuinuiCAD: '+revealLabel,{exact:true}).first().waitFor({state:'visible',timeout:5000})
+    await window.keyboard.press('Enter')
+    await waitCommandStep('Visual cold Reveal menu')
+    const menu=window.locator('.monaco-menu:visible')
+    const group=menu.getByText('nuinuiCAD',{exact:true}).first();await group.waitFor({state:'visible',timeout:10000})
+    const menuRow=group.locator('xpath=ancestor::*[@role="menuitem"][1]')
+    await menuRow.hover();await menuRow.click({delay:150})
+    const item=menu.getByText(revealLabel,{exact:true}).first();await item.waitFor({state:'visible',timeout:10000})
+    await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150})
+    await waitCommandStep('Visual stale Pick key');await focusSource();await window.keyboard.press('Alt+Enter')
+    await waitCommandStep('Visual readonly Pick key');await focusSource()
+    await window.keyboard.press('Alt+Enter')
+    writeFileSync(join(workspace,'visual-readonly-key'),'ok')
+    await waitCommandStep('Visual multi cancel');await focusSource();await window.keyboard.press(chord)
+    await palette.getByText('first',{exact:true}).waitFor({state:'visible',timeout:5000})
+    await window.keyboard.press('Escape')
+    await palette.waitFor({state:'hidden',timeout:5000})
+    writeFileSync(join(workspace,'visual-multi-cancel'),'ok')
+    await waitCommandStep('Visual multi choose');await focusSource();await window.keyboard.press(chord)
+    await palette.getByText('second',{exact:true}).waitFor({state:'visible',timeout:5000})
+    await palette.getByText('second',{exact:true}).click()
+  }
+  if(testScenario==='namedSource'){
+    const sourceFocus=async()=>{
+      await window.locator('.monaco-editor.focused .view-lines').first().waitFor({state:'visible',timeout:5000})
+      await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
+    }
+    await waitCommandStep('Named F12 chord ready');await sourceFocus();await window.keyboard.press('F12')
+    await waitCommandStep('Named completion chord ready');await sourceFocus();await window.keyboard.press('Control+Space')
+    const suggest=window.locator('.suggest-widget.visible').first()
+    await suggest.getByText('side',{exact:true}).first().waitFor({state:'visible',timeout:5000})
+    assert.equal(await suggest.getByText('decoy',{exact:true}).count(),0)
+    await window.keyboard.press('Escape')
+    writeFileSync(join(workspace,'named-completion-chord-done'),'ok')
   }
   if(testScenario==='numericMetadataSource'){
     const chord=(direction='Forward')=>window.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+Shift+'+(direction==='Forward'?'.':','))
@@ -3057,7 +3174,53 @@ try{
     assert.deepEqual(await handlePositions(),beforeHandles)
     writeFileSync(join(workspace,'ts-create-palette-finished'),'ok')
   }
-  if(testScenario==='curveSideStep'){
+  if(finiteCold){
+    const chord=direction=>window.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+Shift+'+(direction==='Forward'?'.':','))
+    const physical=async(direction,name)=>{
+      await waitCommandStep('finite cold key '+direction+' '+name)
+      await window.evaluate(direction=>{
+        const events=[],listener=event=>{if(event.code===(direction==='Forward'?'Period':'Comma')&&event.shiftKey&&(event.metaKey||event.ctrlKey))events.push({at:performance.timeOrigin+performance.now(),trusted:event.isTrusted,sourceFocus:!!document.activeElement?.closest('.monaco-editor')})}
+        window.addEventListener('keydown',listener,true);window.__finiteKey={events,listener}
+      },direction)
+      await chord(direction)
+      const events=await window.evaluate(()=>{const {events,listener}=window.__finiteKey;window.removeEventListener('keydown',listener,true);delete window.__finiteKey;return events})
+      assert.equal(events.length,1);assert.ok(events[0].trusted&&events[0].sourceFocus)
+      const file=join(workspace,'finite-key-'+direction+'-'+name+'.json');writeFileSync(file+'.tmp',JSON.stringify(events));renameSync(file+'.tmp',file)
+    }
+    await physical('Forward','p');await physical('Backward','p');await physical('Forward','mode')
+    const ja=process.env.NUI_TS_NUMERIC_LOCALE==='ja',forward='nuinuiCAD: '+(ja?'ソース値を次へ進める':'Step Source Value Forward')
+    await waitCommandStep('finite cold palette Forward enabled')
+    await window.keyboard.press('F1')
+    const palette=window.locator('.quick-input-widget:visible')
+    await palette.locator('input').fill('>'+forward)
+    try{await palette.getByText(forward,{exact:true}).first().waitFor({state:'visible',timeout:5000})}catch(error){console.log('finite cold actual Palette diagnostic',JSON.stringify(await palette.evaluate(el=>({text:el.innerText,input:el.querySelector('input')?.value,focused:document.activeElement?.className}))));await window.screenshot({path:join(scratch,'finite-cold-palette-failure.png')});throw error}
+    await window.keyboard.press('Enter');await physical('Forward','ordinary')
+    if(process.env.NUI_TS_FINITE_VISUAL_RETAIN==='1'){
+      await waitCommandStep('finite choice visual baseline ready')
+      const prior=JSON.parse(readFileSync(join(workspace,'finite-choice-visual.json'),'utf8'))
+      const canvas=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame').locator('canvas')
+      await beginNativeSourceVisual(canvas,prior,'guide')
+      writeFileSync(join(workspace,'finite-choice-visual-started'),'ok')
+    }
+    await waitCommandStep('finite cold context Backward p')
+    await window.keyboard.press('Shift+F10')
+    const menu=window.locator('.monaco-menu:visible'),group=menu.getByText('nuinuiCAD',{exact:true}).first()
+    await group.waitFor({state:'visible',timeout:10000})
+    const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]');await row.hover();await row.click({delay:150})
+    const item=menu.getByText(ja?'ソース値を前へ戻す':'Step Source Value Backward',{exact:true}).first();await item.waitFor({state:'visible',timeout:10000})
+    await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150});await menu.first().waitFor({state:'hidden',timeout:10000})
+    if(process.env.NUI_TS_FINITE_VISUAL_RETAIN==='1'){
+      await waitCommandStep('finite choice visual accepted')
+      const canvas=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame').locator('canvas')
+      const evidence=await finishNativeSourceVisual(canvas)
+      writeFileSync(join(workspace,'finite-choice-visual-evidence.json'),JSON.stringify(evidence,null,2));assertNativeSourceVisual(evidence)
+      writeFileSync(join(workspace,'finite-choice-visual-done'),'ok')
+    }
+    await visibleHistoryPair('finiteChoice')
+    await waitCommandStep('finite cold key Forward diagnostic');await chord('Forward')
+    await waitCommandStep('finite cold key Forward diagnostic current Canvas');await chord('Forward')
+  }
+  if(testScenario==='curveSideStep'&&!finiteCold){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas'),rings=frame.locator('[data-draggable-point]')
     await waitCommandStep('TS curve-side rings')
@@ -3090,6 +3253,31 @@ try{
         await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150})
         await menu.first().waitFor({state:'hidden',timeout:10000})
       }
+    }
+    if(process.env.NUI_TS_CURVE_CHOICE_TEST==='1'){
+      const chord=direction=>window.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+Shift+'+(direction==='Forward'?'.':','))
+      for(const direction of ['Forward','Backward']){
+        await waitCommandStep('TS finite choice key '+direction+' fixed')
+        assert.ok(await window.evaluate(()=>!!document.activeElement?.closest('.monaco-editor')),'physical Source focus')
+        await chord(direction)
+      }
+      await waitCommandStep('TS finite choice palette Forward convex')
+      await window.keyboard.press('F1')
+      const palette=window.locator('.quick-input-widget:visible')
+      const forward='nuinuiCAD: Step Source Value Forward'
+      await palette.locator('input').fill('>'+forward)
+      try{await palette.getByText(forward,{exact:true}).first().waitFor({state:'visible',timeout:5000})}catch(error){console.log('finite actual Palette diagnostic',JSON.stringify(await palette.evaluate(el=>({text:el.innerText,input:el.querySelector('input')?.value,focused:document.activeElement?.className}))));await window.screenshot({path:join(scratch,'finite-palette-failure.png')});throw error}
+      await window.keyboard.press('Enter')
+      await waitCommandStep('TS finite choice context Backward convex')
+      await window.keyboard.press('Shift+F10')
+      const menu=window.locator('.monaco-menu:visible'),group=menu.getByText('nuinuiCAD',{exact:true}).first()
+      await group.waitFor({state:'visible',timeout:10000})
+      const row=group.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      await row.hover();await row.click({delay:150})
+      const item=menu.getByText('Step Source Value Backward',{exact:true}).first()
+      await item.waitFor({state:'visible',timeout:10000})
+      await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({delay:150})
+      await menu.first().waitFor({state:'hidden',timeout:10000})
     }
     if(process.env.NUI_TS_CURVE_CHOICE_TEST!=='1'){
       await waitCommandStep('TS Step formula native menu')
