@@ -592,3 +592,37 @@ coincident Point, altered provenance refusal, and ordinary refusal of the
 private-only generated origin. Real VS Code center fixture covers calculating
 the fixed constructor's ratio, Copy/F12/Reveal, selecting a replacement,
 UndoRedo and refusing a held stale proof.
+
+## Private multi-result construction observation and aliases (#3763)
+
+`split`, `edge` and `corner` keep their actual ordered Work members and
+construction inputs/options; a pair is not a synthetic root geometry.
+Local immutable direct geometry/member aliases and public Part field paths
+require compiler-resolved source proof and an actual demanded Work projection.
+Unrelated values remain cold. Shared authored arc centers retain their actual
+origin; distinct generated centers use occurrence-owned member projections.
+Reference proposal verification maps those generated centers across current
+execution generations by the positively admitted semantic projection, not
+allocation-local numeric IDs or coincident coordinates. Missing or incorrect
+maps, altered choices, incomplete alias rosters and malformed receipts refuse.
+
+Actual Chromium compares ordinary geometry with private observation for
+segments, raw and certified arcs, open/closed polylines, Beziers, joined and
+retained offset paths, edge/corner with mixed ordinary/retained inputs, named
+aliases and separately public members. It tests complete reference proposals,
+including changed allocation order and a wrong coincident center. The existing
+ordinary route remains unchanged; private observation is test-only.
+
+Actual Node Worker with a 200-vertex native split: one versus sixteen visible
+aliases both dispatch 203 native operations and hash one distinct native data
+body. The canonical digest includes every alias path (9,413 versus 13,139
+bytes, approximately 1.56 versus 2.42 ms during this run); inconsistent alias
+primitive data is refused. This is a bounded digest workload, not total editing
+latency. Hidden geometry is not materialized just to construct reference data.
+
+Actual VS Code `NUI_TS_SELECTIVE_COMPLEX=split|edge|corner` passed in both
+Dark and Light themes (six isolated Host runs), including Copy, F12, Reveal,
+complete Pick, Undo/Redo and refusal of held stale authority after source edit.
+The separate `splitCenter` scenario in both themes selects a generated center
+from another split result and verifies the actual Source write, changed
+measured point, private two-session verification and native Undo/Redo.

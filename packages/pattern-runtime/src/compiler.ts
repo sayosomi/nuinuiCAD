@@ -23,7 +23,7 @@ import { literalRecordMemberKind } from './source-record-shape.ts'
 import { analyzeSourceSites, analyzeCanvasSourceSites, numericWrapperProofFor, discoverCanvasEntries, programInputsCurrent, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
 import type { SourceSites, Span, ArgumentEdit, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange, CanvasSourceDiscovery } from './source-sites.ts'
 import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
-import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind, privateReferenceCandidateKind } from './reference-pick.ts'
+import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind, privateReferenceCandidateKind, privatePairCenterBinding } from './reference-pick.ts'
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal,verifySelectiveReferenceProposal,verifyPrivateReferenceTransportProposal} from './reference-pick.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import type { BezierSelection } from './bezier-drag.ts'
@@ -517,7 +517,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   const executableInputs=new Set(Object.values(result.metafile?.outputs??{}).flatMap(output=>Object.entries(output.inputs).filter(([,entry])=>entry.bytesInOutput>0).map(([input])=>input)))
   const selectiveRootLayers=demandPlan?.sites.calls.filter(call=>call.operation==='layer'&&call.layerDeclaration&&!call.layerDeclaration.part&&executableInputs.has('pattern:'+call.file)).map(call=>call.id)
   const presentationSites=demandPlan&&selectivePresentation?{identity:demandPlan.sites.identity,...(selectiveRootLayers?.length?{rootLayerSites:Object.freeze(selectiveRootLayers)}:{}),...(demandPlan.sites.layerPublications?{layerPublications:demandPlan.sites.layerPublications}:{}),calls:demandPlan.sites.calls.map(({id,operation,file,call,presentation,definition,layerDeclaration,layerOperand})=>({id,operation,file,call,...(presentation?{presentation}:{}),...(definition?{definition}:{}),...(layerDeclaration?{layerDeclaration}:{}),...(layerOperand?{layerOperand}:{})}))}:undefined
-  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.motion?{motion:demandPlan.motion}:{}),...(options.selectiveObserveSource?{sourceObservationSites:demandPlan.sites,sourcePublicPaths:demandPlan.publicSourcePaths,sourceUniquePaths:[...demandPlan.uniqueSourceGeometryPaths].map(([site,frames])=>({site,frames}))}:{}),...(demandPlan.hasLayer?{layerPresentation:true as const}:{}),...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle,demandPlan.hasLayer?presentationSites:undefined)}:{}),...(presentationSites?{presentationSites}:{}),calls:demandPlan.sites.calls.map(
+  const selective=demandPlan&&{identity,slots:demandPlan.slots,...(demandPlan.motion?{motion:demandPlan.motion}:{}),...(options.selectiveObserveSource?{sourceObservationSites:demandPlan.sites,sourcePublicPaths:demandPlan.publicSourcePaths,sourceAliases:demandPlan.sourceAliases,sourceUniquePaths:[...demandPlan.uniqueSourceGeometryPaths].map(([site,frames])=>({site,frames}))}:{}),...(demandPlan.hasLayer?{layerPresentation:true as const}:{}),...(demandPlan.styleRevision?{styleRevision:sealStyleRevision(demandPlan.styleRevision,identity,bundle,demandPlan.hasLayer?presentationSites:undefined)}:{}),...(presentationSites?{presentationSites}:{}),calls:demandPlan.sites.calls.map(
     site=>{const {id,operation,definition}=site,transformRoles=demandTransformRoles(site),aggregateSource=demandPlan.aggregateTransforms.get(id);return {id,operation,...(definition?{definition}:{}),...(transformRoles?{transformRoles,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:aggregateSource?{aggregateSource,aggregateOptions:demandTransformOptions(site)!,transformLocalSources:demandPlan.transformLocalSources.get(id)!}:{})}})}
   // A type-only import may be in the TS Program without executing its
   // module. The actual bundled input graph is the independent root Layer
@@ -723,7 +723,7 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
   const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses,kind):[]
   if(target&&(isEndpointOperation(target.call.operation)||isTransform(target.call.operation))&&!applicable.length)return {target,choices:[]}
   const validConstructionBinding=directConstructionBindingValidator(table,uses,true)
-  const bindings=(selected.bindings??[]).filter(b=>validConstructionBinding(selected,b)&&(b.totalCount===1||applicable.includes(b)))
+  const bindings=(selected.bindings??[]).filter(b=>(validConstructionBinding(selected,b)||kind?.(selected)==='point'&&privatePairCenterBinding(table,b,kind))&&(b.totalCount===1||applicable.includes(b)))
   const declarations=new Map(table.bindings?.filter(b=>b.inspection!=='number').map(b=>[b.id,b])??[])
   const slots=target?uses.filter(u=>u.target.site===target.call.id&&u.role===target.argument.role):[]
   const alreadyConsumed=slots.length>0&&slots.every(u=>u.input&&sameReferenceOccurrence(u.input,selected))
@@ -743,7 +743,7 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
       const sdkInitializer=table.calls.find(call=>call.file===declaration.file
         &&call.call.start===declaration.initializer.start&&call.call.end===declaration.initializer.end)
       const pairMember=sdkInitializer!==undefined&&['split','edge','corner'].includes(sdkInitializer.operation)
-        &&candidate.members.every(member=>!member.includes('.'))&&validSourceProjection(sdkInitializer.operation,candidate.members.join('.'))
+        &&candidate.members.every(member=>!member.includes('.'))&&(validSourceProjection(sdkInitializer.operation,candidate.members.join('.'))||!!kind&&['split','edge'].includes(sdkInitializer.operation)&&['near.center','far.center','first.center','second.center'].includes(candidate.members.join('.')))
       // Aggregate transform returns frozen named/array containers and genuine
       // Parts throughout the actual result graph. A directly initialized
       // aggregate binding therefore retains its observed member path.

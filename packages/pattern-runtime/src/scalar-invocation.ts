@@ -84,7 +84,7 @@ export function projectedSummary(value:InspectionValue|undefined,projection:NonN
   const point=endpoint==='start'?value.start:endpoint==='end'?value.end:endpoint==='center'?value.center:undefined
   return point?{kind:'point',point}:undefined
 }
-export function matchingScalarLedgers(uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined):boolean{
+export function matchingScalarLedgers(uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,privateCenter?:(origin:NonNullable<SourceUse['input']>)=>InspectionValue|undefined):boolean{
   const u=(uses??[]).filter(item=>item.target.projection==='scalar')
   const i=(inspections??[]).filter(item=>item.target.projection==='scalar'&&item.role!=='result'&&item.value.kind!=='choice')
   // Both are independently bounded ledgers. Missing either removes scalar
@@ -105,7 +105,7 @@ export function matchingScalarLedgers(uses:readonly SourceUse[]|undefined,inspec
     if(!use.input)return true // genuine operand, no accessible reference proof
     const producer=producers.get(resultReceiptKey(use.input))
     if(isPairProjection(use.input.projection)&&!matchesPairObject(use.input,producer))return false
-    const expected=projectedSummary(producer?.value,use.input.projection)
+    const expected=privateCenter?.(use.input)??projectedSummary(producer?.value,use.input.projection)
     return expected!==undefined&&sameSummary(expected,value)
   })
 }

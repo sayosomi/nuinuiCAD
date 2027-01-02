@@ -109,7 +109,7 @@ export function scalarOperandAcceptsProducer(operation:string,role:string,produc
 // path construction except a direct arc center, whose consumed Point origin
 // requires its own precise witness.
 export function privateDemandSourceOperation(operation:string):boolean{
-  return sourceProducesScalar(operation)||['part','point','offset','polar','between','segment','polarLine','onLine','tangentOffset','intersection','commonTangent','bezierExtremePoint','bezierBulgePoint','offsetLine','join','extract','reverse','extendTrim','polyline','bezier','arc','through'].includes(operation)
+  return sourceProducesScalar(operation)||['part','point','offset','polar','between','segment','polarLine','onLine','tangentOffset','intersection','commonTangent','bezierExtremePoint','bezierBulgePoint','offsetLine','join','extract','reverse','extendTrim','split','edge','corner','polyline','bezier','arc','through'].includes(operation)
 }
 export function privateDemandPathMembers(operation:string,actualKind?:string):readonly ('start'|'end'|'center')[]{
   if(!privateDemandSourceOperation(operation)||!sourceProducesPath(operation))return []
@@ -120,4 +120,14 @@ export function privateDemandPathMembers(operation:string,actualKind?:string):re
 // observation. Do not advertise unsupported edit targets in a read preview.
 export function privateDemandCartesianMotionOperation(operation:string):boolean{
   return ['part','point','offset','segment'].includes(operation)
+}
+
+// Pair containers have no geometry identity. The compiler can name possible
+// member paths; the admitted actual Work roster decides which exist.
+export const privateSplitProjections=['near','near.start','near.end','near.center','far','far.start','far.end','far.center'] as const
+const privateEdgeProjections=['first','first.start','first.end','first.center','second','second.start','second.end','second.center','intersection'] as const
+const privateCornerProjections=['first','first.start','first.end','second','second.start','second.end','arc','arc.start','arc.end','arc.center'] as const
+export type PrivateSourceProjection='result'|'start'|'end'|'center'|typeof privateSplitProjections[number]|typeof privateEdgeProjections[number]|typeof privateCornerProjections[number]
+export function privatePairProjections(operation:string):readonly PrivateSourceProjection[]{
+  return operation==='split'?privateSplitProjections:operation==='edge'?privateEdgeProjections:operation==='corner'?privateCornerProjections:[]
 }

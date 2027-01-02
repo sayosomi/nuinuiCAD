@@ -32,7 +32,7 @@ export function completeFixedConstructionUses(sites:SourceSites,uses:readonly So
 
 // Independent execution census and operand identities are captured at the
 // genuine result. Never infer the actual Point producer from coordinates.
-export function matchingFixedConstructionLedgers(sites:SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined,invocations:readonly SourceOccurrence[]|undefined,operation:FixedConstruction,admittedKind?:AdmittedKind):boolean{
+export function matchingFixedConstructionLedgers(sites:SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined,invocations:readonly SourceOccurrence[]|undefined,operation:FixedConstruction,admittedKind?:AdmittedKind,privateCenter?:(origin:SourceOccurrence)=>import('@nuinuicad/sdk/development').InspectionValue|undefined):boolean{
   const roles=operandRoles[operation]
   const ids=new Set(sites.calls.filter(c=>c.operation===operation).map(c=>c.id))
   if(!ids.size)return !invocations?.length
@@ -52,7 +52,7 @@ export function matchingFixedConstructionLedgers(sites:SourceSites,value:unknown
     if(use.input){
       const producer=producers.get(resultReceiptKey(use.input))
       if(isPairProjection(use.input.projection)&&!matchesPairObject(use.input,producer))return false
-      const expected=projectedSummary(producer?.value,use.input.projection)
+      const expected=privateCenter?.(use.input)??projectedSummary(producer?.value,use.input.projection)
       if(!expected||!sameSummary(expected,input))return false
     }
   }

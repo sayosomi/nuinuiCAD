@@ -42,21 +42,33 @@ const Drawing=definePart(()=>{
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
 writeFileSync(join(workspace,'preview-width.ts'),'export const width=10\n')
-writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,offset,segment,polyline,bezier,arc,through,distance,polar,between,polarLine,onLine,tangentOffset,intersection,commonTangent,bezierExtremePoint,bezierBulgePoint,join,extract,reverse,offsetLine,extendTrim} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,offset,segment,polyline,bezier,arc,through,distance,polar,between,polarLine,onLine,tangentOffset,intersection,commonTangent,bezierExtremePoint,bezierBulgePoint,join,extract,reverse,offsetLine,extendTrim,split,edge,corner} from '@nuinuicad/sdk'
 const Drawing=definePart({draw:()=>{
   const base=point(0,0)
   const tip=offset(base,40,0)
   const unused=point(70,80)
   const alt=point(20,${process.env.NUI_TS_SELECTIVE_THROUGH==='1'?30:20})
   ${process.env.NUI_TS_SELECTIVE_THROUGH==='1'?'const knot=point(20,20)':''}
-  ${process.env.NUI_TS_SELECTIVE_COMPLEX==='join'?'const far=point(60,0),initial=segment(base,tip),second=segment(tip,far),alternative=segment(tip,alt)':(process.env.NUI_TS_SELECTIVE_COMPLEX==='reverse'||process.env.NUI_TS_SELECTIVE_COMPLEX==='offset')?'const far=point(60,-10),initial=segment(base,tip),second=segment(tip,far),alternative=segment(tip,alt)':process.env.NUI_TS_SELECTIVE_COMPLEX==='center'?'const circle=arc(base,20,{startAngle:0,endAngle:180}),arcTarget=point(0,20)':process.env.NUI_TS_SELECTIVE_COMPLEX==='extend'?'const cut=point(20,0),alternative=point(19,0),upper=point(40,20),initial=segment(base,tip)':process.env.NUI_TS_SELECTIVE_COMPLEX==='extract'?'const cut=point(20,0),alternative=point(19,0),upper=point(40,20),rail=join([segment(base,tip),segment(tip,upper)])':''}
-  const line=${process.env.NUI_TS_SELECTIVE_COMPLEX==='join'?'join([initial,second])':process.env.NUI_TS_SELECTIVE_COMPLEX==='reverse'?'reverse(initial)':process.env.NUI_TS_SELECTIVE_COMPLEX==='offset'?'offsetLine([initial],5)':process.env.NUI_TS_SELECTIVE_COMPLEX==='center'?"extendTrim(circle,'end',arcTarget)":process.env.NUI_TS_SELECTIVE_COMPLEX==='extend'?"extendTrim(initial,'end',cut)":process.env.NUI_TS_SELECTIVE_COMPLEX==='extract'?"extract(rail,'start',cut)":process.env.NUI_TS_SELECTIVE_ARC==='1'?'arc({center:base,radius:20,startAngle:0,endAngle:180})':process.env.NUI_TS_SELECTIVE_THROUGH==='1'?'through(base,tip,knot,{startAngle:0,endAngle:180})':process.env.NUI_TS_SELECTIVE_BEZIER==='1'?'bezier(base,tip,{startAngle:0,startLength:10,endAngle:0,endLength:10})':process.env.NUI_TS_SELECTIVE_POLYLINE==='1'?'polyline([base,tip])':'segment(base,tip)'}
+  ${process.env.NUI_TS_SELECTIVE_COMPLEX==='join'?'const far=point(60,0),initial=segment(base,tip),second=segment(tip,far),alternative=segment(tip,alt)':(process.env.NUI_TS_SELECTIVE_COMPLEX==='reverse'||process.env.NUI_TS_SELECTIVE_COMPLEX==='offset')?'const far=point(60,-10),initial=segment(base,tip),second=segment(tip,far),alternative=segment(tip,alt)':process.env.NUI_TS_SELECTIVE_COMPLEX==='split'?'const cut=point(20,0),alternative=point(19,0),upper=point(40,20),initial=segment(base,tip),pair=split(initial,cut)':process.env.NUI_TS_SELECTIVE_COMPLEX==='edge'||process.env.NUI_TS_SELECTIVE_COMPLEX==='corner'?'const initial=segment(base,tip),side=segment(point(40,-10),point(40,20)),alternative=segment(alt,tip),stale=segment(point(0,10),tip); const pair='+ (process.env.NUI_TS_SELECTIVE_COMPLEX==='edge'?"edge(initial,side,{endpoint1:'end',endpoint2:'start'})":"corner(initial,side,{endpoint1:'end',endpoint2:'start',radius:5})"):process.env.NUI_TS_SELECTIVE_COMPLEX==='center'?'const circle=arc(base,20,{startAngle:0,endAngle:180}),arcTarget=point(0,20)':process.env.NUI_TS_SELECTIVE_COMPLEX==='extend'?'const cut=point(20,0),alternative=point(19,0),upper=point(40,20),initial=segment(base,tip)':process.env.NUI_TS_SELECTIVE_COMPLEX==='extract'?'const cut=point(20,0),alternative=point(19,0),upper=point(40,20),rail=join([segment(base,tip),segment(tip,upper)])':''}
+  const line=${process.env.NUI_TS_SELECTIVE_COMPLEX==='join'?'join([initial,second])':process.env.NUI_TS_SELECTIVE_COMPLEX==='reverse'?'reverse(initial)':process.env.NUI_TS_SELECTIVE_COMPLEX==='offset'?'offsetLine([initial],5)':process.env.NUI_TS_SELECTIVE_COMPLEX==='split'?'pair.near':process.env.NUI_TS_SELECTIVE_COMPLEX==='edge'||process.env.NUI_TS_SELECTIVE_COMPLEX==='corner'?'pair.first':process.env.NUI_TS_SELECTIVE_COMPLEX==='center'?"extendTrim(circle,'end',arcTarget)":process.env.NUI_TS_SELECTIVE_COMPLEX==='extend'?"extendTrim(initial,'end',cut)":process.env.NUI_TS_SELECTIVE_COMPLEX==='extract'?"extract(rail,'start',cut)":process.env.NUI_TS_SELECTIVE_ARC==='1'?'arc({center:base,radius:20,startAngle:0,endAngle:180})':process.env.NUI_TS_SELECTIVE_THROUGH==='1'?'through(base,tip,knot,{startAngle:0,endAngle:180})':process.env.NUI_TS_SELECTIVE_BEZIER==='1'?'bezier(base,tip,{startAngle:0,startLength:10,endAngle:0,endLength:10})':process.env.NUI_TS_SELECTIVE_POLYLINE==='1'?'polyline([base,tip])':'segment(base,tip)'}
   ${process.env.NUI_TS_SELECTIVE_COMPLEX==='center'?'const measured=between(line.center,tip,{ratio:.5})':''}
   ${process.env.NUI_TS_SELECTIVE_SCALAR==='1'?'const length=distance(base,tip)\n  const measured=point(length,10)':''}
   ${process.env.NUI_TS_SELECTIVE_DERIVED==='1'?'const measured=between(base,tip,{distance:10})\n  const polarPoint=polar(base,90,-5)\n  const ray=polarLine(tip,90,-10)':''}
   ${process.env.NUI_TS_SELECTIVE_STATION?'const lower=point(20,-20)\n  const alternative=segment(lower,alt)\n  '+(process.env.NUI_TS_SELECTIVE_STATION==='tangent'?'const stationBase=point(20,0)\n  const measured=tangentOffset(line,stationBase,10,90)':'const measured=onLine(line,10)'):''}
   ${process.env.NUI_TS_SELECTIVE_FEATURE==='1'?'const lower=point(20,-20)\n  const alternative=segment(lower,alt)\n  const rightBottom=point(30,-20),rightTop=point(30,20)\n  const crossLine=segment(rightBottom,rightTop)\n  const measured=intersection(line,crossLine,{index:0})\n  const curve=bezier(base,tip,{startAngle:90,startLength:10,endAngle:270,endLength:10})\n  const extreme=bezierExtremePoint(curve,90),bulge=bezierBulgePoint(curve)\n  const arc1=arc(point(0,-20),5,{startAngle:0,endAngle:360}),arc2=arc(point(12,-20),3,{startAngle:0,endAngle:360})\n  const tangent=commonTangent(arc1,arc2,{kind:\'external\',side:\'left\'})':''}
-  return {drawing:{base,tip,alt,line${process.env.NUI_TS_SELECTIVE_THROUGH==='1'?',knot':''}${process.env.NUI_TS_SELECTIVE_SCALAR==='1'||process.env.NUI_TS_SELECTIVE_COMPLEX==='center'?',measured':''}${process.env.NUI_TS_SELECTIVE_DERIVED==='1'?',measured,polarPoint,ray':''}${process.env.NUI_TS_SELECTIVE_STATION?',lower,alternative,measured'+(process.env.NUI_TS_SELECTIVE_STATION==='tangent'?',stationBase':''):''}${process.env.NUI_TS_SELECTIVE_FEATURE==='1'?',lower,alternative,rightBottom,rightTop,crossLine,measured,curve,extreme,bulge,arc1,arc2,tangent':''}${process.env.NUI_TS_SELECTIVE_COMPLEX==='join'||process.env.NUI_TS_SELECTIVE_COMPLEX==='reverse'||process.env.NUI_TS_SELECTIVE_COMPLEX==='offset'?',far,second,alternative':process.env.NUI_TS_SELECTIVE_COMPLEX==='extract'||process.env.NUI_TS_SELECTIVE_COMPLEX==='extend'?',cut,alternative,upper':''}}}
+  return {drawing:{base,tip,alt,line${process.env.NUI_TS_SELECTIVE_THROUGH==='1'?',knot':''}${process.env.NUI_TS_SELECTIVE_SCALAR==='1'||process.env.NUI_TS_SELECTIVE_COMPLEX==='center'?',measured':''}${process.env.NUI_TS_SELECTIVE_DERIVED==='1'?',measured,polarPoint,ray':''}${process.env.NUI_TS_SELECTIVE_STATION?',lower,alternative,measured'+(process.env.NUI_TS_SELECTIVE_STATION==='tangent'?',stationBase':''):''}${process.env.NUI_TS_SELECTIVE_FEATURE==='1'?',lower,alternative,rightBottom,rightTop,crossLine,measured,curve,extreme,bulge,arc1,arc2,tangent':''}${process.env.NUI_TS_SELECTIVE_COMPLEX==='join'||process.env.NUI_TS_SELECTIVE_COMPLEX==='reverse'||process.env.NUI_TS_SELECTIVE_COMPLEX==='offset'?',far,second,alternative':process.env.NUI_TS_SELECTIVE_COMPLEX==='extract'||process.env.NUI_TS_SELECTIVE_COMPLEX==='extend'||process.env.NUI_TS_SELECTIVE_COMPLEX==='split'?',cut,alternative,upper':process.env.NUI_TS_SELECTIVE_COMPLEX==='edge'||process.env.NUI_TS_SELECTIVE_COMPLEX==='corner'?',side,alternative,stale':''}}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter')writeFileSync(join(workspace,'selective-read.ts'),`import {canvas,definePart,point,arc,extendTrim,split,between} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(40,0),other=point(100,0),end=point(0,5),cut=point(3,4)
+  const otherEnd=point(100,5),otherCut=point(103,4)
+  const c1=extendTrim(arc(a,5,{startAngle:0,endAngle:180}),'end',end)
+  const c2=extendTrim(arc(other,5,{startAngle:0,endAngle:180}),'end',otherEnd)
+  const first=split(c1,cut),second=split(c2,otherCut)
+  const mark=between(first.near.center,b,{ratio:.5})
+  return {drawing:{mark,first:{near:first.near},second:{far:second.far},b}}
 }})
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
@@ -1558,15 +1570,28 @@ try{
       await window.waitForFunction(()=>document.hasFocus()&&!!document.activeElement?.closest('.monaco-editor.focused'),{},{timeout:5000})
       await window.keyboard.press(key)
     }
+    if(process.env.NUI_TS_SELECTIVE_COMPLEX==='splitCenter'){
+      await sourceKey('selective pair center pick','Alt+Enter')
+      await mouse('selective pair center target')
+      const menu=frame.locator('.reference-pick-candidate-menu')
+      if(await menu.waitFor({state:'visible',timeout:1500}).then(()=>true,()=>false))await menu.getByText('second.far.center',{exact:true}).first().click()
+      await waitCommandStep('selective pair center confirm')
+      await waitForCanvasInput(canvas)
+      await window.keyboard.press('Enter')
+    }else{
     await mouse('selective native line')
     await waitCommandStep('selective native copy')
     await waitForCanvasInput(canvas)
     await window.keyboard.press(process.platform==='darwin'?'Meta+c':'Control+c')
+    if(['split','edge','corner'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX)){
+      const options=window.locator('.quick-input-widget:visible').getByText('line',{exact:true})
+      if(await options.waitFor({state:'visible',timeout:2000}).then(()=>true,()=>false))await options.first().click()
+    }
     await waitCommandStep('selective native definition')
     await window.keyboard.press('F12')
     await sourceKey('selective native inspection',process.platform==='darwin'?'Control+Shift+V':'Control+Shift+Alt+V')
     const picker=window.locator('.quick-input-widget:visible')
-    await picker.getByText(process.env.NUI_TS_SELECTIVE_COMPLEX==='center'?'0.5':process.env.NUI_TS_SELECTIVE_COMPLEX==='join'?'60 mm':process.env.NUI_TS_SELECTIVE_COMPLEX==='extract'||process.env.NUI_TS_SELECTIVE_COMPLEX==='extend'?'20 mm':process.env.NUI_TS_SELECTIVE_FEATURE==='1'?'0':process.env.NUI_TS_SELECTIVE_DERIVED==='1'||process.env.NUI_TS_SELECTIVE_STATION?'10 mm':process.env.NUI_TS_SELECTIVE_ARC==='1'?'20 mm':'40 mm',{exact:true}).first().click({timeout:8000})
+    await picker.getByText(process.env.NUI_TS_SELECTIVE_COMPLEX==='corner'?'35 mm':process.env.NUI_TS_SELECTIVE_COMPLEX==='split'?'20 mm':process.env.NUI_TS_SELECTIVE_COMPLEX==='center'?'0.5':process.env.NUI_TS_SELECTIVE_COMPLEX==='join'?'60 mm':process.env.NUI_TS_SELECTIVE_COMPLEX==='extract'||process.env.NUI_TS_SELECTIVE_COMPLEX==='extend'?'20 mm':process.env.NUI_TS_SELECTIVE_FEATURE==='1'?'0':process.env.NUI_TS_SELECTIVE_DERIVED==='1'||process.env.NUI_TS_SELECTIVE_STATION?'10 mm':process.env.NUI_TS_SELECTIVE_ARC==='1'?'20 mm':'40 mm',{exact:true}).first().click({timeout:8000})
     await sourceKey('selective native reveal',process.platform==='darwin'?'Control+Shift+c':'Control+Shift+Alt+c')
     await sourceKey('selective native pick','Alt+Enter')
     await mouse('selective native alt')
@@ -1584,6 +1609,7 @@ try{
     await waitCommandStep('selective stale confirm')
     await waitForCanvasInput(canvas)
     await window.keyboard.press('Enter')
+    }
   }
   if(testScenario==='pathPick'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

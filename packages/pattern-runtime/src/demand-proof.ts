@@ -5,12 +5,12 @@ import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
 import {literalNumericMetadata} from './numeric-metadata-syntax.ts'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer } from './source-sites.ts'
-import {isTransform,privateDemandSourceOperation,privateDemandPathMembers,privateDemandCartesianMotionOperation,sourceProducesScalar} from './source-operation.ts'
+import {isTransform,privateDemandSourceOperation,privateDemandPathMembers,privateDemandCartesianMotionOperation,sourceProducesScalar,privatePairProjections,type PrivateSourceProjection} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
 import {selectedNumericDragLiteral} from './drag-target.ts'
 import {selectiveMotionRoles,motionNumber} from './contracts.ts'
-import type { ExecutionIdentity, SelectiveSourcePublicPath, SelectiveMotionRequest, SelectiveMotionPlan, SelectiveMotionOperand } from './contracts.ts'
+import type { ExecutionIdentity, SelectiveSourcePublicPath,SelectiveSourceAlias, SelectiveMotionRequest, SelectiveMotionPlan, SelectiveMotionOperand } from './contracts.ts'
 
 function admit(condition:unknown,node:ts.Node):asserts condition{
   if(!condition)throw Error('Unsupported selective Canvas expression at '+node.getSourceFile().fileName+':'+node.getStart())
@@ -46,7 +46,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const slots=new Set<string>()
   const transformLocalSources=new Map<string,Readonly<Record<string,string>>>()
   const aggregateTransforms=new Map<string,readonly AggregateSourceLeaf[]>()
-  const publicSourcePaths:SelectiveSourcePublicPath[]=[]
+  const publicSourcePaths:SelectiveSourcePublicPath[]=[],sourceAliases:SelectiveSourceAlias[]=[]
   const possibleEdges:PartEdge[]=[],geometryOwners=new Map<string,string>()
   let staticRoot:string|undefined,activeOwner:string|undefined
   let usesBuiltinLayer=false
@@ -166,17 +166,32 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
           return
         }
         if(!members.length)return
-        let call:ts.Expression=expression,projection:'result'|'start'|'end'|'center'='result'
-        if(ts.isPropertyAccessExpression(expression)&&!expression.questionDotToken&&['start','end','center'].includes(expression.name.text)){
-          const parent=unwrap(expression.expression,seen)
+        let call:ts.Expression=expression
+        const projections:string[]=[]
+        while(ts.isPropertyAccessExpression(call)&&!call.questionDotToken&&['start','end','center','near','far','first','second','arc','intersection'].includes(call.name.text)){
+          projections.unshift(call.name.text)
+          if(projections.length>2)return
+          const parent=unwrap(call.expression,seen)
           if(!parent)return
-          call=parent;projection=expression.name.text as 'start'|'end'|'center'
+          call=parent
         }
+        const projection=(projections.join('.')||'result') as PrivateSourceProjection
         if(!ts.isCallExpression(call))return
         const source=calls.get(call.getStart(file))
         if(!source||source.call.end!==call.end||source.operation==='part'||sourceProducesScalar(source.operation)||!privateDemandSourceOperation(source.operation))return
+        const pairProjections=privatePairProjections(source.operation)
+        if(pairProjections.length){
+          const emitProjection=(key:PrivateSourceProjection,suffix:readonly string[])=>publicSourcePaths.push({definition:definitionSite,members:[...members,...suffix],fieldSlots,site:source.id,projection:key})
+          if(projection==='result')for(const key of pairProjections)emitProjection(key,key.split('.'))
+          else if(pairProjections.some(key=>key===projection)){
+            const key=projection
+            emitProjection(key,[])
+            if(['near','far','first','second','arc'].includes(key))for(const nested of pairProjections.filter(p=>p.startsWith(key+'.')))emitProjection(nested,[nested.split('.')[1]!])
+          }
+          return
+        }
         const pathMembers=privateDemandPathMembers(source.operation)
-        if(projection!=='result'&&!pathMembers.includes(projection))return
+        if(projection!=='result'&&!pathMembers.some(key=>key===projection))return
         publicSourcePaths.push({definition:definitionSite,members,fieldSlots,site:source.id,projection})
         if(projection==='result')for(const endpoint of pathMembers)
           publicSourcePaths.push({definition:definitionSite,members:[...members,endpoint],fieldSlots,site:source.id,projection:endpoint})
@@ -318,6 +333,40 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       }
       return helper+(aggregate?'.aggregateCall(':'.call(')+prefix+node.arguments.map(emit).join(',')+']'+(aggregate?','+JSON.stringify(aggregate):'')+')'
     }
+    // Only an immutable same-lexical-scope alias of an actual supported
+    // geometry constructor/member can inherit the exact Work projection. No
+    // arbitrary object traversal or name/coordinate inference.
+    function sourceAlias(node:ts.VariableDeclaration,init:ts.Expression):Omit<SelectiveSourceAlias,'binding'>|undefined{
+      const scope=(value:ts.Node):ts.Node=>{
+        for(let p=value.parent;p;p=p.parent)if(ts.isFunctionLike(p)||ts.isSourceFile(p))return p
+        return file
+      }
+      const owner=scope(node),seen=new Set<ts.Node>(),members:string[]=[]
+      let current=init
+      for(let depth=0;depth<16;depth++){
+        if(seen.has(current))return
+        seen.add(current)
+        if(ts.isParenthesizedExpression(current)){current=current.expression;continue}
+        if(ts.isPropertyAccessExpression(current)&&!current.questionDotToken){
+          members.unshift(current.name.text)
+          if(members.length>2)return
+          current=current.expression;continue
+        }
+        if(ts.isIdentifier(current)){
+          const source=declaration(current)
+          if(!source||!ts.isVariableDeclaration(source)||source.getSourceFile()!==file||scope(source)!==owner||!source.initializer||
+            !ts.isVariableDeclarationList(source.parent)||!(source.parent.flags&ts.NodeFlags.Const))return
+          current=source.initializer;continue
+        }
+        if(!ts.isCallExpression(current))return
+        const call=calls.get(current.getStart(file))
+        if(!call||call.call.end!==current.end||call.operation==='part'||sourceProducesScalar(call.operation)||!privateDemandSourceOperation(call.operation))return
+        const pair=privatePairProjections(call.operation),possible=pair.length?pair:privateDemandPathMembers(call.operation)
+        const projection=(members.join('.')||'result') as PrivateSourceProjection
+        if(projection!=='result'&&!possible.some(key=>key===projection))return
+        return {site:call.id,projection}
+      }
+    }
     function variable(node:ts.VariableDeclaration,top:boolean):string{
       const init=node.initializer
       admit(ts.isIdentifier(node.name)&&nameIsSafe(node.name.text)&&init&&ts.isVariableDeclarationList(node.parent)&&(node.parent.flags&ts.NodeFlags.Const)&&!(node.parent.flags&ts.NodeFlags.Using),node)
@@ -327,6 +376,8 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       const part=factory(node,'definePart')
       if(!part&&!factory(node,'canvas')){
         const binding=bindings.get(node.name.getStart(file))
+        const alias=observeSource&&binding&&!ts.isCallExpression(init)?sourceAlias(node,init):undefined
+        if(alias&&binding)sourceAliases.push({binding:binding.id,...alias})
         const body=expression(init,node)
         const traced=binding?bind+'('+JSON.stringify(binding.id)+',false,'+body+(binding.inspection?','+JSON.stringify(binding.inspection):'')+')':body
         const directLayer=ts.isCallExpression(init)&&calls.get(init.getStart(file))?.operation==='layer'
@@ -427,5 +478,5 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const motion:SelectiveMotionPlan|undefined=motionRequest&&motionSite&&motionFrames?{
     site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands
   }:undefined
-  return {program,files,sites,slots:[...slots],publicSourcePaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,motion,styleRevision:motion?undefined:proveStyleRevision(program,sites,sdk,identity)}
+  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,motion,styleRevision:motion?undefined:proveStyleRevision(program,sites,sdk,identity)}
 }

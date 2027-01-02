@@ -9,12 +9,14 @@ import {projectedSummary,sameSummary,resultReceiptKey} from './scalar-invocation
 // Pair authority needs both actual result summaries, both consumed operands,
 // and the same invocation coordinate. A missing sibling is not an editable
 // single-result call. A sibling need not be returned/rendered by the author.
-export function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullable<SourceUse['input']>[]|undefined,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
+export function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullable<SourceUse['input']>[]|undefined,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined,privateCenter?:(origin:NonNullable<SourceUse['input']>)=>InspectionValue|undefined):boolean{
   const operations=new Map(sites.calls.filter(c=>c.operation==='split'||isEndpointOperation(c.operation)||isTransform(c.operation)).map(c=>[c.id,c.operation]))
   const ids=new Set(operations.keys())
   const needsCensus=[...operations.values()].some(isEndpointOperation)
   if(needsCensus&&!census||census&&!validOffsetInvocationCensus(census,true))return false
-  const anchor=(o:SourceUse['target'])=>invocationOccurrenceKey({...o,projection:'result'})
+  const anchor=(o:SourceUse['target'])=>o.projection==='center'&&o.splitId!==undefined&&privateCenter?.(o)
+    ?invocationOccurrenceKey({site:o.site,instance:o.instance,ordinal:o.ordinal,frames:o.frames,projection:'result'})
+    :invocationOccurrenceKey({...o,projection:'result'})
   const declared=new Map((census??[]).map(o=>[anchor(o),o]))
   if(declared.size!==(census?.length??0))return false
   if(!ids.size)return !declared.size
@@ -36,7 +38,7 @@ export function matchingConstructionLedgers(sites:SourceSites,census:readonly No
     const result=exactResults.get(resultReceiptKey(o)),operation=operations.get(o.site)!
     if(operation==='extendTrim'||isTransform(operation))
       return !!result&&result.target.pathKind===o.pathKind&&result.target.resultKind===o.resultKind
-    return matchesPairObject(o,result)
+    return o.projection==='center'&&!!privateCenter?.(o)||matchesPairObject(o,result)
   }
   for(const use of uses??[]){
     if(ids.has(use.target.site)&&!exactObject(use.target))return false
@@ -74,7 +76,7 @@ export function matchingConstructionLedgers(sites:SourceSites,census:readonly No
         if(origin===undefined||!sameSummary(origin,use.input??null))return false
       }
       if(use.input){
-        const expected=projectedSummary(producers.get(resultReceiptKey(use.input)),use.input.projection)
+        const expected=privateCenter?.(use.input)??projectedSummary(producers.get(resultReceiptKey(use.input)),use.input.projection)
         if(!expected||!sameSummary(expected,v))return false
       }
     }
@@ -82,7 +84,7 @@ export function matchingConstructionLedgers(sites:SourceSites,census:readonly No
   if(declared.size)return false
   // Validate each displayed actual construction occurrence against its specific
   // producer summary; never infer a sibling from an equal cut coordinate.
-  const summary=(o:SourceOutput|NonNullable<BindingInspection['geometry']>)=>projectedSummary(producers.get(resultReceiptKey(o)),o.projection)
+  const summary=(o:SourceOutput|NonNullable<BindingInspection['geometry']>)=>privateCenter?.(o)??projectedSummary(producers.get(resultReceiptKey(o)),o.projection)
   const comparable=(expected:InspectionValue,actual:unknown):boolean=>{
     if(!actual||typeof actual!=='object')return false
     const record=actual as Record<string,unknown>

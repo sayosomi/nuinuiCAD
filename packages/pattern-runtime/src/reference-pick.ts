@@ -1,4 +1,5 @@
-import {observedSourceOutputs} from './demand-source-observation.ts'
+import {validTarget} from './source-inspection.ts'
+import {observedSourceOutputs,observedCenterPaths,type PrivateCenterPath} from './demand-source-observation.ts'
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { completeConstructionUseRosters, directConstructionBindingValidator } from './split-invocation.ts'
@@ -14,7 +15,36 @@ export { sameReferenceOccurrence } from './source-occurrence.ts'
 const equalPath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((v,i)=>v===b[i])
 
 type ReferenceKindResolver=(origin:SourceOccurrence)=>ArgumentSite['referenceKind']
-type ProposalKinds=Readonly<{before:ReferenceKindResolver;after:ReferenceKindResolver}>
+type CenterPathResolver=(origin:SourceInvocation)=>PrivateCenterPath['projection']|undefined
+type ProposalKinds=Readonly<{before:ReferenceKindResolver;after:ReferenceKindResolver;beforeCenter?:CenterPathResolver;afterCenter?:CenterPathResolver}>
+function centerPathResolver(table:SourceSites,paths:readonly PrivateCenterPath[]):CenterPathResolver|undefined{
+  if(!Array.isArray(paths)||paths.length>10000)return
+  const calls=new Map(table.calls.map(call=>[call.id,call.operation])),map=new Map<string,PrivateCenterPath['projection']>()
+  for(const row of paths){
+    if(!row?.origin||!privateGeneratedCenter(calls.get(row.origin.site),row.origin)||row.origin.splitId===undefined||row.origin.member===undefined)return
+    const base={...row.origin};delete base.splitId;delete base.member
+    if(!validTarget(base))return
+    const operation=calls.get(row.origin.site)
+    if(operation==='split'?!['near.center','far.center'].includes(row.projection):operation==='edge'?!['first.center','second.center'].includes(row.projection):true)return
+    const key=exactOccurrenceKey(row.origin)
+    if(map.has(key))return
+    map.set(key,row.projection)
+  }
+  return origin=>origin.projection==='center'?map.get(exactOccurrenceKey(origin)):undefined
+}
+function privateGeneratedCenter(operation:string|undefined,origin:SourceOccurrence):boolean{
+  if(origin.projection!=='center'||origin.pathKind!=='arc')return false
+  if(operation==='split'||operation==='edge')return Number.isSafeInteger(origin.member)&&Number.isSafeInteger(origin.splitId)&&origin.member!==origin.splitId
+  return ['extendTrim','reverse'].includes(operation??'')&&origin.splitId===undefined&&origin.member===undefined
+}
+// Candidate expressions come from an already detached private observation;
+// ordinary direct-construction ownership still has its original boundary.
+export function privatePairCenterBinding(table:SourceSites,binding:BindingReference,kind:ReferenceKindResolver|undefined):boolean{
+  if(!kind||binding.members.length!==2||!['near','far','first','second'].includes(binding.members[0]!)||binding.members[1]!=='center')return false
+  const declared=table.bindings?.find(row=>row.id===binding.binding)
+  return !!declared&&table.calls.some(call=>['split','edge'].includes(call.operation)&&call.file===declared.file&&call.call.start===declared.initializer.start&&call.call.end===declared.initializer.end)
+}
+
 // This private read plan may offer a candidate expression, never authorize
 // the edit. The actual old/new admitted Worker receipts prove the occurrence
 // and generated center during selective proposal verification.
@@ -24,7 +54,7 @@ export function privateReferenceCandidateKind(table:SourceSites,plan:import('./c
   return origin=>{
     const operation=calls.get(origin.site)
     if(!operation)return
-    if((operation==='extendTrim'||operation==='reverse')&&origin.projection==='center'&&origin.pathKind==='arc'&&origin.splitId===undefined&&origin.member===undefined)return 'point'
+    if(privateGeneratedCenter(operation,origin))return 'point'
     return sourceReferenceKind(operation,origin)
   }
 }
@@ -35,7 +65,7 @@ export function privateObservedReferenceKind(table:SourceSites,outputs:readonly 
   const calls=new Map(table.calls.map(call=>[call.id,call.operation]))
   const observed=new Set<string>()
   const add=(origin:SourceOccurrence|undefined)=>{
-    if(origin&&origin.projection==='center'&&origin.pathKind==='arc'&&origin.splitId===undefined&&origin.member===undefined&&['extendTrim','reverse'].includes(calls.get(origin.site)??''))observed.add(exactOccurrenceKey(origin))
+    if(origin&&privateGeneratedCenter(calls.get(origin.site),origin))observed.add(exactOccurrenceKey(origin))
   }
   for(const output of outputs)add(output)
   for(const use of uses)add(use.input)
@@ -99,7 +129,7 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
   const slots=uses.filter(use=>use.target.site===target.id&&use.role===role)
   if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false)||target.operation==='split'&&!completeConstructionUseRosters(table,uses)||target.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.operation==='between'&&!completeFixedConstructionUses(table,uses,'between',kind)||target.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine',kind))return []
   const validConstructionBinding=directConstructionBindingValidator(table,uses,true)
-  return (selected.bindings??[]).filter(binding=>validConstructionBinding(selected,binding)&&binding.count===1&&slots.every(({target:use})=>
+  return (selected.bindings??[]).filter(binding=>(validConstructionBinding(selected,binding)||kind?.(selected)==='point'&&privatePairCenterBinding(table,binding,kind))&&binding.count===1&&slots.every(({target:use})=>
     binding.frames.length<=use.frames.length&&binding.frames.every((frame,i)=>sameSourceFrame(frame,use.frames[i]!))))
 }
 
@@ -159,6 +189,15 @@ const corresponds=(before:SourceSites,after:SourceSites,edit:ArgumentEdit,old:So
   correspondsEdits(before,after,[edit],old,next)
 function verifyExistingRole(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],target:CallSite,role:string,
   selected:SourceOutput,oldUses:readonly SourceUse[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[],kinds?:ProposalKinds):boolean{
+  const correspondence=(old:SourceInvocation,next:SourceInvocation)=>{
+    const oldCenter=kinds?.beforeCenter?.(old),newCenter=kinds?.afterCenter?.(next)
+    if(oldCenter!==undefined||newCenter!==undefined){
+      if(!oldCenter||oldCenter!==newCenter||old.projection!=='center'||next.projection!=='center'||old.pathKind!=='arc'||next.pathKind!=='arc')return false
+      const a={...old},b={...next};delete a.member;delete b.member
+      return correspondsEdits(before,after,edits,a,b)
+    }
+    return correspondsEdits(before,after,edits,old,next)
+  }
   if(sourceProducesScalar(target.operation)&&(!completeScalarRosters(before,oldUses,false)||!completeScalarRosters(after,newUses,false)))return false
   if((target.operation==='split'||isEndpointOperation(target.operation))&&(!completeConstructionUseRosters(before,oldUses)||!completeConstructionUseRosters(after,newUses)))return false
   if(target.operation==='polarLine'&&(!completeFixedConstructionUses(before,oldUses,'polarLine',kinds?.before)||!completeFixedConstructionUses(after,newUses,'polarLine',kinds?.after)))return false
@@ -178,22 +217,22 @@ function verifyExistingRole(before:SourceSites,after:SourceSites,edits:readonly 
     if(!editedRoles.has(role))return false
     const seen=new Set<SourceUse>()
     for(const old of oldRoster){
-      const matched=nextRoster.filter(next=>next.role===old.role&&correspondsEdits(before,after,edits,old.target,next.target))
+      const matched=nextRoster.filter(next=>next.role===old.role&&correspondence(old.target,next.target))
       if(matched.length!==1||seen.has(matched[0]!))return false
       const next=matched[0]!
       seen.add(next)
-      if(!editedRoles.has(old.role)&&(!old.input!==!next.input||old.input&&next.input&&!correspondsEdits(before,after,edits,old.input,next.input)))return false
+      if(!editedRoles.has(old.role)&&(!old.input!==!next.input||old.input&&next.input&&!correspondence(old.input,next.input)))return false
     }
   }
-  if(newOutputs.filter(output=>equalPath(output.path,selected.path)&&correspondsEdits(before,after,edits,selected,output)).length!==1)return false
+  if(newOutputs.filter(output=>equalPath(output.path,selected.path)&&correspondence(selected,output)).length!==1)return false
   const oldSlots=oldUses.filter(use=>use.target.site===target.id&&use.role===role)
   const nextSlots=newUses.filter(use=>use.target.site===site&&use.role===role)
   const matched=new Set<SourceUse>()
   return oldSlots.length>0&&oldSlots.length===nextSlots.length&&oldSlots.every(old=>{
     if(!old.input)return false
-    const matches=nextSlots.filter(next=>correspondsEdits(before,after,edits,old.target,next.target))
+    const matches=nextSlots.filter(next=>correspondence(old.target,next.target))
     if(matches.length!==1||matched.has(matches[0]!)||!matches[0]!.input
-      ||!correspondsEdits(before,after,edits,selected,matches[0]!.input!)||!newOutputs.some(o=>equalPath(o.path,selected.path)&&sameReferenceOccurrence(o,matches[0]!.input!)))return false
+      ||!correspondence(selected,matches[0]!.input!)||!newOutputs.some(o=>equalPath(o.path,selected.path)&&sameReferenceOccurrence(o,matches[0]!.input!)))return false
     matched.add(matches[0]!);return true
   })
 }
@@ -250,21 +289,28 @@ export function verifySelectiveReferenceProposal(before:import('./contracts.ts')
   if(beforeSites.identity.projectId!==afterSites.identity.projectId||beforeSites.identity.entry.file!==afterSites.identity.entry.file
     ||beforeSites.identity.entry.exportName!==afterSites.identity.entry.exportName||JSON.stringify(beforeSites.identity.dependencies)!==JSON.stringify(afterSites.identity.dependencies)
     ||beforeSites.pendingPicks?.some(p=>p.site===target.id))return false
+  const beforeCenter=centerPathResolver(beforeSites,observedCenterPaths(oldReceipt)),afterCenter=centerPathResolver(afterSites,observedCenterPaths(newReceipt))
+  if(!beforeCenter||!afterCenter)return false
   return verifyExistingRole(beforeSites,afterSites,[edit],target,role,selected,oldReceipt.inputs,newOutputs,newReceipt.inputs,
-    {before:privateObservedReferenceKind(beforeSites,oldOutputs,oldReceipt.inputs,oldReceipt.sourceObservation.bindingInspections),after:privateObservedReferenceKind(afterSites,newOutputs,newReceipt.inputs,newReceipt.sourceObservation.bindingInspections)})
+    {before:privateObservedReferenceKind(beforeSites,oldOutputs,oldReceipt.inputs,oldReceipt.sourceObservation.bindingInspections),after:privateObservedReferenceKind(afterSites,newOutputs,newReceipt.inputs,newReceipt.sourceObservation.bindingInspections),beforeCenter,afterCenter})
 }
 
 // Host-side replay of the exact private complete proposal transport. It
 // supplements (never replaces) the two live Worker session verification;
 // the caller must first check the authenticated private proof and fingerprint.
 export function verifyPrivateReferenceTransportProposal(before:import('./contracts.ts').SelectivePlan,after:import('./contracts.ts').SelectivePlan,
-  edit:ArgumentEdit,target:CallSite,role:string,selected:SourceOutput,oldUses:readonly SourceUse[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[]):boolean{
+  edit:ArgumentEdit,target:CallSite,role:string,selected:SourceOutput,oldUses:readonly SourceUse[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[],oldCenters:readonly PrivateCenterPath[]=[],newCenters:readonly PrivateCenterPath[]=[]):boolean{
   const beforeSites=before.sourceObservationSites,afterSites=after.sourceObservationSites
   if(!beforeSites||!afterSites||beforeSites.identity.projectId!==afterSites.identity.projectId||beforeSites.identity.entry.file!==afterSites.identity.entry.file
     ||beforeSites.identity.entry.exportName!==afterSites.identity.entry.exportName||JSON.stringify(beforeSites.identity.dependencies)!==JSON.stringify(afterSites.identity.dependencies)
     ||beforeSites.pendingPicks?.some(p=>p.site===target.id))return false
+  const beforeCenter=centerPathResolver(beforeSites,oldCenters),afterCenter=centerPathResolver(afterSites,newCenters)
+  if(!beforeCenter||!afterCenter)return false
+  const needs=(output:SourceInvocation)=>output.projection==='center'&&output.splitId!==undefined
+  if([selected,...oldUses.flatMap(use=>use.input?[use.input]:[])].some(origin=>needs(origin)&&!beforeCenter(origin))
+    ||[...newOutputs,...newUses.flatMap(use=>use.input?[use.input]:[])].some(origin=>needs(origin)&&!afterCenter(origin)))return false
   return verifyExistingRole(beforeSites,afterSites,[edit],target,role,selected,oldUses,newOutputs,newUses,
-    {before:privateObservedReferenceKind(beforeSites,[selected],oldUses),after:privateObservedReferenceKind(afterSites,newOutputs,newUses)})
+    {before:privateObservedReferenceKind(beforeSites,[selected],oldUses),after:privateObservedReferenceKind(afterSites,newOutputs,newUses),beforeCenter,afterCenter})
 }
 
 export type ReferenceDraftHole=Readonly<{target:CallSite;argument:ArgumentSite;cursor:number;whitespace:string}>

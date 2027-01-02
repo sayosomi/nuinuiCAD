@@ -176,6 +176,21 @@ convenience.
 
 ## Rendering and performance
 
+- Canvas and Output Preview responsiveness is as important as correctness.
+- Evaluate only the geometry and dependencies needed for display, interaction,
+  or output. Do not recompute unrelated parts or modules.
+- Track affected dependencies and safely reuse results, analysis, Workers and
+  WASM. Avoid redundant full recomputation, initialization, transfer and rendering.
+- Prioritize responsive dragging, picking, numeric stepping, zooming, panning
+  and continuous point creation. Style or visibility changes alone must not
+  recompute geometry.
+- Measure real bottlenecks and fix their root causes without compromising
+  correctness, reference integrity, Undo/Redo or safety.
+- Test small and realistic patterns in the actual VS Code Host. Measure
+  input-to-display latency as well as computation time; compare with the old
+  or pre-change version under equivalent conditions.
+- Remove redundant CI work and waiting without reducing test effectiveness.
+
 The application should remain viable for roughly 1,000 editable geometry
 elements, large reference images used as underlays, frequent pan/zoom, and
 real-time editing feedback.

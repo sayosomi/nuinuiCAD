@@ -45,6 +45,7 @@ export function createDemand(context:{
   pair:(value:object,fn:(...args:never[])=>unknown)=>object[]|undefined
   presentation?:(site:string,fn:(...args:never[])=>unknown,args:never[],proof:PresentationProof)=>unknown
   geometry:(value:object)=>boolean
+  pairBindingParts:(value:object)=>readonly (readonly [string,object])[]|undefined
   pathParts:(value:object)=>readonly (readonly ['start'|'end'|'center',object])[]|undefined
   layer:(value:object)=>boolean
   reversePolylineSeam?:(fn:(...args:never[])=>unknown,values:unknown[],value:unknown)=>ReversePolylineSeam|undefined
@@ -185,7 +186,7 @@ export function createDemand(context:{
   function resolvedBindingLeaves(value:object,visit:(object:object,members:readonly string[])=>void):boolean{
     // The first private observation scope is an actual branded Part. Plain
     // record bindings need their own compiler shape proof before admission.
-    if(!parts.has(value))return false
+    if(!parts.has(value)&&!context.pairBindingParts(value))return false
     if(!state?.observeSource||!sourceRecordingActive())throw Error('Selective binding observation outside current evaluation')
     const seen=new Set<object>()
     let count=0
@@ -200,6 +201,12 @@ export function createDemand(context:{
       if(context.geometry(object)){
         visit(object,members)
         for(const [name,part] of context.pathParts(object)??[])visit(part,[...members,name])
+        return
+      }
+      const pair=context.pairBindingParts(object)
+      if(pair){
+        seen.add(object)
+        try{for(const [key,member] of pair)walk(member,[...members,key])}finally{seen.delete(object)}
         return
       }
       const part=parts.get(object)

@@ -1057,14 +1057,17 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
     return retainInputs(result,inputs)
   }catch(error){discardEndpointResult(raw,source);throw error}
 }
+function edgeArguments(input:unknown,rest:unknown[]){
+  const named=rest.length===0
+  if(!named&&rest.length!==2&&rest.length!==3&&rest.length!==4)throw new TypeError('Expected two paths, two endpoints and optional intersection index')
+  return named?objectRecord(input,['line1','endpoint1','line2','endpoint2'],['intersectionIndex']):rest.length===2?{line1:input,line2:rest[0],...objectRecord(rest[1],['endpoint1','endpoint2'],['intersectionIndex'])}:{line1:input,endpoint1:rest[0],line2:rest[1],endpoint2:rest[2],intersectionIndex:rest[3]}
+}
 /** Connect two distinct path endpoints to a selected native intersection. */
 export function edge<A extends EndpointPath,B extends EndpointPath>(line1:A,endpoint1:PathEndpoint,line2:B,endpoint2:PathEndpoint,intersectionIndex?:number):EdgeResult<A,B>
 export function edge<A extends EndpointPath,B extends EndpointPath>(line1:A,line2:B,options:EdgeOptions):EdgeResult<A,B>
 export function edge<A extends EndpointPath,B extends EndpointPath>(input:EdgeInput<A,B>):EdgeResult<A,B>
 export function edge(input:unknown,...rest:unknown[]):EdgeResult{
-  const named=rest.length===0
-  if(!named&&rest.length!==2&&rest.length!==3&&rest.length!==4)throw new TypeError('Expected two paths, two endpoints and optional intersection index')
-  const o=named?objectRecord(input,['line1','endpoint1','line2','endpoint2'],['intersectionIndex']):rest.length===2?{line1:input,line2:rest[0],...objectRecord(rest[1],['endpoint1','endpoint2'],['intersectionIndex'])}:{line1:input,endpoint1:rest[0],line2:rest[1],endpoint2:rest[2],intersectionIndex:rest[3]}
+  const o=edgeArguments(input,rest)
   const inputs=captureInputs(),line1=consumePath(o.line1,inputs,'line1'),line2=consumePath(o.line2,inputs,'line2')
   if(line1===line2)throw new TypeError('Edge requires distinct Paths')
   const endpoint1=checkedEndpoint(o.endpoint1),endpoint2=checkedEndpoint(o.endpoint2),intersectionIndex=measuredNumber(o.intersectionIndex??0,'intersectionIndex',inputs)
@@ -2246,6 +2249,20 @@ export const demand=createDemand({
     }
   },
   geometry:value=>points.has(value)||paths.has(value),
+  pairBindingParts(value){
+    if(splitPairs.has(value)){
+      const pair=value as SplitResult
+      return [['near',pair.near],['far',pair.far]] as const
+    }
+    if(edgePairs.has(value)){
+      const pair=value as EdgeResult
+      return [['first',pair.first],['second',pair.second],['intersection',pair.intersection]] as const
+    }
+    if(cornerResults.has(value)){
+      const pair=value as CornerResult
+      return [['first',pair.first],['second',pair.second],['arc',pair.arc]] as const
+    }
+  },
   pathParts(value){
     if(!paths.has(value))return
     const path=value as Path
@@ -2272,6 +2289,7 @@ export const demand=createDemand({
       const choices=(['left','right'] as const).flatMap(role=>args[role]==='start'||args[role]==='end'?[{role,value:args[role]}]:[])
       return {numbers:[],...(choices.length?{choices}:{})}
     }
+    if(fn===edge){const args=edgeArguments(values[0],values.slice(1));return {numbers:[{role:'intersectionIndex',value:finite(args.intersectionIndex??0,'intersectionIndex')}],choices:[{role:'endpoint1',value:checkedEndpoint(args.endpoint1)},{role:'endpoint2',value:checkedEndpoint(args.endpoint2)}]}}
     if(fn===extendTrim){const args=endpointArguments(values[0],values.slice(1));return {numbers:[],choices:[{role:'endpoint',value:checkedEndpoint(args.endpoint)}]}}
     if(fn===offsetLine){const args=offsetLineArguments(values[0],values.slice(1)),distance=finite(args.distance,'distance'),{side,closed,suppressTrimWarnings}=offsetLineChoices(args.options);return {numbers:[{role:'distance',value:distance}],choices:[{role:'side',value:side},{role:'closed',value:closed},{role:'suppressTrimWarnings',value:suppressTrimWarnings}]}}
     if(fn===join){const args=joinArguments(values[0],values.slice(1));return {numbers:[],choices:[{role:'closed',value:args.closed}]}}

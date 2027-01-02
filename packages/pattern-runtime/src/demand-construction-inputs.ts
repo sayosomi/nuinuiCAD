@@ -10,6 +10,7 @@ const evidence:Readonly<Record<string,readonly Shape[]>>={
   between:[shape(['distance']),shape(['ratio'])],
   onLine:[shape(['distance'],[['from',endpoints]]),shape(['ratio'],[['from',endpoints]])],
   tangentOffset:[shape(['distance','angle']),shape(['distance'],[['curveSide',['convex','concave']]])],
+  edge:[shape(['intersectionIndex'],[['endpoint1',endpoints],['endpoint2',endpoints]])],
   extendTrim:[shape([],[['endpoint',endpoints]])],
   offsetLine:[shape(['distance'],[['side',['left','right']],['closed',[false,true]],['suppressTrimWarnings',[false,true]]])],
   join:[shape([],[['closed',[false,true]]])],
