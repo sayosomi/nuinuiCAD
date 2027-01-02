@@ -1951,6 +1951,64 @@ try{
     await waitCommandStep('Named object stale source changed')
     await picker.waitFor({state:'hidden',timeout:5000})
     writeFileSync(join(workspace,'named-stale-picker-dismissed'),'ok')
+    const membershipTitle='nuinuiCAD: '+(ja?'メンバーを編集…':'Edit Object Members…')
+    const openMembership=async step=>{
+      await waitCommandStep(step);await sourceFocus();await window.keyboard.press('F1')
+      await input().waitFor({state:'visible'});await window.keyboard.type(membershipTitle)
+      await picker.getByText(membershipTitle,{exact:true}).first().waitFor({state:'visible'})
+      if(step==='Named member edit palette')await window.evaluate(()=>{
+        const events=[],listener=e=>{if(e.key==='Enter')events.push({at:performance.timeOrigin+performance.now(),trusted:e.isTrusted})}
+        window.addEventListener('keydown',listener,true);window.__namedMemberTiming={events,listener}
+      })
+      await window.keyboard.press('Enter')
+      if(step==='Named member edit palette'){
+        await picker.getByText('edge003',{exact:true}).first().waitFor({state:'visible',timeout:15000})
+        const timing=await window.evaluate(()=>{
+          const t=window.__namedMemberTiming;window.removeEventListener('keydown',t.listener,true);delete window.__namedMemberTiming
+          return {events:t.events,visible:performance.timeOrigin+performance.now()}
+        })
+        assert(timing.events.length===1&&timing.events[0].trusted&&timing.visible>=timing.events[0].at)
+        writeFileSync(join(workspace,'named-member-timing.json'),JSON.stringify(timing))
+      }
+    }
+    const status=async(label,wanted)=>{
+      await candidate(label).locator('.monaco-checkbox[role=checkbox]').waitFor({state:'visible'})
+      await window.waitForFunction(({label,wanted})=>[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].some(row=>
+        row.textContent?.includes(label)&&row.querySelector('.monaco-checkbox[role=checkbox]')?.getAttribute('aria-checked')===String(wanted)),{label,wanted})
+    }
+    const focusList=async()=>{
+      for(let attempt=0;attempt<4&&!await listFocused();attempt++)await window.keyboard.press('Tab')
+      assert.ok(await listFocused())
+      await window.keyboard.press('Home')
+    }
+    await openMembership('Named member edit palette')
+    await status('edge003',true);await status('edge004',true);await status('edge000',false)
+    await focusList();await focusedLabel('edge003');await window.keyboard.press('Space');await status('edge003',false)
+    await window.keyboard.press('ArrowDown');await focusedLabel('edge004')
+    await window.keyboard.press('ArrowDown');await focusedLabel('edge000');await window.keyboard.press('Space');await status('edge000',true)
+    await window.keyboard.press('Enter')
+    await waitCommandStep('Named member edit undo');await sourceFocus();await window.keyboard.press(modifier+'+z')
+    await waitCommandStep('Named member edit redo');await sourceFocus();await window.keyboard.press(process.platform==='darwin'?'Meta+Shift+z':'Control+y')
+    await openMembership('Named member edit cancel')
+    await status('edge004',true);await status('edge000',true);await focusList();await focusedLabel('edge004');await window.keyboard.press('Space')
+    await status('edge004',false);await window.keyboard.press('Escape');await picker.waitFor({state:'hidden'})
+    writeFileSync(join(workspace,'named-member-cancel'),'ok')
+    await openMembership('Named member edit empty')
+    await status('edge004',true);await status('edge000',true);await focusList();await focusedLabel('edge004');await window.keyboard.press('Space')
+    await window.keyboard.press('ArrowDown');await focusedLabel('edge000');await window.keyboard.press('Space');await status('edge000',false)
+    await window.keyboard.press('Enter')
+    await openMembership('Named member public locked')
+    await status('edge000',true);await focusList();await focusedLabel('edge000');await window.keyboard.press('Space')
+    await status('edge000',false);await window.keyboard.press('Enter')
+    const locked=ja?'削除不可のメンバーが含まれています。':'A locked member cannot be removed.'
+    await window.locator('.notifications-toasts').getByText(locked,{exact:false}).waitFor({state:'visible',timeout:10000})
+    writeFileSync(join(workspace,'named-member-public-refusal'),'ok')
+    await openMembership('Named member edit stale')
+    await status('edge000',false)
+    writeFileSync(join(workspace,'named-member-stale-ready'),'ok')
+    await waitCommandStep('Named member edit stale changed')
+    await picker.waitFor({state:'hidden',timeout:5000})
+    writeFileSync(join(workspace,'named-member-stale-dismissed'),'ok')
   }
   if(testScenario==='namedSource'){
     const sourceFocus=async()=>{

@@ -70,6 +70,7 @@ const packageNlsJaPath = resolve(process.cwd(), "vscode-extension/package.nls.ja
 const agentsPath = resolve(process.cwd(), "AGENTS.md");
 const commandIds = [
   "nuinuiCAD.addNamedObjectGeometry",
+  "nuinuiCAD.editNamedObjectMembers",
   "nuinuiCAD.addReturnGeometry",
   "nuinuiCAD.openCanvas",
   "nuinuiCAD.exportSewingJson",
@@ -177,6 +178,7 @@ const staticWebviewCanonicalCommandIds = [
 ] as const;
 const sourceContextTitles = [
   ["nuinuiCAD.addNamedObjectGeometry", "Add to Object…", "オブジェクトに追加…"],
+  ["nuinuiCAD.editNamedObjectMembers", "Edit Object Members…", "メンバーを編集…"],
   ["nuinuiCAD.addReturnGeometry", "Add Geometry to Return", "return に図形を追加"],
   ["nuinuiCAD.revealInCanvas", "Reveal in Canvas", "Canvasで表示"],
   ["nuinuiCAD.openCanvas", "Open Canvas", "Canvasを開く"],
@@ -532,6 +534,7 @@ describe("VS Code extension manifest command contributions", () => {
 
     const sourcePaletteCommands = [
       "nuinuiCAD.addNamedObjectGeometry",
+      "nuinuiCAD.editNamedObjectMembers",
       "nuinuiCAD.addReturnGeometry",
       "nuinuiCAD.exportSewingJson",
       "nuinuiCAD.showSeamLengths",
@@ -584,6 +587,7 @@ describe("VS Code extension manifest command contributions", () => {
     expect(commands.map(({ command }) => command)).toEqual(commandIds);
     expect(commands.map(({ title }) => resolveNlsToken(title, english))).toEqual([
       "Add to Object…",
+      "Edit Object Members…",
       "Add Geometry to Return",
       "Open Canvas",
       "Export Sewing JSON",
@@ -930,6 +934,7 @@ describe("VS Code extension manifest command contributions", () => {
 
     expect(commandPalette).toEqual([
       { command: "nuinuiCAD.addNamedObjectGeometry", when: returnGeometryPaletteWhen },
+      { command: "nuinuiCAD.editNamedObjectMembers", when: returnGeometryPaletteWhen },
       { command: "nuinuiCAD.addReturnGeometry", when: returnGeometryPaletteWhen },
       { command: "nuinuiCAD.openCanvas", when: sourceOrOutputPreviewPaletteWhen },
       { command: "nuinuiCAD.exportSewingJson", when: sourcePaletteWhen },
@@ -988,6 +993,7 @@ describe("VS Code extension manifest command contributions", () => {
     ]);
     expect(menus?.[sourceContextMenuId]).toEqual([
       { command: "nuinuiCAD.addNamedObjectGeometry", when: namedObjectContextWhen, group: "2_reference@3" },
+      { command: "nuinuiCAD.editNamedObjectMembers", when: namedObjectContextWhen.replace("tsNamedObjectAvailable","tsNamedMemberEditAvailable"), group: "2_reference@4" },
       { command: "nuinuiCAD.addReturnGeometry", when: returnGeometryContextWhen, group: "2_reference@2" },
       { command: "nuinuiCAD.revealInCanvas", when: canvasRevealContextWhen, group: "1_view@1" },
       { command: "nuinuiCAD.openCanvas", when: canvasOpenFallbackContextWhen, group: "1_view@1" },
@@ -1071,6 +1077,7 @@ describe("VS Code extension manifest command contributions", () => {
     const editorContextCommands = [sourceContextMenuId, ...sourceContextCommands];
     expect(sourceContextCommands).toEqual([
       "nuinuiCAD.addNamedObjectGeometry",
+      "nuinuiCAD.editNamedObjectMembers",
       "nuinuiCAD.addReturnGeometry",
       "nuinuiCAD.revealInCanvas",
       "nuinuiCAD.openCanvas",

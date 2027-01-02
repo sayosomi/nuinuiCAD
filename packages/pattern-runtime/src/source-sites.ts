@@ -1628,8 +1628,8 @@ function namedObjectTargets(source:ts.SourceFile){
 function namedObjectContextRange(source:ts.SourceFile,target:NamedObjectTarget){
   return target.statement.declarationList.declarations.length===1?returnStatementContextRange(source,target.statement):range(target.declaration)
 }
-function namedObjectSpansFromSource(source:ts.SourceFile):readonly Span[]{
-  const targets=namedObjectTargets(source),spans:Span[]=[]
+function namedObjectSpansFromSource(source:ts.SourceFile,targets=namedObjectTargets(source)):readonly Span[]{
+  const spans:Span[]=[]
   for(const target of targets){
     spans.push(namedObjectContextRange(source,target))
     if(!ts.isBlock(target.callback.body))continue
@@ -1645,7 +1645,8 @@ export function namedObjectContextSpans(text:string):readonly Span[]{
 }
 export function sourceRosterContextSpans(text:string){
   const source=ts.createSourceFile('source.ts',text,ts.ScriptTarget.Latest,true)
-  return {returns:returnGeometrySpansFromSource(source),named:namedObjectSpansFromSource(source),members:namedObjectTargets(source).map(target=>namedObjectContextRange(source,target))}
+  const targets=namedObjectTargets(source)
+  return {returns:returnGeometrySpansFromSource(source),named:namedObjectSpansFromSource(source,targets),members:targets.map(target=>namedObjectContextRange(source,target))}
 }
 function checkedNamedLeaf(checker:ts.TypeChecker,target:NamedObjectTarget){
   const reference=target.annotation
@@ -2147,7 +2148,7 @@ function noNewMappedAuthorDiagnostics(before:ts.Program,after:ts.Program,file:st
 export function planNamedObjectMemberEdit(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selection:Span,selected:readonly string[],inspection:NamedObjectMemberEditInspection):readonly ArgumentEdit[]|undefined{
   const receipt=memberEditReceipts.get(inspection)
   if(!receipt||receipt.file!==file||receipt.selection.start!==selection.start||receipt.selection.end!==selection.end||receipt.sources.size!==sources.size||[...sources].some(([key,text])=>receipt.sources.get(key)!==text)||!programInputsCurrent(receipt.target.analysis.program,sources,sdk))return undefined
-  const {target,analysis}=receipt.target,rows=memberRows(receipt.target)
+  const {analysis}=receipt.target,rows=memberRows(receipt.target)
   if(!rows||new Set(selected).size!==selected.length||selected.some(key=>!rows.some(row=>row.name===key))||rows.some(row=>row.locked&&!selected.includes(row.name)))return undefined
   const remove=new Set(rows.filter(row=>row.selected&&!selected.includes(row.name)).map(row=>row.name)),add=analysis.candidates.filter(row=>selected.includes(row.name)).map(row=>row.name)
   if(!remove.size&&!add.length)return []

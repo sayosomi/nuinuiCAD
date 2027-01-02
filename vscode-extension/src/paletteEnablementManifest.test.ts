@@ -47,6 +47,7 @@ const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasH
 
 const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.addNamedObjectGeometry", "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsNamedObjectAvailable"],
+  ["nuinuiCAD.editNamedObjectMembers", "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsNamedMemberEditAvailable"],
   ["nuinuiCAD.addReturnGeometry", "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable"],
   ["nuinuiCAD.inlineModuleInstance", `(${sourceWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.inlineModuleCanvasTarget)`],
   ["nuinuiCAD.moveElementToGroup", `${sourceWhen} && !editorReadonly`],
@@ -79,6 +80,7 @@ const expectedCommandEnablement = new Map<string, string>([
 
 const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.addNamedObjectGeometry", "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)"],
+  ["nuinuiCAD.editNamedObjectMembers", "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)"],
   ["nuinuiCAD.addReturnGeometry", "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)"],
   ["nuinuiCAD.inlineModuleInstance", sourceOrCanvasWhen],
   ["nuinuiCAD.moveElementToGroup", sourceWhen],

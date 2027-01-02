@@ -1,4 +1,5 @@
 {
+  "command.editNamedObjectMembers.title": "Edit Object Members…",
   "command.addNamedObjectGeometry.title": "Add to Object…",
   "command.addReturnGeometry.title": "Add Geometry to Return",
   "command.convertGeometryToConst.title": "Convert Geometry to Const",
