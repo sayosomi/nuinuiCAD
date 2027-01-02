@@ -10,9 +10,9 @@ mod line;
 mod offset;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) use offset::move_retained_endpoint;
-mod primitives;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod polyline;
+mod primitives;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) use polyline::move_polyline_endpoint;
 
