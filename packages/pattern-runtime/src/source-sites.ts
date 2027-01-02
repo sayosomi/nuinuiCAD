@@ -1900,15 +1900,36 @@ function planGeometryRosterAddition(analysis:ReturnType<typeof geometryAuthoring
   return edits
 }
 
-export type NamedObjectAdditionTarget=Readonly<{id:number;name:string;line:number;candidates:readonly ReturnGeometryCandidate[];selected:readonly string[]}>
+export type NamedObjectAdditionTarget=Readonly<{id:number;name:string;line:number;scopeLine:number;scopeName?:string;preferenceKey?:string;candidates:readonly ReturnGeometryCandidate[];selected:readonly string[]}>
+export type NamedObjectAdditionRefusal=Readonly<{kind:'invalid-selection'|'scope'|'not-preceding'|'not-complete'|'duplicate'|'ineligible'|'incompatible'|'no-target';name?:string;objectName?:string}>
+// A preference is display-only. Carry it across revisions only for a uniquely
+// checked, top-level immutable Part binding and its uniquely declared object.
+// Never use an old source offset or a remembered name as edit authority.
+function namedObjectScope(source:ts.SourceFile,checker:ts.TypeChecker,target:NamedObjectTarget){
+  const call=returnPartCall(target.callback)!.call,owner=call.parent
+  const scopeLine=source.getLineAndCharacterOfPosition(call.getStart(source)).line+1
+  const direct=ts.isVariableDeclaration(owner)&&owner.initializer===call&&ts.isIdentifier(owner.name)
+  const scopeName=direct?(owner.name as ts.Identifier).text:undefined
+  const scopeSymbol=direct?checker.getSymbolAtLocation(owner.name):undefined
+  const objectSymbol=checker.getSymbolAtLocation(target.declaration.name)
+  const stable=direct&&scopeSymbol?.declarations?.length===1&&scopeSymbol.valueDeclaration===owner&&
+    ts.isVariableDeclarationList(owner.parent)&&!!(owner.parent.flags&ts.NodeFlags.Const)&&
+    ts.isVariableStatement(owner.parent.parent)&&owner.parent.parent.parent===source&&
+    objectSymbol?.declarations?.length===1&&objectSymbol.valueDeclaration===target.declaration
+  return {scopeLine,...(scopeName===undefined?{}:{scopeName}),...(stable?{preferenceKey:JSON.stringify([scopeName,target.declaration.name.getText(source)])}:{})}
+}
 type NamedObjectAdditionAnalysis=Readonly<{route:'object'|'source';targets:readonly {info:NamedObjectAdditionTarget;analysis:NonNullable<ReturnType<typeof geometryAuthoringAnalysis>>}[]}>
-function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[]):NamedObjectAdditionAnalysis|undefined{
-  if(!sources.has(file)||!selections.length||selections.length>64)return
+function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[],onRefusal?:(reason:NamedObjectAdditionRefusal)=>void):NamedObjectAdditionAnalysis|undefined{
+  const invalid=()=>{onRefusal?.({kind:'invalid-selection'});return undefined}
+  if(!sources.has(file)||!selections.length||selections.length>64)return invalid()
   const program=createProgram(sources,sdk,file),source=program.getSourceFile(AUTHOR+file),checker=program.getTypeChecker()
-  if(!source||program.getSyntacticDiagnostics(source).length||selections.some(s=>!Number.isSafeInteger(s.start)||!Number.isSafeInteger(s.end)||s.start<0||s.end<s.start||s.end>source.end))return
+  if(!source||program.getSyntacticDiagnostics(source).length||selections.some(s=>!Number.isSafeInteger(s.start)||!Number.isSafeInteger(s.end)||s.start<0||s.end<s.start||s.end>source.end))return invalid()
   const targets=namedObjectTargets(source)
   const objectHits=targets.filter(t=>{const context=namedObjectContextRange(source,t);return selections.length===1&&selections[0]!.start>=context.start&&selections[0]!.end<=context.end})
-  if(objectHits.length>1||targets.length>64)return
+  if(objectHits.length>1||targets.length>64)return invalid()
+  let refusal:NamedObjectAdditionRefusal={kind:'no-target'}
+  const priority:Record<NamedObjectAdditionRefusal['kind'],number>={'no-target':0,scope:1,'invalid-selection':2,'not-preceding':3,'not-complete':4,ineligible:5,duplicate:5,incompatible:6}
+  const reject=(reason:NamedObjectAdditionRefusal)=>{if(priority[reason.kind]>priority[refusal.kind])refusal=reason}
   const route=objectHits.length?'object':'source'
   const results:NamedObjectAdditionAnalysis['targets'][number][]=[]
   const literalUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
@@ -1926,7 +1947,7 @@ function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:Read
       // cross-callback or outer declaration span to this Part's local hits.
       // The brace interior still admits line indentation and whitespace.
       const interior={start:target.callback.body.getStart(source)+1,end:target.callback.body.end-1}
-      if(selections.some(selection=>selection.start<interior.start||selection.end>interior.end))continue
+      if(selections.some(selection=>selection.start<interior.start||selection.end>interior.end)){reject({kind:'scope'});continue}
       const declarations:ts.VariableDeclaration[]=[]
       const statements=target.callback.body.statements
       for(const statement of statements){
@@ -1941,13 +1962,21 @@ function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:Read
           const statement=decl.parent.parent,context=ts.isVariableStatement(statement)&&statement.declarationList.declarations.length===1?returnStatementContextRange(source,statement):range(decl)
           return cursor?context.start<=selection.start&&selection.start<=context.end:decl.getStart(source)<selection.end&&decl.end>selection.start
         })
-        if(!hits.length||cursor&&hits.length!==1){valid=false;break}
+        if(!hits.length||cursor&&hits.length!==1){reject({kind:'not-preceding'});valid=false;break}
         if(!cursor&&statements.some(statement=>statement.getStart(source)<selection.end&&statement.end>selection.start&&
-          (!ts.isVariableStatement(statement)||!(statement.declarationList.flags&ts.NodeFlags.Const)||statement===target.statement||statement.getStart(source)>target.statement.getStart(source)))){valid=false;break}
+          (!ts.isVariableStatement(statement)||!(statement.declarationList.flags&ts.NodeFlags.Const)||statement===target.statement||statement.getStart(source)>target.statement.getStart(source)))){reject({kind:'not-preceding'});valid=false;break}
         for(const decl of hits){
           const name=namesByDeclaration.get(decl)
           const nameRange=range(decl.name)
-          if(!name||selected.has(name)||!cursor&&!(selection.start<=decl.getStart(source)&&selection.end>=decl.end||selection.start===nameRange.start&&selection.end===nameRange.end)){valid=false;break}
+          const displayName=decl.name.getText(source)
+          if(!name){
+            const actual=checker.getTypeAtLocation(decl.name)
+            reject({kind:checker.isTypeAssignableTo(actual,expected)?'ineligible':'incompatible',name:displayName,objectName:target.declaration.name.getText(source)});valid=false;break
+          }
+          if(selected.has(name)){reject({kind:'duplicate',name});valid=false;break}
+          if(!cursor&&!(selection.start<=decl.getStart(source)&&selection.end>=decl.end||selection.start===nameRange.start&&selection.end===nameRange.end)){
+            reject({kind:'not-complete',name});valid=false;break
+          }
           selected.add(name)
         }
         if(!valid)break
@@ -1955,17 +1984,18 @@ function namedObjectAdditionAnalysis(sources:ReadonlyMap<string,string>,sdk:Read
       if(!valid||!selected.size)continue
     }
     const name=target.declaration.name.getText(source)
-    results.push({info:{id:target.range.start,name,line:source.getLineAndCharacterOfPosition(target.range.start).line+1,
+    results.push({info:{id:target.range.start,name,line:source.getLineAndCharacterOfPosition(target.range.start).line+1,...namedObjectScope(source,checker,target),
       candidates:analysis.candidates,selected:analysis.candidates.filter(c=>selected.has(c.name)).map(c=>c.name)},analysis})
   }
-  return results.length?{route,targets:results}:undefined
+  if(!results.length){onRefusal?.(refusal);return undefined}
+  return {route,targets:results}
 }
 export type NamedObjectAdditionInspection=Readonly<{route:'object'|'source';targets:readonly NamedObjectAdditionTarget[]}>
 const namedObjectReceipts=new WeakMap<NamedObjectAdditionInspection,Readonly<{
   result:NamedObjectAdditionAnalysis;file:string;selections:readonly Span[];sources:ReadonlyMap<string,string>
 }>>()
-export function inspectNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[]):NamedObjectAdditionInspection|undefined{
-  const result=namedObjectAdditionAnalysis(sources,sdk,file,selections)
+export function inspectNamedObjectAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,selections:readonly Span[],onRefusal?:(reason:NamedObjectAdditionRefusal)=>void):NamedObjectAdditionInspection|undefined{
+  const result=namedObjectAdditionAnalysis(sources,sdk,file,selections,onRefusal)
   if(!result)return
   const inspection:NamedObjectAdditionInspection=Object.freeze({route:result.route,targets:result.targets.map(t=>t.info)})
   namedObjectReceipts.set(inspection,{result,file,selections:selections.map(s=>({...s})),sources:new Map(sources)})

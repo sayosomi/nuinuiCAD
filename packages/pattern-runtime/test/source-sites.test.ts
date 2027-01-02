@@ -1411,6 +1411,7 @@ export const view=canvas({draw:()=>Draw({})})`
   const source=inspectNamedObjectAddition(current,file,[cursor])!
   assert.equal(source.route,'source')
   assert.deepEqual(source.targets.map(row=>[row.name,row.selected]),[['cutting',['side']],['other',['side']]])
+  assert.deepEqual(source.targets.map(row=>[row.scopeName,row.preferenceKey]),[['Draw',JSON.stringify(['Draw','cutting'])],['Draw',JSON.stringify(['Draw','other'])]])
   const selected=[caret(at('side=segment')+2),caret(at('upper=segment')+2)]
   const multi=inspectNamedObjectAddition(current,file,selected)!
   assert.deepEqual(multi.targets.map(row=>[row.name,row.selected]),[['cutting',['side','upper']]])
@@ -1430,7 +1431,19 @@ export const view=canvas({draw:()=>Draw({})})`
   assert.equal(inspectNamedObjectAddition(snapshot(patched),file,[caret(patched.indexOf('const cutting'))]),undefined,'existing members are not reoffered')
   assert.equal(inspectNamedObjectAddition(current,file,[caret(at('const alias'))]),undefined,'alias is not silently rewritten to original')
   assert.equal(inspectNamedObjectAddition(current,file,[caret(at('const late'))]),undefined,'a later declaration cannot be added before initialization')
-  assert.equal(inspectNamedObjectAddition(current,file,[cursor,caret(at('const base'))]),undefined,'mixed Point and Path selection is not partially admitted')
+  let refusal:import('../src/source-sites.ts').NamedObjectAdditionRefusal|undefined
+  assert.equal(inspectNamedObjectAddition(current,file,[cursor,caret(at('const base'))],value=>{refusal=value}),undefined,'mixed Point and Path selection is not partially admitted')
+  assert.deepEqual(refusal,{kind:'incompatible',name:'base',objectName:'cutting'})
+  const shifted='// earlier comment\n'+text
+  const shiftedTarget=inspectNamedObjectAddition(snapshot(shifted),file,[caret(shifted.indexOf('const side'))])!.targets[1]!
+  assert.notEqual(shiftedTarget.id,source.targets[1]!.id)
+  assert.equal(shiftedTarget.preferenceKey,source.targets[1]!.preferenceKey,'current checked scope, not previous offset')
+  const otherPart=text.replace('const Draw=','const Second=').replace('()=>Draw({})','()=>Second({})')
+  assert.notEqual(inspectNamedObjectAddition(snapshot(otherPart),file,[caret(otherPart.indexOf('const side'))])!.targets[1]!.preferenceKey,source.targets[1]!.preferenceKey)
+  const nested=text.replace('const Draw=','function make(){const Draw=').replace('export const view=canvas({draw:()=>Draw({})})','return Draw}\nexport const view=canvas({draw:()=>make()({})})')
+  const nestedTarget=inspectNamedObjectAddition(snapshot(nested),file,[caret(nested.indexOf('const side'))])?.targets.find(row=>row.name==='cutting')
+  assert.ok(nestedTarget,'nested local authoring roster stays available')
+  assert.equal(nestedTarget.preferenceKey,undefined,'no sticky name across unproved nested scopes')
   assert.ok(namedObjectContextSpans(text).some(span=>span.start<=cursor.start&&cursor.start<=span.end))
 })
 

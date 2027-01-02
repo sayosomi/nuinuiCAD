@@ -1,7 +1,7 @@
 // @vitest-environment node
 import {describe,expect,it,vi} from 'vitest'
 import type * as vscode from 'vscode'
-import {captureNamedRosterIntent} from './typeScriptNamedRosterIntent'
+import {captureNamedRosterIntent,preferNamedRosterTarget} from './typeScriptNamedRosterIntent'
 
 const host=vi.hoisted(()=>{
   const event=<T>()=>{
@@ -107,4 +107,14 @@ describe('Named roster native picker Source intent',()=>{
       expect(()=>{try{throw Error('picker failed')}finally{f.finish()}}).toThrow('picker failed')
     }finally{f.finish()}
   })
+})
+
+it('initially highlights only a uniquely re-resolved previous target without mutating current roster or choosing it',()=>{
+  const rows=[{label:'first',preferenceKey:'A'},{label:'previous',preferenceKey:'B'},{label:'other scope',preferenceKey:'C'},{label:'unproved'}]
+  expect(preferNamedRosterTarget(rows,'B')).toEqual([rows[1],rows[0],rows[2],rows[3]])
+  expect(preferNamedRosterTarget(rows,undefined)).toBe(rows)
+  expect(preferNamedRosterTarget(rows,'retired')).toBe(rows)
+  const ambiguous=[...rows,{label:'duplicate',preferenceKey:'B'}]
+  expect(preferNamedRosterTarget(ambiguous,'B')).toBe(ambiguous)
+  expect(rows[0]?.label).toBe('first')
 })

@@ -1137,8 +1137,8 @@ import {returnGeometryCandidates,planReturnGeometryAddition,inspectNamedObjectAd
 export function inspectReturnGeometry(snapshot:PatternSnapshot,file:string,offset:number){
   return returnGeometryCandidates(fileMap(snapshot.files),readSdk(),file,offset)
 }
-export function inspectNamedObjectAddition(snapshot:PatternSnapshot,file:string,selections:readonly import('./source-sites.ts').Span[]){
-  return inspectNamedObjectAdditionSource(fileMap(snapshot.files),readSdk(),file,selections)
+export function inspectNamedObjectAddition(snapshot:PatternSnapshot,file:string,selections:readonly import('./source-sites.ts').Span[],onRefusal?:(reason:import('./source-sites.ts').NamedObjectAdditionRefusal)=>void){
+  return inspectNamedObjectAdditionSource(fileMap(snapshot.files),readSdk(),file,selections,onRefusal)
 }
 export function proposeNamedObjectAddition(snapshot:PatternSnapshot,file:string,selections:readonly import('./source-sites.ts').Span[],target:number,selected:readonly string[],inspection?:import('./source-sites.ts').NamedObjectAdditionInspection){
   return planNamedObjectAddition(fileMap(snapshot.files),readSdk(),file,selections,target,selected,inspection)

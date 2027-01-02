@@ -35,3 +35,12 @@ export function captureNamedRosterIntent(editor:vscode.TextEditor,version:number
     return {current,dispose,token:cancellation.token}
   }catch(error){dispose();throw error}
 }
+
+// showQuickPick highlights the first unfiltered item. Only a unique match in
+// the current checked roster is moved; no remembered row can submit an edit.
+export function preferNamedRosterTarget<T extends {readonly preferenceKey?:string}>(rows:readonly T[],previous:string|undefined):readonly T[]{
+  if(previous===undefined)return rows
+  const matches=rows.filter(row=>row.preferenceKey===previous)
+  if(matches.length!==1||matches[0]===rows[0])return rows
+  return [matches[0]!,...rows.filter(row=>row!==matches[0])]
+}

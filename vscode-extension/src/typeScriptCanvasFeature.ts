@@ -8,7 +8,8 @@ import {cartesianRole,motionNumber,selectiveMotionValues} from '../../packages/p
 import type {SelectivePlan,SelectiveMotionRequest,PrivateDraftScope} from '../../packages/pattern-runtime/src/contracts'
 import {createPickMarkerDecorations} from './typeScriptPickMarkers'
 import {createTypeScriptNamedSourceFeature} from './typeScriptNamedSourceFeature'
-import {captureNamedRosterIntent} from './typeScriptNamedRosterIntent'
+import {captureNamedRosterIntent,preferNamedRosterTarget} from './typeScriptNamedRosterIntent'
+import type {NamedObjectAdditionRefusal} from '../../packages/pattern-runtime/src/source-sites'
 import {nativeWrites} from './typeScriptNativeWrites'
 import {executeNativeSourceValueStep} from './sourceValueStepCommandFeature'
 import {steppedNumberWithinBounds} from '@nuinuicad/nui-language'
@@ -1011,6 +1012,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   ]
   if(typeof vscode.workspace.onDidGrantWorkspaceTrust==='function')returnListeners.push(vscode.workspace.onDidGrantWorkspaceTrust(()=>{void refreshReturnContext()}))
   const returnObservation=(state:string)=>{if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'returnGeometryStatus',generation:returnContextGeneration,state})}
+  const lastNamedTarget=new WeakMap<vscode.TextDocument,string>()
   const runRosterAddition=async(named:boolean)=>{
     cancelVisualIntent()
     const editor=vscode.window.activeTextEditor
@@ -1045,12 +1047,25 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       const note=(state:string)=>named?namedObjectObservation(state):returnObservation(state)
       let target:number|undefined,selected:readonly string[]|undefined,namedAnalysis:ReturnType<Compiler['inspectNamedObjectAddition']>
       if(named){
-        const analysis=namedAnalysis=compiler.inspectNamedObjectAddition(original,file,selections)
+        let refusal:NamedObjectAdditionRefusal|undefined
+        const analysis=namedAnalysis=compiler.inspectNamedObjectAddition(original,file,selections,reason=>{refusal=reason})
         note('inspected '+(analysis?.targets.length??0))
-        if(!analysis?.targets.length){void vscode.window.showInformationMessage(msg('No eligible geometry and Named object in this source selection.','このソース位置で追加できる図形と名前付きオブジェクトがありません。'));return}
+        if(!analysis?.targets.length){
+          const reason=refusal as NamedObjectAdditionRefusal|undefined
+          const name=reason?.name??'',object=reason?.objectName??''
+          const explain=reason?.kind==='incompatible'?msg(` ${name} does not match the member type of ${object}.`,` ${name} は ${object} のメンバーの型に一致しません。`)
+            :reason?.kind==='ineligible'?msg(` ${name} is already included, an alias, or is not an eligible geometry declaration for ${object}.`,` ${name} は登録済み、別名、または ${object} に追加できる図形宣言ではありません。`)
+            :reason?.kind==='duplicate'?msg(` ${name} is selected more than once.`,` ${name} が重複して選択されています。`)
+            :reason?.kind==='not-complete'?msg(` Select the complete declaration or name of ${name}.`,` ${name} の宣言全体か名前を選択してください。`)
+            :reason?.kind==='not-preceding'?msg(' Select only local const declarations before the object.',' オブジェクトより前のローカルconst宣言だけを選択してください。')
+            :reason?.kind==='scope'?msg(' All selected declarations must be in the same Part.',' 選択した宣言はすべて同じ部品内にある必要があります。')
+            :reason?.kind==='invalid-selection'?msg(' Check the selection and Source syntax.',' 選択範囲とソースの構文を確認してください。'):''
+          void vscode.window.showInformationMessage(msg('No single Named object accepts this selection. Nothing was added.','選択した図形をすべて追加できるオブジェクトがありません。何も追加していません。')+explain);return
+        }
         if(analysis.route==='source'){
-          const items=analysis.targets.map(item=>({label:item.name,target:item.id,selected:item.selected,
-            description:msg('Line '+item.line+' · Add '+item.selected.length,'行 '+item.line+' · '+item.selected.length+' 件追加')}))
+          const ordered=preferNamedRosterTarget(analysis.targets,lastNamedTarget.get(document))
+          const items=ordered.map(item=>({label:item.name,target:item.id,selected:item.selected,
+            description:(item.scopeName??msg('Part at line '+item.scopeLine,'部品（行 '+item.scopeLine+'）'))+' · '+msg('Line '+item.line+' · Add '+item.selected.length,'行 '+item.line+' · '+item.selected.length+' 件追加')}))
           const picked=await nativeShowQuickPick(items,{placeHolder:msg('Select the object to add the selected geometry','選択した図形を追加するオブジェクトを選択'),matchOnDescription:true},intent!.token)
           target=picked?.target;selected=picked?.selected
         }else{
@@ -1079,6 +1094,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       // The native editor enforces read-only state and creates one undo stop.
       const applied=await editor.edit(builder=>{for(const edit of edits)builder.replace(new vscode.Range(document.positionAt(edit.range.start),document.positionAt(edit.range.end)),edit.newText)},
         {undoStopBefore:true,undoStopAfter:true})
+      if(named&&applied){
+        const preferred=namedAnalysis?.targets.find(item=>item.id===target)?.preferenceKey
+        if(preferred===undefined)lastNamedTarget.delete(document);else lastNamedTarget.set(document,preferred)
+      }
       note('native edit '+applied)
     }catch(error){(named?namedObjectObservation:returnObservation)('error '+message(error));void vscode.window.showInformationMessage((named?msg('Add to Object: ','オブジェクトに追加: '):msg('Add Geometry to Return: ','returnに図形を追加: '))+message(error))}
     finally{intent?.dispose()}
