@@ -601,3 +601,144 @@ export const Selected=definePart({draw:()=>{
   assert.match(margin.diagnostic!,/margin expansion/)
   for(const outcome of [largeCubic,largeArc,moderate,stroke,collapse,margin])assert.equal(outcome.exportEligible,false)
 }))
+
+const parameterCaller=`import {definePart,point} from '@nuinuicad/sdk'
+import {Hand} from './hand.ts'
+export const Selected=definePart({draw:()=>{
+  const base=point(2,3)
+  const hand=Hand({base})
+  const badBase=point(1/0,0),coldHand=Hand({base:badBase})
+  return {drawing:{hand,coldHand},refs:{cutting:hand.cutting,origin:hand.base}}
+}})`
+const parameterHand=`import {definePart,point,offset,segment,bezier,arc,polyline,join,type Point} from '@nuinuicad/sdk'
+export const Hand=definePart({draw:({base}:{base:Point})=>{
+  const twin=point(2,3),a=offset(base,5,3),twinA=offset(twin,5,3),b=point(17,6),c=point(17,16)
+  const line=segment(a,b),same=segment(twinA,b)
+  const curve=bezier(a,b,{startAngle:90,startLength:2,endAngle:180,endLength:3})
+  const sweep=arc(point(12,10),4,15,105,'counterclockwise')
+  const open=polyline([a,b,c],false),tail=segment(b,c),joined=join([line,tail],false)
+  const cutting={outline:{line,same},curves:{curve,sweep},paths:{open,joined},alias:line}
+  const cold=segment(point(1/0,0),b),notDrawn=segment(a,c)
+  return {drawing:{cutting,cold},refs:{cutting,base,notDrawn}}
+}})`
+function parameterHost(caller=parameterCaller,hand=parameterHand,selected=layoutDeclaration){
+  const files=new Map([['entry.ts',caller],['hand.ts',hand]])
+  return {current:():FormalHostState=>({projectId:'saved-parameter',revision:'1',trusted:true,permitted:true,selectedOutput:selected,read:file=>{
+    const text=files.get(file);if(text===undefined)throw Error('Missing saved dependency')
+    return {saved:true,text}
+  }})}
+}
+
+test('private saved formal SVG selects one authored parameterized Part and exact nested box plus caller point origin',()=>actualBrowser(async(_run,project)=>{
+  const projectRoot=mkdtempSync(join(tmpdir(),'nui-formal-parameter-saved-')),entry=join(projectRoot,'entry.ts'),dependency=join(projectRoot,'hand.ts')
+  try{
+    writeFileSync(entry,parameterCaller);writeFileSync(dependency,parameterHand)
+    const buffer={uri:{scheme:'file',fsPath:dependency},isClosed:false,isDirty:false,getText:()=>parameterHand}
+    const workspace={isTrusted:true,textDocuments:[buffer]}
+    const owner={projectRoot,workspace,selection:()=>({revision:'parameter-1',permitted:true,selectedOutput:layoutDeclaration})}
+    const saved=await prepareSavedFormalSelection(owner,compiler),{prepared}=saved,proof=prepared.layoutProof!
+    assert.ok(proof.receiver)
+    assert.equal(proof.receiver.site,'entry.ts:'+parameterCaller.indexOf('Hand({base})'))
+    assert.equal(proof.receiver.callerPointSite,'entry.ts:'+parameterCaller.indexOf('point(2,3)'))
+    assert.deepEqual(proof.receiver.requiredPointUses,[{site:'hand.ts:'+parameterHand.indexOf('offset(base,5,3)'),role:'from'}])
+    assert.deepEqual(proof.leaves.map(l=>l.publicPath),[
+      ['cutting','outline','line'],['cutting','outline','same'],['cutting','curves','curve'],
+      ['cutting','curves','sweep'],['cutting','paths','open'],['cutting','paths','joined']
+    ])
+    const authority=saved.authority(),result=await project(prepared,authority)
+    assert.equal(result.drawing.status,'drawing-computed',JSON.stringify(result.drawing))
+    if(result.drawing.status!=='drawing-computed')throw Error('Expected actual parameterized drawing')
+    const drawing=result.drawing.drawing,demand=drawing.demand!,geometry=drawing.canvasGeometry!
+    assert.equal(demand.counts.dispatches,14)
+    assert.equal(demand.counts.parts,3) // private wrapper, actual saved caller and one actual Hand
+    const receiver=demand.frames.filter(f=>f.site===proof.receiver!.site)
+    assert.equal(receiver.length,1)
+    assert.ok(demand.reads.some(r=>r.slot===proof.receiver!.inputSlot))
+    for(const [file,text,cold] of [
+      ['entry.ts',parameterCaller,'point(1/0,0)'],['entry.ts',parameterCaller,'Hand({base:badBase})'],
+      ['hand.ts',parameterHand,'point(1/0,0)'],['hand.ts',parameterHand,'segment(a,c)']
+    ] as const)assert.equal(demand.work.some(w=>w.site===file+':'+text.indexOf(cold)),false)
+    assert.equal(demand.frames.some(f=>f.site==='entry.ts:'+parameterCaller.indexOf('Hand({base:badBase})')),false)
+    const rootFrame=demand.frames.find(f=>f.site===proof.rootCallSite)!
+    const originIndex=geometry.findIndex(row=>row.path.length===1&&row.path[0]==='origin'),actualOrigin=demand.outputs[originIndex]!
+    assert.equal(actualOrigin.site,proof.receiver.callerPointSite)
+    assert.equal(actualOrigin.instance,rootFrame.instance)
+    const uses=demand.inputs.filter(u=>u.input?.site===actualOrigin.site&&u.target.instance===receiver[0]!.instance)
+    assert.deepEqual(uses.map(u=>[u.target.site,u.role]),[[proof.receiver.requiredPointUses[0]!.site,'from']])
+    const twinSite='hand.ts:'+parameterHand.indexOf('point(2,3)'),twin=demand.work.find(w=>w.site===twinSite)!
+    assert.ok(twin)
+    const twinOrigin=twin.origin
+    if(twinOrigin.projection==='scalar')throw Error('Expected independent actual Point occurrence')
+    assert.notEqual(twinOrigin.instance,actualOrigin.instance)
+    const physical=result.physical as {status:string;exportEligible:boolean;placements:{id:string;drawables:{name:string;elementId:string}[]}[];
+      physical:{svg:unknown;renderedBounds:unknown;bounds:unknown};artifactFingerprint:string;preparationSeal:string;origin:{position:{x:number;y:number};occurrence:{site:string;instance:string}}}
+    assert.equal(physical.status,'physical-computed',JSON.stringify(physical))
+    assert.equal(physical.exportEligible,false)
+    assertLayoutPhysicalOracle(physical.placements,physical.physical)
+    assert.deepEqual(physical.placements[0]!.drawables.slice(0,6).map(d=>d.name),proof.leaves.map(l=>l.publicPath.join('.')))
+    assert.deepEqual(physical.origin.position,{x:2,y:3})
+    assert.equal(physical.origin.occurrence.site,actualOrigin.site)
+    assert.equal(physical.origin.occurrence.instance,rootFrame.instance)
+    assert.notEqual(physical.placements[0]!.drawables[0]!.elementId,physical.placements[0]!.drawables[1]!.elementId)
+    assert.deepEqual(result.copied,{status:'cancelled',exportEligible:false})
+    assert.deepEqual(result.repeated,{status:'cancelled',exportEligible:false})
+    const alteredOutputs=demand.outputs.map((o,i)=>i===originIndex?{...o,...twinOrigin}:o)
+    assert.throws(()=>formalLayoutInputs(prepared.declaration,prepared.identity,proof,
+      {...drawing,demand:{...demand,outputs:alteredOutputs}},physical.preparationSeal,physical.artifactFingerprint),/Unproven current/)
+    const alteredUses=demand.inputs.map(use=>uses.includes(use)?{...use,input:twinOrigin}:use)
+    assert.throws(()=>formalLayoutInputs(prepared.declaration,prepared.identity,proof,
+      {...drawing,demand:{...demand,inputs:alteredUses}},physical.preparationSeal,physical.artifactFingerprint),/Unproven current/)
+    const missingRead=demand.reads.filter(read=>read.slot!==proof.receiver!.inputSlot)
+    assert.throws(()=>formalLayoutInputs(prepared.declaration,prepared.identity,proof,
+      {...drawing,demand:{...demand,reads:missingRead}},physical.preparationSeal,physical.artifactFingerprint),/Unproven current/)
+    assert.deepEqual((await project(prepared,authority,undefined,'stale-during')).physical,{status:'cancelled',exportEligible:false})
+    const modified={...prepared,layoutProof:{...proof,receiver:{...proof.receiver,callerPointSite:twinSite}}}
+    assert.equal((await project(modified,authority,'no-dispatch')).drawing.status,'cancelled')
+    writeFileSync(dependency,parameterHand+'\n// saved dependency changed')
+    assert.equal(saved.authority(),undefined)
+    assert.equal((await project(prepared,saved.authority(),'no-dispatch')).drawing.status,'cancelled')
+    writeFileSync(dependency,parameterHand)
+    assert.equal(saved.authority(),undefined)
+  }finally{rmSync(projectRoot,{recursive:true,force:true})}
+}))
+
+test('parameterized formal SVG needs the exact caller operand only where selected, including origin-only physical placement',()=>actualBrowser(async(_run,project)=>{
+  async function selected(path:readonly string[],caller=parameterCaller,hand=parameterHand){
+    const declaration={...layoutDeclaration,layout:{...layoutDeclaration.layout!,selection:path}}
+    const h=parameterHost(caller,hand,declaration)
+    const prepared=await prepareFormalComputation(discoverFormalOutput(declaration,h.current()),h.current)
+    const result=await project(prepared,formalComputationAuthority(prepared,h.current()))
+    return {prepared,result}
+  }
+  const line=await selected(['cutting','outline','line'])
+  assert.equal(line.result.drawing.status,'drawing-computed',JSON.stringify(line.result.drawing))
+  if(line.result.drawing.status!=='drawing-computed')throw Error('Expected direct selected dependent shape')
+  assert.equal(line.result.drawing.drawing.demand?.counts.dispatches,4) // caller base, offset, b, line
+  assert.equal(line.prepared.layoutProof?.receiver?.requiredPointUses.length,1)
+  assert.equal((line.result.physical as {status:string}).status,'physical-computed')
+  const arc=await selected(['cutting','curves','sweep'])
+  assert.equal(arc.result.drawing.status,'drawing-computed',JSON.stringify(arc.result.drawing))
+  if(arc.result.drawing.status!=='drawing-computed')throw Error('Expected origin-only selected arc')
+  assert.equal(arc.result.drawing.drawing.demand?.counts.dispatches,3) // caller origin, arc center, arc
+  assert.deepEqual(arc.prepared.layoutProof?.receiver?.requiredPointUses,[])
+  assert.equal((arc.result.physical as {status:string}).status,'physical-computed')
+  const badOrigin=await selected(['cutting','curves','sweep'],parameterCaller.replace('const base=point(2,3)','const base=point(1/0,3)'))
+  assert.equal(badOrigin.result.drawing.status,'error')
+  const badOperand=await selected(['cutting','outline','line'],parameterCaller,parameterHand.replace('b=point(17,6)','b=point(1/0,6)'))
+  assert.equal(badOperand.result.drawing.status,'error')
+}))
+
+test('parameterized formal SVG refuses opaque caller inputs, decoy re-export and mismatched drawing receiver before dispatch',()=>{
+  for(const [caller,hand] of [
+    [parameterCaller.replace('Hand({base})','Hand({base:point(2,3)})'),parameterHand],
+    [parameterCaller.replace('Hand({base})','Hand({...{base}})'),parameterHand],
+    [parameterCaller.replace('origin:hand.base','origin:coldHand.base'),parameterHand],
+    [parameterCaller.replace('drawing:{hand,coldHand}','drawing:{coldHand}'),parameterHand],
+    [parameterCaller,parameterHand.replace('refs:{cutting,base,notDrawn}','refs:{cutting,base:twin,notDrawn}')],
+    [parameterCaller,parameterHand.replace('offset(base,5,3)','point(base.x+5,base.y+3)')],
+    [parameterCaller,parameterHand.replace('drawing:{cutting,cold}','drawing:{cold}')]
+  ] as const){
+    const h=parameterHost(caller,hand)
+    assert.throws(()=>discoverFormalOutput(layoutDeclaration,h.current()),/Unproven formal public drawing selection|static errors/)
+  }
+})

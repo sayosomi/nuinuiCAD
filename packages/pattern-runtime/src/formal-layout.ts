@@ -14,10 +14,16 @@ export type FormalLayoutDescriptor=Readonly<{
 }>
 export type FormalLayoutLeaf=Readonly<{
   slot:string;publicPath:readonly string[];drawingPath?:readonly string[];site:string
+  childPublicPath?:readonly string[];receiverSite?:string
   kind:'segment'|'arc'|'bezier'|'polyline'|'joinedPath'|'point'
 }>
+export type FormalLayoutReceiverProof=Readonly<{
+  site:string;definition:Readonly<{file:string;range:Readonly<{start:number;end:number}>}>
+  inputSlot:string;inputMember:string;callerPointSite:string;publicOriginPath:readonly string[]
+  requiredPointUses:readonly Readonly<{site:string;role:string}>[]
+}>
 export type FormalLayoutSelectionProof=Readonly<{
-  leaves:readonly FormalLayoutLeaf[];origin?:FormalLayoutLeaf
+  leaves:readonly FormalLayoutLeaf[];origin?:FormalLayoutLeaf;receiver?:FormalLayoutReceiverProof
 }>
 export type FormalLayoutProof=FormalLayoutSelectionProof&Readonly<{rootCallSite:string}>
 export type FormalLayoutPath=Readonly<{leaf:FormalLayoutLeaf;occurrence:SourceOccurrence;geometry:Exclude<CanvasGeometry,{kind:'point'}>}>

@@ -2,7 +2,7 @@ import type {ExecutionResult, ExecutionIdentity} from './contracts.ts'
 import type {FormalOutputDeclaration} from './formal-output.ts'
 import type {FormalLayoutProof,FormalLayoutInputs,FormalLayoutPath} from './formal-layout.ts'
 import {captureFormalPreparation} from './formal-preparation-seal.ts'
-import {exactOccurrenceKey,sameSourceFrame} from './source-occurrence.ts'
+import {exactOccurrenceKey,sameSourceFrame,sameReferenceOccurrence} from './source-occurrence.ts'
 
 // Only called after the same PatternSession has consumed the authenticated
 // actual Worker receipt. This adds the formal selected-box contract to the
@@ -15,6 +15,10 @@ export function formalLayoutInputs(declaration:FormalOutputDeclaration,identity:
   const rootFrames=receipt.frames.filter(f=>f.site===proof.rootCallSite)
   if(rootFrames.length!==1)return invalid()
   const frame=rootFrames[0]!
+  const receiver=proof.receiver,receiverFrames=receiver?receipt.frames.filter(f=>f.site===receiver.site):[]
+  if(receiver&&(receiverFrames.length!==1||
+    !receipt.reads.some(read=>read.slot===receiver.inputSlot&&read.instance===frame.instance)))return invalid()
+  const child=receiverFrames[0]
   const expected=[...proof.leaves,...(proof.origin?[proof.origin]:[])]
   const slots=new Map(expected.map(leaf=>[leaf.slot,leaf])),selected=new Map<string,number>()
   if(slots.size!==expected.length)return invalid()
@@ -23,9 +27,11 @@ export function formalLayoutInputs(declaration:FormalOutputDeclaration,identity:
     if(!slot||!leaf)return invalid()
     if(row.path.length===1){
       if(row.kind!==leaf.kind||selected.has(slot))return invalid()
-      const occurrence=receipt.outputs[i]!
-      if(occurrence.site!==leaf.site||occurrence.instance!==frame.instance||occurrence.projection!=='result'||
-        !occurrence.frames.some(f=>sameSourceFrame(f,frame)))return invalid()
+      const occurrence=receipt.outputs[i]!,owner=leaf.receiverSite?child:frame
+      if(!owner||leaf.receiverSite!==undefined&&leaf.receiverSite!==receiver?.site||
+        occurrence.site!==leaf.site||occurrence.instance!==owner.instance||occurrence.projection!=='result'||
+        !occurrence.frames.some(f=>sameSourceFrame(f,frame))||
+        !occurrence.frames.some(f=>sameSourceFrame(f,owner)))return invalid()
       selected.set(slot,i)
     }else{
       // The base validDemand receipt proves physical endpoint/center custody
@@ -54,8 +60,25 @@ export function formalLayoutInputs(declaration:FormalOutputDeclaration,identity:
     if(i===undefined)return invalid()
     const row=geometry[i]!
     if(row.kind!=='point')return invalid()
-    origin={position:{x:row.point.x,y:row.point.y},leaf:proof.origin,occurrence:receipt.outputs[i]!}
+    const occurrence=receipt.outputs[i]!
+    if(receiver){
+      // The actual named caller Point is re-exported by this child: its
+      // actual argument field read and returned origin were checked above.
+      // Independently verify every checked selected direct Point-operand
+      // role against the same actual occurrence. An origin-only Place
+      // legitimately has no such native shape operand.
+      if(!child||proof.origin.receiverSite!==undefined||occurrence.site!==receiver.callerPointSite)return invalid()
+      const actualUses=receipt.inputs.filter(use=>use.input&&sameReferenceOccurrence(use.input,occurrence)&&
+        use.target.instance===child.instance&&use.target.frames.some(f=>sameSourceFrame(f,child))&&
+        use.target.frames.some(f=>sameSourceFrame(f,frame)))
+      const key=(site:string,role:string)=>JSON.stringify([site,role])
+      const required=new Set(receiver.requiredPointUses.map(use=>key(use.site,use.role)))
+      if(required.size!==receiver.requiredPointUses.length||actualUses.length!==required.size||
+        actualUses.some(use=>!required.delete(key(use.target.site,use.role)))||required.size)return invalid()
+    }
+    origin={position:{x:row.point.x,y:row.point.y},leaf:proof.origin,occurrence}
   }
+  if(receiver&&(!proof.origin||proof.leaves.some(leaf=>leaf.receiverSite!==receiver.site)))return invalid()
   // Own detached immutable data, not the mutable public result or old
   // Canvas data. Snapshot while the actual accepted session is current.
   return captureFormalPreparation({identity,designationId:declaration.id,layout,paths,origin,preparationSeal,artifactFingerprint}).owned

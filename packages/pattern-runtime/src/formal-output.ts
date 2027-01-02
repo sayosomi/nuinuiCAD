@@ -62,9 +62,9 @@ function requireCurrent(declaration:FormalOutputDeclaration,identity:ExecutionId
 // or callback and returns no output permission.
 export function discoverFormalOutput(declaration:FormalOutputDeclaration,state:FormalHostState):FormalDiscovery{
   const selected=declarationCopy(declaration),snapshot=savedSnapshot(selected,state)
-  if(selected.layout)inspectFormalLayoutRoot(snapshot,selected.root,selected.layout)
-  else inspectFormalOutputRoot(snapshot,selected.root)
+  if(!selected.layout)inspectFormalOutputRoot(snapshot,selected.root)
   const identity=inspectPatternIdentity(snapshot,selected.root)
+  if(selected.layout)inspectFormalLayoutRoot(snapshot,selected.root,selected.layout,identity)
   const result=Object.freeze({kind:'formal-output' as const,declaration:selected,identity,exportEligible:false as const})
   discoveries.set(result,{declaration:selected,identity})
   return result
@@ -81,7 +81,7 @@ export async function prepareFormalComputation(discovery:FormalDiscovery,current
   while(snapshot.files.some(file=>file.path===root))root='_'+root
   // Relative import spelling is a compiler-owned literal. An author file
   // with that synthetic name never replaces the selected saved root.
-  const selection=declaration.layout&&inspectFormalLayoutRoot(snapshot,declaration.root,declaration.layout)
+  const selection=declaration.layout&&inspectFormalLayoutRoot(snapshot,declaration.root,declaration.layout,identity)
   const imports='const formalDesignation='+JSON.stringify(declaration.id)+'\nimport {canvas,definePart} from "@nuinuicad/sdk"\nimport {'+declaration.root.exportName+' as designatedRoot} from '+JSON.stringify('./'+declaration.root.file)+'\n'
   const source=selection?imports+'const SelectedBox=definePart({draw:()=>{const receiver=designatedRoot({});return {drawing:{'+
     [...selection.leaves,...(selection.origin?[selection.origin]:[])].map(leaf=>leaf.slot+':receiver.'+leaf.publicPath.join('.')).join(',')+
@@ -107,6 +107,13 @@ export async function prepareFormalComputation(discovery:FormalDiscovery,current
     const callSites=new Set(plan.calls.map(call=>call.id))
     if(roots.length!==1||[...selection.leaves,...(selection.origin?[selection.origin]:[])].some(leaf=>!callSites.has(leaf.site)))
       throw Error('Unproven formal Layout executable selection')
+    if(selection.receiver){
+      const receiver=selection.receiver,call=plan.calls.find(c=>c.id===receiver.site)
+      if(!call||call.operation!=='part'||call.definition?.file!==receiver.definition.file||
+        call.definition.range.start!==receiver.definition.range.start||call.definition.range.end!==receiver.definition.range.end||
+        !plan.slots.includes(receiver.inputSlot)||!callSites.has(receiver.callerPointSite)||receiver.requiredPointUses.some(use=>!callSites.has(use.site)))
+        throw Error('Unproven formal Layout parameterized receiver')
+    }
     layoutProof={...selection,rootCallSite:roots[0]!.id}
   }
   const captured=captureFormalPreparation({kind:'formal-computation' as const,declaration,identity,execution,...(layoutProof?{layoutProof}:{}),exportEligible:false as const})
