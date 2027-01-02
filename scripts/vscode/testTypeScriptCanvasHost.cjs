@@ -4689,6 +4689,8 @@ const testPointCreateMenu=async()=>{
 }
 
 const testNumericWrapperDrag=async()=>{
+  const privateRead=process.env.NUI_TS_PRIVATE_WRAPPER==='1'
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('numeric-wrapper-drag.ts'),initial=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0)
   assert.ok(!view.diagnostic,view.diagnostic)
@@ -4698,6 +4700,11 @@ const testNumericWrapperDrag=async()=>{
   const roster=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='draggableRosterObserved'&&o.generation===view.generation),'actual wrapper draggable roster')
   assert.ok(roster.paths.some(path=>path.join('.')==='tip'),JSON.stringify(roster))
   write({step:'wrapped actual drag ready',zoom:view.viewport.zoom,roster:roster.paths})
+  if(privateRead){
+    const held=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).findLast(o=>o.type==='numericDragFrame'&&Math.abs(o.values.dx-12)<.11&&Math.abs(o.values.dy-8)<.11),'actual wrapped native held geometry')
+    assert.equal(held.selectiveNativeCalls,3);assert.equal(doc.getText(),initial);assert.equal(doc.version,version)
+    write({step:'wrapped held current frame'})
+  }
   await until(()=>fs.existsSync(path.join(root,'wrapped-pointer-complete')),'real wrapped pointer drag delivered')
   await until(()=>doc.getText()!==initial,'one actual wrapped drag edit')
   const after=await renderedAfter(view.generation)
@@ -4707,6 +4714,14 @@ const testNumericWrapperDrag=async()=>{
   const changed=initial.replace('/* keep */3','/* keep */'+String(point.x)).replace('n(4,{step:1,max:5})','n('+String(point.y)+',{step:1,max:5})')
   assert.equal(doc.getText(),changed,'exact inner literal edits; wrapper/options/comment preserved')
   assert.equal(doc.version,version+1)
+  if(privateRead){
+    const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'wrapped cancel Canvas active');write({step:'wrapped cancel ready'})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragFrame'),'actual wrapped cancel held geometry')
+    write({step:'wrapped cancel held'});await until(()=>fs.existsSync(path.join(root,'wrapped-cancel-complete')),'wrapped Escape delivered')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragCancelled'),'wrapped actual cancellation')
+    assert.equal(doc.getText(),changed);assert.equal(doc.version,version+1)
+  }
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===changed)
   // A subsequent Source Step toward its authored interval clamps to the
@@ -4722,8 +4737,21 @@ const testNumericWrapperDrag=async()=>{
   assert.equal(doc.version,beforeStep+1)
   await cmd('nuinuiCAD.openCanvas');const final=await renderedAfter(0)
   assert.deepEqual(final.geometry.find(g=>g.path.join('.')==='tip').point,{x:5,y:point.y})
-  write({step:'actual wrapped Canvas drag ignores Source Step bounds, exact one-edit wrapper preservation Undo/Redo, Source Step inward clamp and fresh geometry PASS',point})
+  if(privateRead){
+    const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length,prior=doc.getText(),staleVersion=doc.version
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'wrapped stale Canvas active');write({step:'wrapped stale ready'})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragFrame'),'actual wrapped stale held geometry')
+    const at=prior.indexOf('point(1/0,0)'),range=new vscode.Range(doc.positionAt(at),doc.positionAt(at+'point(1/0,0)'.length))
+    const away=new vscode.WorkspaceEdit();away.replace(doc.uri,range,'point(2/0,0)');assert.equal(await vscode.workspace.applyEdit(away),true)
+    const back=new vscode.WorkspaceEdit();back.replace(doc.uri,range,'point(1/0,0)');assert.equal(await vscode.workspace.applyEdit(back),true)
+    write({step:'wrapped stale held'});await until(()=>fs.existsSync(path.join(root,'wrapped-stale-complete')),'wrapped stale mouse released')
+    const current=await renderedAfter(final.generation);assert.ok(!current.diagnostic)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,staleVersion+2)
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='numericDragCommit').length,0)
+  }
+  write({step:'actual wrapped Canvas drag ignores Source Step bounds, exact one-edit wrapper preservation Undo/Redo, Source Step inward clamp and fresh geometry PASS',point,privateRead})
   await cmd('workbench.action.closeAllEditors')
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
 const testNumericMetadataSource=async()=>{
   assert.equal(vscode.env.language,process.env.NUI_TS_NUMERIC_LOCALE??'en')

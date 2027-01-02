@@ -105,7 +105,7 @@ export class TypeScriptSelectiveCartesianDrag extends DragController<NumericDrag
       throw Error('Selective Cartesian motion requires a private motion artifact')
     const roles=motion.operands.map(o=>cartesianRole(o.role))
     if(motion.operands.some(o=>!Object.is(original[cartesianRole(o.role)],observedMotionNumber(o.original)))||!Number.isFinite(original.dx)||!Number.isFinite(original.dy))throw Error('Selective motion baseline mismatch')
-    super(session,pattern,wasm,geometry,callbacks,original,sameCartesian,values=>(['dx','dy'] as const).every(role=>Number.isFinite(values[role])&&(roles.includes(role)||Object.is(values[role],original[role]))))
+    super(session,pattern,wasm,geometry,callbacks,original,sameCartesian,values=>(['dx','dy'] as const).every(role=>Number.isFinite(values[role])&&(roles.includes(role)||Object.is(values[role],original[role]))),!!motion.wrapped)
   }
 }
 // Use the ordinary polar gesture math and scheduler, but keep the exact

@@ -10,7 +10,7 @@ import { expressionStep, uniqueStepOccurrence, type ExpressionStep } from './exp
 import ts from 'typescript'
 import { createHash } from 'node:crypto'
 import { sourceFingerprint } from './dependencies.ts'
-import {admitsNumericWrapper,numericWrapperProofFor,unwrapReturnExpression,type ArgumentEdit,type ArgumentSite,type SourceSites,type Span,type CallSite} from './source-sites.ts'
+import {admitsNumericWrapper,numericWrapperProofFor,unwrapReturnExpression,type ArgumentEdit,type ArgumentSite,type SourceSites,type Span,type CallSite,type NumericWrapperProof} from './source-sites.ts'
 import {literalNumericMetadata,type NumericMetadata,type NumericLiteral as MetadataLiteral} from './numeric-metadata-syntax.ts'
 import type { ReusableCanvasProof } from './reuse-proof.ts'
 import { sourceReferenceKind } from './source-operation.ts'
@@ -52,9 +52,10 @@ export type CertifiedDragTarget = Readonly<StaticDragTarget & Pick<NumericDragTa
 // writable range is its separately certified inner literal. Reparse the
 // complete authored argument and compare all metadata spans, not just a
 // supplied numeric value or a coincidentally equal option.
-function wrappedArgument(text:string,arg:ArgumentSite,proof?:{file:string;proof:ReusableCanvasProof}):{literal:MetadataLiteral;wrapper:WrappedArgument}|undefined{
+type WrapperAuthority={file:string;proof:ReusableCanvasProof}|{file:string;numericProof:NumericWrapperProof}
+function wrappedArgument(text:string,arg:ArgumentSite,proof?:WrapperAuthority):{literal:MetadataLiteral;wrapper:WrappedArgument}|undefined{
   const metadata=arg.numericMetadata
-  if(!metadata||arg.kind!=='expression'||proof&&!proof.proof.numericCalls?.has(proof.file+':'+metadata.call.start+':'+metadata.call.end))return
+  if(!metadata||arg.kind!=='expression'||proof&&('proof' in proof?!proof.proof.numericCalls?.has(proof.file+':'+metadata.call.start+':'+metadata.call.end):!admitsNumericWrapper(proof.numericProof,proof.file,text,metadata.call)))return
   const raw=text.slice(arg.value.start,arg.value.end)
   const file=ts.createSourceFile('literal.ts','('+raw+')',ts.ScriptTarget.Latest,true),statement=file.statements[0]
   if(file.statements.length!==1||!statement||!ts.isExpressionStatement(statement)||!ts.isParenthesizedExpression(statement.expression))return
@@ -73,7 +74,7 @@ function wrappedArgument(text:string,arg:ArgumentSite,proof?:{file:string;proof:
 }
 // Use the TypeScript literal syntax, including an explicit sign, and reject
 // formulas, comments, non-finite numbers and assumed argument positions.
-function numericLiteral(text:string,arg:ArgumentSite,overrideRole?:keyof BezierDragValues|'station',proof?:{file:string;proof:ReusableCanvasProof}):StationLiteral|DragLiteral|PolarLiteral|BezierLiteral|undefined{
+function numericLiteral(text:string,arg:ArgumentSite,overrideRole?:keyof BezierDragValues|'station',proof?:WrapperAuthority):StationLiteral|DragLiteral|PolarLiteral|BezierLiteral|undefined{
   if(arg.type!=='number'||arg.shorthand||!overrideRole&&!['x','y','dx','dy','angle','distance'].includes(arg.role)
     ||arg.value.start<0||arg.value.end<=arg.value.start||arg.value.end>text.length)return undefined
   const wrapped=wrappedArgument(text,arg,proof)
@@ -256,17 +257,16 @@ function endpointOrigins(uses:readonly SourceUse[],output:SourceOutput,rows:read
 // static invocation graph. Neither authority is invented by Canvas labels.
 // Shared exact direct-coordinate parser for both ordinary and private
 // Cartesian target admission. Fixed expressions are not writable.
-export function cartesianDragLiterals(call:CallSite,text:string,proof?:ReusableCanvasProof):{dx:DragLiteral|undefined;dy:DragLiteral|undefined}|undefined{
+export function cartesianDragLiterals(call:CallSite,text:string,proof?:ReusableCanvasProof,privateWrapper?:NumericWrapperProof):{dx:DragLiteral|undefined;dy:DragLiteral|undefined}|undefined{
   if(call.operation!=='point'&&call.operation!=='offset')return
   const dxArg=call.arguments.find(a=>a.role===(call.operation==='point'?'x':'dx'))
   const dyArg=call.arguments.find(a=>a.role===(call.operation==='point'?'y':'dy'))
   if(!dxArg||!dyArg||dxArg.type!=='number'||dyArg.type!=='number'||
     dxArg.value.start<dyArg.value.end&&dyArg.value.start<dxArg.value.end)return
-  // The experimental selective Cartesian lane owns only direct bare
-  // literal spans. Ordinary certified drag can additionally use a wrapper
-  // only when its actual call was admitted by the static reuse proof.
-  const literal=(argument:ArgumentSite)=>!proof&&argument.numericMetadata?undefined:
-    numericLiteral(text,argument,undefined,proof?{file:call.file,proof}:undefined) as DragLiteral|undefined
+  // Each lane may use metadata only with its own compiler-owned call proof.
+  // Bare literal behavior and the ordinary reuse proof remain independent.
+  const literal=(argument:ArgumentSite)=>!proof&&!privateWrapper&&argument.numericMetadata?undefined:
+    numericLiteral(text,argument,undefined,proof?{file:call.file,proof}:privateWrapper?{file:call.file,numericProof:privateWrapper}:undefined) as DragLiteral|undefined
   return {dx:literal(dxArg),dy:literal(dyArg)}
 }
 

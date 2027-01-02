@@ -21,12 +21,12 @@ export type PrivateDraftScope=Readonly<{prior:ExecutionIdentity;draft:ExecutionI
 export type SelectiveSourcePublicPath=Readonly<{definition:import('./source-sites.ts').Definition;members:readonly string[];fieldSlots:readonly string[];site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[]}>
 export type SelectiveSourceRecordPath=Readonly<{binding:string;members:readonly string[];fieldSlots:readonly string[];site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[]}>
 export type SelectiveSourceAlias=Readonly<{binding:string;site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[];fieldSlots?:readonly string[]}>
-// A separate private transient lane: 1–2 canonical numeric literals in
-// one demanded Cartesian construction. It is never an author edit permit.
+// Separate private transient lanes for bounded 1–2 canonical numeric
+// literals in one demanded construction. They never grant author edits.
 export type SelectiveMotionRole='x'|'y'|'dx'|'dy'|'angle'|'distance'|'ratio'
 export type SelectiveMotionRequest=Readonly<{site:string;roles:readonly SelectiveMotionRole[];path:readonly string[]}>
-export type SelectiveMotionOperand=Readonly<{role:SelectiveMotionRole;range:import('./source-sites.ts').Span;original:number|'-0'}>
-export type SelectiveMotionPlan=Omit<SelectiveMotionRequest,'roles'>&Readonly<{file:string;operands:readonly SelectiveMotionOperand[];frames:readonly string[];presentation?:true;polar?:true;between?:true}>
+export type SelectiveMotionOperand=Readonly<{role:SelectiveMotionRole;range:import('./source-sites.ts').Span;original:number|'-0';wrapper?:Readonly<{argument:import('./source-sites.ts').Span;call:import('./source-sites.ts').Span}>}>
+export type SelectiveMotionPlan=Omit<SelectiveMotionRequest,'roles'>&Readonly<{file:string;operands:readonly SelectiveMotionOperand[];frames:readonly string[];presentation?:true;polar?:true;between?:true;wrapped?:true}>
 export type MotionNumber=number|'-0'
 export const cartesianRole=(role:SelectiveMotionRole):'dx'|'dy'=>{
   if(role==='angle'||role==='distance'||role==='ratio')throw Error('Non-Cartesian motion role')

@@ -1347,14 +1347,14 @@ window.addEventListener('message',async event=>{
     const visibleMotionTarget=(items:readonly CanvasGeometry[])=>styleVisibleGeometry(items,motionPresentation,motionLayer?.presentation)
       .some(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(drag.selected.path))
     const motionViewCurrent=()=>activeDrag===drag&&presentation===motionPresentation&&layerFrame===motionLayer
-    const motionRunner=motion?.presentation||motion?.polar||motion?.between?{run:async(pattern:PreparedPattern,wasm:Uint8Array,input:unknown):Promise<ExecutionResult>=>{
+    const motionRunner=motion?.presentation||motion?.polar||motion?.between||motion?.wrapped?{run:async(pattern:PreparedPattern,wasm:Uint8Array,input:unknown):Promise<ExecutionResult>=>{
       if(!motionViewCurrent()||!visibleMotionTarget(geometry))return {status:'error',diagnostic:'Selective motion target is not current and visible'}
       const result=await retained.run(pattern,wasm,input,{motionPredecessor:{session,result:drag.privateResult!}})
       if(!motionViewCurrent())return {status:'cancelled'}
       if(result.status==='success'&&(!result.canvasGeometry||!visibleMotionTarget(result.canvasGeometry)))return {status:'error',diagnostic:'Selective motion target is not current and visible'}
       return result
     },stop:()=>retained.stop()}:retained
-    if(motion?.polar||motion?.between)drag.directMotionSession=retained
+    if(motion?.polar||motion?.between||motion?.wrapped)drag.directMotionSession=retained
     drag.runner=motion?.between&&drag.station?new TypeScriptSelectiveBetweenDrag(motionRunner,prepared,artifact,drag.originalGeometry,drag.station.original,callbacks):motion?.polar&&drag.polar?new TypeScriptSelectivePolarDrag(motionRunner,prepared,artifact,drag.originalGeometry,drag.polar.original,callbacks):motion&&drag.original?new TypeScriptSelectiveCartesianDrag(motionRunner,prepared,artifact,drag.originalGeometry,drag.original,callbacks):drag.curveSide?new TypeScriptCurveSideStep(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.tangent?new TypeScriptTangentDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):prepared.stationDragTarget?new TypeScriptStationDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.bezier?new TypeScriptBezierDrag(retained,prepared,artifact,drag.originalGeometry,callbacks):drag.polar?new TypeScriptPolarDrag(retained,prepared,artifact,drag.originalGeometry,callbacks)
       :new TypeScriptNumericDrag(retained,prepared,artifact,drag.originalGeometry,callbacks)
     drag.runner.start();updateNumericDrag(drag,drag.delta,drag.rawDelta)
@@ -1378,7 +1378,10 @@ window.addEventListener('message',async event=>{
     const privateBetweenVerified=!!(edit&&directSession&&directFrame&&drag.privateResult&&drag.station&&drag.selectiveRoles&&'station' in drag.final.values&&edit.operands.length===1&&edit.operands[0]!.role===drag.selectiveRoles[0]&&
       Object.is(drag.station.original.station,observedMotionNumber(edit.operands[0]!.original))&&Object.is(drag.final.values.station,observedMotionNumber(edit.operands[0]!.value))&&
       session.verifySelectiveBetweenEdit(drag.privateResult,directSession,directFrame,proof,result,edit.edits))
-    const privateVerified=privatePolarVerified||privateBetweenVerified||!!(edit&&drag.selectiveRoles&&drag.privateResult&&drag.original&&'dx' in drag.final.values&&
+    const privateWrappedVerified=!!(edit&&directSession&&directFrame&&drag.privateResult&&drag.original&&drag.selectiveRoles&&'dx' in drag.final.values&&edit.operands.length===drag.selectiveRoles.length&&
+      edit.operands.every((o,i)=>o.role===drag.selectiveRoles![i]&&Object.is(drag.original![cartesianRole(o.role)],observedMotionNumber(o.original))&&Object.is((drag.final!.values as NumericDragValues)[cartesianRole(o.role)],observedMotionNumber(o.value)))&&
+      session.verifySelectiveWrappedEdit(drag.privateResult,directSession,directFrame,proof,result,edit.edits,drag.selected,edit.operands.map(o=>({role:o.role,original:observedMotionNumber(o.original),value:observedMotionNumber(o.value)}))))
+    const privateVerified=privatePolarVerified||privateBetweenVerified||privateWrappedVerified||!!(!directSession&&edit&&drag.selectiveRoles&&drag.privateResult&&drag.original&&'dx' in drag.final.values&&
       edit.operands.length===drag.selectiveRoles.length&&edit.operands.every((o,i)=>o.role===drag.selectiveRoles![i]&&
       Object.is(drag.original![cartesianRole(o.role)],observedMotionNumber(o.original))&&
       Object.is((drag.final!.values as NumericDragValues)[cartesianRole(o.role)],observedMotionNumber(o.value)))&&

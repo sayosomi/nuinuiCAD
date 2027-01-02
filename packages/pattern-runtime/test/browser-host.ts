@@ -7,6 +7,7 @@ import {TypeScriptSelectiveCartesianDrag} from '../../../src/vscode/typeScriptNu
 import type {CanvasGeometry,NumericDragValues} from '@nuinuicad/sdk/development'
 import type { ArgumentEdit } from '../src/source-sites.ts'
 import type { SelectiveCartesianValue } from '../src/selective-motion.ts'
+import {observedMotionNumber} from '../src/contracts.ts'
 import type { ExecutionAuthority, PreparedPattern, PrivateDraftScope } from '../src/contracts.ts'
 
 // CDP serializing each byte as a JS number is very expensive. This is
@@ -54,7 +55,11 @@ const host = {
     const base=make(before),transient=make(motion),candidate=make(after),oracle=ordinary.map(make),artifact=decodeFixtureArtifact(wasm)
     try{
       const initial=await base.run(before,artifact,{})
-      const verify=(frame:import('../src/contracts.ts').ExecutionResult,next:import('../src/contracts.ts').ExecutionResult,changes:readonly ArgumentEdit[])=>motion.selective?.motion?.between?base.verifySelectiveBetweenEdit(initial,transient,frame,candidate,next,changes):base.verifySelectivePolarEdit(initial,transient,frame,candidate,next,changes)
+      const verify=(frame:import('../src/contracts.ts').ExecutionResult,next:import('../src/contracts.ts').ExecutionResult,changes:readonly ArgumentEdit[])=>{
+        const plan=motion.selective?.motion
+        if(plan?.wrapped){const selected=base.selectiveReadContext(initial)?.outputs.find(o=>JSON.stringify(o.path)===JSON.stringify(plan.path));return !!selected&&base.verifySelectiveWrappedEdit(initial,transient,frame,candidate,next,changes,selected,plan.operands.map((o,i)=>({role:o.role,original:observedMotionNumber(o.original),value:observedMotionNumber(vectors.at(-1)![i]!)})))}
+        return plan?.between?base.verifySelectiveBetweenEdit(initial,transient,frame,candidate,next,changes):base.verifySelectivePolarEdit(initial,transient,frame,candidate,next,changes)
+      }
       const absent=await transient.run(motion,artifact,{values:vectors[0]})
       const wrongArtifact=artifact.slice();wrongArtifact[wrongArtifact.length-1]=wrongArtifact[wrongArtifact.length-1]!^1
       const alteredArtifact=await transient.run(motion,wrongArtifact,{values:vectors[0]},{motionPredecessor:{session:base,result:initial}})
@@ -67,13 +72,15 @@ const host = {
       const final=await candidate.run(after,artifact,{})
       const last=frames.at(-1)!.result
       const verified=verify(last,final,edits)
+      const plan=motion.selective?.motion,selected=plan&&base.selectiveReadContext(initial)?.outputs.find(o=>JSON.stringify(o.path)===JSON.stringify(plan.path))
+      const genericWrapperAccepted=!!(plan?.wrapped&&selected&&base.verifySelectiveCartesianEdit(initial,candidate,final,edits,selected,plan.operands.map((o,i)=>({role:o.role,original:observedMotionNumber(o.original),value:observedMotionNumber(vectors.at(-1)![i]!)}))))
       const wrongValue=verify(last,final,edits.map((edit,i)=>i?edit:{...edit,newText:'999'}))
       const missing=verify(last,final,edits.slice(1))
       const earlier=verify(frames[0]!.result,final,edits)
       base.stop()
       const retired=verify(last,final,edits)
       const stale=await transient.run(motion,artifact,{values:vectors[0]},{motionPredecessor:{session:base,result:initial}})
-      return {initial,absent,alteredArtifact,frames,final,verified,wrongValue,missing,earlier,retired,stale}
+      return {initial,absent,alteredArtifact,frames,final,verified,genericWrapperAccepted,wrongValue,missing,earlier,retired,stale}
     }finally{base.stop();transient.stop();candidate.stop();oracle.forEach(s=>s.stop())}
   },
   fixtureArtifactProof: async (encoded:string)=>{

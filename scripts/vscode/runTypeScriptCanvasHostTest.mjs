@@ -1265,6 +1265,14 @@ const Drawing=definePart(()=>{
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
+if(testScenario==='numericWrapperDrag'&&process.env.NUI_TS_PRIVATE_WRAPPER==='1')writeFileSync(join(workspace,'numeric-wrapper-drag.ts'),`import {canvas,definePart,point,numeric as n} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const origin=point(0,0),anchor=point(40,30),cold=point(1/0,0)
+  const tip=point(n((/* keep */3),{step:2,min:0,max:5}),n(4,{step:1,max:5}))
+  return {drawing:{tip,origin,anchor}}
+}})
+export const view=canvas({draw:()=>Drawing({})})
+`)
 const numericJapanese=testScenario==='numericMetadataSource'&&process.env.NUI_TS_NUMERIC_LOCALE==='ja'
 if(numericJapanese){
   // A real localized workbench, not merely translated test labels.
@@ -1545,8 +1553,21 @@ try{
     const box=await canvas.boundingBox();assert.ok(box)
     await canvas.focus()
     await window.mouse.move(box.x+point.x,box.y+point.y)
-    await window.mouse.down();await window.mouse.move(box.x+point.x+9*ready.zoom,box.y+point.y-4*ready.zoom,{steps:8});await window.mouse.up()
+    await window.mouse.down();await window.mouse.move(box.x+point.x+9*ready.zoom,box.y+point.y-4*ready.zoom,{steps:8})
+    if(process.env.NUI_TS_PRIVATE_WRAPPER==='1')await waitCommandStep('wrapped held current frame')
+    await window.mouse.up()
     writeFileSync(join(workspace,'wrapped-pointer-complete'),'ok')
+    if(process.env.NUI_TS_PRIVATE_WRAPPER==='1'){
+      for(const action of ['cancel','stale']){
+        await waitCommandStep('wrapped '+action+' ready')
+        await window.bringToFront();await canvas.focus()
+        const p=await label.evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8})),b=await canvas.boundingBox();assert.ok(b)
+        await window.mouse.move(b.x+p.x,b.y+p.y);await window.mouse.down();await window.mouse.move(b.x+p.x+20,b.y+p.y-15,{steps:5})
+        await waitCommandStep('wrapped '+action+' held')
+        if(action==='cancel')await window.keyboard.press('Escape')
+        await window.mouse.up();writeFileSync(join(workspace,'wrapped-'+action+'-complete'),'ok')
+      }
+    }
   }
   // Focus emulation is on the workbench. The nested document can report
   // hasFocus() false until the first key even with the canvas active.

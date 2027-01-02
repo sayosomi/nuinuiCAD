@@ -23,7 +23,7 @@ export {indexNumericSource,selectNumericSource,advanceNumericSourceReceipt,obser
 export type {NumericSourceSyntaxIndex,NumericSourceScope,NumericSourceReceipt,NumericSourceSelection} from './numeric-source.ts'
 export type {NumericMetadata,NumericLiteral,NumericOptionName} from './numeric-metadata-syntax.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
-import { analyzeSourceSites, analyzeCanvasSourceSites, numericWrapperProofFor, discoverCanvasEntries, programInputsCurrent, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
+import { analyzeSourceSites, analyzeCanvasSourceSites, numericWrapperProofFor,numericWrapperGraphCurrent, discoverCanvasEntries, programInputsCurrent, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
 import type { SourceSites, Span, ArgumentEdit, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange, CanvasSourceDiscovery } from './source-sites.ts'
 import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
 import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind, privateReferenceCandidateKind, privatePairCenterBinding } from './reference-pick.ts'
@@ -315,19 +315,19 @@ type PrepareOptions = Readonly<{ onCanvasDiscovery?:(data:CanvasSourceDiscovery)
 // final proposal. It never becomes a serialized pattern or source authority.
 type DemandProgramReceipt={program:ts.Program;identity:ExecutionIdentity;sources:ReadonlyMap<string,string>}
 const motionPrograms=new WeakMap<PreparedPattern,DemandProgramReceipt&{motion:SelectiveMotionPlan}>()
-// Keep the exact compiler-owned polar final preparation separate from the
+// Keep the exact compiler-owned direct motion final preparation separate from the
 // browser's three-live-receipt comparison. A caller-owned structural copy
 // cannot establish the compiler half of a future native write transaction.
-const directFinalPreparations=new WeakMap<PreparedPattern,{motion:PreparedPattern;edits:readonly ArgumentEdit[]}>()
-function consumePrivateDirectFinalPreparation(operation:'polar'|'between',motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){
-  if(!motion.selective?.motion?.[operation])return false
+const directFinalPreparations=new WeakMap<PreparedPattern,{operation:'polar'|'between'|'wrapped';motion:PreparedPattern;motionPlan:SelectivePlan;candidatePlan:SelectivePlan;edits:readonly ArgumentEdit[]}>()
+function consumePrivateDirectFinalPreparation(operation:'polar'|'between'|'wrapped',motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){
   const proof=directFinalPreparations.get(candidate)
-  if(!proof||proof.motion!==motion||!isDeepStrictEqual(proof.edits,edits))return false
+  if(!proof||proof.operation!==operation||proof.motion!==motion||!isDeepStrictEqual(proof.edits,edits)||!isDeepStrictEqual(proof.motionPlan,motion.selective)||!isDeepStrictEqual(proof.candidatePlan,candidate.selective))return false
   directFinalPreparations.delete(candidate)
   return true
 }
 export function consumePrivatePolarFinalPreparation(motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){return consumePrivateDirectFinalPreparation('polar',motion,candidate,edits)}
 export function consumePrivateBetweenFinalPreparation(motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){return consumePrivateDirectFinalPreparation('between',motion,candidate,edits)}
+export function consumePrivateWrappedFinalPreparation(motion:PreparedPattern,candidate:PreparedPattern,edits:readonly ArgumentEdit[]){return consumePrivateDirectFinalPreparation('wrapped',motion,candidate,edits)}
 // One current normal compiler-owned plan can seed successive gestures if
 // every input remains identical. Weak keys do not retain historical plans.
 const readPrograms=new WeakMap<SelectivePlan,DemandProgramReceipt>()
@@ -344,10 +344,15 @@ export async function prepareSelectiveMotion(plan:SelectivePlan,snapshot:Pattern
 export async function prepareSelectiveMotionFinal(prepared:PreparedPattern,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,edits:readonly ArgumentEdit[]){
   const receipt=motionPrograms.get(prepared)
   motionPrograms.delete(prepared)
+  // Capture before the first await. Neither caller mutation of an edit
+  // entry nor a changed nested plan may retroactively mint final custody.
+  const capturedEdits=structuredClone(edits),directOperation=receipt?.motion.polar?'polar':receipt?.motion.between?'between':receipt?.motion.wrapped?'wrapped':undefined
+  const capturedMotion=directOperation&&prepared.selective?structuredClone(prepared.selective):undefined
+  if(directOperation&&(!capturedMotion||!isDeepStrictEqual(capturedMotion.motion,receipt?.motion)))throw Error('Unproven private '+directOperation+' final source edit')
   const options={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
   if(receipt){
     const sources=fileMap(snapshot.files),next=identityFor(snapshot,entry,sources),old=receipt.sources.get(receipt.motion.file)
-    const sorted=[...edits].sort((a,b)=>a.range.start-b.range.start)
+    const sorted=[...capturedEdits].sort((a,b)=>a.range.start-b.range.start)
     const exact=authorized(authority,next)&&receipt.identity.projectId===next.projectId&&receipt.identity.entry.file===entry.file&&receipt.identity.entry.exportName===entry.exportName&&
       !snapshot.dependencies.length&&sorted.length>=1&&sorted.length<=receipt.motion.operands.length&&old!==undefined&&
       sorted.every((edit,index)=>edit.file===receipt.motion.file&&receipt.motion.operands.some(operand=>edit.range.start===operand.range.start&&edit.range.end===operand.range.end)&&
@@ -358,11 +363,11 @@ export async function prepareSelectiveMotionFinal(prepared:PreparedPattern,snaps
     // exact unmodified compiler inputs, never the old plan or source proof.
     if(exact&&programInputsCurrent(receipt.program,receipt.sources,readSdk())){
       const candidate=await preparePatternOwned(snapshot,entry,authority,options,undefined,receipt.program)
-      if(receipt.motion.polar||receipt.motion.between)directFinalPreparations.set(candidate,{motion:prepared,edits:structuredClone(edits)})
+      if(directOperation&&capturedMotion&&candidate.selective)directFinalPreparations.set(candidate,{operation:directOperation,motion:prepared,motionPlan:capturedMotion,candidatePlan:structuredClone(candidate.selective),edits:capturedEdits})
       return candidate
     }
   }
-  if(prepared.selective?.motion?.polar||prepared.selective?.motion?.between)throw Error('Unproven private '+(prepared.selective.motion.polar?'polar':'between')+' final source edit')
+  if(directOperation||prepared.selective?.motion?.polar||prepared.selective?.motion?.between||prepared.selective?.motion?.wrapped)throw Error('Unproven private '+(directOperation??(prepared.selective?.motion?.polar?'polar':prepared.selective?.motion?.between?'between':'wrapped'))+' final source edit')
   return preparePatternOwned(snapshot,entry,authority,options)
 }
 
@@ -567,6 +572,8 @@ function selectiveCartesianResolver(plan:SelectivePlan,snapshot:PatternSnapshot,
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   const sites=plan.sourceObservationSites
   if(!sites||plan.motion||plan.sourceGroups?.length||!privateDemandCartesianMotionGraph(sites,!!plan.styleRevision)||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
+  const wrapper=plan.presentationSites?undefined:numericWrapperProofFor(sites,identity)
+  const wrapperProof=wrapper&&readPrograms.has(plan)&&numericWrapperGraphCurrent(wrapper,sources,entry)?wrapper:undefined
   const paths=new Map(plan.sourceUniquePaths?.map(row=>[row.site,row.frames]))
   const calls=new Map(sites.calls.filter(call=>call.operation==='point'||call.operation==='offset').map(call=>[call.id,call]))
   const hashes=new Map<string,string>(),literalCache=new Map<string,ReturnType<typeof cartesianDragLiterals>>()
@@ -580,7 +587,7 @@ function selectiveCartesianResolver(plan:SelectivePlan,snapshot:PatternSnapshot,
     const hash=hashes.get(call.file)??createHash('sha256').update(text).digest('hex')
     hashes.set(call.file,hash)
     if(hash!==call.fileHash)return
-    if(!literalCache.has(call.id))literalCache.set(call.id,cartesianDragLiterals(call,text))
+    if(!literalCache.has(call.id))literalCache.set(call.id,cartesianDragLiterals(call,text,undefined,wrapperProof))
     const available=literalCache.get(call.id)
     if(!available)return
     const literals=onlyRole?{dx:onlyRole==='dx'?available.dx:undefined,dy:onlyRole==='dy'?available.dy:undefined}:available

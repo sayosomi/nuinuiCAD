@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, consumePrivatePolarFinalPreparation, consumePrivateBetweenFinalPreparation, selectiveCartesianRoster, selectiveCartesianTarget, selectivePolarRoster, selectivePolarTarget, selectiveBetweenTarget, selectiveBetweenRoster, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, consumePrivatePolarFinalPreparation, consumePrivateBetweenFinalPreparation, consumePrivateWrappedFinalPreparation, selectiveCartesianRoster, selectiveCartesianTarget, selectivePolarRoster, selectivePolarTarget, selectiveBetweenTarget, selectiveBetweenRoster, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -5311,7 +5311,7 @@ export const view=canvas({draw:()=>Draw({})})
   assert.deepEqual((await page.evaluate(()=>window.patternTest.stats())).traffic,[{requests:3,responses:3}])
 }))
 
-test('private Cartesian motion advertises only bare axes beside transparent numeric wrappers',()=>withSourceWorker(async page=>{
+test('private Cartesian compiler only admits canonical wrappers from its exact owned checked plan',()=>withSourceWorker(async page=>{
   const text=`import {canvas,definePart,point,numeric} from '@nuinuicad/sdk'
 const Draw=definePart({draw:()=>{
   const mark=point(numeric(1,{step:1}),2)
@@ -5329,13 +5329,14 @@ export const view=canvas({draw:()=>Draw({})})
   const plan=before.selective!,outputs=observedSourceOutputs(rendered.demand!)!
   const mark=outputs.find(o=>o.path.join('.')==='mark')!,fixed=outputs.find(o=>o.path.join('.')==='fixed')!
   assert.ok(mark&&fixed)
-  assert.deepEqual(selectiveCartesianRoster(plan,snapshot,entry,authority,outputs),[['mark']])
-  const target=selectiveCartesianTarget(plan,snapshot,entry,authority,mark)!
+  assert.deepEqual(selectiveCartesianRoster(plan,snapshot,entry,authority,outputs),[['mark'],['fixed']])
+  assert.deepEqual(selectiveCartesianRoster(structuredClone(plan),snapshot,entry,authority,outputs),[['mark']])
+  const target=selectiveCartesianTarget(plan,snapshot,entry,authority,mark,'dy')!
   assert.deepEqual(target.request.roles,['y']);assert.deepEqual(target.target.writable,['dy'])
   assert.equal(target.target.dx,undefined)
-  assert.equal(selectiveCartesianTarget(plan,snapshot,entry,authority,mark,'dx'),undefined)
-  assert.equal(selectiveCartesianTarget(plan,snapshot,entry,authority,fixed),undefined)
-  await assert.rejects(prepareSelectiveMotion(plan,snapshot,entry,authority,{...target.request,roles:['x']}),/Unproven selective numeric motion literal/)
+  assert.ok(selectiveCartesianTarget(plan,snapshot,entry,authority,mark,'dx')?.target.dx?.wrapper)
+  assert.equal(selectiveCartesianTarget(structuredClone(plan),snapshot,entry,authority,mark,'dx'),undefined)
+  assert.deepEqual(selectiveCartesianTarget(plan,snapshot,entry,authority,fixed)?.request.roles,['x','y'])
   const motion=await prepareSelectiveMotion(plan,snapshot,entry,authority,target.request)
   assert.deepEqual(motion.selective!.motion!.operands.map(o=>o.role),['y'])
   const moved=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{values:[7]}),{pattern:motion,wasm:wasmBase64})
@@ -8137,4 +8138,48 @@ export const view=canvas({draw:()=>Draw({})})`
     assert.equal(result.verified,true);assert.equal(result.wrongValue,false);assert.equal(result.missing,false);assert.equal(result.earlier,false);assert.equal(result.retired,false)
     assert.equal(consumePrivateBetweenFinalPreparation(structuredClone(motion),after,edits),false);assert.equal(consumePrivatePolarFinalPreparation(motion,after,edits),false);assert.equal(consumePrivateBetweenFinalPreparation(motion,after,edits),true);assert.equal(consumePrivateBetweenFinalPreparation(motion,after,edits),false)
   }
+}))
+
+
+test('private wrapped Cartesian motion edits only canonical SDK inner literals and preserves actual native and source custody',()=>withSourceWorker(async page=>{
+  const source=`import {canvas,definePart,point,offset,segment,numeric as n} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const base=point(3,4),cold=point(1/0,0)
+  const mark=offset({from:base,dx:n((/* keep */ -0),{step:2,min:-4,max:4}),dy:n(2,{max:5})})
+  return {drawing:{mark,edge:segment(base,mark)}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'private-wrapped-motion',revision:'1',dependencies:[],files:[{path:'entry.ts',text:source}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  const before=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const initial=await page.evaluate(({before,wasm})=>window.patternTest.run(before,wasm,{}),{before,wasm:wasmBase64})
+  assert.equal(initial.status,'success');if(initial.status!=='success')return
+  const selected=observedSourceOutputs(initial.demand!)!.find(o=>o.path.join('.')==='mark')!
+  const target=selectiveCartesianTarget(before.selective!,snapshot,entry,auth(snapshot),selected)!
+  assert.ok(target.target.dx?.wrapper&&target.target.dy?.wrapper)
+  assert.deepEqual(target.request.roles,['dx','dy'])
+  assert.equal(selectiveCartesianTarget(structuredClone(before.selective!),snapshot,entry,auth(snapshot),selected),undefined)
+  const motion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),target.request)
+  const planned=motion.selective!.motion!
+  assert.equal(planned.wrapped,true);assert.deepEqual(planned.operands.map(o=>source.slice(o.range.start,o.range.end)),['-0','2'])
+  assert.deepEqual(planned.operands.map(o=>source.slice(o.wrapper!.call.start,o.wrapper!.call.end)),['n((/* keep */ -0),{step:2,min:-4,max:4})','n(2,{max:5})'])
+  const revise=(v:readonly (number|'-0')[],revision:string,cold=true):PatternSnapshot=>({...snapshot,revision,files:[{path:'entry.ts',text:(cold?source:source.replace('point(1/0,0)','point(99,99)')).replace('/* keep */ -0','/* keep */ '+v[0]).replace('n(2,{max:5})','n('+v[1]+',{max:5})')}]})
+  const vectors=[['-0',2],[-6,7],[3,'-0']] as const
+  const afterSnapshot=revise(vectors.at(-1)!,'2')
+  const edits=planned.operands.map((o,i)=>({file:'entry.ts',range:o.range,oldText:source.slice(o.range.start,o.range.end),newText:String(vectors.at(-1)![i])}))
+  const wrongMotion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),target.request)
+  const changedOptions={...afterSnapshot,revision:'bad',files:[{path:'entry.ts',text:afterSnapshot.files[0]!.text.replace('step:2','step:3')}]}
+  await assert.rejects(prepareSelectiveMotionFinal(wrongMotion,changedOptions,entry,auth(changedOptions),edits),/Unproven private wrapped final source edit/)
+  const callerEdits=structuredClone(edits),finalPreparation=prepareSelectiveMotionFinal(motion,afterSnapshot,entry,auth(afterSnapshot),callerEdits)
+  callerEdits[0]!.newText='999'
+  const after=await finalPreparation
+  const ordinary=await Promise.all(vectors.map(async(v,i)=>{const own=revise(v,'fresh'+i,false);return preparePattern(own,entry,auth(own),{canvasPreview:true,forceFresh:true})}))
+  const result=await page.evaluate(({before,motion,after,ordinary,wasm,edits,vectors})=>window.patternTest.selectivePolarFrames(before,motion,after,ordinary,wasm,edits,vectors),{before,motion,after,ordinary,wasm:wasmBase64,edits,vectors})
+  assert.equal(result.initial.status,'success');assert.equal(result.absent.status,'error');assert.equal(result.alteredArtifact.status,'error');assert.equal(result.stale.status,'error');assert.equal(result.final.status,'success')
+  for(const frame of result.frames){assert.equal(frame.result.status,'success');assert.equal(frame.independent.status,'success');if(frame.result.status!=='success'||frame.independent.status!=='success')continue;assert.deepEqual(frame.result.canvasGeometry,frame.independent.canvasGeometry);assert.equal(frame.result.demand?.counts.constructions,3);assert.equal(frame.read,undefined)}
+  assert.equal(result.verified,true);assert.equal(result.genericWrapperAccepted,false);assert.equal(result.wrongValue,false);assert.equal(result.missing,false);assert.equal(result.earlier,false);assert.equal(result.retired,false)
+  assert.equal(consumePrivateWrappedFinalPreparation(motion,structuredClone(after),edits),false);assert.equal(consumePrivateWrappedFinalPreparation(motion,after,callerEdits),false);assert.equal(consumePrivateWrappedFinalPreparation(motion,after,edits),true);assert.equal(consumePrivateWrappedFinalPreparation(motion,after,edits),false)
+  const alias={...snapshot,revision:'alias',files:[{path:'entry.ts',text:source.replace('const base=point','const fake=n; const base=point').replace('dx:n(','dx:fake(')}]}
+  await assert.rejects(preparePattern(alias,entry,auth(alias),opts),/Unsupported selective Canvas/)
 }))
