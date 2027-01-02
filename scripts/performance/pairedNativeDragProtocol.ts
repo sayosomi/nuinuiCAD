@@ -1,0 +1,149 @@
+import type { PairedNamedGeometry } from "../../src/performance/pairedCanvasGeometryContract";
+import type { BenchmarkRenderSurface } from "../../src/performance/benchmarkResultSchema";
+import type { PointerStreamDriverReceipt } from "./pairedNativePointerStream";
+import { PAIRED_DRAG_DELTA, PAIRED_DRAG_BACKGROUND_TOLERANCE_MM, PAIRED_DRAG_GEOMETRY_TOLERANCE_MM, type DragPoint, type PairedDragScenario } from "./preparePairedDragFixture";
+
+export const PAIRED_NATIVE_DRAG_PLAN={moves:60,intervalMs:50,settleMs:1000,warmups:3,measured:21} as const;
+export type DragRenderKind="projected"|"preview"|"formal";
+export type DeliveredPointer={sequence:number;at:number;pointerId:number;trusted:boolean;buttons:number;client:DragPoint;sourceVersion:number;gesture:string};
+export type DragFrame={paintId:string;at:number;gesture:string;inputSequence:number;kind:DragRenderKind;sourceVersion:number;geometry:readonly PairedNamedGeometry[];surface:BenchmarkRenderSurface;current:boolean};
+export type DragSourceReceipt={gesture:string;operation:"native-release"|"native-undo";beforeVersion:number;afterVersion:number;writes:number;beforeSourceSha256:string;afterSourceSha256:string;beforeRootText:string;afterRootText:string;
+  // Webview observes the actual Host notification; this includes IPC. The
+  // actual native write and request timestamps below use only Host clock.
+  webviewReceivedAt:number;host:{clock:"extension-host";requestReceivedAt:number;sourceWrittenAt:number};};
+export type NativeDragRaw={clock:"webview";gesture:string;targetPath:string;admitted:boolean;ordinary:boolean;zoom:number;surface:BenchmarkRenderSurface;snapOff:boolean;
+  down:DeliveredPointer;moves:readonly DeliveredPointer[];up:DeliveredPointer;driver:PointerStreamDriverReceipt;driverPageOrigin:DragPoint;writesBeforeRelease:number;frames:readonly DragFrame[];
+  source:DragSourceReceipt;finalFrame:DragFrame;reset:DragSourceReceipt;resetFrame:DragFrame};
+export type NativeDragOracle={scenario:PairedDragScenario;initialSourceSha256:string;verifyReleaseSource:(delta:DragPoint,beforeRootText:string,afterRootText:string)=>string|undefined;
+  geometryAt:(delta:DragPoint)=>readonly PairedNamedGeometry[]};
+export type NativeDragAnalysis={valid:boolean;problems:string[];deliveredMoves:number;driverSentMoves:number;advances:number;partialFrames:number;duplicateFrames:number;staleFrames:number;
+  firstAdvanceMs:number|null;longestNoAdvanceGapMs:number|null;lastMoveToMatchingFrameMs:number|null;releaseToSourceNotificationMs:number|null;
+  sourceRequestToNativeWriteMs:number|null;releaseToFinalFrameMs:number|null;raw:NativeDragRaw};
+const finite=(n:number)=>Number.isFinite(n)&&n>=0;
+const sameSurface=(a:BenchmarkRenderSurface,b:BenchmarkRenderSurface)=>a.cssWidthPx===b.cssWidthPx&&a.cssHeightPx===b.cssHeightPx&&a.backingWidthPx===b.backingWidthPx&&a.backingHeightPx===b.backingHeightPx&&a.devicePixelRatio===b.devicePixelRatio;
+const pointDelta=(start:DeliveredPointer,move:DeliveredPointer,zoom:number):DragPoint=>({x:(move.client.x-start.client.x)/zoom,y:(start.client.y-move.client.y)/zoom});
+const sameNumbers=(a:readonly number[],b:readonly number[],tol:number)=>a.length===b.length&&a.every((x,i)=>Number.isFinite(x)&&Math.abs(x-b[i]!)<=tol);
+const isMotion=(path:string)=>path.startsWith("Motion.");
+function namedRows(actual:readonly PairedNamedGeometry[],expected:readonly PairedNamedGeometry[]){
+  const rows=new Map(actual.map(r=>[r.path,r]));
+  if(rows.size!==actual.length||rows.size!==expected.length)return;
+  if(expected.some(want=>{const got=rows.get(want.path);return !got||got.kind!==want.kind||got.coordinates.length!==want.coordinates.length||!got.coordinates.every(Number.isFinite)}))return;
+  return rows;
+}
+function verifyRows(actual:readonly PairedNamedGeometry[],expected:readonly PairedNamedGeometry[],backgroundOnly=false){
+  const rows=namedRows(actual,expected);if(!rows)return false;
+  return expected.every(want=>backgroundOnly&&isMotion(want.path)||sameNumbers(rows.get(want.path)!.coordinates,want.coordinates,isMotion(want.path)?PAIRED_DRAG_GEOMETRY_TOLERANCE_MM:PAIRED_DRAG_BACKGROUND_TOLERANCE_MM));
+}
+const targetCoordinates=(scenario:PairedDragScenario,rows:readonly PairedNamedGeometry[])=>{
+  const row=rows.find(r=>r.path===(scenario==="cartesian"?"Motion.A":"Motion.Curve"));
+  return scenario==="cartesian"?row?.coordinates:row?.coordinates.slice(2,4);
+};
+const sameTarget=(a:readonly number[]|undefined,b:readonly number[]|undefined)=>!!a&&!!b&&sameNumbers(a,b,PAIRED_DRAG_GEOMETRY_TOLERANCE_MM);
+const validReceipt=(receipt:DragSourceReceipt,gesture:string,operation:DragSourceReceipt["operation"],before:number,oldHash:string,newHash:string)=>receipt.gesture===gesture&&receipt.operation===operation&&
+  receipt.beforeVersion===before&&receipt.afterVersion===before+1&&receipt.writes===1&&receipt.beforeSourceSha256===oldHash&&receipt.afterSourceSha256===newHash&&
+  finite(receipt.webviewReceivedAt)&&receipt.host.clock==="extension-host"&&finite(receipt.host.requestReceivedAt)&&finite(receipt.host.sourceWrittenAt)&&receipt.host.sourceWrittenAt>=receipt.host.requestReceivedAt;
+
+/** Pure evidence admission. Receipts must originate from the real native
+ * gesture and production draw; Workers/queued responses are not frames. */
+export function analyzeNativeDrag(raw:NativeDragRaw,oracle:NativeDragOracle):NativeDragAnalysis{
+  const problems:string[]=[];const fail=(reason:string)=>{if(!problems.includes(reason))problems.push(reason);};
+  const initial=oracle.geometryAt({x:0,y:0}),base=raw.down.sourceVersion;
+  const target=oracle.scenario==="cartesian"?"Motion.A":"Motion.Curve/start";
+  if(!Number.isSafeInteger(base)||base<1||raw.clock!=="webview"||!raw.ordinary||!raw.admitted||raw.targetPath!==target||!raw.snapOff||!Number.isFinite(raw.zoom)||raw.zoom<=0||!raw.gesture)fail("gesture-admission");
+  if(raw.writesBeforeRelease!==0)fail("pre-release-native-write");
+  const sent=raw.driver.dispatches,driverSentMoves=sent.length;
+  const localClient=(p:DragPoint):DragPoint=>({x:p.x-raw.driverPageOrigin.x,y:p.y-raw.driverPageOrigin.y});
+  if(raw.driver.clock!=="driver"||driverSentMoves!==PAIRED_NATIVE_DRAG_PLAN.moves||raw.driver.plannedStartAt!==raw.driver.downReturnedAt)fail("driver-move-count");
+  let previousTransport=raw.driver.plannedStartAt;
+  for(const [i,d] of sent.entries()){
+    if(d.sequence!==i+1||d.plannedAt!==raw.driver.plannedStartAt+(i+1)*PAIRED_NATIVE_DRAG_PLAN.intervalMs||!finite(d.sentAt)||!finite(d.transportReturnedAt)||
+      d.sentAt<d.plannedAt||d.sentAt<previousTransport||d.transportReturnedAt<d.sentAt)fail("driver-cadence");
+    const local=localClient(d.client),t=(i+1)/PAIRED_NATIVE_DRAG_PLAN.moves;
+    if(!Number.isFinite(local.x)||!Number.isFinite(local.y)||Math.hypot(local.x-raw.down.client.x-PAIRED_DRAG_DELTA.x*raw.zoom*t,local.y-raw.down.client.y+PAIRED_DRAG_DELTA.y*raw.zoom*t)>1)fail("driver-planned-position");
+    previousTransport=d.transportReturnedAt;
+  }
+  if(raw.driver.upSentAt<previousTransport+PAIRED_NATIVE_DRAG_PLAN.settleMs||raw.driver.upReturnedAt<raw.driver.upSentAt)fail("driver-release-hold");
+  if(!raw.moves.length||raw.moves.length>driverSentMoves)fail("delivered-moves");
+  const pointerMatches=(p:DeliveredPointer)=>p.trusted&&p.pointerId===raw.down.pointerId&&p.gesture===raw.gesture&&finite(p.at)&&Number.isFinite(p.client.x)&&Number.isFinite(p.client.y)&&p.sourceVersion===base;
+  if(!pointerMatches(raw.down)||raw.down.sequence!==0||raw.down.buttons!==1||!pointerMatches(raw.up)||raw.up.buttons!==0)fail("pointer-identity-or-pre-release-write");
+  const pointerToleranceCssPx=1;
+  let lastDispatch=-1,previous=raw.down;
+  for(const move of raw.moves){
+    if(!pointerMatches(move)||move.buttons!==1||move.sequence!==previous.sequence+1||move.at<previous.at)fail("input-order-or-pre-release-write");
+    const dispatchIndex=sent.findIndex((d,i)=>i>lastDispatch&&Math.hypot(localClient(d.client).x-move.client.x,localClient(d.client).y-move.client.y)<=pointerToleranceCssPx);
+    if(dispatchIndex<0)fail("delivered-move-not-in-driver-stream");else lastDispatch=dispatchIndex;
+    previous=move;
+  }
+  if(raw.up.sequence!==previous.sequence+1||raw.up.at<previous.at)fail("release-order");
+  const byMove=new Map(raw.moves.map(m=>[m.sequence,m])),lastMove=raw.moves.at(-1),firstMove=raw.moves[0];
+  const lastDelta=lastMove?pointDelta(raw.down,lastMove,raw.zoom):{x:0,y:0};
+  const lastSent=sent.at(-1);
+  if(!lastMove||!lastSent||Math.hypot(lastMove.client.x-localClient(lastSent.client).x,lastMove.client.y-localClient(lastSent.client).y)>pointerToleranceCssPx||
+    Math.hypot((lastDelta.x-PAIRED_DRAG_DELTA.x)*raw.zoom,(lastDelta.y-PAIRED_DRAG_DELTA.y)*raw.zoom)>pointerToleranceCssPx)fail("final-delivered-displacement");
+  const expectedAfter=oracle.geometryAt(lastDelta),expectedSource=oracle.verifyReleaseSource(lastDelta,raw.source.beforeRootText,raw.source.afterRootText);
+  const seenPaint=new Set<string>();let lastPaintAt=raw.down.at,lastAdvanced=-1,lastAdvancedTarget=targetCoordinates(oracle.scenario,initial);
+  let maxTargetProgress=0;
+  const initialTarget=lastAdvancedTarget,finalTarget=targetCoordinates(oracle.scenario,expectedAfter);
+  const advanceTimes:number[]=[];let partialFrames=0,duplicateFrames=0,staleFrames=0,lastMatchingAt:number|null=null;
+  for(const frame of raw.frames){
+    if(!frame.paintId||seenPaint.has(frame.paintId)||!finite(frame.at)||frame.at<lastPaintAt||frame.at>raw.up.at||frame.gesture!==raw.gesture||frame.sourceVersion!==base||!sameSurface(frame.surface,raw.surface)||!frame.current||!["projected","preview","formal"].includes(frame.kind)){fail("invalid-motion-frame");continue;}
+    seenPaint.add(frame.paintId);lastPaintAt=frame.at;
+    if(!verifyRows(frame.geometry,initial,true)){fail("background-or-roster-changed");continue;}
+    const move=byMove.get(frame.inputSequence);
+    if(!move||frame.at<move.at){fail("unrelated-frame-input");continue;}
+    const expected=oracle.geometryAt(pointDelta(raw.down,move,raw.zoom));
+    const actualTarget=targetCoordinates(oracle.scenario,frame.geometry);
+    if(initialTarget&&finalTarget&&actualTarget){
+      const dx=finalTarget[0]!-initialTarget[0]!,dy=finalTarget[1]!-initialTarget[1]!,length=Math.hypot(dx,dy);
+      const progress=length>0?((actualTarget[0]!-initialTarget[0]!)*dx+(actualTarget[1]!-initialTarget[1]!)*dy)/length:0;
+      if(progress+PAIRED_DRAG_GEOMETRY_TOLERANCE_MM<maxTargetProgress){staleFrames++;fail("reversed-visible-target");continue;}
+      maxTargetProgress=Math.max(maxTargetProgress,progress);
+    }
+    if(!verifyRows(frame.geometry,expected)){partialFrames++;continue;}
+    if(frame.inputSequence<lastAdvanced){staleFrames++;fail("stale-motion-frame");continue;}
+    if(frame.inputSequence===lastAdvanced||sameTarget(actualTarget,lastAdvancedTarget)){duplicateFrames++;}
+    else{advanceTimes.push(frame.at);lastAdvanced=frame.inputSequence;lastAdvancedTarget=actualTarget;}
+    if(lastMove&&frame.inputSequence===lastMove.sequence&&lastMatchingAt===null)lastMatchingAt=frame.at;
+  }
+  let longestNoAdvanceGapMs:number|null=null;
+  if(firstMove&&lastMove){
+    const edges=[raw.down.at,...advanceTimes.filter(t=>t<=lastMove.at),lastMove.at];
+    longestNoAdvanceGapMs=Math.max(...edges.slice(1).map((t,i)=>t-edges[i]!));
+  }
+  if(!expectedSource||!validReceipt(raw.source,raw.gesture,"native-release",base,oracle.initialSourceSha256,expectedSource)||raw.source.webviewReceivedAt<raw.up.at)fail("native-release-source-receipt");
+  if(raw.finalFrame.gesture!==raw.gesture||raw.finalFrame.kind!=="formal"||!raw.finalFrame.current||!raw.finalFrame.paintId||seenPaint.has(raw.finalFrame.paintId)||
+    !finite(raw.finalFrame.at)||raw.finalFrame.sourceVersion!==base+1||raw.finalFrame.inputSequence!==lastMove?.sequence||raw.finalFrame.at<raw.source.webviewReceivedAt||!sameSurface(raw.finalFrame.surface,raw.surface)||!verifyRows(raw.finalFrame.geometry,expectedAfter))fail("release-current-frame");
+  if(!expectedSource||raw.reset.beforeRootText!==raw.source.afterRootText||raw.reset.afterRootText!==raw.source.beforeRootText||!validReceipt(raw.reset,raw.gesture,"native-undo",base+1,expectedSource,oracle.initialSourceSha256)||raw.reset.webviewReceivedAt<raw.finalFrame.at||
+    raw.resetFrame.gesture!==raw.gesture||raw.resetFrame.kind!=="formal"||!raw.resetFrame.current||raw.resetFrame.sourceVersion!==base+2||!raw.resetFrame.paintId||seenPaint.has(raw.resetFrame.paintId)||raw.resetFrame.paintId===raw.finalFrame.paintId||
+    !finite(raw.resetFrame.at)||raw.resetFrame.at<raw.reset.webviewReceivedAt||!sameSurface(raw.resetFrame.surface,raw.surface)||!verifyRows(raw.resetFrame.geometry,initial))fail("native-undo-reset");
+  return {valid:problems.length===0,problems,deliveredMoves:raw.moves.length,driverSentMoves,advances:advanceTimes.length,partialFrames,duplicateFrames,staleFrames,
+    firstAdvanceMs:firstMove&&advanceTimes.length?advanceTimes[0]!-firstMove.at:null,longestNoAdvanceGapMs,
+    lastMoveToMatchingFrameMs:lastMove&&lastMatchingAt!==null?lastMatchingAt-lastMove.at:null,
+    releaseToSourceNotificationMs:problems.includes("native-release-source-receipt")?null:raw.source.webviewReceivedAt-raw.up.at,
+    sourceRequestToNativeWriteMs:problems.includes("native-release-source-receipt")?null:raw.source.host.sourceWrittenAt-raw.source.host.requestReceivedAt,
+    releaseToFinalFrameMs:problems.includes("release-current-frame")?null:raw.finalFrame.at-raw.up.at,raw};
+}
+
+export type PairedDragScheduleSlot=Readonly<{side:"legacy"|"typescript";phase:"warmup"|"measured";index:number}>;
+/** Both sides keep one persistent Host. Each round resets current state before
+ * switching side; alternating AB/BA keeps the predeclared ordinal balance. */
+export function pairedNativeDragSchedule(purpose:"smoke"|"measurement"):readonly PairedDragScheduleSlot[]{
+  const warmups=purpose==="measurement"?PAIRED_NATIVE_DRAG_PLAN.warmups:1,measured=purpose==="measurement"?PAIRED_NATIVE_DRAG_PLAN.measured:2;
+  return Array.from({length:warmups+measured},(_,i)=>{
+    const phase=i<warmups?"warmup":"measured",index=i<warmups?i:i-warmups;
+    const sides=i%2===0?["legacy","typescript"] as const:["typescript","legacy"] as const;
+    return sides.map(side=>({side,phase,index} as const));
+  }).flat();
+}
+
+export type CancelledNativeDragRaw=Readonly<{clock:"webview";gesture:string;ordinary:boolean;admitted:boolean;trustedEscape:boolean;cancelAt:number;beforeVersion:number;afterVersion:number;
+  beforeSourceSha256:string;afterSourceSha256:string;sourceWrites:number;restoredFrame:DragFrame;laterFrames:readonly DragFrame[];surface:BenchmarkRenderSurface}>;
+/** Cancellation/delayed-response negative control, never a timing sample. */
+export function verifyCancelledNativeDrag(raw:CancelledNativeDragRaw,oracle:NativeDragOracle):boolean{
+  const initial=oracle.geometryAt({x:0,y:0});
+  const restored=(frame:DragFrame)=>frame.gesture===raw.gesture&&frame.current&&frame.kind==="formal"&&frame.sourceVersion===raw.beforeVersion&&
+    sameSurface(frame.surface,raw.surface)&&verifyRows(frame.geometry,initial)&&finite(frame.at);
+  return raw.clock==="webview"&&!!raw.gesture&&raw.ordinary&&raw.admitted&&raw.trustedEscape&&finite(raw.cancelAt)&&raw.sourceWrites===0&&raw.afterVersion===raw.beforeVersion&&
+    raw.beforeSourceSha256===oracle.initialSourceSha256&&raw.afterSourceSha256===oracle.initialSourceSha256&&restored(raw.restoredFrame)&&raw.restoredFrame.at>=raw.cancelAt&&
+    raw.laterFrames.every(frame=>restored(frame)&&frame.at>=raw.restoredFrame.at);
+}
