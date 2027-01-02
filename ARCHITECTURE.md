@@ -1443,6 +1443,15 @@ configured readonly patterns before dispatch; unsupported configured glob
 forms are conservatively refused. The session-only editor read-only override
 is not observable through stable VS Code APIs and is outside the hidden edit
 guarantee; visible Source edits still use native TextEditor enforcement.
+The TypeScript Canvas uses the same native document-ownership model. Its
+custom editor lease is independent of the selected preview renderer: changing
+an entry replaces the renderer, not the native tab or document history. A
+restored tab has no executable preview until the author explicitly selects a
+current entry from Source. An explicit edit targeting another file must first
+navigate to that file's own current Canvas; no pending edit is replayed across
+owners. Unsettled authoring proofs reject native history shortcuts; idle
+continuous point creation does not. Editable webview controls retain the
+browser's native text history instead of consuming the shared Source history.
 Output Preview retains its separate WebviewPanel lifecycle.
 
 ## Headless MCP

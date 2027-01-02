@@ -6948,6 +6948,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
   expect(registered).not.toContain('nuinuiCAD.testTsCanvasHoldNativeResult');
   expect(registered).not.toContain('nuinuiCAD.testTsCanvasNumericStart');
   expect(registered).not.toContain('nuinuiCAD.testTsCanvasPaintRefreshFailure');
+  expect(registered).not.toContain('nuinuiCAD.testTsNativeHistoryFrame');
   expect(registered.sort()).toEqual([...manifestIds, ...hiddenIds].sort());
 });
 

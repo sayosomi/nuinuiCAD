@@ -5667,7 +5667,7 @@ describe("VS Code production document lifecycle", () => {
         expect(Object.values(manifest.menus).flat().some(item => item.command === emptyId)).toBe(false);
         const enablement = manifest.commands.find(item => item.command === id)!.enablement;
         const context = (editable = false, surface = "nuinuiCAD.canvas", input = false, terminal = false) => ({
-          activeCustomEditorId: surface === "nuinuiCAD.canvas" ? surface : undefined, activeWebviewPanelId: surface === "nuinuiCAD.canvas" ? undefined : surface, inputFocus: input, terminalFocus: terminal,
+          activeCustomEditorId: surface === "nuinuiCAD.canvas" || surface === "nuinuiCAD.tsCanvas" ? surface : undefined, activeWebviewPanelId: surface === "nuinuiCAD.canvas" || surface === "nuinuiCAD.tsCanvas" ? undefined : surface, inputFocus: input, terminalFocus: terminal,
           nuinuiCAD: Object.fromEntries(["canvasCanCopyReference", "canvasCanExplainOverlap", "canvasCanExplainPrivateCopy",
             "canvasCanExplainEmptyCopy", "canvasCanExplainMultiCopy", "webviewEditableFocus"].map(key => [
             key, key === "webviewEditableFocus" ? editable : latestContextValueFor("nuinuiCAD." + key) === true
@@ -5710,9 +5710,10 @@ describe("VS Code production document lifecycle", () => {
         expect(binding).toMatchObject({ key: "ctrl+c", mac: "cmd+c" });
         expect(runInNewContext(enablement, context())).toBe(false);
         const copyPaletteWhen = manifest.menus.commandPalette.find(item => item.command === id)?.when;
-        expect(copyPaletteWhen).toBe("activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'");
+        expect(copyPaletteWhen).toBe("activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'");
         expect(runInNewContext(copyPaletteWhen!, context())).toBe(true);
         expect(runInNewContext(copyPaletteWhen!, context(false, "nuinuiCAD.tsCanvas"))).toBe(true);
+        expect(runInNewContext(copyPaletteWhen!, {...context(false, ""), activeWebviewPanelId: "nuinuiCAD.tsCanvas"})).toBe(false);
         expect(runInNewContext(copyPaletteWhen!, context(false, "nuinuiCAD.outputPreview"))).toBe(false);
         expect(runInNewContext(copyPaletteWhen!, context(false, ""))).toBe(false);
         // The legacy empty-selection witness must evaluate its actual
@@ -7465,7 +7466,7 @@ describe("VS Code production document lifecycle", () => {
       const commandEnablement = manifest.contributes.commands.find(item => item.command === command)?.enablement;
       const paletteWhen = manifest.contributes.menus.commandPalette.find(item => item.command === command)?.when;
       expect(f12When).toContain("!inputFocus");
-      expect(paletteWhen).toBe("activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'");
+      expect(paletteWhen).toBe("activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'");
       expect(manifest.contributes.menus["webview/context"].find(item => item.command === command)?.when).toBe(
         "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)"
       );

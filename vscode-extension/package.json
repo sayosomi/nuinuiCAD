@@ -50,25 +50,25 @@
         "command": "nuinuiCAD.canvasNativeEditBusy",
         "key": "ctrl+s",
         "mac": "cmd+s",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !terminalFocus && !inQuickOpen)"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !terminalFocus) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !terminalFocus && !inQuickOpen)"
       },
       {
         "command": "nuinuiCAD.canvasNativeEditBusy",
         "key": "ctrl+z",
         "mac": "cmd+z",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus && !inQuickOpen)"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus && !inQuickOpen)"
       },
       {
         "command": "nuinuiCAD.canvasNativeEditBusy",
         "key": "ctrl+y",
         "mac": "cmd+shift+z",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus && !inQuickOpen)"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus && !inQuickOpen)"
       },
       {
         "command": "nuinuiCAD.canvasNativeEditBusy",
         "key": "ctrl+shift+z",
         "mac": "cmd+y",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus && !inQuickOpen)"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus && !inQuickOpen)"
       },
       {
         "command": "nuinuiCAD.showEvaluationResult",
@@ -151,19 +151,19 @@
         "command": "nuinuiCAD.selectInstance",
         "key": "ctrl+shift+alt+i",
         "mac": "ctrl+shift+i",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectInstance || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectInstance && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectInstance || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectInstance && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.selectParentGroup",
         "key": "ctrl+shift+alt+u",
         "mac": "ctrl+shift+u",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectBelongingRange && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectBelongingRange && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.clearCanvasSelection",
         "key": "ctrl+shift+alt+d",
         "mac": "ctrl+shift+d",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasSelection && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasSelection && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.clearOutputPreviewFocus",
@@ -174,23 +174,23 @@
       {
         "command": "nuinuiCAD.zoomInCanvas",
         "key": "=",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.zoomInCanvas",
         "key": "shift+=",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.zoomOutCanvas",
         "key": "-",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.fitDrawing",
         "key": "ctrl+shift+alt+f",
         "mac": "ctrl+shift+f",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.fitOutputPreview",
@@ -202,7 +202,7 @@
         "command": "nuinuiCAD.resetCanvasView",
         "key": "ctrl+shift+alt+r",
         "mac": "ctrl+shift+r",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.resetOutputPreviewView",
@@ -220,13 +220,13 @@
         "command": "nuinuiCAD.convertPointToXYOffset",
         "key": "ctrl+shift+alt+y",
         "mac": "ctrl+shift+y",
-        "when": "((editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)) || (editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget && !terminalFocus && !inQuickOpen && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
+        "when": "((editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)) || (editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget && !terminalFocus && !inQuickOpen && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
       },
       {
         "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
         "key": "ctrl+shift+alt+p",
         "mac": "ctrl+shift+p",
-        "when": "((editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)) || (editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget && !terminalFocus && !inQuickOpen && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
+        "when": "((editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)) || (editorTextFocus && editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget && !terminalFocus && !inQuickOpen && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
       },
       {
         "command": "nuinuiCAD.pickReferenceFromCanvas",
@@ -238,7 +238,7 @@
         "command": "nuinuiCAD.copyCanvasReference",
         "key": "ctrl+c",
         "mac": "cmd+c",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy) || activeWebviewPanelId == 'nuinuiCAD.tsCanvas') && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus",
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy) || activeCustomEditorId == 'nuinuiCAD.tsCanvas') && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus",
         "args": { "canvasCopyShortcut": true }
       },
       {
@@ -251,7 +251,7 @@
         "command": "nuinuiCAD.goToSourceDefinitionFromCanvasShortcut",
         "key": "f12",
         "mac": "f12",
-        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas') && !inputFocus && !terminalFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas') && !inputFocus && !terminalFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.explainEmptyCanvasDefinitionShortcut",
@@ -296,31 +296,31 @@
         },
         {
           "command": "nuinuiCAD.zoomInCanvas",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.zoomOutCanvas",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.toggleCanvasGridSnap",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.toggleCanvasGrid",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.configureCanvasGrid",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.copyCanvasReference",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.goToSourceDefinition",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.revealInCanvas",
@@ -348,11 +348,11 @@
         },
         {
           "command": "nuinuiCAD.convertPointToXYOffset",
-          "when": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas') || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas')"
+          "when": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas') || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas')"
         },
         {
           "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
-          "when": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas') || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas')"
+          "when": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas') || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas')"
         },
         {
           "command": "nuinuiCAD.replaceGeometryReferences",
@@ -404,23 +404,23 @@
         },
         {
           "command": "nuinuiCAD.clearCanvasSelection",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.selectParentGroup",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.selectInstance",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.resetCanvasView",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.fitDrawing",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.resetOutputPreviewView",
@@ -440,23 +440,23 @@
         },
         {
           "command": "nuinuiCAD.toggleCanvasPointNames",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.toggleCanvasGeometryNames",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.toggleCanvasDirectionArrows",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.toggleCanvasFills",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.toggleCanvasDraggableTargets",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.toggleCanvasElementNames",
@@ -464,7 +464,7 @@
         },
         {
           "command": "nuinuiCAD.toggleCanvasPoints",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeCustomEditorId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.duplicateAsSnapshot",
@@ -900,14 +900,14 @@
         "command": "nuinuiCAD.copyCanvasReference",
         "title": "%command.copyCanvasReference.title%",
         "category": "nuinuiCAD",
-        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy)) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !nuinuiCAD.webviewEditableFocus)"
+        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy)) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !nuinuiCAD.webviewEditableFocus)"
       },
       {
         "command": "nuinuiCAD.goToSourceDefinition",
         "title": "%command.goToSourceDefinition.title%",
         "shortTitle": "%command.goToSourceDefinition.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !nuinuiCAD.webviewEditableFocus && !terminalFocus)"
+        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && !nuinuiCAD.webviewEditableFocus && !terminalFocus)"
       },
       {
         "command": "nuinuiCAD.revealInCanvas",
@@ -932,14 +932,14 @@
         "title": "%command.convertPointToXYOffset.title%",
         "shortTitle": "%command.convertPointToXYOffset.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)"
+        "enablement": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)"
       },
       {
         "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
         "title": "%command.convertPointToAngleDistanceOffset.title%",
         "shortTitle": "%command.convertPointToAngleDistanceOffset.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)"
+        "enablement": "((editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)"
       },
       {
         "command": "nuinuiCAD.replaceGeometryReferences",
@@ -1024,21 +1024,21 @@
         "title": "%command.clearCanvasSelection.title%",
         "shortTitle": "%command.clearCanvasSelection.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasSelection)"
+        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasSelection)"
       },
       {
         "command": "nuinuiCAD.selectParentGroup",
         "title": "%command.selectParentGroup.title%",
         "shortTitle": "%command.selectParentGroup.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectBelongingRange)"
+        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectBelongingRange)"
       },
       {
         "command": "nuinuiCAD.selectInstance",
         "title": "%command.selectInstance.title%",
         "shortTitle": "%command.selectInstance.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectInstance) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectInstance)"
+        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectInstance) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectInstance)"
       },
       {
         "command": "nuinuiCAD.zoomInCanvas",
@@ -1297,6 +1297,12 @@
         "viewType": "nuinuiCAD.canvas",
         "displayName": "nuinuiCAD Canvas",
         "selector": [{ "filenamePattern": "*.nui" }],
+        "priority": "option"
+      },
+      {
+        "viewType": "nuinuiCAD.tsCanvas",
+        "displayName": "nuinuiCAD TypeScript Canvas",
+        "selector": [{ "filenamePattern": "*.ts" }, { "filenamePattern": "*.mts" }],
         "priority": "option"
       }
     ],

@@ -1,5 +1,5 @@
 import {it,expect} from 'vitest'
-import {nativeDragShortcut} from './typeScriptCanvasNativeShortcut'
+import {nativeDragShortcut,nativeEditableHistoryShortcut} from './typeScriptCanvasNativeShortcut'
 
 it.each([true,false])('matches platform Save and history during pointer ownership (Mac %s)',mac=>{
   const matches=(key:string,focused:Element|null=null,extra:KeyboardEventInit={})=>nativeDragShortcut(
@@ -18,4 +18,11 @@ it.each([true,false])('matches platform Save and history during pointer ownershi
   expect(matches('s',null,{shiftKey:true})).toBe(false)
   expect(matches('y',null,{shiftKey:true})).toBe(false)
   expect(matches('a')).toBe(false)
+})
+
+it.each([true,false])('routes history only to focused native editable controls (Mac %s)',mac=>{
+  const input=document.createElement('input'),canvas=document.createElement('canvas')
+  const op=(key:string,target:Element,shiftKey=false)=>nativeEditableHistoryShortcut(new KeyboardEvent('keydown',{key,metaKey:mac,ctrlKey:!mac,shiftKey}),mac,target)
+  expect(op('z',input)).toBe('undo');expect(op('Z',input,true)).toBe('redo');expect(op('y',input)).toBe('redo')
+  expect(op('s',input)).toBeUndefined();expect(op('z',canvas)).toBeUndefined();expect(op('Y',input,true)).toBeUndefined()
 })

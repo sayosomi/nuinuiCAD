@@ -10,7 +10,7 @@ import {computedRevealAt,type ComputedReveal} from '../../packages/pattern-runti
 import type {CoordinateCreationScope} from '../../packages/pattern-runtime/src/coordinate-point-evidence'
 import {acceptedPointCreationArtifact} from './typeScriptPointCreationProof'
 import {PreviewArtifactReceiver,type PreviewArtifactKey,type PreviewArtifactPayload,type ResolvedPreviewArtifact} from './typeScriptPreviewArtifact'
-import {nativeDragShortcut} from './typeScriptCanvasNativeShortcut'
+import {nativeDragShortcut,nativeEditableHistoryShortcut} from './typeScriptCanvasNativeShortcut'
 import {NumericActivationLane,matchesNumericOwnerReply,canSynchronizeNumericEpoch,isCurrentNumericScope,type NumericCanvasState,type NumericCanvasScope} from './typeScriptCanvasActivation'
 import {bindVscodeWebviewEditableFocus} from './webviewEditableFocus'
 import { TypeScriptReferencePick } from './typeScriptReferencePick'
@@ -179,10 +179,13 @@ export type PreviewViewMessage =
   {type:'ribbonPositionCommit';generation:number;ribbonId:string;x:number;y:number} |
   {type:'selection';generation:number;paths?:CanvasNavigationSelection['paths'];path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport;grid:CanvasGridSettings;size:ViewportSize;display?:CanvasDisplayDefaults}
 
-const api=(window as Window & {acquireVsCodeApi?:()=>{postMessage(m:PreviewViewMessage|{type:"webviewEditableFocus";focused:boolean}):void}}).acquireVsCodeApi?.()
+type RendererMessage=PreviewViewMessage|{type:"webviewEditableFocus";focused:boolean}
+const api=(window as Window & {acquireVsCodeApi?:()=>{postMessage(m:RendererMessage&{previewInstance?:string}):void}}).acquireVsCodeApi?.()
 if(!api)throw Error('VS Code Webview API required')
+const previewInstance=document.documentElement.dataset.previewInstance
+const postToHost=(m:RendererMessage)=>api.postMessage(previewInstance?{...m,previewInstance}:m)
 bindVscodeWebviewEditableFocus({postMessage:message=>{
-  if(message.type==='webviewEditableFocus')api.postMessage(message)
+  if(message.type==='webviewEditableFocus')postToHost(message)
 }})
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
@@ -190,7 +193,7 @@ const resolveCanvasTheme=createVSCodeCanvasThemeResolver()
 const observe=document.documentElement.dataset.previewObservation==='true'
 const observePaired=observe&&document.documentElement.dataset.previewPairedCapture==='true'
 let pairedPaintSequence=0
-const send=(m:PreviewViewMessage)=>{if(m.type==='coldProbeRequest'||m.type==='coldProbeResult'||m.type==='coldProbeRetired'||m.type==='paintLayerNavigationRetired'||m.type==='paintLayerNavigationRequest'||m.type==='paintLayerNavigationResolved'||m.type==='paintMotionRequest'||m.type==='paintMotionCandidate'||m.type==='paintMotionRetired'||m.type==='numericDragBusy'||m.type==='numericActivationOwnerProbe'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='coldProbeRequest'||m.type==='coldProbeResult'||m.type==='coldProbeRetired'||m.type==='paintLayerNavigationRetired'||m.type==='paintLayerNavigationRequest'||m.type==='paintLayerNavigationResolved'||m.type==='paintMotionRequest'||m.type==='paintMotionCandidate'||m.type==='paintMotionRetired'||m.type==='numericDragBusy'||m.type==='numericActivationOwnerProbe'||m.type==='pointConversionBaseChoice'||m.type==='pointConversionBaseCancelled'||m.type==='pointConversionFrame'||m.type==='pointConversionVerified'||m.type==='pointCreationClick'||m.type==='pointCreationFrame'||m.type==='pointCreationVerified'||m.type==='pointCreationFinished'||m.type==='pointCreationStarted'||m.type==='chooseRange'||m.type==='paintSourceCancelled'||m.type==='previewTerminalFailure'||m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='bezierRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='previewArtifactMissing'||m.type==='previewArtifactRejected'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='layerNavigation'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)postToHost(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const pairedDragObserver=installPairedDragBrowserObserver(canvas)
 const pairedDragLean=pairedDragObserver!==undefined&&document.documentElement.dataset.pairedNativeDragLean==='true'
@@ -1071,7 +1074,8 @@ function actualAcceptedNumericScope(scope:NumericCanvasScope|undefined){
     ordinaryCurrent:lastDisplay?.generation===generation&&!lastDisplay.privateResult})
 }
 window.addEventListener('message',async event=>{
-  const message=event.data as Partial<PreviewHostMessage>
+  const message=event.data as Partial<PreviewHostMessage>&{previewInstance?:string}
+  if(previewInstance&&message?.previewInstance!==previewInstance)return
   if(message?.type==='pairedDragSource'){if(pairedDragObserver&&Number.isSafeInteger(message.version)&&typeof message.text==='string')pairedDragObserver.source(message.version!,message.text);return}
   if(!message||!Number.isSafeInteger(message.generation))return
   if(message.generation!<generation){
@@ -2368,7 +2372,11 @@ function publishCurrentContext(){
   if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.selected!==selected||lastSelectionAvailability.available!==available||lastSelectionAvailability.instanceAvailable!==instanceAvailable||lastSelectionAvailability.rangeAvailable!==rangeAvailable){
     const selectionChanged=lastSelectionAvailability?.selected!==selected
     lastSelectionAvailability={selected,generation,available,instanceAvailable,rangeAvailable}
-    const sites=selected.paths.length?new Map(navigationData?.outputs.map(o=>[JSON.stringify(o.path),o.site])):undefined
+    // A drag temporarily hides the navigation roster, but the selected
+    // occurrence does not change when that roster is restored. Keep its
+    // already admitted identity for selection reporting only. Commands
+    // remain unavailable throughout the drag (canClearSelection above).
+    const sites=selected.paths.length?new Map((navigationData??activeDrag?.normal)?.outputs.map(o=>[JSON.stringify(o.path),o.site])):undefined
     const targets=selected.paths.map(path=>({path,site:sites?.get(JSON.stringify(path))}))
     send({type:'selectionAvailability',generation,selectionChanged,targets,available,instanceAvailable,rangeAvailable})
   }
@@ -2687,6 +2695,15 @@ const updatePointShift=(event:KeyboardEvent)=>{
   if(event.key!=='Shift'||!drag?.candidate||!drag.moved||!activeDrag)return
   if(drag.shiftKey!==event.shiftKey){drag.shiftKey=event.shiftKey;movePoint(drag,drag.last)}
 }
+// Native custom-editor Source history must not consume editable webview
+// history. Stop propagation and invoke Chromium's own focused editor stack.
+window.addEventListener('keydown',event=>{
+  const focused=document.activeElement
+  const operation=previewInstance&&nativeEditableHistoryShortcut(event,navigator.platform.startsWith('Mac'),focused)
+  if(!operation)return
+  event.preventDefault();event.stopImmediatePropagation()
+  if(focused instanceof HTMLTextAreaElement&&!focused.readOnly&&!focused.disabled||focused instanceof HTMLInputElement&&!focused.readOnly&&!focused.disabled&&['text','search','url','tel','email','password','number'].includes(focused.type)||focused instanceof HTMLElement&&focused.isContentEditable)document.execCommand(operation)
+},{capture:true})
 // Cover the interval before the host's per-panel context reaches the workbench.
 window.addEventListener('keydown',event=>{
   if(!activeDrag||activeDrag.step||!nativeDragShortcut(event,navigator.platform.startsWith('Mac'),document.activeElement))return

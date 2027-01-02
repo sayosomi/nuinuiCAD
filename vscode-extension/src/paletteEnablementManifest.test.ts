@@ -30,7 +30,7 @@ const manifestPath = resolve(process.cwd(), "vscode-extension/package.json");
 const agentsPath = resolve(process.cwd(), "AGENTS.md");
 const sourceWhen = "editorLangId == nui && resourceScheme == file && resourceExtname == .nui";
 const canvasWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
-const tsCanvasWhen = "activeWebviewPanelId == 'nuinuiCAD.tsCanvas'";
+const tsCanvasWhen = "activeCustomEditorId == 'nuinuiCAD.tsCanvas'";
 const tsSourceWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)";
 const tsPickWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && resource in nuinuiCAD.tsCanvasVisualSources)";
 const tsConversionWhen = "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable && !editorReadonly";
@@ -56,8 +56,8 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.revealInCanvas", sourceRevealEnablement],
   ["nuinuiCAD.revealInOutputPreview", `${sourceWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`],
   ["nuinuiCAD.pickReferenceFromCanvas", `(${sourceWhen} || ${tsPickWhen}) && !editorReadonly`],
-  ["nuinuiCAD.convertPointToXYOffset", `((${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)`],
-  ["nuinuiCAD.convertPointToAngleDistanceOffset", `((${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)`],
+  ["nuinuiCAD.convertPointToXYOffset", `((${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen}) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)`],
+  ["nuinuiCAD.convertPointToAngleDistanceOffset", `((${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)) || (${tsConversionWhen}) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasHasPointConversionTarget)`],
   ["nuinuiCAD.replaceGeometryReferences", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.shortenReference", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.expandReference", `${sourceWhen} && !editorReadonly`],
@@ -88,8 +88,8 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.revealInCanvas", sourceVisualWhen],
   ["nuinuiCAD.revealInOutputPreview", sourceWhen],
   ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} || ${tsPickWhen}`],
-  ["nuinuiCAD.convertPointToXYOffset", `(${sourceOrCanvasWhen}) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas')`],
-  ["nuinuiCAD.convertPointToAngleDistanceOffset", `(${sourceOrCanvasWhen}) || (${tsConversionWhen}) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas')`],
+  ["nuinuiCAD.convertPointToXYOffset", `(${sourceOrCanvasWhen}) || (${tsConversionWhen}) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas')`],
+  ["nuinuiCAD.convertPointToAngleDistanceOffset", `(${sourceOrCanvasWhen}) || (${tsConversionWhen}) || (activeCustomEditorId == 'nuinuiCAD.tsCanvas')`],
   ["nuinuiCAD.replaceGeometryReferences", sourceWhen],
   ["nuinuiCAD.shortenReference", sourceWhen],
   ["nuinuiCAD.expandReference", sourceWhen],
@@ -135,8 +135,8 @@ describe("VS Code contextual Command Palette enablement", () => {
     const key = manifest.contributes?.keybindings?.find(c => c.command === id)?.when;
     const context = (surface: "legacy"|"ts"|"source", legacyHas = false, tsHas = false,
       {inputFocus=false, terminalFocus=false, inQuickOpen=false, editable=false} = {}) => ({
-      activeCustomEditorId: surface === "legacy" ? "nuinuiCAD.canvas" : undefined,
-      activeWebviewPanelId: surface === "ts" ? "nuinuiCAD.tsCanvas" : undefined,
+      activeCustomEditorId: surface === "legacy" ? "nuinuiCAD.canvas" : surface === "ts" ? "nuinuiCAD.tsCanvas" : undefined,
+      activeWebviewPanelId: undefined,
       inputFocus, terminalFocus, inQuickOpen,
       nuinuiCAD: {canvasHasSelection:legacyHas,canvasHasGeneratedSelection:false,canvasHasMultipleSelection:false,canvasHasRangeSelection:false,
         tsCanvasHasSelection:tsHas,webviewEditableFocus:editable}
@@ -162,8 +162,8 @@ describe("VS Code contextual Command Palette enablement", () => {
     const key = manifest.contributes?.keybindings?.find(c => c.command === id)?.when;
     const context = (surface: "legacy"|"ts"|"source", legacyOwner = false, tsOwner = false,
       {inputFocus=false,terminalFocus=false,inQuickOpen=false,editable=false}={}) => ({
-      activeCustomEditorId:surface==="legacy"?"nuinuiCAD.canvas":undefined,
-      activeWebviewPanelId:surface==="ts"?"nuinuiCAD.tsCanvas":undefined,
+      activeCustomEditorId:surface==="legacy"?"nuinuiCAD.canvas":surface==="ts"?"nuinuiCAD.tsCanvas":undefined,
+      activeWebviewPanelId:undefined,
       inputFocus,terminalFocus,inQuickOpen,
       nuinuiCAD:{["canvasCanSelect"+capability]:legacyOwner,["tsCanvasCanSelect"+capability]:tsOwner,webviewEditableFocus:editable}
     });
@@ -194,7 +194,7 @@ describe("VS Code contextual Command Palette enablement", () => {
     const command = manifest.contributes?.commands?.find(({ command }) => command === "nuinuiCAD.goToSourceDefinition");
     const palette = manifest.contributes?.menus?.commandPalette?.find(({ command }) => command === "nuinuiCAD.goToSourceDefinition");
     const context = (activeWebviewPanelId: string, inputFocus: boolean, webviewEditableFocus: boolean) => ({
-      activeCustomEditorId: activeWebviewPanelId === "nuinuiCAD.canvas" ? activeWebviewPanelId : undefined, activeWebviewPanelId: activeWebviewPanelId === "nuinuiCAD.canvas" ? undefined : activeWebviewPanelId, inputFocus, terminalFocus:false,
+      activeCustomEditorId: activeWebviewPanelId === "nuinuiCAD.canvas" || activeWebviewPanelId === "nuinuiCAD.tsCanvas" ? activeWebviewPanelId : undefined, activeWebviewPanelId: activeWebviewPanelId === "nuinuiCAD.canvas" || activeWebviewPanelId === "nuinuiCAD.tsCanvas" ? undefined : activeWebviewPanelId, inputFocus, terminalFocus:false,
       nuinuiCAD: { canvasCanExplainMissingDefinition: true, canvasHasSelection: false,
         canvasCanDefineGeneratedSelection: false, canvasCanExplainOverlap: false, webviewEditableFocus }
     });
@@ -294,7 +294,7 @@ describe("VS Code contextual Command Palette enablement", () => {
     expect(runInNewContext(condition,source(true,false,".js"))).toBe(false);
     expect(runInNewContext(condition,source(true,false,".ts","untitled"))).toBe(false);
     const view=(activeWebviewPanelId:string,terminalFocus=false,webviewEditableFocus=false)=>({
-      activeWebviewPanelId,activeCustomEditorId:undefined,terminalFocus,
+      activeWebviewPanelId:activeWebviewPanelId==="nuinuiCAD.tsCanvas"?undefined:activeWebviewPanelId,activeCustomEditorId:activeWebviewPanelId==="nuinuiCAD.tsCanvas"?activeWebviewPanelId:undefined,terminalFocus,
       nuinuiCAD:{webviewEditableFocus,canvasCanCopyReference:false,canvasCanExplainOverlap:false,canvasCanExplainPrivateCopy:false,canvasCanExplainMultiCopy:false}
     });
     expect(runInNewContext(copy.enablement!,view("nuinuiCAD.tsCanvas"))).toBe(true);
@@ -360,17 +360,17 @@ describe("VS Code contextual Command Palette enablement", () => {
       },
       {
         name: "ready TypeScript Canvas",
-        context: { activeWebviewPanelId: "nuinuiCAD.tsCanvas", nuinuiCAD: { tsCanvasCoordinatePointCreationAvailable: true, tsCanvasCoordinatePointCreationActive: false } },
+        context: { activeCustomEditorId: "nuinuiCAD.tsCanvas", nuinuiCAD: { tsCanvasCoordinatePointCreationAvailable: true, tsCanvasCoordinatePointCreationActive: false } },
         visible: true
       },
       {
         name: "TypeScript creation already active",
-        context: { activeWebviewPanelId: "nuinuiCAD.tsCanvas", nuinuiCAD: { tsCanvasCoordinatePointCreationAvailable: false, tsCanvasCoordinatePointCreationActive: true } },
+        context: { activeCustomEditorId: "nuinuiCAD.tsCanvas", nuinuiCAD: { tsCanvasCoordinatePointCreationAvailable: false, tsCanvasCoordinatePointCreationActive: true } },
         visible: false
       },
       {
         name: "TypeScript Canvas evaluation not accepted",
-        context: { activeWebviewPanelId: "nuinuiCAD.tsCanvas", nuinuiCAD: { tsCanvasCoordinatePointCreationAvailable: false, tsCanvasCoordinatePointCreationActive: false } },
+        context: { activeCustomEditorId: "nuinuiCAD.tsCanvas", nuinuiCAD: { tsCanvasCoordinatePointCreationAvailable: false, tsCanvasCoordinatePointCreationActive: false } },
         visible: false
       },
       {
