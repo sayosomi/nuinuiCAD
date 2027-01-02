@@ -1,8 +1,8 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, chmodSync, constants, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileCanonicalText, compileFreshCanonicalText, type TextCompileResult } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -14,6 +14,7 @@ import type { EvaluationResult } from "../types/geometry";
 import { buildOutputPlan, type OutputPlan } from "./outputCore";
 import { compare, runtimePath } from "../../test/patternArtifactAssertions";
 import { parsePdf, type PdfOp } from "../../test/pdfArtifactInspector";
+import { requireRustStdioSnapshot } from "../../test/immutableRustStdioSnapshot";
 
 type Point = { x: number; y: number };
 type Segment = { kind: string; start?: Point; end?: Point; center?: Point; radius?: number; startAngleDeg?: number; sweepAngleDeg?: number; control1?: Point; control2?: Point; points?: Point[] };
@@ -61,22 +62,6 @@ const bounded = async <T,>(p: Promise<T>) => {
     timer = setTimeout(() => { rust?.dispose(); reject(new Error("#1509 Rust operation exceeded 15s")); }, 15000);
   })]); } finally { clearTimeout(timer); }
 };
-const requireRustStdioSnapshot = (value: unknown): { path: string; sha256: string } => {
-  if (typeof value !== "string" || !isAbsolute(value)) {
-    throw new Error("#1509 requires an absolute injected rustStdioParityBinaryPath");
-  }
-  const stats = lstatSync(value);
-  if (!stats.isFile() || (stats.mode & 0o111) === 0 || (stats.mode & 0o222) !== 0) {
-    throw new Error("#1509 requires an immutable executable Rust snapshot");
-  }
-  const fromCheckout = relative(realpathSync("."), realpathSync(value));
-  if (!isAbsolute(fromCheckout) && fromCheckout !== ".." && !fromCheckout.startsWith(".." + sep)) {
-    throw new Error("#1509 Rust snapshot must be outside the mutable checkout");
-  }
-  accessSync(value, constants.X_OK);
-  return { path: value, sha256: sha(readFileSync(value)) };
-};
-
 beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), "nuinui-1509-"));
   if (validateOnly) return;

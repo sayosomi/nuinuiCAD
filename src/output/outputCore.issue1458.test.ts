@@ -1,11 +1,12 @@
 import { parsePdf, type PdfOp as Op } from "../../test/pdfArtifactInspector";
 import { scopedStyleRegressionSource } from "../../test/canonicalRegressionSource";
+import { requireRustStdioSnapshot } from "../../test/immutableRustStdioSnapshot";
 import { createHash } from "node:crypto";
 import { spawn, execFileSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileFreshCanonicalText, commitLineSplicePatch } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { prepareRustEvaluation, evaluatePreparedRust } from "../geometry/rustEvaluationRunner";
@@ -50,6 +51,11 @@ let child: ChildProcessWithoutNullStreams;
 let closed: Promise<void>;
 let resourceError: Error | undefined;
 let spawnCount = 0;
+let binary: ReturnType<typeof requireRustStdioSnapshot>;
+let shutdownRequested = false;
+let closure: { code: number | null; signal: NodeJS.Signals | null; beforeShutdown: boolean } | undefined;
+let childError: Error | undefined;
+let childStderr = "";
 const observations: object[] = [];
 const compiled = new Map<Frozen, ReturnType<typeof compile>>();
 const hasAuthoredEndpoint = (c: Frozen) => c.id === "R3" || (c.id === "S1" && c.variant === "dependent");
@@ -76,9 +82,10 @@ const bounded = async <T,>(f: Promise<T>): Promise<T> => {
 beforeAll(() => {
   // All frozen sources/oracles exist before the first product output observation.
   for (const c of cases) compiled.set(c, compile(c));
-  execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], { timeout: 120000 });
+  binary = requireRustStdioSnapshot(inject("rustStdioParityBinaryPath" as never) as unknown);
   directory = mkdtempSync(join(tmpdir(), "nuinui-1458-"));
-  rust = new RustEvaluationProcess(resolve(process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target", "debug", "evaluation_stdio"), { spawnProcess: (typeofSpawn => ((...args: Parameters<typeof spawn>) => {
+  rust = new RustEvaluationProcess(binary.path, { spawnProcess: (typeofSpawn => ((...args: Parameters<typeof spawn>) => {
+    expect(args[0]).toBe(binary.path);
     ++spawnCount;
     child = typeofSpawn("/bin/sh", ["-c", 'ulimit -t 60 || exit 1; exec "$@"', "issue1458-rust", args[0]], { stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
     // macOS does not implement a usable RLIMIT_AS. Bound resident memory with
@@ -89,18 +96,48 @@ beforeAll(() => {
         if (rss > 512 * 1024) { resourceError = new Error("Rust artifact harness exceeded 512 MiB RSS"); rust.dispose(); }
       } catch { /* The child may already have exited before its close event. */ }
     }, 100);
-    // Install completion/error listeners before any request or teardown.
-    closed = new Promise<void>((resolve) => { child.once("close", () => { clearInterval(memory); resolve(); }); child.once("error", () => { clearInterval(memory); resolve(); }); });
+    // Install completion/error/diagnostic listeners before any request or teardown.
+    // Retain bounded stderr and the actual shell/native close status; a closed
+    // stdout alone cannot establish why the previous process terminated.
+    child.stderr.on("data", (data: Buffer) => {
+      if (childStderr.length < 65536) childStderr += data.toString().slice(0, 65536 - childStderr.length);
+    });
+    closed = new Promise<void>((resolve) => {
+      child.once("close", (code, signal) => {
+        clearInterval(memory);
+        closure = { code, signal, beforeShutdown: !shutdownRequested };
+        resolve();
+      });
+      child.once("error", error => {
+        childError = error;
+        clearInterval(memory);
+      });
+    });
     return child;
   }) as typeof spawn)(spawn) });
 }, 125000);
 afterAll(async () => {
+  const exitedEarly = child && (child.exitCode !== null || child.signalCode !== null);
+  shutdownRequested = true;
   rust?.dispose();
   if (closed) await bounded(closed);
+  const custody = JSON.stringify({ binary, spawnCount, closure, exitedEarly,
+    ...(childError ? { error: String(childError) } : {}),
+    ...(exitedEarly || closure?.beforeShutdown || childError ? { stderr: childStderr } : {}) }, null, 2);
   if (directory) rmSync(directory, { recursive: true, force: true });
-  if (process.env.ISSUE1458_EVIDENCE) writeFileSync(process.env.ISSUE1458_EVIDENCE, JSON.stringify(observations, null, 2) + "\n");
-  expect(resourceError).toBeUndefined();
-  if (rust) expect(spawnCount).toBe(1);
+  if (process.env.ISSUE1458_EVIDENCE) {
+    writeFileSync(process.env.ISSUE1458_EVIDENCE, JSON.stringify(observations, null, 2) + "\n");
+    // Preserve the existing physical-observation array; lifecycle evidence
+    // accompanies it separately only when the caller explicitly requests it.
+    writeFileSync(process.env.ISSUE1458_EVIDENCE + ".process.json", custody + "\n");
+  }
+  expect(resourceError, custody).toBeUndefined();
+  if (rust) {
+    expect(spawnCount, custody).toBe(1);
+    expect(childError, custody).toBeUndefined();
+    expect(exitedEarly, custody).toBe(false);
+    expect(closure, custody).toMatchObject({ beforeShutdown: false });
+  }
 });
 
 const pathTokens = (s: string): (number | string)[] => (s.match(/[MLCAZ]|[-+]?(?:\d*\.\d+|\d+)(?:e[-+]?\d+)?/gi) ?? []).map(t => /^[MLCAZ]$/i.test(t) ? t : Number(t));

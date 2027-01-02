@@ -211,6 +211,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "src/dsl/moduleMultiDocumentRuntime.integration.test.ts"),
   resolve(repositoryRoot, "src/dsl/moduleInstanceView.integration.test.ts"),
   resolve(repositoryRoot, "src/dsl/moduleExportShorthand.test.ts"),
+  resolve(repositoryRoot, "src/output/outputCore.issue1458.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1748.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1780.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1795.integration.test.ts"),
