@@ -1689,7 +1689,8 @@ try{
     await chord('Named object stale target')
     writeFileSync(join(workspace,'named-stale-picker-ready'),'ok')
     await waitCommandStep('Named object stale source changed')
-    await window.keyboard.type('other');await window.keyboard.press('Enter')
+    await picker.waitFor({state:'hidden',timeout:5000})
+    writeFileSync(join(workspace,'named-stale-picker-dismissed'),'ok')
   }
   if(testScenario==='namedSource'){
     const sourceFocus=async()=>{

@@ -7562,7 +7562,7 @@ const testNamedObjectAssist=async(extension)=>{
   await select('const cutting=')
   const canceledVersion=doc.version
   write({step:'Named object roster cancel'})
-  await until(async()=> (await history()).some(row=>row.type==='namedObjectStatus'&&row.state.startsWith('selected 0 current ')),'actual native Escape cancellation')
+  await until(async()=> (await history()).some(row=>row.type==='namedObjectStatus'&&row.state==='selected 0 current true'),'actual native Escape cancellation')
   assert.equal(doc.getText(),second);assert.equal(doc.version,canceledVersion)
   await select(' const edge003=')
   write({step:'Named object stale target'})
@@ -7570,7 +7570,8 @@ const testNamedObjectAssist=async(extension)=>{
   await replace(doc,second+'// Source revision changed while target picker was open\n')
   const stale=doc.getText(),staleVersion=doc.version
   write({step:'Named object stale source changed'})
-  await until(async()=> (await history()).some(row=>row.type==='namedObjectStatus'&&row.state==='selected 1 current false'),'actual stale target choice refused')
+  await until(async()=> (await history()).some(row=>row.type==='namedObjectStatus'&&row.state==='selected 0 current false'),'actual stale target picker cancelled')
+  await until(()=>fs.existsSync(path.join(root,'named-stale-picker-dismissed')),'actual native stale picker dismissed without Source keystroke')
   assert.equal(doc.getText(),stale);assert.equal(doc.version,staleVersion)
   assert.equal(panels('nuinuiCAD.tsCanvas'),0)
   assert.ok(!(await history()).some(row=>row.type==='rendered'),'no Canvas/Worker render during Source-only roster')

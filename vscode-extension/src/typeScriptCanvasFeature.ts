@@ -8,6 +8,7 @@ import {cartesianRole,motionNumber,selectiveMotionValues} from '../../packages/p
 import type {SelectivePlan,SelectiveMotionRequest,PrivateDraftScope} from '../../packages/pattern-runtime/src/contracts'
 import {createPickMarkerDecorations} from './typeScriptPickMarkers'
 import {createTypeScriptNamedSourceFeature} from './typeScriptNamedSourceFeature'
+import {captureNamedRosterIntent} from './typeScriptNamedRosterIntent'
 import {nativeWrites} from './typeScriptNativeWrites'
 import {executeNativeSourceValueStep} from './sourceValueStepCommandFeature'
 import {steppedNumberWithinBounds} from '@nuinuicad/nui-language'
@@ -1016,12 +1017,16 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     const available=named?rosterEditorAvailable:returnEditorAvailable
     if(!available(editor))return
     const document=editor.document,version=document.version,offset=document.offsetAt(editor.selection.active)
-    const selections=rosterSelections(editor),selectionIdentity=()=>JSON.stringify(editor.selections.map(item=>[document.offsetAt(item.anchor),document.offsetAt(item.active)])),captured=selectionIdentity()
-    const selectedAt=()=>available(editor)&&vscode.window.activeTextEditor===editor&&!document.isClosed
-      &&document.version===version&&selectionIdentity()===captured
+    const selections=rosterSelections(editor),selectionIdentity=(ordered:readonly vscode.Selection[])=>JSON.stringify(ordered.map(item=>[document.offsetAt(item.anchor),document.offsetAt(item.active)])),captured=selectionIdentity(editor.selections)
+    const selectionCurrent=()=>available(editor)&&vscode.window.activeTextEditor===editor&&!document.isClosed
+      &&document.version===version&&selectionIdentity(editor.selections)===captured
+    let intent:ReturnType<typeof captureNamedRosterIntent>|undefined
+    const selectedAt=()=>selectionCurrent()&&(!named||intent?.current()===true)
     const ja=vscode.env?.language?.startsWith('ja')===true
     const msg=(english:string,japanese:string)=>ja?japanese:english
     try{
+      if(named)intent=captureNamedRosterIntent(editor,version,captured,selectionIdentity,selectionCurrent)
+      if(!selectedAt())return
       const {compiler}=await getRuntime()
       if(!selectedAt())return
       const folderPath=vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath??dirname(document.uri.fsPath)
@@ -1046,13 +1051,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(analysis.route==='source'){
           const items=analysis.targets.map(item=>({label:item.name,target:item.id,selected:item.selected,
             description:msg('Line '+item.line+' · Add '+item.selected.length,'行 '+item.line+' · '+item.selected.length+' 件追加')}))
-          const picked=await nativeShowQuickPick(items,{placeHolder:msg('Select the object to add the selected geometry','選択した図形を追加するオブジェクトを選択'),matchOnDescription:true})
+          const picked=await nativeShowQuickPick(items,{placeHolder:msg('Select the object to add the selected geometry','選択した図形を追加するオブジェクトを選択'),matchOnDescription:true},intent!.token)
           target=picked?.target;selected=picked?.selected
         }else{
           const object=analysis.targets[0]!
           note('roster candidates '+object.candidates.length)
           const picked=await nativeShowQuickPick(object.candidates.map(candidate=>({label:candidate.name,description:kinds[candidate.kind]})),
-            {canPickMany:true,matchOnDescription:true,placeHolder:msg('Select geometry to add to '+object.name,object.name+' に追加する図形を選択')})
+            {canPickMany:true,matchOnDescription:true,placeHolder:msg('Select geometry to add to '+object.name,object.name+' に追加する図形を選択')},intent!.token)
           target=object.id;selected=picked?.map(item=>item.label)
         }
       }else{
@@ -1076,6 +1081,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         {undoStopBefore:true,undoStopAfter:true})
       note('native edit '+applied)
     }catch(error){(named?namedObjectObservation:returnObservation)('error '+message(error));void vscode.window.showInformationMessage((named?msg('Add to Object: ','オブジェクトに追加: '):msg('Add Geometry to Return: ','returnに図形を追加: '))+message(error))}
+    finally{intent?.dispose()}
   }
   const namedObjectObservation=(state:string)=>{if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'namedObjectStatus',generation:returnContextGeneration,state})}
   const addReturnGeometry=()=>runRosterAddition(false)
