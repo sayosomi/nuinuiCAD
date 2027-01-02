@@ -730,6 +730,21 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+if(process.env.NUI_TS_PRIVATE_BETWEEN==='1')writeFileSync(join(workspace,'station-drag.ts'),`import {canvas,definePart,point,segment,between} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(160,0),cold=point(1/0,0)
+  const distance=between(a,b,{distance:/* keep */ 30})
+  const c=point(0,70),d=point(160,70)
+  const ratio=between(d,c,{ratio:0.25})
+  const e=point(0,-70),f=point(160,-70)
+  const divisionPath=segment(e,f)
+  const division=between(divisionPath.start,divisionPath.end,{ratio:0.25})
+  const fast=between(point(40,35),point(70,35),{distance:25})
+  const fixed=between(a,b,{distance:20+45})
+  return {drawing:{a,b,c,d,e,f,distance,ratio,division,fast,fixed}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'bezier-drag.ts'),`import {canvas,definePart,point,bezier} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const base=point(0,0),end=point(80,0),knot=point(40,25)
@@ -2754,7 +2769,7 @@ try{
     writeFileSync(join(workspace,'ts-station-rings'),'ok')
     await waitCommandStep('TS station rings hidden');await rings.first().waitFor({state:'detached'})
     const center=async name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
-    for(const [name,pointName,dx,dy,shift] of [['distance','distance',18,-24,true],['ratio','ratio',-18,24,true],['division','division',18,24,false],['fast','fast',30,0,false],['cancel','distance',18,-24,false],['blur','distance',18,-24,false]]){
+    for(const [name,pointName,dx,dy,shift] of [['distance','distance',18,-24,true],['ratio','ratio',-18,24,true],['division','division',18,24,false],['fast','fast',30,0,false],['cancel','distance',18,-24,false],['blur','distance',18,-24,false],...(process.env.NUI_TS_PRIVATE_BETWEEN==='1'?[['stale','distance',18,-24,false]]:[])]){
       await waitCommandStep('TS station '+name)
       await window.bringToFront();await canvas.focus()
       const point=await center(pointName),box=await canvas.boundingBox();assert.ok(box)

@@ -56,6 +56,8 @@ const host = {
       const initial=await base.run(before,artifact,{})
       const verify=(frame:import('../src/contracts.ts').ExecutionResult,next:import('../src/contracts.ts').ExecutionResult,changes:readonly ArgumentEdit[])=>motion.selective?.motion?.between?base.verifySelectiveBetweenEdit(initial,transient,frame,candidate,next,changes):base.verifySelectivePolarEdit(initial,transient,frame,candidate,next,changes)
       const absent=await transient.run(motion,artifact,{values:vectors[0]})
+      const wrongArtifact=artifact.slice();wrongArtifact[wrongArtifact.length-1]=wrongArtifact[wrongArtifact.length-1]!^1
+      const alteredArtifact=await transient.run(motion,wrongArtifact,{values:vectors[0]},{motionPredecessor:{session:base,result:initial}})
       const frames=[]
       for(let i=0;i<vectors.length;i++){
         const result=await transient.run(motion,artifact,{values:vectors[i]},{motionPredecessor:{session:base,result:initial}})
@@ -71,7 +73,7 @@ const host = {
       base.stop()
       const retired=verify(last,final,edits)
       const stale=await transient.run(motion,artifact,{values:vectors[0]},{motionPredecessor:{session:base,result:initial}})
-      return {initial,absent,frames,final,verified,wrongValue,missing,earlier,retired,stale}
+      return {initial,absent,alteredArtifact,frames,final,verified,wrongValue,missing,earlier,retired,stale}
     }finally{base.stop();transient.stop();candidate.stop();oracle.forEach(s=>s.stop())}
   },
   fixtureArtifactProof: async (encoded:string)=>{

@@ -1,3 +1,4 @@
+import {consumedStation} from './station-drag.ts'
 import {consumedPolar} from './polar-motion-evidence.ts'
 import { proveDemand } from './demand-proof.ts'
 import { inspectFormalPartRoot } from './formal-source.ts'
@@ -29,7 +30,7 @@ import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal,verifySelectiveReferenceProposal,verifyPrivateReferenceTransportProposal} from './reference-pick.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import type { BezierSelection } from './bezier-drag.ts'
-import { stepOf, certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, producerKey, instrumentDragTarget, cartesianDragLiterals, privatePolarDragLiteral } from './drag-target.ts'
+import { stepOf, certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, producerKey, instrumentDragTarget, cartesianDragLiterals, privatePolarDragLiteral, privateBetweenDragLiteral } from './drag-target.ts'
 export type { CurveSideStepValues, StationDragValues, PolarDragValues, PolarEvidence, BezierDragValues, BezierEvidence, BezierHandle } from '@nuinuicad/sdk/development'
 export type { CertifiedCurveSideStepTarget, CertifiedTangentDragTarget, CertifiedStationDragTarget, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
 export {authoredNumericSourceRanges,selectedAuthoredNumericSourceRange} from './expression-step.ts'
@@ -602,6 +603,7 @@ export function selectiveCartesianRoster(plan:SelectivePlan,snapshot:PatternSnap
 // actual admitted normal receipt and rechecks it before dispatch; neither
 // these detached inspections nor this shape grants ordinary drag authority.
 function selectivePolarResolver(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,inspections:readonly SourceInspection[],onlyRole?:'angle'|'distance'){
+  if(!plan.sourceObservationSites?.calls.some(call=>call.operation==='polar'))return
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources),sites=plan.sourceObservationSites
   if(!sites||plan.motion||plan.presentationSites||plan.styleRevision||plan.sourceGroups?.length||!privateDemandCartesianMotionGraph(sites,false)||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
   const framesBySite=new Map(plan.sourceUniquePaths?.map(row=>[row.site,row.frames])),calls=new Map(sites.calls.filter(call=>call.operation==='polar').map(call=>[call.id,call])),rows=new Map<string,SourceInspection[]>(),hashes=new Map<string,string>()
@@ -632,6 +634,43 @@ export function selectivePolarTarget(plan:SelectivePlan,snapshot:PatternSnapshot
 }
 export function selectivePolarRoster(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,outputs:readonly SourceOutput[],inspections:readonly SourceInspection[]){
   const resolve=selectivePolarResolver(plan,snapshot,entry,authority,inspections)
+  return resolve?outputs.filter(output=>!!resolve(output)).map(output=>output.path):[]
+}
+
+// The ordinary Station target shape is only a static candidate here. The
+// current private receipt is independently admitted by the live webview.
+function selectiveBetweenResolver(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,inspections:readonly SourceInspection[]){
+  if(!plan.sourceObservationSites?.calls.some(call=>call.operation==='between'))return
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources),sites=plan.sourceObservationSites
+  if(!sites||plan.motion||plan.presentationSites||plan.styleRevision||plan.sourceGroups?.length||!privateDemandCartesianMotionGraph(sites,false)||!authorized(authority,identity)||!authorized(authority,plan.identity)||!authorized(authority,sites.identity))return
+  const framesBySite=new Map(plan.sourceUniquePaths?.map(row=>[row.site,row.frames])),calls=new Map(sites.calls.map(call=>[call.id,call])),rows=new Map<string,SourceInspection[]>(),hashes=new Map<string,string>()
+  for(const row of inspections){const group=rows.get(row.target.site)??[];group.push(row);rows.set(row.target.site,group)}
+  return (selected:SourceOutput)=>{
+    const frames=framesBySite.get(selected.site),call=calls.get(selected.site)
+    if(!frames||call?.operation!=='between'||selected.projection!=='result'||selected.ordinal!==0||selected.frames.length!==frames.length||selected.frames.some((f,i)=>f.site!==frames[i]||f.ordinal!==0)||!selected.path.length||selected.path.length>128)return
+    const text=sources.get(call.file)
+    if(text===undefined)return
+    const hash=hashes.get(call.file)??createHash('sha256').update(text).digest('hex');hashes.set(call.file,hash)
+    if(hash!==call.fileHash)return
+    const station=privateBetweenDragLiteral(call,text)
+    if(!station)return
+    const actual=consumedStation(rows.get(call.id)??[],'between',station.sourceRole,site=>rows.get(site)??[])
+    if(!actual||actual.geometry.kind!=='segment'||!sameReferenceOccurrence(actual.occurrence,selected)||!Object.is(station.value,actual.original.station)||sameReferenceOccurrence(actual.origins[0]!,actual.origins[1]!))return
+    const producers=new Map<string,{file:string;call:Span;id:string}>()
+    for(const origin of actual.origins){
+      const producer=calls.get(origin.site),chain=framesBySite.get(origin.site)
+      if(!producer||!chain||origin.site===selected.site||origin.ordinal!==0||origin.member!==undefined||origin.splitId!==undefined||!['result','start','end'].includes(origin.projection)||origin.frames.length!==chain.length||origin.frames.some((f,i)=>f.site!==chain[i]||f.ordinal!==0))return
+      producers.set(producer.id,{file:producer.file,call:producer.call,id:producer.id})
+    }
+    const target:import('./drag-target.ts').CertifiedStationDragTarget={...actual,site:call.id,path:frames,operation:'between',writable:['station'],station,producers:[...producers.values()],file:call.file,fileHash:call.fileHash,call:call.call,outputPath:[...selected.path]}
+    return {request:{site:call.id,roles:[station.sourceRole],path:[...selected.path]},target}
+  }
+}
+export function selectiveBetweenTarget(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,selected:SourceOutput,inspections:readonly SourceInspection[]){
+  return selectiveBetweenResolver(plan,snapshot,entry,authority,inspections)?.(selected)
+}
+export function selectiveBetweenRoster(plan:SelectivePlan,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,outputs:readonly SourceOutput[],inspections:readonly SourceInspection[]){
+  const resolve=selectiveBetweenResolver(plan,snapshot,entry,authority,inspections)
   return resolve?outputs.filter(output=>!!resolve(output)).map(output=>output.path):[]
 }
 

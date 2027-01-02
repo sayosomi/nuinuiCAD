@@ -194,6 +194,14 @@ export function selectedBezierDragLiteral(table:SourceSites,file:string,text:str
   return descriptor&&literal?{site:selected.call.id,literal,handle:descriptor.handle}:undefined
 }
 
+export function privateBetweenDragLiteral(call:CallSite,text:string){
+  const args=call.operation==='between'?call.arguments.filter(a=>a.role==='ratio'||a.role==='distance'):[]
+  const argument=args[0]
+  if(args.length!==1||!argument||argument.kind!=='literal'||argument.numericMetadata)return
+  const literal=numericLiteral(text,argument,'station')
+  return literal?.role==='station'?literal:undefined
+}
+
 export function selectedStationDragLiteral(table:SourceSites,file:string,text:string,selection:Span){
   const selected=selectedNumericDragArgument(table,file,text,selection,false,false,true)
   if(selected?.call.operation!=='onLine'&&selected?.call.operation!=='between')return

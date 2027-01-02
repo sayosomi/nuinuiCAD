@@ -5219,6 +5219,7 @@ const testTangentDrag=async()=>{
     const frame=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
       .findLast(o=>o.type==='numericDragFrame'&&Math.abs(o.values.angle-expected.angle)<1e-7&&Math.abs(o.values.distance-expected.distance)<1e-7),'native tangent preview '+name)
     assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    if(privateRead)assert.equal(frame.selectiveNativeCalls,14,'only demanded native constructions')
     const actual=frame.geometry.find(g=>g.path.join('.')===name).point
     const angle=(90+expected.angle)*Math.PI/180
     close(actual.x,state.base.x+expected.distance*Math.cos(angle));close(actual.y,state.base.y+expected.distance*Math.sin(angle))
@@ -5253,6 +5254,8 @@ const testTangentDrag=async()=>{
 }
 
 const testStationDrag=async()=>{
+  const privateRead=process.env.NUI_TS_PRIVATE_BETWEEN==='1'
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('station-drag.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
   assert.ok(!view.diagnostic);await until(canvasActive,'station Canvas active')
@@ -5261,10 +5264,10 @@ const testStationDrag=async()=>{
   await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS station rings hidden'})
   await cmd('nuinuiCAD.toggleCanvasGridSnap')
   await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'actual station grid snap enabled')
-  const divisionOperands=process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?'divisionPath.start,divisionPath.end':'e,f'
+  const divisionOperands=privateRead||process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?'divisionPath.start,divisionPath.end':'e,f'
   const states=[
-    {name:'distance',original:30,denominator:1,old:'onLine(hidden,/* keep */ 30)',next:v=>'onLine(hidden,/* keep */ '+v+')',x:v=>v,y:0},
-    {name:'ratio',original:0.25,denominator:160,old:"ratio:0.25,from:'end'",next:v=>"ratio:"+v+",from:'end'",x:v=>160*(1-v),y:70},
+    {name:'distance',original:30,denominator:1,old:privateRead?'between(a,b,{distance:/* keep */ 30})':'onLine(hidden,/* keep */ 30)',next:v=>privateRead?'between(a,b,{distance:/* keep */ '+v+'})':'onLine(hidden,/* keep */ '+v+')',x:v=>v,y:0},
+    {name:'ratio',original:0.25,denominator:160,old:privateRead?'between(d,c,{ratio:0.25})':"ratio:0.25,from:'end'",next:v=>privateRead?'between(d,c,{ratio:'+v+'})':"ratio:"+v+",from:'end'",x:v=>160*(1-v),y:70},
     {name:'division',original:0.25,denominator:160,old:'between('+divisionOperands+',{ratio:0.25})',next:v=>'between('+divisionOperands+',{ratio:'+v+'})',x:v=>160*v,y:-70}
   ]
   for(const state of states){
@@ -5291,7 +5294,7 @@ const testStationDrag=async()=>{
   write({step:'TS station fast'});await barrier('fast')
   const committed=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(fastHistory)
     .find(o=>o.type==='numericDragCommit'&&Math.abs(o.values.station-fastExpected)<1e-7),'fast station release drains exact ordered trace')
-  const fastText=beforeFast.replace('onLine(short,25)','onLine(short,'+committed.values.station+')')
+  const fastText=privateRead?beforeFast.replace('between(point(40,35),point(70,35),{distance:25})','between(point(40,35),point(70,35),{distance:'+committed.values.station+'})'):beforeFast.replace('onLine(short,25)','onLine(short,'+committed.values.station+')')
   await until(()=>doc.getText()===fastText,'fast station one literal edit')
   view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,committed.geometry);assert.equal(doc.version,fastVersion+1);text=doc.getText()
   for(const action of ['cancel','blur']){
@@ -5320,13 +5323,28 @@ const testStationDrag=async()=>{
     view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
     return {prior,next}
   }
-  await stepStation(/onLine\(hidden,\/\* keep \*\/ ([-+0-9.eE]+)\)/,'/* keep */ ',1,3)
-  await stepStation(/ratio:([-+0-9.eE]+),from:'end'/,'ratio:',-1,1)
-  const stepped=await stepStation(process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?/between\(divisionPath\.start,divisionPath\.end,\{ratio:([-+0-9.eE]+)\}\)/:/between\(e,f,\{ratio:([-+0-9.eE]+)\}\)/,'ratio:',1,1)
+  await stepStation(privateRead?/between\(a,b,\{distance:\/\* keep \*\/ ([-+0-9.eE]+)\}\)/:/onLine\(hidden,\/\* keep \*\/ ([-+0-9.eE]+)\)/,'/* keep */ ',1,3)
+  await stepStation(privateRead?/between\(d,c,\{ratio:([-+0-9.eE]+)\}\)/:/ratio:([-+0-9.eE]+),from:'end'/,'ratio:',-1,1)
+  const stepped=await stepStation(privateRead||process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?/between\(divisionPath\.start,divisionPath\.end,\{ratio:([-+0-9.eE]+)\}\)/:/between\(e,f,\{ratio:([-+0-9.eE]+)\}\)/,'ratio:',1,1)
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepped.prior)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===stepped.next)
-  write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation, native Step and Undo/Redo PASS'})
+  if(privateRead){
+    await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'station Canvas reopened for stale gesture')
+    const prior=doc.getText(),version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    write({step:'TS station stale'})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragFrame'),'actual held station frame before source revision')
+    const at=prior.indexOf('point(1/0,0)'),range=new vscode.Range(doc.positionAt(at),doc.positionAt(at+'point(1/0,0)'.length))
+    const away=new vscode.WorkspaceEdit();away.replace(doc.uri,range,'point(2/0,0)');assert.equal(await vscode.workspace.applyEdit(away),true)
+    const back=new vscode.WorkspaceEdit();back.replace(doc.uri,range,'point(1/0,0)');assert.equal(await vscode.workspace.applyEdit(back),true)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version+2)
+    write({step:'TS station stale frame'});await barrier('stale')
+    const current=await renderedAfter(view.generation);assert.ok(!current.diagnostic)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version+2)
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='numericDragCommit').length,0)
+  }
+  write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation, native Step and Undo/Redo PASS',privateRead})
   await cmd('workbench.action.closeAllEditors')
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
 const testPolarDrag=async()=>{
   const privateRead=process.env.NUI_TS_PRIVATE_POLAR==='1'

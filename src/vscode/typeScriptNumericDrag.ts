@@ -73,7 +73,7 @@ class DragController<V extends DragValues> {
     try{
       const motion=this.pattern.selective?.motion
       const startedAt=motion?Date.now():0
-      const input=motion?.polar&&'angle' in values&&'distance' in values?{values:motion.operands.map(o=>motionNumber(values[o.role as 'angle'|'distance']))}:motion&&'dx' in values&&'dy' in values?{values:motion.operands.map(o=>motionNumber(values[cartesianRole(o.role)]))}:values
+      const input=motion?.between&&'station' in values?{values:[motionNumber(values.station)]}:motion?.polar&&'angle' in values&&'distance' in values?{values:motion.operands.map(o=>motionNumber(values[o.role as 'angle'|'distance']))}:motion&&'dx' in values&&'dy' in values?{values:motion.operands.map(o=>motionNumber(values[cartesianRole(o.role)]))}:values
       const result=await this.session.run(this.pattern,this.wasm,input)
       if(this.stopped)return
       if(result.status!=='success'||!result.canvasGeometry||(motion?!result.demand:!result.trace)||result.reuseFallback||result.sourceOutputs||result.sourceUses){
@@ -134,6 +134,13 @@ export class TypeScriptBezierDrag extends DragController<BezierDragValues>{
   }
 }
 
+export class TypeScriptSelectiveBetweenDrag extends DragController<StationDragValues>{
+  constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],original:StationDragValues,callbacks:Callbacks<StationDragValues>){
+    const motion=pattern.selective?.motion,operand=motion?.operands[0]
+    if(!motion?.between||motion.polar||motion.operands.length!==1||!operand||operand.role!=='distance'&&operand.role!=='ratio'||!Object.is(original.station,observedMotionNumber(operand.original))||pattern.dragTarget||pattern.polarDragTarget||pattern.bezierDragTarget||pattern.stationDragTarget||pattern.tangentDragTarget||pattern.curveSideStepTarget)throw Error('Selective between motion requires a private artifact')
+    super(session,pattern,wasm,geometry,callbacks,original,(a,b)=>Object.is(a.station,b.station),v=>Number.isFinite(v.station),true)
+  }
+}
 export class TypeScriptStationDrag extends DragController<StationDragValues>{
   constructor(session:DragSession,pattern:PreparedPattern,wasm:Uint8Array,geometry:readonly CanvasGeometry[],callbacks:Callbacks<StationDragValues>){
     if(!pattern.stationDragTarget||pattern.dragTarget||pattern.polarDragTarget||pattern.bezierDragTarget||pattern.tangentDragTarget||pattern.curveSideStepTarget)throw Error('Numeric drag requires a certified station artifact')
