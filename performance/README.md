@@ -353,17 +353,45 @@ exclusion; a failed or interrupted cohort does not yield a partial performance
 claim. Statistics are nearest-rank from the fixed sample counts. Backend
 phases/counters that cannot actually be observed remain unavailable.
 
-The opening measurement includes **zero** native Source edits; the preceding
-one-edit smoke remains a correctness-only scenario. A separate paired live
-Source cohort must first support repeated native edit and exact restoration
-on the same already-open panel. For each predeclared A→B (`Panel000.x` -180 to
--179), verify the single native event/version change, exact changed geometry
-and newly accepted current frame. Outside the measurement interval, use the
-native editor route to restore B→A and independently verify the original
-buffer, geometry, version and fresh accepted frame before the next sample;
-retain reset evidence and abort on any mismatch. Do not force-save, reopen
-Canvas as a substitute, reuse a stale result, or call the old store-only
-commit path. Fix the sufficient repeat count, warm-up, side order and reset
-sequence in the manifest before launching that separate cohort. That protocol,
-part switches, S2 operation scenarios and the practical-pattern comparison
-are not implemented or measured by the opening-only driver.
+The opening measurement includes **zero** native Source edits. The native
+Source cohort below is distinct; part switches and the remaining S2 and
+practical-pattern comparisons are not measured by the opening-only driver.
+
+### Paired same-panel native Source cohort
+
+Use the same command and exact protected build/environment requirements as
+above, with `--measure-source` instead of `--measure-opening`. There is one
+persistent Host per side, fixed order legacy then TypeScript. The first panel
+and one reopen establish the same current initial state before the timed
+operations and are retained as setup-only observations (n=1, no distributions).
+There are 3 warm-up and 21 measured forward edits per side; every forward
+edit has its own explicit reset immediately after it. `--smoke-source-cycles`
+uses 1 warm-up and 2 repeated forward/reset cycles, permits a pinned candidate,
+and emits only correctness evidence. The original no-flag one-edit smoke
+continues unchanged.
+
+Each cycle uses the actual VS Code native editor edit route in the same
+already-open panel: A→B (`Panel000.x` -180 to -179), one exact native event,
+version increment, current graph/geometry and next-rAF. The native reverse edit
+B→A restores the original unsaved buffer outside the measured forward interval,
+with its own one-write, version increment, current accepted frame and distinct
+operation identity. Both Hosts use the same independent named geometry oracle
+(including all affected and unaffected shapes, both Bezier controls and known
+derived TS endpoints) before allowing the next native input. No forced save,
+Canvas reopen between cycles, stale geometry or old store-only commit path is
+used. The same original panel and consecutive document versions must survive
+every forward/reset operation. Exact disk bytes remain unchanged. The Host
+journal, source oracle, partial failures and complete raw resets are retained;
+failed reset or broken predecessor invalidates the forward cohort rather than
+being replaced or excluded. The existing per-operation safety timeout is
+unchanged; the whole-Host budget includes the predeclared number of additional
+bounded operations. No latency threshold is introduced.
+
+Only forward-edit milestones and counters enter `source-distribution.json`
+statistics (warm-ups excluded); setup and reset observations remain raw with
+independent correctness checks and no reset timing statistics/ratios. The
+comparison manifest records both roles and exact alternating order; missing,
+failed, wrong-version, wrong-geometry or reused-frame resets invalidate the
+forward result even when the forward writes alone appear correct. This does
+not measure native keyboard repeat, drag, Pick, part switches or the remaining
+practical comparison.

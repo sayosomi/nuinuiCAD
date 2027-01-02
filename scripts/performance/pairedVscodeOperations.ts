@@ -26,6 +26,9 @@ export type PairedOperationCase = {
   hostMode: "independent" | "persistent";
   // Separate cases may be observations in the same predeclared persistent Host.
   hostGroup?: string;
+  // Setup/reset observations are required but not part of a timing distribution.
+  reportStatistics?: false;
+  cycleRole?: "forward" | "reset";
   clock: Clock;
   warmups: number;
   measured: number;
@@ -168,7 +171,8 @@ function assertManifest(value: unknown): asserts value is PairedOperationManifes
   for (const c of value.cases) {
     assert(record(c) && string(c.id) && !ids.has(c.id) && hex(c.recipeSha256) && hex(c.geometrySha256) &&
       (c.hostMode === "independent" || c.hostMode === "persistent") &&
-      (c.hostGroup===undefined||c.hostMode==="persistent"&&string(c.hostGroup)) && clock(c.clock) && count(c.warmups) && count(c.measured) && c.measured > 0 &&
+      (c.hostGroup===undefined||c.hostMode==="persistent"&&string(c.hostGroup)) && (c.reportStatistics===undefined||c.reportStatistics===false) &&
+      (c.cycleRole===undefined||c.cycleRole==="forward"||c.cycleRole==="reset") && clock(c.clock) && count(c.warmups) && count(c.measured) && c.measured > 0 &&
       Array.isArray(c.inputOutcomes) && c.inputOutcomes.length > 0 && c.inputOutcomes.every(outcome) && count(c.sourceWrites) &&
       typeof c.expectsNewFrame === "boolean" && record(c.source) && record(c.requiredCounters), "Invalid operation case");
     ids.add(c.id);
@@ -189,6 +193,24 @@ function assertManifest(value: unknown): asserts value is PairedOperationManifes
     assert(planned.delete(slotKey(slot as Slot)), "Duplicate or unexpected scheduled slot");
   }
   assert.equal(planned.size, 0, "Schedule omits planned slots");
+  const cycleCases=(value.cases as PairedOperationCase[]).filter(c=>c.cycleRole!==undefined);
+  if(cycleCases.length){
+    const forward=cycleCases.find(c=>c.cycleRole==="forward"),reset=cycleCases.find(c=>c.cycleRole==="reset");
+    assert(cycleCases.length===2&&forward&&reset&&forward.hostMode==="persistent"&&forward.hostGroup&&forward.hostGroup===reset.hostGroup&&
+      reset.hostMode==="persistent"&&forward.clock==="extension-host"&&reset.clock===forward.clock&&reset.reportStatistics===false&&
+      forward.sourceWrites===1&&reset.sourceWrites===1&&forward.warmups===reset.warmups&&forward.measured===reset.measured&&
+      PAIRED_VSCODE_SIDES.every(s=>forward.source[s].beforeGraphSha256===reset.source[s].afterGraphSha256&&forward.source[s].afterGraphSha256===reset.source[s].beforeGraphSha256),"Invalid paired forward/reset contract");
+    const schedule=value.schedule as Slot[];
+    for(const s of PAIRED_VSCODE_SIDES){
+      const actual:Slot[]=schedule.filter(slot=>slot.side===s&&(slot.caseId===forward.id||slot.caseId===reset.id));
+      const expected:Slot[]=(["warmup","measured"] as const).flatMap((phase):Slot[]=>Array.from({length:phase==="warmup"?forward.warmups:forward.measured},(_,index)=>
+        [forward,reset].map(c=>({side:s,caseId:c.id,phase,index}))).flat());
+      assert.deepEqual(actual,expected,"Source cycle schedule must alternate exact forward/reset slots");
+      for(let i=0;i<schedule.length;i++)if(schedule[i]!.side===s&&schedule[i]!.caseId===forward.id){
+        assert.deepEqual(schedule[i+1],{...schedule[i]!,caseId:reset.id},"Reset must immediately follow its forward slot");
+      }
+    }
+  }
 }
 
 function assertCapture(value: unknown, expectedSide: Side, manifest: PairedOperationManifest): asserts value is PairedOperationCapture {
@@ -291,6 +313,25 @@ export function comparePairedVscodeOperations(manifestInput: unknown, legacyInpu
           seen.add(key);
         }
       }
+      if(c.cycleRole!==undefined){
+        const cycleTrials=capture.trials.filter(t=>manifest.cases.find(other=>other.id===t.caseId)?.cycleRole!==undefined);
+        let predecessor:Complete|undefined;
+        const seenCycleFrames=new Set<string>();
+        for(const t of cycleTrials){
+          if(t.status!=="complete"){predecessor=undefined;continue}
+          if(seenCycleFrames.has(t.finalFrame.token))problems.push({phase:t.phase,index:t.index,reasons:["source-cycle-reused-frame"]});
+          seenCycleFrames.add(t.finalFrame.token);
+          if(predecessor&&(t.beforeVersion!==predecessor.afterVersion||t.beforeSourceGraphSha256!==predecessor.afterSourceGraphSha256||t.milestones.input<(predecessor.milestones.currentRaf??Infinity)||t.finalFrame.token===predecessor.finalFrame.token)){
+            problems.push({phase:t.phase,index:t.index,reasons:["source-cycle-predecessor"]});
+          }
+          predecessor=t;
+        }
+        // A missing/failed reset makes the entire forward distribution ineligible,
+        // even if every forward row alone would appear valid.
+        const cycleCases=manifest.cases.filter(other=>other.cycleRole!==undefined);
+        if(cycleTrials.length!==cycleCases.reduce((n,other)=>n+other.warmups+other.measured,0)||cycleTrials.some(t=>t.status!=="complete"||mismatches(t,cycleCases.find(other=>other.id===t.caseId)!,s,capture.environment.surface).length))
+          problems.push({phase:"measured",index:0,reasons:["source-cycle-incomplete-or-invalid"]});
+      }
       const uniqueHosts = new Set(trials.map(t => t.hostId)).size;
       const reusedColdHost = c.hostMode==="independent" && trials.some(t=>capture.trials.some(other=>other.caseId!==t.caseId&&other.hostId===t.hostId));
       const groupedHosts=c.hostGroup===undefined?undefined:new Set(capture.trials.filter(t=>manifest.cases.find(other=>other.id===t.caseId)?.hostGroup===c.hostGroup).map(t=>t.hostId));
@@ -299,7 +340,7 @@ export function comparePairedVscodeOperations(manifestInput: unknown, legacyInpu
       const failed = trials.filter(t => t.status === "failed").length;
       const timedOut = trials.filter(t => t.status === "timeout").length;
       const eligible = !missing && !failed && !timedOut && !problems.length && !invalidHostMode;
-      const statistical=eligible&&manifest.purpose==="measurement"&&c.measured>1; // one warm prime is a raw observation, not a distribution
+      const statistical=eligible&&manifest.purpose==="measurement"&&c.measured>1&&c.reportStatistics!==false; // one warm prime is a raw observation, not a distribution
       const metrics = Object.fromEntries((["firstResponse", "sourceCommit", "currentRaf"] as const).map(metric =>
         [metric, distribution(measured.map(t => t.milestones[metric] === null ? null : t.milestones[metric]! - t.milestones.input), statistical)])) as Record<Milestone, Distribution>;
       const counters = Object.fromEntries(PAIRED_COUNTERS.map(k => [k, distribution(measured.map(t => t.counters[k] ?? null), statistical)])) as Record<Counter, Distribution>;

@@ -61,3 +61,19 @@ test("failed Host never retries, replaces or silently omits planned slots; raw j
   assert.deepEqual(after.slice(0,3).map(e=>e.status),["complete","complete","failed"]);
   assert.match(after[2]!.error!,/timeout/);assert(after.slice(3).every(e=>e.status==="unattempted"));
 });
+
+test("native Source cohorts predeclare forward/reset pairs after two setup opens; no cold or reopen between cycles",()=>{
+  for(const purpose of ["smoke","measurement"] as const){
+    const runs=openingRunPlan(purpose,"source"),warmups=purpose==="smoke"?1:3,measured=purpose==="smoke"?2:21;
+    assert.deepEqual(runs.map(r=>r.side),["legacy","typescript"]);
+    for(const run of runs){
+      assert.equal(run.mode,"warm");assert.equal(run.warmups,0);assert.equal(run.measured,1);
+      assert.deepEqual(run.sourceCycles,{warmups,measured});
+      const slots=openingHostSlots(run);assert.equal(slots.length,2+2*(warmups+measured));
+      assert.deepEqual(slots.slice(0,2).map(s=>s.caseId),["warm-first-panel","warm-reopen"]);
+      for(let i=2;i<slots.length;i+=2){assert.equal(slots[i]!.caseId,"native-source-edit");assert.deepEqual(slots[i+1],{...slots[i]!,caseId:"native-source-reset"});}
+      const rows=[{phase:"prime" as const,index:-1},{phase:"measured" as const,index:0}];
+      assertOpeningRows(run,rows,2*(warmups+measured));assert.throws(()=>assertOpeningRows(run,rows,2*(warmups+measured)-1));
+    }
+  }
+});

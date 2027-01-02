@@ -270,3 +270,32 @@ test("full opening measurement verifies cold5 and warm3+21, one shared warm Host
   result=compare(data);assert(!result.comparable);assert(result.cases[1]!.typescript.invalidHostMode);assert(result.cases[2]!.typescript.invalidHostMode);
   assert.equal(result.cases[2]!.typescript.metrics.currentRaf.statistics,null);
 });
+
+test("native forward/reset is one complete paired chain: inverse exact graph/version/frame, reset never contributes statistics",()=>{
+  const data=spec(),base=data.manifest.cases[0]!;
+  const source=base.source;
+  data.manifest.cases=[{...base,id:"native-source-edit",hostGroup:"source",cycleRole:"forward"},
+    {...base,id:"native-source-reset",hostGroup:"source",cycleRole:"reset",reportStatistics:false,geometrySha256:sha("f"),
+      source:{legacy:{beforeGraphSha256:source.legacy.afterGraphSha256,afterGraphSha256:source.legacy.beforeGraphSha256},typescript:{beforeGraphSha256:source.typescript.afterGraphSha256,afterGraphSha256:source.typescript.beforeGraphSha256}}}];
+  data.manifest.schedule=(["legacy","typescript"] as const).flatMap(side=>(["warmup","measured"] as const).flatMap(phase=>Array.from({length:phase==="warmup"?1:2},(_,index)=>
+    data.manifest.cases.map(c=>({side,caseId:c.id,phase,index}))).flat()));
+  for(const capture of [data.legacy,data.typescript]){
+    const template=trial(capture,0);capture.manifestSha256=pairedManifestSha256(data.manifest);
+    capture.trials=data.manifest.schedule.flatMap((s,ordinal)=>{
+      if(s.side!==capture.side)return [];
+      const c=data.manifest.cases.find(c=>c.id===s.caseId)!,i=ordinal%6,version=i+1,graph=c.source[s.side];
+      return [{...template,...s,ordinal,hostId:s.side+"-host",operationId:`op-${i}`,recipeSha256:c.recipeSha256,beforeVersion:version,afterVersion:version+1,
+        beforeSourceGraphSha256:graph.beforeGraphSha256,afterSourceGraphSha256:graph.afterGraphSha256,finalFrame:{...template.finalFrame,token:`frame-${i}`,sourceVersion:version+1,sourceGraphSha256:graph.afterGraphSha256,geometrySha256:c.geometrySha256},
+        milestones:{clock:"extension-host" as const,input:i*100,firstResponse:i*100+2,sourceCommit:i*100+1,currentRaf:i*100+3}}];
+    });
+  }
+  const result=compare(data);assert(result.comparable);assert.equal(result.cases[0]!.legacy.metrics.currentRaf.statistics?.p95,3);
+  assert.equal(result.cases[1]!.legacy.metrics.currentRaf.count,2);assert.equal(result.cases[1]!.legacy.metrics.currentRaf.statistics,null);
+  // A reset with correct geometry but a skipped document version cannot license
+  // the next measured forward edit; even forward-only statistics are invalid.
+  const broken=trial(data.typescript,3);broken.beforeVersion++;broken.afterVersion++;broken.finalFrame.sourceVersion++;
+  let invalid=compare(data);assert(!invalid.comparable);assert.equal(invalid.cases[0]!.typescript.metrics.currentRaf.statistics,null);
+  broken.beforeVersion--;broken.afterVersion--;broken.finalFrame.sourceVersion--;
+  data.typescript.trials=data.typescript.trials.slice(0,-1);
+  invalid=compare(data);assert(!invalid.comparable);assert.equal(invalid.cases[0]!.typescript.metrics.currentRaf.statistics,null);
+});
