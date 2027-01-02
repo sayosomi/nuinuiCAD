@@ -1,3 +1,4 @@
+import {privatePolarEvidence} from './polar-motion-evidence.ts'
 import {acceptComputedReveals,type ComputedReveal} from './computed-reveal.ts'
 import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence, invocationOccurrenceKey as occurrenceKey } from './source-occurrence.ts'
@@ -134,6 +135,16 @@ export class PatternSession {
     this.authorityChanged()
     const latest=this.latest,read=latest?.result===expected?latest.selectiveReadNavigation:undefined
     return read?structuredClone({sites:read.sites,outputs:read.outputs,uses:read.uses,inspections:read.sourceInspections,bindingInspections:read.inspections,centerPaths:read.centerPaths}):undefined
+  }
+
+  // A current private drawing may describe a unique direct polar target.
+  // The detached evidence is not a write permit or motion-program authority.
+  selectivePolarEvidence(expected:ExecutionResult,path:readonly string[]){
+    this.authorityChanged()
+    const current=this.latest
+    if(current?.result!==expected||!current.selectivePlan||!current.selectiveReadNavigation||expected.status!=='success'||!expected.demand||!expected.canvasGeometry)return
+    const evidence=privatePolarEvidence(current.selectivePlan,expected.demand,expected.canvasGeometry,path)
+    return evidence?structuredClone(evidence):undefined
   }
 
   // Complete reference replacement requires two live, separately admitted

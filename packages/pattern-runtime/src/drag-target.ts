@@ -1,3 +1,4 @@
+import {consumedPolar} from './polar-motion-evidence.ts'
 import { sameCanvasGeometry } from './canvas-geometry.ts'
 import { fixedOperand, consumedCurveSide, consumedTangent, consumedStation } from './station-drag.ts'
 import { endpointStepOperands, tangentStepOperands, stationStepOperands, stationGeometryKey, type CurveSideStepValues, type CurveSideStepTarget, type TangentDragTarget, type StationDragTarget, type StationDragValues } from '@nuinuicad/sdk/development'
@@ -212,17 +213,6 @@ function polarOrigin(uses:readonly SourceUse[],output:SourceOutput,rows:readonly
   const ref=refs[0],origin=ref?.input
   const from=rows.find(row=>row.target.site===output.site&&row.role==='from')
   if(refs.length===1&&ref?.role==='from'&&origin&&fixedOperand(origin,from?.value,()=>rows))return origin
-}
-function consumedPolar(rows:readonly SourceInspection[],site:string,output?:SourceOutput){
-  const inputs=rows.filter(row=>row.target.site===site)
-  const occurrence=inputs[0]?.target
-  if(!occurrence||occurrence.projection!=='result'||occurrence.ordinal!==0||inputs.length!==4
-    ||output&&!sameReferenceOccurrence(occurrence,output)||inputs.some(row=>!sameReferenceOccurrence(row.target,occurrence)))return
-  const get=(role:string)=>inputs.find(row=>row.role===role)?.value
-  const from=get('from'),angle=get('angle'),distance=get('distance')
-  if(from?.kind==='point'&&angle?.kind==='number'&&distance?.kind==='number'&&get('result')?.kind==='point'
-    &&[from.point.x,from.point.y,angle.value,distance.value].every(Number.isFinite))
-    return {from:from.point,angle:angle.value,distance:distance.value,occurrence}
 }
 
 function proveProducers(calls:ReadonlyMap<string,SourceSites['calls'][number]>,proof:ReusableCanvasProof,origins:readonly SourceOccurrence[]){

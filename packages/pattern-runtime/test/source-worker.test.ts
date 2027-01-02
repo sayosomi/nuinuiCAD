@@ -1,3 +1,4 @@
+import {privatePolarEvidence} from '../src/polar-motion-evidence.ts'
 import {validCanvasGeometry} from '../src/canvas-geometry.ts'
 import {validDemand,sameDemandPathInspection} from '../src/demand-receipt.ts'
 import {observedSourceOutputs,observedCenterPaths} from '../src/demand-source-observation.ts'
@@ -7850,4 +7851,50 @@ export const view=canvas({draw:()=>Root({})})`
   const styled={...snapshot,files:[{path:'entry.ts',text:text.replace('point,offset,segment','point,offset,segment,style').replace('drawing:{base,tip,edge}','drawing:{base,tip,edge:style(edge,{widthPx:3})}')} ]}
   const styledPattern=await preparePattern(styled,entry,auth(styled),{canvasPreview:true,selective:true,selectiveObserveSource:true})
   assert.equal(planSelectiveCoordinatePointCreation(styledPattern.selective!,styled,entry,auth(styled),evidence,1,2,undefined,'2'),undefined)
+}))
+
+
+test('private direct polar target observes exact actual fixed origin and numeric roles without granting edit authority',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,polar,segment} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const first=point(3,4),same=point(3,4),cold=point(1/0,0)
+  const tip=polar({from:first,angle:-0,distance:-8})
+  return {drawing:{tip,edge:segment(same,tip)}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'polar-private-target',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const authority=auth(snapshot)
+  const plan=await preparePattern(snapshot,entry,authority,{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),authority)
+  const witness=await page.evaluate(({plan,wasm})=>window.patternTest.selectivePolarTarget(plan,wasm,['tip']),{plan,wasm:wasmBase64})
+  assert.equal(witness.actual.status,'success')
+  if(witness.actual.status!=='success')return
+  const e=witness.evidence
+  assert.ok(e)
+  assert.equal(witness.signedZero,true)
+  assert.equal(e.original.distance,-8)
+  assert.deepEqual(e.from,{x:3,y:4})
+  assert.deepEqual(e.result,{x:-5,y:4})
+  assert.deepEqual(e.operands.map(o=>[o.role,text.slice(o.range.start,o.range.end)]),[['angle','-0'],['distance','-8']])
+  assert.equal(witness.wrongPath,undefined);assert.equal(witness.clone,undefined);assert.equal(witness.revoked,undefined)
+  assert.equal(witness.actual.demand!.counts.constructions,4)
+  const sites=plan.selective!.sourceObservationSites!
+  const actualOrigin=sites.calls.find(c=>c.id===e.origin.site)!
+  assert.equal(actualOrigin.call.start,text.indexOf('point(3,4)'))
+  // Equal coordinates from another actual occurrence are not the fixed operand.
+  const wrong=sites.calls.find(c=>c.operation==='point'&&c.call.start!==actualOrigin.call.start&&text.slice(c.call.start,c.call.end)==='point(3,4)')!
+  const receipt=structuredClone(witness.actual.demand!)
+  const use=receipt.inputs.find(u=>u.target.site===e.selected.site)!
+  // Changing just the consumed origin never produces motion evidence. Raw
+  // receipt validators additionally reconcile the native operand key.
+  const altered=structuredClone(receipt)
+  const originWork=altered.work.find(w=>w.site===wrong.id)!
+  altered.inputs=altered.inputs.map(u=>u.target.site===e.selected.site?{...u,input:{...originWork.origin,projection:'result' as const}}:u)
+  assert.equal(validDemand(plan.selective!,altered,receipt.id,witness.actual.canvasGeometry!,witness.actual.value),false)
+  assert.equal(use.input?.site,e.origin.site)
+  const missing=structuredClone(receipt)
+  missing.sourceObservation={...missing.sourceObservation!,inspections:missing.sourceObservation!.inspections.filter(i=>i.target.site!==e.selected.site||i.role!=='distance')}
+  assert.equal(privatePolarEvidence(plan.selective!,missing,witness.actual.canvasGeometry!,['tip']),undefined)
+  const ambiguous={...plan.selective!,sourceUniquePaths:plan.selective!.sourceUniquePaths!.filter(row=>row.site!==e.selected.site)}
+  assert.equal(privatePolarEvidence(ambiguous,receipt,witness.actual.canvasGeometry!,['tip']),undefined)
 }))

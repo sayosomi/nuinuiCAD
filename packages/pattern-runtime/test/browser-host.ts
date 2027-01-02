@@ -30,6 +30,16 @@ function reset(next: ExecutionAuthority, timeoutMs: number) {
   }, timeoutMs)
 }
 const host = {
+  selectivePolarTarget:async(pattern:PreparedPattern,wasm:FixtureArtifact,path:readonly string[])=>{
+    const actual=await session.run(pattern,decodeFixtureArtifact(wasm),{})
+    const evidence=session.selectivePolarEvidence(actual,path)
+    const wrongPath=session.selectivePolarEvidence(actual,['not-present'])
+    const clone=session.selectivePolarEvidence(structuredClone(actual),path)
+    const signedZero=evidence&&Object.is(evidence.original.angle,-0)
+    authority={...authority,trusted:false}
+    const revoked=session.selectivePolarEvidence(actual,path)
+    return {actual,evidence,wrongPath,clone,signedZero,revoked}
+  },
   fixtureArtifactProof: async (encoded:string)=>{
     const first=decodeFixtureArtifact(encoded),second=decodeFixtureArtifact(encoded)
     const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',second))].map(byte=>byte.toString(16).padStart(2,'0')).join('')
