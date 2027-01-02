@@ -5,6 +5,7 @@ import {consumedStation} from './station-drag.ts'
 import {consumedPolar} from './polar-motion-evidence.ts'
 import {privateComputedCandidates} from './computed-reveal.ts'
 import { proveDemand } from './demand-proof.ts'
+import {inspectSequentialSourceMember} from './sequential-source-query.ts'
 import {plainPartRangeScope} from './demand-part-ranges.ts'
 import { inspectFormalPartRoot, inspectFormalLayoutSelection } from './formal-source.ts'
 import type { FormalLayoutDescriptor } from './formal-layout.ts'
@@ -302,6 +303,11 @@ export function inspectFormalOutputRoot(snapshot:PatternSnapshot,entry:Entry):vo
 export function inspectFormalLayoutRoot(snapshot:PatternSnapshot,entry:Entry,layout:FormalLayoutDescriptor,identity:ExecutionIdentity){
   if(snapshot.dependencies.length)throw Error('External formal output dependencies are not admitted')
   return inspectFormalLayoutSelection(fileMap(snapshot.files),readSdk(),entry,layout,identity)
+}
+
+export function inspectNamedMember(snapshot:PatternSnapshot,file:string,offset:number){
+  if(snapshot.dependencies.length)return
+  return inspectSequentialSourceMember(fileMap(snapshot.files),readSdk,file,offset)
 }
 
 export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string,onMarkers?:Parameters<typeof discoverCanvasEntries>[3]):readonly string[] {

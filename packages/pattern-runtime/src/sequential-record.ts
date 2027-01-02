@@ -63,6 +63,12 @@ export function hasSequentialMemberSyntax(file:ts.SourceFile):boolean{
  * Only direct, unconditional, one-time property initialization is admitted.
  * The record and its complete keys are compiler-owned from the original AST. */
 export function proveSequentialRecords(checker:ts.TypeChecker,callback:ts.ArrowFunction){
+  return proveSequentialRecordBody(checker,callback)
+}
+
+// Only the read-only source query may leave its exact property token
+// unresolved. The ordinary demand proof has no such exception.
+function proveSequentialRecordBody(checker:ts.TypeChecker,callback:ts.ArrowFunction,queriedRead?:ts.PropertyAccessExpression){
   const roots=new Map<ts.VariableDeclaration,SequentialRecord>()
   const statements=new Set<ts.ExpressionStatement>()
   const reads:Readonly<{root:ts.VariableDeclaration;field:SequentialField;range:Readonly<{start:number;end:number}>}>[]=[]
@@ -176,10 +182,16 @@ export function proveSequentialRecords(checker:ts.TypeChecker,callback:ts.ArrowF
         // No computed access, alias/escape, callback capture, or mutation.
         let scope:ts.Node=value.parent
         while(!ts.isFunctionLike(scope)&&!ts.isSourceFile(scope))scope=scope.parent
-        const found=sequentialAccess(checker,roots,value)
-        if(scope!==callback||written(value)||!found||root.initializer.end>=value.getStart()||
+        if(scope!==callback||written(value)||root.initializer.end>=value.getStart()||
           (ts.isElementAccessExpression(p)||ts.isPropertyAccessExpression(p))&&p.expression===value)return invalid(value)
-        if(found.fields.some(member=>member.node.end>=value.getStart()))return invalid(value)
+        const found=sequentialAccess(checker,roots,value)
+        if(!found||found.fields.some(member=>member.node.end>=value.getStart())){
+          // Only a missing/not-yet-initialized key in this one read may
+          // remain unresolved. Known complete reads still undergo the
+          // full canonical proof, including the record escape check.
+          if(value===queriedRead)return
+          return invalid(value)
+        }
         const selected=found.fields.at(-1)
         if(!selected||selected.kind==='record'){
           if(!returned(value))return invalid(value)
@@ -195,4 +207,48 @@ export function proveSequentialRecords(checker:ts.TypeChecker,callback:ts.ArrowF
   }
   visit(body)
   return {roots,statements,reads}
+}
+
+export type SequentialMemberQuery=Readonly<{
+  range:Readonly<{start:number;end:number}>
+  binding:Readonly<{start:number;end:number}>
+  members:readonly string[]
+  candidates:readonly Readonly<{name:string;kind:SequentialField['kind'];key:Readonly<{start:number;end:number}>}>[]
+  status:'initialized'|'definition'|'not-initialized'|'unknown'|'incomplete'
+  definition?:Readonly<{start:number;end:number}>
+}>
+
+/** A local source-only query over the same proved original field graph.
+ * It intentionally does not return an executable plan or a rename edit. */
+export function querySequentialMember(checker:ts.TypeChecker,callback:ts.ArrowFunction,property:ts.PropertyAccessExpression):SequentialMemberQuery|undefined{
+  if(property.questionDotToken||!ts.isIdentifier(property.name))return
+  let scope:ts.Node=property
+  while(!ts.isFunctionLike(scope)&&!ts.isSourceFile(scope))scope=scope.parent
+  if(scope!==callback)return
+  // An intermediate name in an existing chain can navigate through the
+  // normal, fully proved read. Only a terminal read may be incomplete.
+  const terminal=!(ts.isPropertyAccessExpression(property.parent)&&property.parent.expression===property)
+  let proof:ReturnType<typeof proveSequentialRecordBody>
+  try{proof=proveSequentialRecordBody(checker,callback,terminal?property:undefined)}catch{return}
+  if(!ts.isBlock(callback.body))return
+  const statements=callback.body.statements,last=statements.at(-1)
+  if(!last||!ts.isReturnStatement(last)||!last.expression||statements.slice(0,-1).some(statement=>
+    !ts.isVariableStatement(statement)&&!(ts.isExpressionStatement(statement)&&proof.statements.has(statement))))return
+  const prefix=sequentialAccess(checker,proof.roots,property.expression)
+  if(!prefix||prefix.rest.length||prefix.root.initializer.end>=property.getStart()||
+    prefix.fields.some(field=>field.kind!=='record'||field.node.end>=property.getStart()))return
+  const fields=prefix.fields.at(-1)?.children??prefix.root.fields
+  const field=memberOf(fields,property.name.text)
+  const definition=field?.name===property.name
+  // Never diagnose or complete a new assignment as an unknown read.
+  // In particular the valid LHS can be navigated but is not a read.
+  const parent=property.parent
+  if(ts.isBinaryExpression(parent)&&parent.left===property&&parent.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&parent.operatorToken.kind<=ts.SyntaxKind.LastAssignment&&!definition)return
+  const span=(node:ts.Node)=>({start:node.getStart(),end:node.end})
+  const candidates=fields.filter(candidate=>candidate.node.end<property.getStart()).map(candidate=>({
+    name:candidate.name.text,kind:candidate.kind,key:span(candidate.name)
+  }))
+  const status=definition?'definition':!property.name.text?'incomplete':!field?'unknown':field.node.end>=property.getStart()?'not-initialized':'initialized'
+  return {range:span(property.name),binding:span(prefix.root.declaration.name),members:prefix.fields.map(member=>member.name.text),
+    candidates,status,...(field&&status!=='not-initialized'?{definition:span(field.name)}:{})}
 }
