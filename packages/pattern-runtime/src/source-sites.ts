@@ -180,10 +180,11 @@ function layerHandleProof(checker:ts.TypeChecker,expression:ts.Expression,part:S
 // to the selected module is an eligible named preview. This is compiler-only
 // discovery; neither author imports nor callbacks execute here.
 export function discoverCanvasEntries(sources:ReadonlyMap<string,string>, sdk:ReadonlyMap<string,string>, file:string,
-  onMarkers?:(markers:readonly ArgumentSite[])=>void):readonly string[] {
+  onMarkers?:(markers:readonly ArgumentSite[])=>void,onProgram?:(program:ts.Program)=>void):readonly string[] {
   if(!sources.has(file))return []
   const program=createProgram(sources,sdk,file)
   if(onMarkers)onMarkers(canvasMarkersFromProgram(program,file))
+  onProgram?.(program)
   return canvasEntriesFromProgram(program,file)
 }
 function canvasMarkersFromProgram(program:ts.Program,file:string):readonly ArgumentSite[]{
@@ -535,15 +536,18 @@ export function analyzeSourceSites(identity: ExecutionIdentity, sources: Readonl
 }
 // Discovery is only the compiler-derived UI entry/marker roster. Do not
 // expose the Program, source edit authority, or execution approval.
-export type CanvasSourceDiscovery = Readonly<{file:string;sourceFingerprint:string;entries:readonly string[];markers:readonly ArgumentSite[]}>
+export type CanvasSourceDiscovery = Readonly<{file:string;sourceFingerprint:string;entries:readonly string[];markers:readonly ArgumentSite[];namedMembers?:import('./sequential-record.ts').SequentialMemberDiscovery}>
 // Share the same actual TypeScript Program for eligibility and provenance.
 export function analyzeCanvasSourceSites(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,
-  onDiscovery?:(data:CanvasSourceDiscovery)=>void):SourceSites {
+  onDiscovery?:(data:CanvasSourceDiscovery)=>void,namedMembers?:(program:ts.Program,file:string)=>CanvasSourceDiscovery['namedMembers']):SourceSites {
   if(identity.sourceFingerprint!==sourceFingerprint(sources))throw new Error('Source identity is stale')
   const program=createProgram(sources,sdk,identity.entry.file)
   const entries=canvasEntriesFromProgram(program,identity.entry.file)
   if(!entries.includes(identity.entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
-  if(onDiscovery)onDiscovery({file:identity.entry.file,sourceFingerprint:identity.sourceFingerprint,entries,markers:canvasMarkersFromProgram(program,identity.entry.file)})
+  if(onDiscovery){
+    const named=namedMembers?.(program,identity.entry.file)
+    onDiscovery({file:identity.entry.file,sourceFingerprint:identity.sourceFingerprint,entries,markers:canvasMarkersFromProgram(program,identity.entry.file),...(named?{namedMembers:named}:{})})
+  }
   return analyzeProgramSites(identity,program,true)
 }
 // Private compiler-issued custody for a proved literal wrapper call. The

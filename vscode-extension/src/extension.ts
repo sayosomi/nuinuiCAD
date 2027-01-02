@@ -3738,6 +3738,10 @@ export const activate = (
     nuiReferenceSelector,
     createNuiReferenceProvider(languageAnalysisSessionFor)
   );
+  // Add the read-only TypeScript Named provider after the legacy language
+  // providers. Their existing registration and native TS fallbacks are not
+  // replaced by Canvas/source authority.
+  typeScriptCanvas.registerNamedSourceProviders();
   const choiceQuickFixProvider = vscode.languages.registerCodeActionsProvider(
     nuiChoiceQuickFixSelector,
     createNuiChoiceQuickFixProvider(languageAnalysisSessionFor),

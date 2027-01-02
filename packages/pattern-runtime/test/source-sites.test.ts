@@ -3,7 +3,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import { readFileSync } from 'node:fs'
 import { analyzeCanvasSourceSites, analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
-import { inspectNamedMember, selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
+import { inspectNamedMember, sequentialMemberAt, type SequentialMemberDiscovery, selectedCurveSideStepLiteral, selectedTangentDragLiteral, inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
 import type { Span } from '../src/source-sites.ts'
 
 const sdk = new Map(['binding.ts','geometry.ts','index.ts','development.ts','part-reuse.ts','demand.ts','demand-wire.ts','demand-path-data.ts','named-target.ts'].map(name =>
@@ -1205,6 +1205,8 @@ test('named source query never takes ordinary TS members or unsafe record owners
   assert.equal(escaped.query,undefined)
   const ordinary=query(' const selected=box.side.end\n','selected=box.side.end')
   assert.equal(ordinary.query,undefined)
+  const untyped=header.replace('box:Named<Path>','box:Record<string,any>')+' const selected=box.side\n'+footer
+  assert.equal(inspectNamedMember(snapshot(untyped),'entry.ts',untyped.indexOf('selected=box.side')+'selected=box.side'.length),undefined)
   for(const extra of [' const alias=box\n',' box.side=other.decoy\n',' box["later"]=other.decoy\n',' delete box.side\n']){
     const {query:result}=query(extra+' const selected=box.side\n','selected=box.side')
     assert.equal(result,undefined,extra)
@@ -1233,4 +1235,46 @@ test('stock TypeScript index signature does not provide finite-key completion or
     assert.deepEqual(service.getDefinitionAtPosition(file,offset),[])
     assert.equal(service.getReferencesAtPosition(file,offset),undefined)
   }finally{service.dispose()}
+})
+
+test('ordinary availability and Canvas discovery share the checked Named UI roster, not a second Program',async()=>{
+  const text=header+' const selected=box.side\n'+footer
+  const current=snapshot(text),entry={file:'entry.ts',exportName:'view'}
+  let independent:SequentialMemberDiscovery|undefined,fromCanvas:SequentialMemberDiscovery|undefined
+  assert.deepEqual(inspectCanvasEntries(current,entry.file,undefined,members=>{independent=members}),['view'])
+  await preparePattern(current,entry,{...inspectPatternIdentity(current,entry),trusted:true},{canvasPreview:true,onCanvasDiscovery:data=>{fromCanvas=data.namedMembers}})
+  assert.ok(independent)
+  assert.deepEqual(fromCanvas,independent)
+  assert.deepEqual(independent.diagnostics,[])
+  const selected=text.indexOf('selected=box.side')+'selected=box.'.length
+  assert.deepEqual(sequentialMemberAt(independent,selected),inspectNamedMember(current,entry.file,selected))
+  // A stock TypeScript declared property is not shadowed by this provider.
+  const existingProperty=text.indexOf('nested.anchors.base=')+'nested.'.length
+  assert.equal(sequentialMemberAt(independent,existingProperty),undefined)
+  // All reads of the same record share their fields rather than copying
+  // an entire named-box roster for each member access.
+  const rows=independent.rows.filter(row=>text.slice(row.binding.start,row.binding.end)==='box')
+  assert.ok(rows.length>=3)
+  assert.ok(rows.every(row=>row.fields===rows[0]!.fields))
+})
+
+test('derived Named diagnostics admit only one exact unresolved direct read; incomplete dots remain unmarked',()=>{
+  for(const [body,marker,status,message] of [
+    [' const selected=box.sdie\n','selected=box.sdie','unknown','Unknown named member: sdie'],
+    [' const selected=box.future\n','selected=box.future','not-initialized','Named member is not initialized yet: future'],
+    [' const selected=(box.)\n','selected=(box.','incomplete',undefined],
+  ] as const){
+    const text=header+body+footer,current=snapshot(text)
+    let discovered:SequentialMemberDiscovery|undefined
+    inspectCanvasEntries(current,'entry.ts',undefined,members=>{discovered=members})
+    assert.ok(discovered)
+    const selected=sequentialMemberAt(discovered,text.indexOf(marker)+marker.length)
+    assert.equal(selected?.status,status)
+    assert.deepEqual(names(selected),['side'])
+    assert.deepEqual(discovered.diagnostics,message?[{range:selected!.range,message}]:[])
+  }
+  const twoUnknown=header+' const first=box.sdie;const second=box.bogus\n'+footer
+  let refused:SequentialMemberDiscovery|undefined
+  inspectCanvasEntries(snapshot(twoUnknown),'entry.ts',undefined,members=>{refused=members})
+  assert.equal(refused,undefined)
 })

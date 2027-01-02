@@ -7455,6 +7455,64 @@ const testOnLine=async()=>{
   write({step:'real native station point and extension, hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testNamedSource=async()=>{
+  const doc=await open('named-source.ts'),original=doc.getText()
+  const selected='const selected=(box.',selectedAt=()=>doc.getText().indexOf(selected)+selected.length
+  const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  await until(async()=> (await context()).entrySources.includes(doc.uri.toString()),'actual valid Named Source entry')
+  const before=(await context()).entryDiscoveryCounts.independent
+  const completions=async()=>{
+    const result=await cmd('vscode.executeCompletionItemProvider',doc.uri,doc.positionAt(selectedAt()),'.')
+    return (result?.items??[]).filter(item=>item.detail==='Path').map(item=>typeof item.label==='string'?item.label:item.label.label)
+  }
+  assert.deepEqual(await completions(),['side'])
+  assert.deepEqual(await completions(),['side'])
+  assert.equal((await context()).entryDiscoveryCounts.independent,before,'same source version must reuse its actual discovery')
+  const definition=await cmd('vscode.executeDefinitionProvider',doc.uri,doc.positionAt(selectedAt()+1))
+  assert.ok(definition.some(item=>{
+    const uri=item.uri??item.targetUri,range=item.range??item.targetSelectionRange
+    return uri.toString()===doc.uri.toString()&&doc.offsetAt(range.start)===original.indexOf('box.side=')+'box.'.length&&doc.getText(range)==='side'
+  }))
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const sourceCaret=doc.positionAt(selectedAt()+1)
+  editor.selection=new vscode.Selection(sourceCaret,sourceCaret)
+  await cmd('workbench.action.focusActiveEditorGroup')
+  write({step:'Named F12 chord ready'})
+  const expectedDefinition=original.indexOf('box.side=')+'box.'.length
+  await until(()=>{
+    const actual=vscode.window.activeTextEditor
+    const at=actual?.document===doc?doc.offsetAt(actual.selection.active):-1
+    return at>=expectedDefinition&&at<=expectedDefinition+'side'.length
+  },'actual native F12 selects Named assignment')
+  const nativeDefinition=await cmd('vscode.executeDefinitionProvider',doc.uri,doc.positionAt(original.indexOf('normal.ordinary')+'normal.'.length+1))
+  assert.ok(nativeDefinition.some(item=>doc.getText(item.range??item.targetSelectionRange)==='ordinary'),'stock TS definition remains available')
+  const namedDiagnostics=()=>vscode.languages.getDiagnostics(doc.uri).filter(item=>item.source==='nuinuiCAD'&&/named member/i.test(item.message))
+  const editSelected=async(value)=>{
+    await replace(doc,original.replace('const selected=(box.side)','const selected=(box.'+value+')'))
+    const at=doc.positionAt(selectedAt()+value.length),editor=await vscode.window.showTextDocument(doc)
+    editor.selection=new vscode.Selection(at,at)
+  }
+  await editSelected('')
+  await until(async()=> (await completions()).join()==='side','actual native partial-dot completion')
+  await cmd('workbench.action.focusActiveEditorGroup')
+  write({step:'Named completion chord ready'})
+  await until(()=>fs.existsSync(path.join(root,'named-completion-chord-done')),'actual Monaco Named completion widget')
+  assert.deepEqual(namedDiagnostics(),[])
+  await editSelected('sdie')
+  const typo=await until(()=>namedDiagnostics().find(item=>item.message==='Unknown named member: sdie'),'actual named typo diagnostic')
+  assert.equal(doc.getText(typo.range),'sdie')
+  assert.deepEqual(await completions(),['side'])
+  await editSelected('future')
+  const late=await until(()=>namedDiagnostics().find(item=>item.message==='Named member is not initialized yet: future'),'actual preceding member diagnostic')
+  assert.equal(doc.getText(late.range),'future')
+  await editSelected('side')
+  await until(()=>namedDiagnostics().length===0,'current valid source clears Named diagnostic')
+  assert.equal(doc.getText(),original)
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  assert.equal((await observation())?.type==='rendered',false,'ordinary source provider must not invoke Canvas')
+  write({step:'actual native Named completion, exact F12 provider and diagnostics without Canvas',before,after:(await context()).entryDiscoveryCounts,source:doc.uri.fsPath})
+  await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='sourceVisualOpen'&&process.env.NUI_TS_VISUAL_UNTRUSTED==='1'){await testRestrictedSourceVisual();write({pass:true});return}
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);
@@ -7470,6 +7528,7 @@ exports.run=async()=>{try{
     assert.equal(configured.replace(/^Default /,''),canonical)
     write({step:'actual requested VS Code theme',theme:configured,kind:vscode.window.activeColorTheme.kind})
   }
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='namedSource'){await testNamedSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='belongingRange'){await testBelongingRange();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectInstance'){await testSelectInstance();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='clearSelection'){await testClearSelection();write({pass:true});return}
