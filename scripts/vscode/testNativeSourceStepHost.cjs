@@ -79,12 +79,17 @@ exports.run=async()=>{
  assert(!base.diagnostic);verifyFixed(base);if(retain)write({event:'retained-base',render:base})
  const canvas=await phase('with-canvas',true)
  if(retain){
-   const ed=await focus();await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.step&&c.nativeStep&&c.reveal},'native repeat/held context')
+   const ed=await focus();const numericStart=doc.offsetAt(ed.selection.active),literal=value();assert(literal&&doc.getText().slice(numericStart,numericStart+literal.length)===literal)
+   // VS Code's stock in-place replacement acts on the single digit at a
+   // caret. Select this whole accepted multi-digit literal before testing
+   // whole-number reverse/held input (12 → 11, not 12 → 02).
+   ed.selection=new vscode.Selection(doc.positionAt(numericStart),doc.positionAt(numericStart+literal.length))
+   await wait(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.step&&c.nativeStep&&c.reveal},'native repeat/held context')
    const beforeCounts=(await cmd('nuinuiCAD.testTsCanvasCommandContext')).numericStepCounts
    const changes=[],initial=Number(value());let last=initial
    const listener=vscode.workspace.onDidChangeTextDocument(e=>{if(e.document!==doc||!e.contentChanges.length)return;const next=Number(value());const change={before:last,after:next,version:doc.version,contentChanges:e.contentChanges.map(c=>({start:c.rangeOffset,length:c.rangeLength,text:c.text}))};changes.push(change);write({event:'retain-more-source',...change});last=next})
    write({event:'retained-base',render:canvas.render})
-   write({event:'ready',phase:'retain-more',caret:doc.offsetAt(ed.selection.active),version:doc.version})
+   write({event:'ready',phase:'retain-more',selection:doc.getText(ed.selection),start:doc.offsetAt(ed.selection.start),end:doc.offsetAt(ed.selection.end),version:doc.version})
    try{
      await wait(()=>fs.existsSync(path.join(root,'keys-retain-more.done')),'actual held and reversed native keys')
      const expected=Number(value());write({event:'retain-more-observed',initial,expected,changes,beforeCounts,context:await cmd('nuinuiCAD.testTsCanvasCommandContext')});assert(changes.some(c=>c.after===c.before-1)&&changes.some(c=>c.after===c.before+1),'both actual directions must write')

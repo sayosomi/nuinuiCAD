@@ -68,7 +68,7 @@ export const drawing=canvas({draw:()=>Root({})})
 `)
 writeFileSync(join(workspace,'plain.ts'),'function ordinary(){\n  const a = 1\n  return { a }\n}\n')
 cpSync(join(repository,'packages/sdk/src'),join(workspace,'sdk'),{recursive:true})
-writeFileSync(join(workspace,'tsconfig.json'),JSON.stringify({compilerOptions:{target:'ES2023',module:'ESNext',moduleResolution:'Bundler',strict:true,noEmit:true,allowImportingTsExtensions:true,types:[],paths:{'@nuinuicad/sdk':['./sdk/index.ts']}},include:['return.ts','sdk/*.ts']}))
+writeFileSync(join(workspace,'tsconfig.json'),JSON.stringify({compilerOptions:{target:'ES2023',module:'ESNext',moduleResolution:'Bundler',strict:true,noEmit:true,allowImportingTsExtensions:true,types:[],paths:{'@nuinuicad/sdk':['./sdk/index.ts']}},include:['return.ts',...(retain?['noncart.ts']:[]),'sdk/*.ts']}))
 console.log('Native Source Step Host:',scratch)
 let app,passed=false
 try{
