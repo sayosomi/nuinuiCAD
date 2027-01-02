@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { fitCanvasViewportToBounds } from "../geometry/canvasViewportFit";
 import { worldToScreen } from "../geometry/viewport";
-import { fitPickViewport, pickPointLabels } from "./typeScriptPickCandidates";
+import { fitPickViewport, pickPointLabels,referencePickOutputs } from "./typeScriptPickCandidates";
 
 it("keeps fitted triangle endpoints below Pick controls while preserving custom pan and zoom", () => {
   const bounds = { minX: 0, minY: -8, maxX: 20, maxY: 20 };
@@ -40,4 +40,13 @@ it("fits a moved point below Pick controls only while the previous automatic vie
   for (const manual of [{ ...current, panX: current.panX + 1 }, { ...current, zoom: current.zoom * 2 }]) {
     expect(fitPickViewport(moved, size, manual, 140, false, current)).toBeUndefined();
   }
+});
+
+
+it("does not make a computed overlay a Pick target even at a coincident coordinate", () => {
+  const shown={path:["shown"],kind:"point" as const,point:{x:3,y:4}};
+  const overlay={path:["computed"],kind:"point" as const,point:{x:3,y:4}};
+  const output={path:["shown"],site:"entry.ts:1",instance:"entry",ordinal:0,projection:"result" as const,frames:[]};
+  expect(referencePickOutputs([shown,overlay],[output],"point")).toEqual([output]);
+  expect(referencePickOutputs([overlay],[output],"point")).toEqual([]);
 });

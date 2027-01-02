@@ -730,6 +730,21 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
+if(process.env.NUI_TS_PRIVATE_BETWEEN==='1')writeFileSync(join(workspace,'station-drag.ts'),`import {canvas,definePart,point,segment,between} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const a=point(0,0),b=point(160,0),cold=point(1/0,0)
+  const distance=between(a,b,{distance:/* keep */ 30})
+  const c=point(0,70),d=point(160,70)
+  const ratio=between(d,c,{ratio:0.25})
+  const e=point(0,-70),f=point(160,-70)
+  const divisionPath=segment(e,f)
+  const division=between(divisionPath.start,divisionPath.end,{ratio:0.25})
+  const fast=between(point(40,35),point(70,35),{distance:25})
+  const fixed=between(a,b,{distance:20+45})
+  return {drawing:{a,b,c,d,e,f,distance,ratio,division,fast,fixed}}
+}})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'bezier-drag.ts'),`import {canvas,definePart,point,bezier} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const base=point(0,0),end=point(80,0),knot=point(40,25)
@@ -868,6 +883,20 @@ const Drawing=definePart(()=>{
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
+if(process.env.NUI_TS_PRIVATE_COMPUTED==='1')writeFileSync(join(workspace,'computed-reveal.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const anchor=point(0,0)
+ const hidden=offset(anchor,15,25)
+ const shown=offset(hidden,0,0)
+ const hiddenPoint=point(30,15)
+ const hiddenOffset=offset(hiddenPoint,1,1)
+ const target=offset(hiddenOffset,3,0)
+ const cold=point(1/0,0)
+ const a=point(5,15),b=point(10,15),consumer=segment(a,b)
+ return {drawing:{anchor,shown,target,consumer}}
+}})
+export const view=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'copy-identity.ts'),`import {canvas,definePart,point,segment,group,transform} from '@nuinuicad/sdk'
 const Piece=definePart(()=>{
   const edge=segment(point(0,0),point(5,0))
@@ -947,6 +976,14 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
+if(process.env.NUI_TS_PLAIN_RANGE){
+writeFileSync(join(workspace,'private-plain-range.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Leaf=definePart({draw:()=>{const mark=point(10,0),end=offset(mark,20,3),stroke=segment(mark,end),cold=point(97,98);return {drawing:{mark,stroke}}}})
+const Parent=definePart({draw:()=>{const leaf=Leaf({}),extra=point(10,15);return {drawing:{leaf,extra}}}})
+const Drawing=definePart({draw:()=>{const first=Parent({}),second=Parent({}),unused=Parent({});return {drawing:{first,second,alias:first}}}})
+export const view=canvas({draw:()=>Drawing({})})
+`)
+}
 if(process.env.NUI_TS_PRIVATE_GROUP==='1'){
 writeFileSync(join(workspace,'private-group.ts'),`import {canvas,definePart,point,segment,group,layer,inLayer} from '@nuinuicad/sdk'
 const Piece=definePart({draw:()=>{
@@ -1250,6 +1287,14 @@ const Drawing=definePart(()=>{
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
+if(testScenario==='numericWrapperDrag'&&process.env.NUI_TS_PRIVATE_WRAPPER==='1')writeFileSync(join(workspace,'numeric-wrapper-drag.ts'),`import {canvas,definePart,point,numeric as n} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+  const origin=point(0,0),anchor=point(40,30),cold=point(1/0,0)
+  const tip=point(n((/* keep */3),{step:2,min:0,max:5}),n(4,{step:1,max:5}))
+  return {drawing:{tip,origin,anchor}}
+}})
+export const view=canvas({draw:()=>Drawing({})})
+`)
 const numericJapanese=testScenario==='numericMetadataSource'&&process.env.NUI_TS_NUMERIC_LOCALE==='ja'
 if(numericJapanese){
   // A real localized workbench, not merely translated test labels.
@@ -1530,8 +1575,21 @@ try{
     const box=await canvas.boundingBox();assert.ok(box)
     await canvas.focus()
     await window.mouse.move(box.x+point.x,box.y+point.y)
-    await window.mouse.down();await window.mouse.move(box.x+point.x+9*ready.zoom,box.y+point.y-4*ready.zoom,{steps:8});await window.mouse.up()
+    await window.mouse.down();await window.mouse.move(box.x+point.x+9*ready.zoom,box.y+point.y-4*ready.zoom,{steps:8})
+    if(process.env.NUI_TS_PRIVATE_WRAPPER==='1')await waitCommandStep('wrapped held current frame')
+    await window.mouse.up()
     writeFileSync(join(workspace,'wrapped-pointer-complete'),'ok')
+    if(process.env.NUI_TS_PRIVATE_WRAPPER==='1'){
+      for(const action of ['cancel','stale']){
+        await waitCommandStep('wrapped '+action+' ready')
+        await window.bringToFront();await canvas.focus()
+        const p=await label.evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8})),b=await canvas.boundingBox();assert.ok(b)
+        await window.mouse.move(b.x+p.x,b.y+p.y);await window.mouse.down();await window.mouse.move(b.x+p.x+20,b.y+p.y-15,{steps:5})
+        await waitCommandStep('wrapped '+action+' held')
+        if(action==='cancel')await window.keyboard.press('Escape')
+        await window.mouse.up();writeFileSync(join(workspace,'wrapped-'+action+'-complete'),'ok')
+      }
+    }
   }
   // Focus emulation is on the workbench. The nested document can report
   // hasFocus() false until the first key even with the canvas active.
@@ -2754,7 +2812,7 @@ try{
     writeFileSync(join(workspace,'ts-station-rings'),'ok')
     await waitCommandStep('TS station rings hidden');await rings.first().waitFor({state:'detached'})
     const center=async name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
-    for(const [name,pointName,dx,dy,shift] of [['distance','distance',18,-24,true],['ratio','ratio',-18,24,true],['division','division',18,24,false],['fast','fast',30,0,false],['cancel','distance',18,-24,false],['blur','distance',18,-24,false]]){
+    for(const [name,pointName,dx,dy,shift] of [['distance','distance',18,-24,true],['ratio','ratio',-18,24,true],['division','division',18,24,false],['fast','fast',30,0,false],['cancel','distance',18,-24,false],['blur','distance',18,-24,false],...(process.env.NUI_TS_PRIVATE_BETWEEN==='1'?[['stale','distance',18,-24,false]]:[])]){
       await waitCommandStep('TS station '+name)
       await window.bringToFront();await canvas.focus()
       const point=await center(pointName),box=await canvas.boundingBox();assert.ok(box)
@@ -3241,7 +3299,7 @@ try{
     const overlay=frame.locator('canvas[data-immutable-geometry-reveal]')
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])').first()
     const barrier=name=>writeFileSync(join(workspace,'computed-'+name),'ok')
-    for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
+    for(const name of process.env.NUI_TS_PRIVATE_COMPUTED==='1'?['hidden','hiddenPoint','hiddenOffset']:['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
       await waitCommandStep('computed reveal '+name)
       await overlay.waitFor({state:'visible'})
       await frame.locator('text[data-immutable-geometry-reveal-name]').getByText(name,{exact:true}).waitFor()
@@ -3341,7 +3399,46 @@ try{
     await cold.locator('.monaco-checkbox[role=checkbox]').click()
     await palette.locator('.quick-input-box input').first().press('Enter')
   }
-  if(testScenario==='belongingRange'&&process.env.NUI_TS_PRIVATE_GROUP!=='1'){
+  if(testScenario==='belongingRange'&&process.env.NUI_TS_PLAIN_RANGE){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas'),outline=frame.locator('[data-belonging-range-frame]')
+    const overlap=frame.locator('.canvas-overlap-candidate-menu--ordinary')
+    const points=frame.locator('[data-command-id="toggleCanvasPoints"]')
+    const center=async name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name.replaceAll('.','\\.')+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+    const pick=async(name,position)=>{
+      await canvas.click({position:position??await center(name)})
+      await overlap.getByText(name,{exact:true}).waitFor()
+      await overlap.getByText(name,{exact:true}).click()
+    }
+    const range=async(name)=>{
+      await canvas.focus()
+      await window.keyboard.press(process.platform==='darwin'?'Control+Shift+u':'Control+Shift+Alt+u')
+      await outline.getByText(name,{exact:true}).waitFor()
+    }
+    await waitCommandStep('plain range ready')
+    const a=await center('second.leaf.mark'),b=await center('second.leaf.stroke.end')
+    await pick('second.leaf.mark')
+    await waitCommandStep('plain range selected body')
+    await range('second.leaf')
+    await waitCommandStep('plain range leaf')
+    await range('second')
+    await waitCommandStep('plain range parent')
+    await canvas.focus();await window.keyboard.press('Escape');await outline.waitFor({state:'detached'})
+    await points.click();await frame.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+    await pick('alias.leaf.stroke',{x:(a.x+b.x)/2,y:(a.y+b.y)/2})
+    await waitCommandStep('plain range hidden body')
+    await range('alias.leaf')
+    await waitCommandStep('plain range hidden leaf')
+    await range('alias')
+    await waitCommandStep('plain range hidden parent')
+    // Native source edit invalidates the old logical range while it is selected.
+    await waitCommandStep('plain range revision changed')
+    await outline.waitFor({state:'detached'})
+    await canvas.focus();await window.keyboard.press(process.platform==='darwin'?'Control+Shift+u':'Control+Shift+Alt+u')
+    writeFileSync(join(workspace,'plain-range-stale-done'),'ok')
+    await waitCommandStep('plain range stale retired')
+  }
+  if(testScenario==='belongingRange'&&process.env.NUI_TS_PRIVATE_GROUP!=='1'&&!process.env.NUI_TS_PLAIN_RANGE){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas'),menu=window.locator('.monaco-menu:visible')
     const outline=frame.locator('[data-belonging-range-frame]')

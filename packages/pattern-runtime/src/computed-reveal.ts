@@ -1,7 +1,8 @@
-import type {BindingInspection, CanvasGeometry, ComputedBindingReveal, SourceInspection, SourceOutput} from '@nuinuicad/sdk/development'
+import type {BindingInspection, CanvasGeometry, ComputedBindingReveal, DemandReceipt, SourceInspection, SourceOutput} from '@nuinuicad/sdk/development'
 import type {SourceSites} from './source-sites.ts'
+import type {SelectivePlan} from './contracts.ts'
 import {validTarget} from './source-inspection.ts'
-import {sameReferenceOccurrence,sameSourceFrame} from './source-occurrence.ts'
+import {sameReferenceOccurrence,sameSourceFrame,exactOccurrenceKey} from './source-occurrence.ts'
 import {sourceReferenceKind,sourceMatchesPathKind} from './source-operation.ts'
 import {sameCanvasGeometry,validCanvasGeometry} from './canvas-geometry.ts'
 
@@ -81,4 +82,65 @@ export function computedRevealAt(sites:SourceSites,values:readonly ComputedRevea
   const inside=sites.calls.filter(c=>c.file===file&&c.id!==site&&hit(c.call,offset)&&c.call.start>=binding.initializer.start&&c.call.end<=binding.initializer.end)
   if(inside.length)return
   return values?.find(v=>v.binding===binding.id&&(!site||v.site===site))
+}
+
+
+// Only geometry constructors in the uniquely invoked root Part for this
+// initial private lane; never infer a cold binding from its static name.
+type PrivateComputedCandidate=Readonly<{binding:string;site:string;kind:'point'}>
+export function privateComputedCandidates(sites:SourceSites,paths:ReadonlyMap<string,readonly string[]>):readonly PrivateComputedCandidate[]{
+  const calls=new Map(sites.calls.map(call=>[call.id,call]))
+  return (sites.bindings??[]).flatMap(binding=>{
+    const candidate=binding.computed
+    if(!candidate||!('site' in candidate)||candidate.kind!=='point'||paths.get(candidate.site)?.length!==1)return []
+    const call=calls.get(candidate.site)
+    return call&&(call.operation==='point'||call.operation==='offset')?[{binding:binding.id,site:candidate.site,kind:'point' as const}]:[]
+  })
+}
+
+// Reuse the normal computed-overlay receipt validator, but require the
+// independently admitted demanded work, completed cell and binding
+// occurrence to agree with the compiler's static root uniqueness. No
+// ordinary SourceOutput, public ref, or mutation authority is produced.
+export function acceptPrivateComputedReveals(raw:unknown,plan:SelectivePlan,receipt:DemandReceipt):readonly ComputedReveal[]|undefined{
+  const sites=plan.sourceObservationSites,observation=receipt.sourceObservation
+  if(!sites||!observation||plan.motion||!Array.isArray(raw))return
+  const paths=new Map(plan.sourceUniquePaths?.map(row=>[row.site,row.frames]))
+  const candidates=privateComputedCandidates(sites,paths)
+  const bindings=new Map((sites.bindings??[]).map(binding=>[binding.id,binding]))
+  const root=receipt.frames.find(frame=>frame.instance===receipt.root)
+  if(!root)return
+  const groupBy=<T>(rows:readonly T[],key:(row:T)=>string)=>{
+    const groups=new Map<string,T[]>()
+    for(const row of rows){const id=key(row),group=groups.get(id)??[];group.push(row);groups.set(id,group)}
+    return groups
+  }
+  const works=groupBy(receipt.work,row=>row.site)
+  const allReads=groupBy(receipt.reads,row=>row.slot)
+  const observations=groupBy(observation.bindings.filter(row=>row.binding.members.length===0),row=>row.binding.binding)
+  const emitted=new Set(receipt.outputs.map(exactOccurrenceKey))
+  const expected=new Map<string,DemandReceipt['work'][number]['origin']>()
+  for(const candidate of candidates){
+    const work=works.get(candidate.site)
+    if(!work?.length)continue // a genuinely cold cell stays unread
+    const binding=bindings.get(candidate.binding)!
+    const origin=work[0]!.origin,frames=paths.get(candidate.site)
+    if(work.length!==1||origin.projection!=='result'||origin.instance!==receipt.root||origin.frames.length!==1||
+      !sameSourceFrame(origin.frames[0]!,root)||frames?.[0]!==root.site)return
+    const slot=binding.file+':'+binding.initializer.start+'-'+binding.initializer.end
+    const reads=allReads.get(slot)
+    const observed=observations.get(binding.id)
+    if(!reads?.length||new Set(reads.map(row=>row.cell)).size!==1||reads.some(row=>row.instance!==receipt.root)||
+      observed?.length!==1||observed[0]!.binding.totalCount!==1||observed[0]!.binding.instance!==receipt.root||
+      !sameReferenceOccurrence(observed[0]!.origin,origin))return
+    if(!emitted.has(exactOccurrenceKey(origin)))expected.set(candidate.binding,origin)
+  }
+  const accepted=acceptComputedReveals(raw,sites,observation.inspections,receipt.outputs,observation.bindingInspections)
+  if(!accepted||accepted.length!==expected.size)return
+  for(const row of raw as readonly ComputedBindingReveal[]){
+    const origin=expected.get(row.binding)
+    if(!origin||!sameReferenceOccurrence(row.origin,origin))return
+    expected.delete(row.binding)
+  }
+  return expected.size===0?accepted:undefined
 }

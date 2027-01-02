@@ -1381,7 +1381,47 @@ const testPrivateGroup=async()=>{
   write({step:'actual private range, overlap, hidden, explicit Return helper, native Undo/Redo and cancellation PASS'})
   await cmd('workbench.action.closeAllEditors');await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
+const testPlainRange=async()=>{
+  const privateRead=process.env.NUI_TS_PLAIN_RANGE==='private'
+  await cmd('nuinuiCAD.testTsSelectiveRead',privateRead)
+  const doc=await open('private-plain-range.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');const accepted=await renderedAfter(0)
+  assert.ok(!accepted.diagnostic,accepted.diagnostic)
+  if(privateRead){assert.equal(accepted.selectiveParts,5);assert.equal(accepted.selectiveNativeCalls,8)}
+  await until(canvasActive,'plain current Canvas active')
+  const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  const selected=async(name)=>{
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name},name)
+    await until(async()=>(await context()).selectParentGroup===true,'current plain range available')
+  }
+  const range=async(name,paths,next)=>{
+    const result=await until(async()=>{const o=await observation();return o?.type==='rangeSelection'&&o.part?.join('.')===name?o:undefined},name)
+    assert.equal(result.generation,accepted.generation)
+    assert.deepEqual(result.paths.map(p=>p.join('.')),paths)
+    await until(async()=>{const c=await context();return c.selectParentGroup===next&&c.selectInstance===false},'logical range '+name)
+  }
+  write({step:'plain range ready'});await selected('second.leaf.mark')
+  write({step:'plain range selected body'});await range('second.leaf',['second.leaf.mark','second.leaf.stroke'],true)
+  write({step:'plain range leaf'});await range('second',['second.leaf.mark','second.leaf.stroke','second.extra'],false)
+  write({step:'plain range parent'});await selected('alias.leaf.stroke')
+  write({step:'plain range hidden body'});await range('alias.leaf',['alias.leaf.stroke'],true)
+  write({step:'plain range hidden leaf'});await range('alias',['alias.leaf.stroke'],false)
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,1,'plain range/visibility never starts a new evaluation')
+  write({step:'plain range hidden parent'})
+  const changed=original+'// new revision retires old range\n',history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await replace(doc,changed);write({step:'plain range revision changed'})
+  await until(()=>fs.existsSync(path.join(root,'plain-range-stale-done')),'old range command input settled')
+  const fresh=await renderedAfter(accepted.generation)
+  if(privateRead){assert.equal(fresh.selectiveParts,5);assert.equal(fresh.selectiveNativeCalls,8)}
+  assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='rangeSelection'))
+  assert.equal(doc.getText(),changed);assert.equal(doc.version,version+1)
+  write({step:'plain range stale retired'})
+  write({step:'actual nested plain Part range, coincident alias, hidden point and retired revision PASS',privateRead})
+  await cmd('workbench.action.closeAllEditors');await cmd('nuinuiCAD.testTsSelectiveRead',false)
+}
 const testBelongingRange=async()=>{
+  if(process.env.NUI_TS_PLAIN_RANGE)return testPlainRange()
   if(process.env.NUI_TS_PRIVATE_GROUP==='1')return testPrivateGroup()
   const doc=await open('select-instance.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas')
@@ -4689,6 +4729,8 @@ const testPointCreateMenu=async()=>{
 }
 
 const testNumericWrapperDrag=async()=>{
+  const privateRead=process.env.NUI_TS_PRIVATE_WRAPPER==='1'
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('numeric-wrapper-drag.ts'),initial=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');const view=await renderedAfter(0)
   assert.ok(!view.diagnostic,view.diagnostic)
@@ -4698,6 +4740,11 @@ const testNumericWrapperDrag=async()=>{
   const roster=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='draggableRosterObserved'&&o.generation===view.generation),'actual wrapper draggable roster')
   assert.ok(roster.paths.some(path=>path.join('.')==='tip'),JSON.stringify(roster))
   write({step:'wrapped actual drag ready',zoom:view.viewport.zoom,roster:roster.paths})
+  if(privateRead){
+    const held=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).findLast(o=>o.type==='numericDragFrame'&&Math.abs(o.values.dx-12)<.11&&Math.abs(o.values.dy-8)<.11),'actual wrapped native held geometry')
+    assert.equal(held.selectiveNativeCalls,3);assert.equal(doc.getText(),initial);assert.equal(doc.version,version)
+    write({step:'wrapped held current frame'})
+  }
   await until(()=>fs.existsSync(path.join(root,'wrapped-pointer-complete')),'real wrapped pointer drag delivered')
   await until(()=>doc.getText()!==initial,'one actual wrapped drag edit')
   const after=await renderedAfter(view.generation)
@@ -4707,6 +4754,14 @@ const testNumericWrapperDrag=async()=>{
   const changed=initial.replace('/* keep */3','/* keep */'+String(point.x)).replace('n(4,{step:1,max:5})','n('+String(point.y)+',{step:1,max:5})')
   assert.equal(doc.getText(),changed,'exact inner literal edits; wrapper/options/comment preserved')
   assert.equal(doc.version,version+1)
+  if(privateRead){
+    const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'wrapped cancel Canvas active');write({step:'wrapped cancel ready'})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragFrame'),'actual wrapped cancel held geometry')
+    write({step:'wrapped cancel held'});await until(()=>fs.existsSync(path.join(root,'wrapped-cancel-complete')),'wrapped Escape delivered')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragCancelled'),'wrapped actual cancellation')
+    assert.equal(doc.getText(),changed);assert.equal(doc.version,version+1)
+  }
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===changed)
   // A subsequent Source Step toward its authored interval clamps to the
@@ -4722,8 +4777,21 @@ const testNumericWrapperDrag=async()=>{
   assert.equal(doc.version,beforeStep+1)
   await cmd('nuinuiCAD.openCanvas');const final=await renderedAfter(0)
   assert.deepEqual(final.geometry.find(g=>g.path.join('.')==='tip').point,{x:5,y:point.y})
-  write({step:'actual wrapped Canvas drag ignores Source Step bounds, exact one-edit wrapper preservation Undo/Redo, Source Step inward clamp and fresh geometry PASS',point})
+  if(privateRead){
+    const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length,prior=doc.getText(),staleVersion=doc.version
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'wrapped stale Canvas active');write({step:'wrapped stale ready'})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragFrame'),'actual wrapped stale held geometry')
+    const at=prior.indexOf('point(1/0,0)'),range=new vscode.Range(doc.positionAt(at),doc.positionAt(at+'point(1/0,0)'.length))
+    const away=new vscode.WorkspaceEdit();away.replace(doc.uri,range,'point(2/0,0)');assert.equal(await vscode.workspace.applyEdit(away),true)
+    const back=new vscode.WorkspaceEdit();back.replace(doc.uri,range,'point(1/0,0)');assert.equal(await vscode.workspace.applyEdit(back),true)
+    write({step:'wrapped stale held'});await until(()=>fs.existsSync(path.join(root,'wrapped-stale-complete')),'wrapped stale mouse released')
+    const current=await renderedAfter(final.generation);assert.ok(!current.diagnostic)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,staleVersion+2)
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='numericDragCommit').length,0)
+  }
+  write({step:'actual wrapped Canvas drag ignores Source Step bounds, exact one-edit wrapper preservation Undo/Redo, Source Step inward clamp and fresh geometry PASS',point,privateRead})
   await cmd('workbench.action.closeAllEditors')
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
 const testNumericMetadataSource=async()=>{
   assert.equal(vscode.env.language,process.env.NUI_TS_NUMERIC_LOCALE??'en')
@@ -5219,6 +5287,7 @@ const testTangentDrag=async()=>{
     const frame=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
       .findLast(o=>o.type==='numericDragFrame'&&Math.abs(o.values.angle-expected.angle)<1e-7&&Math.abs(o.values.distance-expected.distance)<1e-7),'native tangent preview '+name)
     assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    if(privateRead)assert.equal(frame.selectiveNativeCalls,14,'only demanded native constructions')
     const actual=frame.geometry.find(g=>g.path.join('.')===name).point
     const angle=(90+expected.angle)*Math.PI/180
     close(actual.x,state.base.x+expected.distance*Math.cos(angle));close(actual.y,state.base.y+expected.distance*Math.sin(angle))
@@ -5253,6 +5322,8 @@ const testTangentDrag=async()=>{
 }
 
 const testStationDrag=async()=>{
+  const privateRead=process.env.NUI_TS_PRIVATE_BETWEEN==='1'
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',true)
   const doc=await open('station-drag.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
   assert.ok(!view.diagnostic);await until(canvasActive,'station Canvas active')
@@ -5261,10 +5332,10 @@ const testStationDrag=async()=>{
   await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS station rings hidden'})
   await cmd('nuinuiCAD.toggleCanvasGridSnap')
   await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'actual station grid snap enabled')
-  const divisionOperands=process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?'divisionPath.start,divisionPath.end':'e,f'
+  const divisionOperands=privateRead||process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?'divisionPath.start,divisionPath.end':'e,f'
   const states=[
-    {name:'distance',original:30,denominator:1,old:'onLine(hidden,/* keep */ 30)',next:v=>'onLine(hidden,/* keep */ '+v+')',x:v=>v,y:0},
-    {name:'ratio',original:0.25,denominator:160,old:"ratio:0.25,from:'end'",next:v=>"ratio:"+v+",from:'end'",x:v=>160*(1-v),y:70},
+    {name:'distance',original:30,denominator:1,old:privateRead?'between(a,b,{distance:/* keep */ 30})':'onLine(hidden,/* keep */ 30)',next:v=>privateRead?'between(a,b,{distance:/* keep */ '+v+'})':'onLine(hidden,/* keep */ '+v+')',x:v=>v,y:0},
+    {name:'ratio',original:0.25,denominator:160,old:privateRead?'between(d,c,{ratio:0.25})':"ratio:0.25,from:'end'",next:v=>privateRead?'between(d,c,{ratio:'+v+'})':"ratio:"+v+",from:'end'",x:v=>160*(1-v),y:70},
     {name:'division',original:0.25,denominator:160,old:'between('+divisionOperands+',{ratio:0.25})',next:v=>'between('+divisionOperands+',{ratio:'+v+'})',x:v=>160*v,y:-70}
   ]
   for(const state of states){
@@ -5291,7 +5362,7 @@ const testStationDrag=async()=>{
   write({step:'TS station fast'});await barrier('fast')
   const committed=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(fastHistory)
     .find(o=>o.type==='numericDragCommit'&&Math.abs(o.values.station-fastExpected)<1e-7),'fast station release drains exact ordered trace')
-  const fastText=beforeFast.replace('onLine(short,25)','onLine(short,'+committed.values.station+')')
+  const fastText=privateRead?beforeFast.replace('between(point(40,35),point(70,35),{distance:25})','between(point(40,35),point(70,35),{distance:'+committed.values.station+'})'):beforeFast.replace('onLine(short,25)','onLine(short,'+committed.values.station+')')
   await until(()=>doc.getText()===fastText,'fast station one literal edit')
   view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,committed.geometry);assert.equal(doc.version,fastVersion+1);text=doc.getText()
   for(const action of ['cancel','blur']){
@@ -5320,13 +5391,28 @@ const testStationDrag=async()=>{
     view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
     return {prior,next}
   }
-  await stepStation(/onLine\(hidden,\/\* keep \*\/ ([-+0-9.eE]+)\)/,'/* keep */ ',1,3)
-  await stepStation(/ratio:([-+0-9.eE]+),from:'end'/,'ratio:',-1,1)
-  const stepped=await stepStation(process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?/between\(divisionPath\.start,divisionPath\.end,\{ratio:([-+0-9.eE]+)\}\)/:/between\(e,f,\{ratio:([-+0-9.eE]+)\}\)/,'ratio:',1,1)
+  await stepStation(privateRead?/between\(a,b,\{distance:\/\* keep \*\/ ([-+0-9.eE]+)\}\)/:/onLine\(hidden,\/\* keep \*\/ ([-+0-9.eE]+)\)/,'/* keep */ ',1,3)
+  await stepStation(privateRead?/between\(d,c,\{ratio:([-+0-9.eE]+)\}\)/:/ratio:([-+0-9.eE]+),from:'end'/,'ratio:',-1,1)
+  const stepped=await stepStation(privateRead||process.env.NUI_TS_PROJECTED_OPERANDS_TEST==='1'?/between\(divisionPath\.start,divisionPath\.end,\{ratio:([-+0-9.eE]+)\}\)/:/between\(e,f,\{ratio:([-+0-9.eE]+)\}\)/,'ratio:',1,1)
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepped.prior)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===stepped.next)
-  write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation, native Step and Undo/Redo PASS'})
+  if(privateRead){
+    await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'station Canvas reopened for stale gesture')
+    const prior=doc.getText(),version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    write({step:'TS station stale'})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragFrame'),'actual held station frame before source revision')
+    const at=prior.indexOf('point(1/0,0)'),range=new vscode.Range(doc.positionAt(at),doc.positionAt(at+'point(1/0,0)'.length))
+    const away=new vscode.WorkspaceEdit();away.replace(doc.uri,range,'point(2/0,0)');assert.equal(await vscode.workspace.applyEdit(away),true)
+    const back=new vscode.WorkspaceEdit();back.replace(doc.uri,range,'point(1/0,0)');assert.equal(await vscode.workspace.applyEdit(back),true)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version+2)
+    write({step:'TS station stale frame'});await barrier('stale')
+    const current=await renderedAfter(view.generation);assert.ok(!current.diagnostic)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version+2)
+    assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).filter(o=>o.type==='numericDragCommit').length,0)
+  }
+  write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation, native Step and Undo/Redo PASS',privateRead})
   await cmd('workbench.action.closeAllEditors')
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',false)
 }
 const testPolarDrag=async()=>{
   const privateRead=process.env.NUI_TS_PRIVATE_POLAR==='1'
@@ -5586,9 +5672,13 @@ const testStyleVisibility=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 const testComputedReveal=async()=>{
-  const doc=await open('computed-reveal.ts'),original=doc.getText()
+  const privateRead=process.env.NUI_TS_PRIVATE_COMPUTED==='1'
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',true)
+  const doc=await open('computed-reveal.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0)
   assert.ok(!view.diagnostic);assert.deepEqual(view.paths.map(p=>p.join('.')),['anchor','shown','target','consumer','consumer.start','consumer.end'])
+  if(privateRead)assert.equal(view.selectiveNativeCalls,9)
+  const beforeReveals=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
   const barrier=name=>until(()=>fs.existsSync(path.join(root,'computed-'+name)),'actual computed Reveal '+name)
   const click=(v,x,y)=>{const px=v.size.width/2+v.viewport.panX+x*v.viewport.zoom,py=v.size.height/2+v.viewport.panY-y*v.viewport.zoom;assert.ok(px>0&&px<v.size.width&&py>0&&py<v.size.height,'actual on-screen point');return cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:px,y:py})}
   await click(view,0,0)
@@ -5605,10 +5695,11 @@ const testComputedReveal=async()=>{
     assert.deepEqual(receipt.paths,[]);assert.deepEqual(receipt.selectedPaths,[['anchor']])
     await until(canvasActive,'computed Reveal focus')
   }
-  for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
+  for(const name of privateRead?['hidden','hiddenPoint','hiddenOffset']:['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
     await reveal(name);write({step:'computed reveal '+name});await barrier(name)
-    assert.equal(doc.getText(),original)
+    assert.equal(doc.getText(),original);assert.equal(doc.version,version)
   }
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,beforeReveals,'computed Reveal does not trigger another preview')
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const at=original.indexOf('consumer=segment(a,b)')+'consumer=segment(a,'.length
   editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+1))
@@ -5622,7 +5713,8 @@ const testComputedReveal=async()=>{
   await confirmPick(ready)
   const picked=original.slice(0,at)+'target'+original.slice(at+1)
   await until(()=>doc.getText()===picked,'ordinary visible Point exact Pick')
-  await renderedAfter(view.generation)
+  const pickedView=await renderedAfter(view.generation)
+  if(privateRead){assert.equal(pickedView.selectiveNativeCalls,8);assert.ok((await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='referencePickVerified'&&o.selectiveVerified===true))}
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
   await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'computed native Undo reopen')
   view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='consumer')?.end.x===10?o:undefined},'computed Undo exact render')
@@ -5632,14 +5724,17 @@ const testComputedReveal=async()=>{
   await reveal('hidden');write({step:'computed reveal escape'});await barrier('escape')
   await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
   await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='point(0,0)','computed Escape preserves ordinary anchor F12')
-  await reveal('hiddenCurve');write({step:'computed reveal revision'});await barrier('revision')
+  await reveal(privateRead?'hiddenOffset':'hiddenCurve');write({step:'computed reveal revision'});await barrier('revision')
   const changed=original.replace('offset(anchor,15,25)','offset(anchor,16,26)')
   await replace(doc,changed)
   view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
   write({step:'computed revision cleared'});await barrier('revision-cleared')
-  assert.equal(view.geometry.find(g=>g.path.join('.')==='shown').point.x,15)
+  assert.equal(view.geometry.find(g=>g.path.join('.')==='shown').point.x,privateRead?16:15)
+  if(privateRead)assert.equal(view.selectiveNativeCalls,9)
   assert.equal(doc.getText(),changed)
   await cmd('workbench.action.closeAllEditors')
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',false)
+  write({step:'computed overlay Reveal, noHit, exact visible Pick and Undo, Escape/revision dismissal PASS',privateRead})
 }
 const testLayerPanel=async()=>{
   const priorTabs=vscode.window.tabGroups.all.flatMap(group=>group.tabs).filter(tab=>tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))

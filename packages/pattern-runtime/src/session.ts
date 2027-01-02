@@ -1,5 +1,6 @@
+import {privateBetweenEvidence,privateBetweenRoster,validPrivateBetweenPlan,validPrivateBetweenFrame,verifyPrivateBetweenProposal} from './between-motion-evidence.ts'
 import {privatePolarEvidence,privatePolarRoster,validPrivatePolarFrame,validPrivatePolarPlan,verifyPrivatePolarProposal} from './polar-motion-evidence.ts'
-import {acceptComputedReveals,type ComputedReveal} from './computed-reveal.ts'
+import {acceptComputedReveals,acceptPrivateComputedReveals,type ComputedReveal} from './computed-reveal.ts'
 import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence, invocationOccurrenceKey as occurrenceKey } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
@@ -14,9 +15,9 @@ import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstr
 import { matchingConstructionLedgers } from './construction-ledger.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
 import { completeConstructionUseRosters, directConstructionBindingValidator } from './split-invocation.ts'
-import { completeScalarRosters, matchingSpreadAngles, matchingScalarLedgers, validScalarUse } from './scalar-invocation.ts'
+import { completeScalarRosters, matchingSpreadAngles, matchingScalarLedgers, validScalarUse,sameSummary } from './scalar-invocation.ts'
 import { isTransform, validResultKind, isEndpointOperation, validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isPairProjection, privateDemandCartesianMotionGraph } from './source-operation.ts'
-import { authorized, validOffsetWarnings, selectiveMotionValues, motionNumber } from './contracts.ts'
+import { authorized, validOffsetWarnings, selectiveMotionValues, motionNumber, observedMotionNumber } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
@@ -74,7 +75,7 @@ export class PatternSession {
   private runningIdentity: ExecutionIdentity | undefined
   private get paintCache(){return paintSnapshots.get(this.paintCustody)}
   private set paintCache(value:PaintSnapshot){if(value)paintSnapshots.set(this.paintCustody,value);else paintSnapshots.delete(this.paintCustody)}
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectiveRanges?:CanvasRangeMembership; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; privateArtifact?:Uint8Array; polarMotion?:Readonly<{plan:SelectivePlan;predecessor:PatternSession;result:ExecutionResult;values:readonly number[]}>; computed?:readonly ComputedReveal[] } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectiveRanges?:CanvasRangeMembership; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; privateArtifact?:Uint8Array; directMotion?:Readonly<{plan:SelectivePlan;predecessor:PatternSession;result:ExecutionResult;values:readonly number[]}>; computed?:readonly ComputedReveal[] } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number,private readonly paintCustody=new StylePaintCustody()) {
@@ -152,6 +153,20 @@ export class PatternSession {
     const current=this.latest
     if(current?.result!==expected||!current.selectivePlan||!current.selectiveReadNavigation||expected.status!=='success'||!expected.demand||!expected.canvasGeometry)return []
     return structuredClone(privatePolarRoster(current.selectivePlan,expected.demand,expected.canvasGeometry))
+  }
+
+  selectiveBetweenEvidence(expected:ExecutionResult,path:readonly string[]){
+    this.authorityChanged()
+    const current=this.latest
+    if(current?.result!==expected||!current.selectivePlan||!current.selectiveReadNavigation||expected.status!=='success'||!expected.demand||!expected.canvasGeometry)return
+    const evidence=privateBetweenEvidence(current.selectivePlan,expected.demand,expected.canvasGeometry,path)
+    return evidence?structuredClone(evidence):undefined
+  }
+  selectiveBetweenRoster(expected:ExecutionResult){
+    this.authorityChanged()
+    const current=this.latest
+    if(current?.result!==expected||!current.selectivePlan||!current.selectiveReadNavigation||expected.status!=='success'||!expected.demand||!expected.canvasGeometry)return []
+    return structuredClone(privateBetweenRoster(current.selectivePlan,expected.demand,expected.canvasGeometry))
   }
 
   // Complete reference replacement requires two live, separately admitted
@@ -239,12 +254,27 @@ export class PatternSession {
   // transient native frame plus an independently admitted fresh source run.
   // This is verification only; no Host edit or adoption grant is emitted.
   verifySelectivePolarEdit(expected:ExecutionResult,transient:PatternSession,frame:ExecutionResult,candidate:PatternSession,next:ExecutionResult,edits:readonly ArgumentEdit[]){
+    return this.verifyDirectMotionEdit('polar',expected,transient,frame,candidate,next,edits)
+  }
+  verifySelectiveBetweenEdit(expected:ExecutionResult,transient:PatternSession,frame:ExecutionResult,candidate:PatternSession,next:ExecutionResult,edits:readonly ArgumentEdit[]){
+    return this.verifyDirectMotionEdit('between',expected,transient,frame,candidate,next,edits)
+  }
+  verifySelectiveWrappedEdit(expected:ExecutionResult,transient:PatternSession,frame:ExecutionResult,candidate:PatternSession,next:ExecutionResult,edits:readonly ArgumentEdit[],selected:SourceOutput,operands:readonly SelectiveCartesianValue[]){
+    return this.verifyDirectMotionEdit('wrapped',expected,transient,frame,candidate,next,edits,selected,operands)
+  }
+  private verifyDirectMotionEdit(operation:'polar'|'between'|'wrapped',expected:ExecutionResult,transient:PatternSession,frame:ExecutionResult,candidate:PatternSession,next:ExecutionResult,edits:readonly ArgumentEdit[],selected?:SourceOutput,operands?:readonly SelectiveCartesianValue[]){
     this.authorityChanged();transient.authorityChanged();candidate.authorityChanged()
-    const before=this.latest,moving=transient.latest,after=candidate.latest,proof=moving?.polarMotion
+    const before=this.latest,moving=transient.latest,after=candidate.latest,proof=moving?.directMotion
     if(this===transient||this===candidate||transient===candidate||before?.result!==expected||moving?.result!==frame||after?.result!==next||
-      !before.selectivePlan||!after.selectivePlan||!before.selectiveReadNavigation||!after.selectiveReadNavigation||!before.privateArtifact||!moving.privateArtifact||!after.privateArtifact||!sameWasm(before.privateArtifact,moving.privateArtifact)||!sameWasm(before.privateArtifact,after.privateArtifact)||!proof||proof.predecessor!==this||proof.result!==expected||
+      !before.selectivePlan||!after.selectivePlan||!before.selectiveReadNavigation||!after.selectiveReadNavigation||!before.privateArtifact||!moving.privateArtifact||!after.privateArtifact||!sameWasm(before.privateArtifact,moving.privateArtifact)||!sameWasm(before.privateArtifact,after.privateArtifact)||!proof||operation==='polar'&&!proof.plan.motion?.polar||operation==='between'&&!proof.plan.motion?.between||operation==='wrapped'&&!proof.plan.motion?.wrapped||proof.predecessor!==this||proof.result!==expected||
       expected.status!=='success'||frame.status!=='success'||next.status!=='success'||!expected.demand||!frame.demand||!next.demand||!expected.canvasGeometry||!frame.canvasGeometry||!next.canvasGeometry)return false
-    return verifyPrivatePolarProposal(before.selectivePlan,proof.plan,after.selectivePlan,expected.demand,frame.demand,next.demand,expected.canvasGeometry,frame.canvasGeometry,next.canvasGeometry,proof.values,edits)
+    if(operation==='wrapped'){
+      const motion=proof.plan.motion
+      return !!motion?.wrapped&&!!selected&&!!operands&&operands.length===motion.operands.length&&operands.every((o,i)=>o.role===motion.operands[i]!.role&&Object.is(o.original,observedMotionNumber(motion.operands[i]!.original))&&Object.is(o.value,proof.values[i]))&&
+        !before.selectivePlan.presentationSites&&!after.selectivePlan.presentationSites&&sameSummary(frame.canvasGeometry,next.canvasGeometry)&&validSelectiveMotionFrame(proof.plan,frame.demand,proof.values,frame.canvasGeometry)&&
+        verifySelectiveCartesianProposal(before.selectivePlan,after.selectivePlan,expected.demand,next.demand,edits,selected,operands,expected.canvasGeometry,next.canvasGeometry,true)
+    }
+    return (operation==='polar'?verifyPrivatePolarProposal:verifyPrivateBetweenProposal)(before.selectivePlan,proof.plan,after.selectivePlan,expected.demand,frame.demand,next.demand,expected.canvasGeometry,frame.canvasGeometry,next.canvasGeometry,proof.values,edits)
   }
 
   // Transfer an already admitted *normal private selective* source result
@@ -380,17 +410,20 @@ export class PatternSession {
         !prior.selectiveLayers||!prior.selectiveLayerOwners||!!plan.layerPresentation!==layerPlan)return
       return prior
     }
-    const polarPredecessor=()=>{
-      if(!selective?.motion?.polar||!motionPredecessor||motionPredecessor.session===this)return
+    const directPredecessor=()=>{
+      if(!selective?.motion||[selective.motion.polar,selective.motion.between,selective.motion.wrapped].filter(Boolean).length!==1||!motionPredecessor||motionPredecessor.session===this)return
       const owner=motionPredecessor.session
       owner.authorityChanged()
       const prior=owner.latest,plan=prior?.selectivePlan
       if(!prior||prior.result!==motionPredecessor.result||prior.result.status!=='success'||!prior.result.demand||!prior.result.canvasGeometry||!prior.selectiveReadNavigation||!plan||!prior.privateArtifact||!sameWasm(prior.privateArtifact,artifact)||
         !authorized({...identity,trusted:true},prior.identity)||JSON.stringify(plan.sourceObservationSites)!==JSON.stringify(selective.sourceObservationSites)||
         JSON.stringify(plan.sourceUniquePaths)!==JSON.stringify(selective.sourceUniquePaths))return
-      return privatePolarEvidence(plan,prior.result.demand,prior.result.canvasGeometry,selective.motion.path)
+      return {plan,receipt:prior.result.demand,geometry:prior.result.canvasGeometry}
     }
-    const priorPolar=selective?.motion?.polar?polarPredecessor():undefined
+    const direct=directPredecessor()
+    const priorPolar=selective?.motion?.polar&&direct?privatePolarEvidence(direct.plan,direct.receipt,direct.geometry,selective.motion.path):undefined
+    const priorBetween=selective?.motion?.between&&direct?privateBetweenEvidence(direct.plan,direct.receipt,direct.geometry,selective.motion.path):undefined
+    const priorWrapped=selective?.motion?.wrapped&&direct&&!direct.plan.presentationSites&&validSelectiveMotionFrame(selective,direct.receipt,selective.motion.operands.map(o=>observedMotionNumber(o.original)),direct.geometry)
     const priorPresentation=requiresMotionPresentation?predecessor():undefined
     const priorPlan=priorPresentation?.selectivePlan
     const presentationScope=!!priorPlan?.sourceObservationSites&&!!priorPresentation?.selectivePresentation&&
@@ -401,7 +434,7 @@ export class PatternSession {
     if(selective&&(!preview||sites||pattern.reusable||transientCanvas||certifiedLayers&&!layerPlan||layerPlan&&!layerSites||
       selective.sourceGroups?.length&&(!selective.sourceObservationSites||!selective.presentationSites||freshSelectiveMotion||!!selective.styleRevision)||
       freshSelectiveMotion&&(!selective.sourceObservationSites||!selective.sourceUniquePaths||!!selective.styleRevision||
-        requiresMotionPresentation!==!!selective.presentationSites||requiresMotionPresentation&&!presentationScope||selective.motion?.polar&&(!priorPolar||!validPrivatePolarPlan(selective,priorPolar)))||
+        requiresMotionPresentation!==!!selective.presentationSites||requiresMotionPresentation&&!presentationScope||selective.motion?.polar&&(!priorPolar||!validPrivatePolarPlan(selective,priorPolar))||selective.motion?.between&&(!priorBetween||!validPrivateBetweenPlan(selective,priorBetween))||selective.motion?.wrapped&&!priorWrapped)||
       !authorized({...identity,trusted:true},selective.identity))){
       this.stop();return {status:'error',diagnostic:'Invalid selective Canvas authority'}
     }
@@ -496,8 +529,9 @@ export class PatternSession {
           return {status:'error',diagnostic:'Invalid selective Canvas receipt'}
         if(freshSelectiveMotion){
           if(motionValues===undefined||(selective.motion?.polar?
-            !priorPolar||!polarPredecessor()||!validPrivatePolarFrame(selective,result.demand,result.canvasGeometry,motionValues,priorPolar):
-            !validSelectiveMotionFrame(selective,result.demand,motionValues,result.canvasGeometry)))return {status:'error',diagnostic:'Invalid selective motion consumption'}
+            !priorPolar||!directPredecessor()||!validPrivatePolarFrame(selective,result.demand,result.canvasGeometry,motionValues,priorPolar):selective.motion?.between?
+            !priorBetween||!directPredecessor()||!validPrivateBetweenFrame(selective,result.demand,result.canvasGeometry,motionValues,priorBetween):
+            selective.motion?.wrapped&&(!priorWrapped||!directPredecessor())||!validSelectiveMotionFrame(selective,result.demand,motionValues,result.canvasGeometry)))return {status:'error',diagnostic:'Invalid selective motion consumption'}
           if(requiresMotionPresentation&&(!priorPresentation||predecessor()!==priorPresentation||
             JSON.stringify(presentation)!==JSON.stringify(priorPresentation.selectivePresentation)||
             JSON.stringify(layers)!==JSON.stringify(priorPresentation.selectiveLayers)||
@@ -505,7 +539,7 @@ export class PatternSession {
             return {status:'error',diagnostic:'Selective motion presentation changed or predecessor retired'}
           // Motion never grants ordinary Source sites, read navigation or
           // Pick proof authority. Only a fresh final source run can do so.
-          this.latest={identity,result,...(selective.motion?.polar&&motionPredecessor?{privateArtifact:artifact,polarMotion:{plan:selective,predecessor:motionPredecessor.session,result:motionPredecessor.result,values:motionValues}}:{})}
+          this.latest={identity,result,...((selective.motion?.polar||selective.motion?.between||selective.motion?.wrapped)&&motionPredecessor?{privateArtifact:artifact,directMotion:{plan:selective,predecessor:motionPredecessor.session,result:motionPredecessor.result,values:motionValues}}:{})}
           this.retained={transport,identity,bundle,wasm:artifact,transientCanvas,freshSelectiveMotion}
           keep=true
           return result
@@ -519,7 +553,8 @@ export class PatternSession {
         // Keep shared rows; make a single detached projection at the read boundary.
         const observation=result.demand.sourceObservation
         const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:observedSourceOutputs(result.demand)!,uses:result.demand.inputs,inspections:observation.bindingInspections,sourceInspections:observation.inspections,centerPaths:observedCenterPaths(result.demand)}:undefined
-        this.latest={identity,result,...(ranges?{selectiveRanges:ranges}:{}),...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective,privateArtifact:artifact}:{})}
+        const computed=navigation?acceptPrivateComputedReveals(computedReceipt,selective,result.demand):undefined
+        this.latest={identity,result,...(ranges?{selectiveRanges:ranges}:{}),...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective,privateArtifact:artifact}:{}),...(computed?{computed}:{})}
         return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){

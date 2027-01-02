@@ -5,11 +5,11 @@ import {proveLocalDrawingGroups,type SelectiveGroupProof} from './demand-group-p
 import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
 import {literalNumericMetadata} from './numeric-metadata-syntax.ts'
-import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer } from './source-sites.ts'
+import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer,numericWrapperProofFor,admitsNumericWrapper,numericWrapperGraphCurrent } from './source-sites.ts'
 import {isTransform,privateDemandSourceOperation,privateDemandPresentationOperation,privateDemandPathMembers,privateDemandCartesianMotionGraph,sourceProducesScalar,privatePairProjections,type PrivateSourceProjection} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
-import {selectedNumericDragLiteral,selectedPolarDragLiteral} from './drag-target.ts'
+import {selectedNumericDragLiteral,selectedPolarDragLiteral,selectedStationDragLiteral,cartesianDragLiterals} from './drag-target.ts'
 import {selectiveMotionRoles,motionNumber} from './contracts.ts'
 import type { ExecutionIdentity, SelectiveSourcePublicPath,SelectiveSourceAlias,SelectiveSourceRecordPath, SelectiveMotionRequest, SelectiveMotionPlan, SelectiveMotionOperand } from './contracts.ts'
 
@@ -25,19 +25,27 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const sites=analyzeProgramSites(identity,program,true)
   if(sites.hasAuthorDiagnostics||!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName))
     throw Error('Unsupported selective Canvas: expected a type-checked local preview')
-  const motionSite=motionRequest&&sites.calls.find(call=>call.id===motionRequest.site&&(call.operation==='point'||call.operation==='offset'||call.operation==='polar'))
+  const motionSite=motionRequest&&sites.calls.find(call=>call.id===motionRequest.site&&(call.operation==='point'||call.operation==='offset'||call.operation==='polar'||call.operation==='between'))
   const operands:SelectiveMotionOperand[]=[]
   if(motionRequest){
     const roles=motionSite&&selectiveMotionRoles(motionRequest.roles,motionSite.operation)
     if(!observeSource||!motionSite||!roles||
       !Array.isArray(motionRequest.path)||!motionRequest.path.length||motionRequest.path.length>128||!motionRequest.path.every(k=>typeof k==='string'&&k.length<=1024))
       throw Error('Unproven selective numeric motion literal')
+    const wrapperProof=numericWrapperProofFor(sites,identity)
     for(const role of roles){
-      const argument=motionSite.arguments.find(arg=>arg.role===role)
-      const literal=argument&&(motionSite.operation==='polar'?selectedPolarDragLiteral: selectedNumericDragLiteral)(sites,motionSite.file,sources.get(motionSite.file)!,argument.value)
-      if(!argument||argument.kind!=='literal'||argument.numericMetadata||!literal||literal.site!==motionSite.id||literal.literal.sourceRole!==role||literal.literal.range.start!==argument.value.start||literal.literal.range.end!==argument.value.end)
-        throw Error('Unproven selective numeric motion literal')
-      operands.push({role,range:argument.value,original:motionNumber(literal.literal.value)})
+      const argument=motionSite.arguments.find(arg=>arg.role===role),text=sources.get(motionSite.file)!
+      if(argument?.numericMetadata&&(motionSite.operation==='point'||motionSite.operation==='offset')){
+        const meta=argument.numericMetadata,proof=wrapperProof&&numericWrapperGraphCurrent(wrapperProof,sources,identity.entry)&&admitsNumericWrapper(wrapperProof,motionSite.file,text,meta.call)?wrapperProof:undefined
+        const candidates=proof&&cartesianDragLiterals(motionSite,text,undefined,proof),literal=role==='x'||role==='dx'?candidates&&candidates.dx:candidates&&candidates.dy
+        if(!literal?.wrapper||literal.sourceRole!==role||literal.range.start!==meta.value.range.start||literal.range.end!==meta.value.range.end)throw Error('Unproven selective numeric wrapper literal')
+        operands.push({role,range:literal.range,original:motionNumber(literal.value),wrapper:{argument:literal.wrapper.argument,call:literal.wrapper.call}})
+      }else{
+        const literal=argument&&(motionSite.operation==='polar'?selectedPolarDragLiteral:motionSite.operation==='between'?selectedStationDragLiteral:selectedNumericDragLiteral)(sites,motionSite.file,text,argument.value)
+        if(!argument||argument.kind!=='literal'||argument.numericMetadata||!literal||literal.site!==motionSite.id||literal.literal.sourceRole!==role||literal.literal.range.start!==argument.value.start||literal.literal.range.end!==argument.value.end)
+          throw Error('Unproven selective numeric motion literal')
+        operands.push({role,range:argument.value,original:motionNumber(literal.literal.value)})
+      }
     }
   }
   const motionEmissions=new Set<string>()
@@ -239,7 +247,7 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
     function expression(node:ts.Expression,owner:ts.VariableDeclaration):string{
       const emit=(child:ts.Expression)=>expression(child,owner)
       admit(!(checker.getTypeAtLocation(node).flags&ts.TypeFlags.Any),node)
-      const motionOperand=motionSite?.file===path?operands.find(operand=>node.getStart(file)===operand.range.start&&node.end===operand.range.end):undefined
+      const motionOperand=motionSite?.file===path?operands.find(operand=>!operand.wrapper&&node.getStart(file)===operand.range.start&&node.end===operand.range.end):undefined
       if(motionSite&&motionOperand){
         if(motionEmissions.has(motionOperand.role))throw Error('Duplicate selective motion literal')
         motionEmissions.add(motionOperand.role)
@@ -305,7 +313,14 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
       // evaluation; malformed or dynamic specifications select fresh proof.
       if(sdkValue(checker,node.expression,'numeric')){
         const symbol=checker.getSymbolAtLocation(node.expression)
-        admit(symbol?.declarations?.length===1&&ts.isImportSpecifier(symbol.declarations[0]!)&&literalNumericMetadata(node),node)
+        const metadata=literalNumericMetadata(node)
+        admit(symbol?.declarations?.length===1&&ts.isImportSpecifier(symbol.declarations[0]!)&&metadata,node)
+        const operand=motionSite?.file===path?operands.find(o=>o.wrapper&&o.wrapper.call.start===node.getStart(file)&&o.wrapper.call.end===node.end):undefined
+        if(operand&&motionSite){
+          if(motionEmissions.has(operand.role)||metadata.value.range.start!==operand.range.start||metadata.value.range.end!==operand.range.end)throw Error('Unproven selective numeric wrapper emission')
+          motionEmissions.add(operand.role)
+          return file.text.slice(node.getStart(file),operand.range.start)+helper+'.motionLiteral('+JSON.stringify(motionSite.id)+','+JSON.stringify(operand.role)+','+metadata.value.text+')'+file.text.slice(operand.range.end,node.end)
+        }
         return node.getText(file)
       }
       if(sdkValue(checker,node.expression,'group')){
@@ -564,10 +579,10 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const motionFrames=motionSite&&uniqueSourceGeometryPaths.get(motionSite.id)
   const styleRevision=proveStyleRevision(program,sites,sdk,identity)
   const motionPresentation=hasLayer||sites.calls.some(call=>call.operation==='style')
-  if(motionRequest&&(groupProofs.length||!motionSite||motionEmissions.size!==operands.length||!motionFrames||!privateDemandCartesianMotionGraph(sites,!!styleRevision)||motionSite.operation==='polar'&&motionPresentation))
+  if(motionRequest&&(groupProofs.length||!motionSite||motionEmissions.size!==operands.length||!motionFrames||!privateDemandCartesianMotionGraph(sites,!!styleRevision)||(motionSite.operation==='polar'||motionSite.operation==='between'||operands.some(o=>o.wrapper))&&motionPresentation))
     throw Error('Unproven selective motion topology')
   const motion:SelectiveMotionPlan|undefined=motionRequest&&motionSite&&motionFrames?{
-    site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands,...(motionSite.operation==='polar'?{polar:true as const}:{}),...(motionPresentation?{presentation:true as const}:{})
+    site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands,...(operands.some(o=>o.wrapper)?{wrapped:true as const}:{}),...(motionSite.operation==='polar'?{polar:true as const}:motionSite.operation==='between'?{between:true as const}:{}),...(motionPresentation?{presentation:true as const}:{})
   }:undefined
   return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,groupProofs,motion,styleRevision:motion||groupProofs.length?undefined:styleRevision}
 }

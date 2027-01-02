@@ -157,7 +157,7 @@ export function decodeDemandReceipt(wire:unknown):DemandReceipt{
   }
   const result=values[root as number]
   const required=['id','identity','counts','angles','root','frames','work','reads','branches','pairPaths','outputs','inputs']
-  if(!result||typeof result!=='object'||Array.isArray(result)||required.some(key=>!Object.hasOwn(result,key))||Object.keys(result).some(key=>![...required,'presentation','aggregateOutputs','sourceObservation'].includes(key)))return invalid('receipt root')
+  if(!result||typeof result!=='object'||Array.isArray(result)||required.some(key=>!Object.hasOwn(result,key))||Object.keys(result).some(key=>![...required,'presentation','partRanges','aggregateOutputs','sourceObservation'].includes(key)))return invalid('receipt root')
   // The existing demand validator owns every semantic field and its actual
   // operation, producer, source, frame and role evidence after decoding.
   return result as DemandReceipt

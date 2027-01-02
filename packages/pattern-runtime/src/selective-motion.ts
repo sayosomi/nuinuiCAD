@@ -1,15 +1,55 @@
 import type {DemandReceipt,CanvasGeometry,SourceOutput} from '@nuinuicad/sdk/development'
-import {canonicalMotionRoles,motionNumber} from './contracts.ts'
+import {canonicalMotionRoles,motionNumber,observedMotionNumber} from './contracts.ts'
 import type {SelectivePlan,SelectiveMotionPlan,SelectiveMotionRole,SelectiveMotionOperand} from './contracts.ts'
 import {sameReferenceOccurrence} from './source-occurrence.ts'
 import {siteAfterEdits,correspondsEdits,indexCallsAfterEdits} from './reference-pick.ts'
-import type {ArgumentEdit} from './source-sites.ts'
+import type {ArgumentEdit,ArgumentSite,Span} from './source-sites.ts'
 import {observedSourceOutputs} from './demand-source-observation.ts'
 import {privateDemandCartesianMotionGraph} from './source-operation.ts'
 import type {DrawingStyleProjection,DrawingLayerProjection,DrawingLayerOwners} from './returned-parts.ts'
 import {remapDrawingFrames,reviseStyleLayerProjection,reviseStyleLayerOwners} from './style-revision-cache.ts'
 
 const samePath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((key,index)=>key===b[index])
+
+const sameSpan=(a:Span,b:Span)=>a.start===b.start&&a.end===b.end
+const canonicalNumericToken=(text:string)=>/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u.test(text)&&Number.isFinite(Number(text))
+function metadataShape(arg:ArgumentSite){
+  const meta=arg.numericMetadata
+  if(!meta||arg.kind!=='expression'||meta.call.start<arg.value.start||meta.call.end>arg.value.end||meta.call.end<=meta.call.start||
+    meta.value.range.start<meta.call.start||meta.value.range.end>meta.call.end||meta.value.range.end<=meta.value.range.start||meta.options.start<meta.value.range.end||meta.options.end>meta.call.end||meta.options.end<=meta.options.start||
+    !canonicalNumericToken(meta.value.text)||Number(meta.value.text)!==meta.value.value)return false
+  const keys=Object.keys(meta.optionLiterals) as (keyof typeof meta.optionLiterals)[]
+  if(!keys.length||keys.length>3||keys.some(key=>key!=='step'&&key!=='min'&&key!=='max'))return false
+  const spans:Span[]=[]
+  for(const key of keys){
+    const item=meta.optionLiterals[key]
+    if(!item||item.range.start<meta.options.start||item.range.end>meta.options.end||item.range.end<=item.range.start||!canonicalNumericToken(item.text)||Number(item.text)!==item.value||item.value!==meta[key]||spans.some(span=>span.start<item.range.end&&item.range.start<span.end))return false
+    spans.push(item.range)
+  }
+  return (meta.optionLiterals.step?.value??1)===meta.step&&meta.step>0&&meta.min===meta.optionLiterals.min?.value&&meta.max===meta.optionLiterals.max?.value&&(meta.min===undefined||meta.max===undefined||meta.min<=meta.max)
+}
+function cartesianOperand(arg:ArgumentSite,role:SelectiveMotionRole,original:number):SelectiveMotionOperand|undefined{
+  if(arg.role!==role||arg.type!=='number'||arg.shorthand)return
+  const meta=arg.numericMetadata
+  if(!meta)return arg.kind==='literal'?{role,range:arg.value,original:motionNumber(original)}:undefined
+  if(!metadataShape(arg)||!Object.is(Number(meta.value.text),original))return
+  return {role,range:meta.value.range,original:motionNumber(original),wrapper:{argument:arg.value,call:meta.call}}
+}
+function sameOperand(a:SelectiveMotionOperand,b:SelectiveMotionOperand){
+  return a.role===b.role&&sameSpan(a.range,b.range)&&a.original===b.original&&!!a.wrapper===!!b.wrapper&&(!a.wrapper||!!b.wrapper&&sameSpan(a.wrapper.argument,b.wrapper.argument)&&sameSpan(a.wrapper.call,b.wrapper.call))
+}
+// The compiler seals complete original/new bytes. The Worker-side proof also
+// compares the actual metadata shape and exact inner/outer source spans
+// across the independently compiled candidate, including signed option text.
+function sameWrapperAfterEdits(oldArg:ArgumentSite,newArg:ArgumentSite,edits:readonly ArgumentEdit[]){
+  const a=oldArg.numericMetadata,b=newArg.numericMetadata
+  if(!a||!b)return !a&&!b
+  const delta=(position:number)=>edits.filter(edit=>edit.range.end<=position).reduce((sum,edit)=>sum+edit.newText.length-edit.oldText.length,0)
+  const span=(old:Span,next:Span)=>next.start===old.start+delta(old.start)&&next.end===old.end+delta(old.end)
+  if(!span(oldArg.value,newArg.value)||!span(a.call,b.call)||!span(a.options,b.options))return false
+  const keys=Object.keys(a.optionLiterals) as (keyof typeof a.optionLiterals)[]
+  return keys.length===Object.keys(b.optionLiterals).length&&keys.every(key=>{const x=a.optionLiterals[key],y=b.optionLiterals[key];return !!x&&!!y&&x.text===y.text&&span(x.range,y.range)})
+}
 
 // This verifies only a transient private publication. It cannot certify a
 // Source write, and it requires the actual existing observed construction
@@ -20,7 +60,8 @@ export function validSelectiveMotionFrame(plan:SelectivePlan,receipt:DemandRecei
   const call=sites.calls.find(c=>c.id===motion.site&&c.file===motion.file&&(c.operation==='point'||c.operation==='offset'))
   const frame=plan.sourceUniquePaths?.find(row=>row.site===motion.site)
   if(!call||!frame||!samePath(frame.frames,motion.frames)||!canonicalMotionRoles(motion.operands.map(o=>o.role),call.operation)||
-    motion.operands.some(operand=>!call.arguments.some(arg=>arg.role===operand.role&&arg.value.start===operand.range.start&&arg.value.end===operand.range.end)))return false
+    !!motion.wrapped!==motion.operands.some(o=>!!o.wrapper)||motion.wrapped&&!!plan.presentationSites||
+    motion.operands.some(operand=>!call.arguments.some(arg=>{const actual=cartesianOperand(arg,operand.role,observedMotionNumber(operand.original));return !!actual&&sameOperand(actual,operand)})))return false
   const work=receipt.work.filter(row=>row.site===motion.site)
   const outputs=observedSourceOutputs(receipt)?.filter(row=>samePath(row.path,motion.path))??[]
   const drawn=geometry.filter(row=>samePath(row.path,motion.path))
@@ -42,7 +83,7 @@ export type SelectiveCartesianValue=Readonly<{role:SelectiveMotionRole;original:
 // changed subset. Edited source spans are mapped from original coordinates,
 // independently of the canonical role order.
 export function verifySelectiveCartesianProposal(before:SelectivePlan,after:SelectivePlan,oldReceipt:DemandReceipt,newReceipt:DemandReceipt,
-  edits:readonly ArgumentEdit[],selected:SourceOutput,operands:readonly SelectiveCartesianValue[],oldGeometry:readonly CanvasGeometry[],newGeometry:readonly CanvasGeometry[]):boolean{
+  edits:readonly ArgumentEdit[],selected:SourceOutput,operands:readonly SelectiveCartesianValue[],oldGeometry:readonly CanvasGeometry[],newGeometry:readonly CanvasGeometry[],allowWrapped=false):boolean{
   const b=before.sourceObservationSites,a=after.sourceObservationSites
   if(before.motion||after.motion||!b||!a||!privateDemandCartesianMotionGraph(b,!!before.styleRevision)||!privateDemandCartesianMotionGraph(a,!!after.styleRevision)||!!before.presentationSites!==!!after.presentationSites||oldReceipt.identity!==JSON.stringify(before.identity)||newReceipt.identity!==JSON.stringify(after.identity)||
     !operands.every(o=>Number.isFinite(o.original)&&Number.isFinite(o.value)))return false
@@ -57,20 +98,23 @@ export function verifySelectiveCartesianProposal(before:SelectivePlan,after:Sele
   const first:SelectiveMotionOperand[]=[],last:SelectiveMotionOperand[]=[]
   for(const {role,original,value} of operands){
     const oldArg=oldCall.arguments.find(arg=>arg.role===role),newArg=newCall.arguments.find(arg=>arg.role===role)
-    if(!oldArg||!newArg||oldArg.kind!=='literal'||newArg.kind!=='literal')return false
-    const matches=sorted.filter(edit=>edit.range.start===oldArg.value.start&&edit.range.end===oldArg.value.end)
+    if(!oldArg||!newArg)return false
+    const firstOperand=cartesianOperand(oldArg,role,original),lastOperand=cartesianOperand(newArg,role,value)
+    if(!firstOperand||!lastOperand||!!firstOperand.wrapper!==!!lastOperand.wrapper||firstOperand.wrapper&&!allowWrapped)return false
+    const oldRange=firstOperand.range,newRange=lastOperand.range
+    const matches=sorted.filter(edit=>edit.range.start===oldRange.start&&edit.range.end===oldRange.end)
     const changed=!Object.is(original,value)
     if(matches.length!==(changed?1:0))return false
     if(sorted.some(edit=>edit.range.start<oldArg.value.end&&edit.range.end>oldArg.value.start&&!matches.includes(edit)))return false
-    const shift=sorted.filter(edit=>edit.range.end<=oldArg.value.start).reduce((delta,edit)=>delta+edit.newText.length-edit.oldText.length,0)
-    if(newArg.value.start!==oldArg.value.start+shift||newArg.value.end!==newArg.value.start+(matches[0]?.newText.length??oldArg.value.end-oldArg.value.start))return false
-    first.push({role,range:oldArg.value,original:motionNumber(original)})
-    last.push({role,range:newArg.value,original:motionNumber(value)})
+    const shift=sorted.filter(edit=>edit.range.end<=oldRange.start).reduce((delta,edit)=>delta+edit.newText.length-edit.oldText.length,0)
+    if(newRange.start!==oldRange.start+shift||newRange.end!==newRange.start+(matches[0]?.newText.length??oldRange.end-oldRange.start)||!sameWrapperAfterEdits(oldArg,newArg,sorted))return false
+    if(changed&&firstOperand.wrapper&&(matches[0]!.oldText!==oldArg.numericMetadata!.value.text||matches[0]!.newText!==newArg.numericMetadata!.value.text))return false
+    first.push(firstOperand);last.push(lastOperand)
   }
   const motion=(plan:SelectivePlan,site:string,items:readonly SelectiveMotionOperand[]):SelectiveMotionPlan|undefined=>{
     const frames=plan.sourceUniquePaths?.find(row=>row.site===site)
     if(!frames)return
-    return {site,path:selected.path,frames:frames.frames,file:oldCall.file,operands:items,...(plan.presentationSites?{presentation:true as const}:{})}
+    return {site,path:selected.path,frames:frames.frames,file:oldCall.file,operands:items,...(items.some(o=>o.wrapper)?{wrapped:true as const}:{}),...(plan.presentationSites?{presentation:true as const}:{})}
   }
   const beforeMotion=motion(before,selected.site,first),afterMotion=motion(after,next,last)
   return !!beforeMotion&&!!afterMotion&&

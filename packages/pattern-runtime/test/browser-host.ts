@@ -7,6 +7,7 @@ import {TypeScriptSelectiveCartesianDrag} from '../../../src/vscode/typeScriptNu
 import type {CanvasGeometry,NumericDragValues} from '@nuinuicad/sdk/development'
 import type { ArgumentEdit } from '../src/source-sites.ts'
 import type { SelectiveCartesianValue } from '../src/selective-motion.ts'
+import {observedMotionNumber} from '../src/contracts.ts'
 import type { ExecutionAuthority, PreparedPattern, PrivateDraftScope } from '../src/contracts.ts'
 
 // CDP serializing each byte as a JS number is very expensive. This is
@@ -41,28 +42,45 @@ const host = {
     const revoked=session.selectivePolarEvidence(actual,path)
     return {actual,evidence,roster,wrongPath,clone,signedZero,revoked}
   },
+  selectiveBetweenTarget:async(pattern:PreparedPattern,wasm:FixtureArtifact,path:readonly string[])=>{
+    const actual=await session.run(pattern,decodeFixtureArtifact(wasm),{})
+    const evidence=session.selectiveBetweenEvidence(actual,path),roster=session.selectiveBetweenRoster(actual)
+    const clone=session.selectiveBetweenEvidence(structuredClone(actual),path),signedZero=evidence&&Object.is(evidence.original.station,-0)
+    authority={...authority,trusted:false}
+    const revoked=session.selectiveBetweenEvidence(actual,path)
+    return {actual,evidence,roster,clone,signedZero,revoked}
+  },
   selectivePolarFrames:async(before:PreparedPattern,motion:PreparedPattern,after:PreparedPattern,ordinary:readonly PreparedPattern[],wasm:FixtureArtifact,edits:readonly ArgumentEdit[],vectors:readonly (readonly (number|'-0')[])[])=>{
     const make=(pattern:PreparedPattern)=>new PatternSession(()=>({...pattern.selective?.identity??pattern,trusted:true}),()=>new BrowserWorkerTransport(document),5000)
     const base=make(before),transient=make(motion),candidate=make(after),oracle=ordinary.map(make),artifact=decodeFixtureArtifact(wasm)
     try{
       const initial=await base.run(before,artifact,{})
+      const verify=(frame:import('../src/contracts.ts').ExecutionResult,next:import('../src/contracts.ts').ExecutionResult,changes:readonly ArgumentEdit[])=>{
+        const plan=motion.selective?.motion
+        if(plan?.wrapped){const selected=base.selectiveReadContext(initial)?.outputs.find(o=>JSON.stringify(o.path)===JSON.stringify(plan.path));return !!selected&&base.verifySelectiveWrappedEdit(initial,transient,frame,candidate,next,changes,selected,plan.operands.map((o,i)=>({role:o.role,original:observedMotionNumber(o.original),value:observedMotionNumber(vectors.at(-1)![i]!)})))}
+        return plan?.between?base.verifySelectiveBetweenEdit(initial,transient,frame,candidate,next,changes):base.verifySelectivePolarEdit(initial,transient,frame,candidate,next,changes)
+      }
       const absent=await transient.run(motion,artifact,{values:vectors[0]})
+      const wrongArtifact=artifact.slice();wrongArtifact[wrongArtifact.length-1]=wrongArtifact[wrongArtifact.length-1]!^1
+      const alteredArtifact=await transient.run(motion,wrongArtifact,{values:vectors[0]},{motionPredecessor:{session:base,result:initial}})
       const frames=[]
       for(let i=0;i<vectors.length;i++){
         const result=await transient.run(motion,artifact,{values:vectors[i]},{motionPredecessor:{session:base,result:initial}})
         const independent=await oracle[i]!.run(ordinary[i]!,artifact,{})
-        frames.push({result,independent,read:transient.selectiveReadContext(result),target:transient.selectivePolarEvidence(result,motion.selective!.motion!.path)})
+        frames.push({result,independent,read:transient.selectiveReadContext(result),target:motion.selective?.motion?.between?transient.selectiveBetweenEvidence(result,motion.selective!.motion!.path):transient.selectivePolarEvidence(result,motion.selective!.motion!.path)})
       }
       const final=await candidate.run(after,artifact,{})
       const last=frames.at(-1)!.result
-      const verified=base.verifySelectivePolarEdit(initial,transient,last,candidate,final,edits)
-      const wrongValue=base.verifySelectivePolarEdit(initial,transient,last,candidate,final,edits.map((edit,i)=>i?edit:{...edit,newText:'999'}))
-      const missing=base.verifySelectivePolarEdit(initial,transient,last,candidate,final,edits.slice(1))
-      const earlier=base.verifySelectivePolarEdit(initial,transient,frames[0]!.result,candidate,final,edits)
+      const verified=verify(last,final,edits)
+      const plan=motion.selective?.motion,selected=plan&&base.selectiveReadContext(initial)?.outputs.find(o=>JSON.stringify(o.path)===JSON.stringify(plan.path))
+      const genericWrapperAccepted=!!(plan?.wrapped&&selected&&base.verifySelectiveCartesianEdit(initial,candidate,final,edits,selected,plan.operands.map((o,i)=>({role:o.role,original:observedMotionNumber(o.original),value:observedMotionNumber(vectors.at(-1)![i]!)}))))
+      const wrongValue=verify(last,final,edits.map((edit,i)=>i?edit:{...edit,newText:'999'}))
+      const missing=verify(last,final,edits.slice(1))
+      const earlier=verify(frames[0]!.result,final,edits)
       base.stop()
-      const retired=base.verifySelectivePolarEdit(initial,transient,last,candidate,final,edits)
+      const retired=verify(last,final,edits)
       const stale=await transient.run(motion,artifact,{values:vectors[0]},{motionPredecessor:{session:base,result:initial}})
-      return {initial,absent,frames,final,verified,wrongValue,missing,earlier,retired,stale}
+      return {initial,absent,alteredArtifact,frames,final,verified,genericWrapperAccepted,wrongValue,missing,earlier,retired,stale}
     }finally{base.stop();transient.stop();candidate.stop();oracle.forEach(s=>s.stop())}
   },
   fixtureArtifactProof: async (encoded:string)=>{
@@ -314,6 +332,19 @@ const host = {
     const choices=ranges.resolve({paths:[path]},visible)??[]
     const group=choices.find(choice=>choice.range.group!==undefined)
     return {choices:choices.map(choice=>({path:choice.path,paths:choice.paths})),selection:group&&{paths:group.paths}}
+  },
+  selectivePartRangeSequence:(path:readonly string[])=>{
+    const current=session.result
+    if(current?.status!=='success'||!current.canvasGeometry)return
+    const membership=session.selectiveRangeMembership(current)
+    if(!membership||!session.hasCurrentSelectiveRead(current))return
+    const visible=new Set(current.canvasGeometry.map(g=>JSON.stringify(g.path)))
+    const ranges=createPartRangeResolver(membership,current.canvasGeometry)
+    const first=ranges.resolve({paths:[path]},visible)
+    if(first?.length!==1)return
+    const initial=first[0]!
+    const next=ranges.resolve({paths:initial.paths,range:initial.range},visible)
+    return {first:{path:initial.path,paths:initial.paths},next:next?.map(row=>({path:row.path,paths:row.paths}))}
   },
   selectiveCreationWitness:async (before:PreparedPattern,after:PreparedPattern,scope:import('../src/coordinate-point-evidence.ts').CoordinateCreationScope,wasm:FixtureArtifact)=>{
     const oldAuthority:ExecutionAuthority={...before,trusted:true}

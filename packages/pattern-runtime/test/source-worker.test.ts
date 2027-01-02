@@ -1,3 +1,4 @@
+import {privateBetweenEvidence} from '../src/between-motion-evidence.ts'
 import {privatePolarEvidence} from '../src/polar-motion-evidence.ts'
 import {validCanvasGeometry} from '../src/canvas-geometry.ts'
 import {validDemand,sameDemandPathInspection} from '../src/demand-receipt.ts'
@@ -14,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, consumePrivatePolarFinalPreparation, selectiveCartesianRoster, selectiveCartesianTarget, selectivePolarRoster, selectivePolarTarget, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectReturnGeometry,proposeReturnGeometry,inspectPatternIdentity, inspectCanvasEntries, preparePattern, prepareSelectiveMotion, prepareSelectiveMotionFinal, consumePrivatePolarFinalPreparation, consumePrivateBetweenFinalPreparation, consumePrivateWrappedFinalPreparation, selectiveCartesianRoster, selectiveCartesianTarget, selectivePolarRoster, selectivePolarTarget, selectiveBetweenTarget, selectiveBetweenRoster, inspectReferencePick, prepareReferencePick, prepareReferencePickResolver, verifySelectiveReferenceProposal, verifyPrivateReferenceTransportProposal, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, inspectPrivateReferenceDraftRemoval, preparePrivateDraftReference, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
@@ -5310,7 +5311,7 @@ export const view=canvas({draw:()=>Draw({})})
   assert.deepEqual((await page.evaluate(()=>window.patternTest.stats())).traffic,[{requests:3,responses:3}])
 }))
 
-test('private Cartesian motion advertises only bare axes beside transparent numeric wrappers',()=>withSourceWorker(async page=>{
+test('private Cartesian compiler only admits canonical wrappers from its exact owned checked plan',()=>withSourceWorker(async page=>{
   const text=`import {canvas,definePart,point,numeric} from '@nuinuicad/sdk'
 const Draw=definePart({draw:()=>{
   const mark=point(numeric(1,{step:1}),2)
@@ -5328,13 +5329,14 @@ export const view=canvas({draw:()=>Draw({})})
   const plan=before.selective!,outputs=observedSourceOutputs(rendered.demand!)!
   const mark=outputs.find(o=>o.path.join('.')==='mark')!,fixed=outputs.find(o=>o.path.join('.')==='fixed')!
   assert.ok(mark&&fixed)
-  assert.deepEqual(selectiveCartesianRoster(plan,snapshot,entry,authority,outputs),[['mark']])
-  const target=selectiveCartesianTarget(plan,snapshot,entry,authority,mark)!
+  assert.deepEqual(selectiveCartesianRoster(plan,snapshot,entry,authority,outputs),[['mark'],['fixed']])
+  assert.deepEqual(selectiveCartesianRoster(structuredClone(plan),snapshot,entry,authority,outputs),[['mark']])
+  const target=selectiveCartesianTarget(plan,snapshot,entry,authority,mark,'dy')!
   assert.deepEqual(target.request.roles,['y']);assert.deepEqual(target.target.writable,['dy'])
   assert.equal(target.target.dx,undefined)
-  assert.equal(selectiveCartesianTarget(plan,snapshot,entry,authority,mark,'dx'),undefined)
-  assert.equal(selectiveCartesianTarget(plan,snapshot,entry,authority,fixed),undefined)
-  await assert.rejects(prepareSelectiveMotion(plan,snapshot,entry,authority,{...target.request,roles:['x']}),/Unproven selective numeric motion literal/)
+  assert.ok(selectiveCartesianTarget(plan,snapshot,entry,authority,mark,'dx')?.target.dx?.wrapper)
+  assert.equal(selectiveCartesianTarget(structuredClone(plan),snapshot,entry,authority,mark,'dx'),undefined)
+  assert.deepEqual(selectiveCartesianTarget(plan,snapshot,entry,authority,fixed)?.request.roles,['x','y'])
   const motion=await prepareSelectiveMotion(plan,snapshot,entry,authority,target.request)
   assert.deepEqual(motion.selective!.motion!.operands.map(o=>o.role),['y'])
   const moved=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{values:[7]}),{pattern:motion,wasm:wasmBase64})
@@ -8089,4 +8091,258 @@ export const unsupported=canvas({draw:()=>Dynamic({})})
   const isolated=await run(unrelated,'Hand.ts',['tip'])
   assert.equal(isolated.receipt.counts.constructions,5)
   assert.deepEqual(isolated.result.canvasGeometry,final.result.canvasGeometry)
+}))
+
+
+test('private between station verifies exact distinct endpoint receipt, signed distance and ratio frames, final source and stale refusal',()=>withSourceWorker(async page=>{
+  const options={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  for(const mode of ['ratio','distance'] as const){
+    const source=`import {canvas,definePart,point,between,segment} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const first=point(0,0),same=point(0,0),last=point(10,0),cold=point(1/0,0)
+  const tip=between({start:first,end:last,${mode}:-0})
+  return {drawing:{tip,edge:segment(same,last)}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+    const snapshot:PatternSnapshot={projectId:'between-private-'+mode,revision:'1',dependencies:[],files:[{path:'entry.ts',text:source}]}
+    const revise=(text:string,revision:string):PatternSnapshot=>({...snapshot,revision,files:[{path:'entry.ts',text}]})
+    const before=await preparePattern(snapshot,entry,auth(snapshot),options)
+    const call=before.selective!.sourceObservationSites!.calls.find(c=>c.operation==='between')!,arg=call.arguments.find(a=>a.role===mode)!
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const read=await page.evaluate(({before,wasm})=>window.patternTest.selectiveBetweenTarget(before,wasm,['tip']),{before,wasm:wasmBase64})
+    assert.equal(read.actual.status,'success');assert.ok(read.evidence);assert.equal(read.clone,undefined);assert.equal(read.revoked,undefined);assert.equal(read.signedZero,true);assert.deepEqual(read.roster,[['tip']])
+    if(read.actual.status!=='success'||!read.evidence)continue
+    assert.deepEqual(read.evidence.geometry,{kind:'segment',path:[],start:{x:0,y:0},end:{x:10,y:0}})
+    const sites=before.selective!.sourceObservationSites!,receipt=read.actual.demand!
+    const outputs=observedSourceOutputs(receipt)!,rows=receipt.sourceObservation!.inspections
+    const target=selectiveBetweenTarget(before.selective!,snapshot,entry,auth(snapshot),outputs.find(o=>o.path.join('.')==='tip')!,rows)
+    assert.equal(target?.target.mode,mode);assert.deepEqual(target?.target.writable,['station']);assert.ok(Object.is(target?.target.station.value,-0));assert.deepEqual(selectiveBetweenRoster(before.selective!,snapshot,entry,auth(snapshot),outputs,rows),[['tip']])
+    const equalOther=sites.calls.find(c=>c.operation==='point'&&c.call.start===source.lastIndexOf('point(0,0)'))!
+    const wrongOrigin=receipt.work.find(w=>w.site===equalOther.id)!.origin
+    const mutated=structuredClone(receipt)
+    mutated.inputs=mutated.inputs.map(use=>use.target.site===call.id&&use.role==='start'?{...use,input:{...wrongOrigin,projection:'result' as const}}:use)
+    assert.equal(privateBetweenEvidence(before.selective!,mutated,read.actual.canvasGeometry!,['tip']),undefined)
+    assert.equal(validDemand(before.selective!,mutated,receipt.id,read.actual.canvasGeometry!,read.actual.value),false)
+    const request={site:call.id,path:['tip'],roles:[mode]}
+    const motion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),request)
+    assert.equal(motion.selective!.motion!.between,true)
+    await assert.rejects(prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),{...request,roles:[mode,mode]}),/Unproven selective numeric motion literal/)
+    const vectors=[['-0'],[-0.5],[1.25]] as const
+    const replace=(v:number|'-0',cold=true)=>{const out=source.replace(mode+':-0',mode+':'+v);return cold?out:out.replace('point(1/0,0)','point(99,99)')}
+    const final=revise(replace(vectors.at(-1)![0]),'2'),edits=[{file:call.file,range:arg.value,oldText:'-0',newText:'1.25'}]
+    const after=await prepareSelectiveMotionFinal(motion,final,entry,auth(final),edits)
+    const ordinary=await Promise.all(vectors.map(async (v,i)=>{const own=revise(replace(v[0],false),'fresh'+i);return preparePattern(own,entry,auth(own),{canvasPreview:true,forceFresh:true})}))
+    const result=await page.evaluate(({before,motion,after,ordinary,wasm,edits,vectors})=>window.patternTest.selectivePolarFrames(before,motion,after,ordinary,wasm,edits,vectors),{before,motion,after,ordinary,wasm:wasmBase64,edits,vectors})
+    assert.equal(result.initial.status,'success');assert.equal(result.absent.status,'error');assert.equal(result.alteredArtifact.status,'error');assert.equal(result.stale.status,'error');assert.equal(result.final.status,'success')
+    for(const frame of result.frames){assert.equal(frame.result.status,'success');assert.equal(frame.independent.status,'success');if(frame.result.status!=='success'||frame.independent.status!=='success')continue;assert.deepEqual(frame.result.canvasGeometry,frame.independent.canvasGeometry);assert.equal(frame.result.demand?.counts.constructions,5);assert.equal(frame.read,undefined);assert.equal(frame.target,undefined)}
+    assert.equal(result.verified,true);assert.equal(result.wrongValue,false);assert.equal(result.missing,false);assert.equal(result.earlier,false);assert.equal(result.retired,false)
+    assert.equal(consumePrivateBetweenFinalPreparation(structuredClone(motion),after,edits),false);assert.equal(consumePrivatePolarFinalPreparation(motion,after,edits),false);assert.equal(consumePrivateBetweenFinalPreparation(motion,after,edits),true);assert.equal(consumePrivateBetweenFinalPreparation(motion,after,edits),false)
+  }
+}))
+
+
+test('private wrapped Cartesian motion edits only canonical SDK inner literals and preserves actual native and source custody',()=>withSourceWorker(async page=>{
+  const source=`import {canvas,definePart,point,offset,segment,numeric as n} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+  const base=point(3,4),cold=point(1/0,0)
+  const mark=offset({from:base,dx:n((/* keep */ -0),{step:2,min:-4,max:4}),dy:n(2,{max:5})})
+  return {drawing:{mark,edge:segment(base,mark)}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+  const snapshot:PatternSnapshot={projectId:'private-wrapped-motion',revision:'1',dependencies:[],files:[{path:'entry.ts',text:source}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  const before=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const initial=await page.evaluate(({before,wasm})=>window.patternTest.run(before,wasm,{}),{before,wasm:wasmBase64})
+  assert.equal(initial.status,'success');if(initial.status!=='success')return
+  const selected=observedSourceOutputs(initial.demand!)!.find(o=>o.path.join('.')==='mark')!
+  const target=selectiveCartesianTarget(before.selective!,snapshot,entry,auth(snapshot),selected)!
+  assert.ok(target.target.dx?.wrapper&&target.target.dy?.wrapper)
+  assert.deepEqual(target.request.roles,['dx','dy'])
+  assert.equal(selectiveCartesianTarget(structuredClone(before.selective!),snapshot,entry,auth(snapshot),selected),undefined)
+  const motion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),target.request)
+  const planned=motion.selective!.motion!
+  assert.equal(planned.wrapped,true);assert.deepEqual(planned.operands.map(o=>source.slice(o.range.start,o.range.end)),['-0','2'])
+  assert.deepEqual(planned.operands.map(o=>source.slice(o.wrapper!.call.start,o.wrapper!.call.end)),['n((/* keep */ -0),{step:2,min:-4,max:4})','n(2,{max:5})'])
+  const revise=(v:readonly (number|'-0')[],revision:string,cold=true):PatternSnapshot=>({...snapshot,revision,files:[{path:'entry.ts',text:(cold?source:source.replace('point(1/0,0)','point(99,99)')).replace('/* keep */ -0','/* keep */ '+v[0]).replace('n(2,{max:5})','n('+v[1]+',{max:5})')}]})
+  const vectors=[['-0',2],[-6,7],[3,'-0']] as const
+  const afterSnapshot=revise(vectors.at(-1)!,'2')
+  const edits=planned.operands.map((o,i)=>({file:'entry.ts',range:o.range,oldText:source.slice(o.range.start,o.range.end),newText:String(vectors.at(-1)![i])}))
+  const wrongMotion=await prepareSelectiveMotion(before.selective!,snapshot,entry,auth(snapshot),target.request)
+  const changedOptions={...afterSnapshot,revision:'bad',files:[{path:'entry.ts',text:afterSnapshot.files[0]!.text.replace('step:2','step:3')}]}
+  await assert.rejects(prepareSelectiveMotionFinal(wrongMotion,changedOptions,entry,auth(changedOptions),edits),/Unproven private wrapped final source edit/)
+  const callerEdits=structuredClone(edits),finalPreparation=prepareSelectiveMotionFinal(motion,afterSnapshot,entry,auth(afterSnapshot),callerEdits)
+  callerEdits[0]!.newText='999'
+  const after=await finalPreparation
+  const ordinary=await Promise.all(vectors.map(async(v,i)=>{const own=revise(v,'fresh'+i,false);return preparePattern(own,entry,auth(own),{canvasPreview:true,forceFresh:true})}))
+  const result=await page.evaluate(({before,motion,after,ordinary,wasm,edits,vectors})=>window.patternTest.selectivePolarFrames(before,motion,after,ordinary,wasm,edits,vectors),{before,motion,after,ordinary,wasm:wasmBase64,edits,vectors})
+  assert.equal(result.initial.status,'success');assert.equal(result.absent.status,'error');assert.equal(result.alteredArtifact.status,'error');assert.equal(result.stale.status,'error');assert.equal(result.final.status,'success')
+  for(const frame of result.frames){assert.equal(frame.result.status,'success');assert.equal(frame.independent.status,'success');if(frame.result.status!=='success'||frame.independent.status!=='success')continue;assert.deepEqual(frame.result.canvasGeometry,frame.independent.canvasGeometry);assert.equal(frame.result.demand?.counts.constructions,3);assert.equal(frame.read,undefined)}
+  assert.equal(result.verified,true);assert.equal(result.genericWrapperAccepted,false);assert.equal(result.wrongValue,false);assert.equal(result.missing,false);assert.equal(result.earlier,false);assert.equal(result.retired,false)
+  assert.equal(consumePrivateWrappedFinalPreparation(motion,structuredClone(after),edits),false);assert.equal(consumePrivateWrappedFinalPreparation(motion,after,callerEdits),false);assert.equal(consumePrivateWrappedFinalPreparation(motion,after,edits),true);assert.equal(consumePrivateWrappedFinalPreparation(motion,after,edits),false)
+  const alias={...snapshot,revision:'alias',files:[{path:'entry.ts',text:source.replace('const base=point','const fake=n; const base=point').replace('dx:n(','dx:fake(')}]}
+  await assert.rejects(preparePattern(alias,entry,auth(alias),opts),/Unsupported selective Canvas/)
+}))
+
+test('private plain nested Part belonging ranges use current actual emitted occurrences without cold work or ordinary authority',()=>withSourceWorker(async page=>{
+  const {canvasRangeMembership}=await import('../src/returned-parts.ts')
+  const text=`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Piece=definePart({draw:()=>{const a=point(0,0),b=offset(a,4,0),line=segment(a,b),cold=point(97,98);return {drawing:{a,line},refs:{a}}}})
+const Wrapper=definePart({draw:()=>{const panel=Piece({}),mark=point(2,3);return {drawing:{panel,mark}}}})
+const Drawing=definePart({draw:()=>{const left=Wrapper({}),right=Wrapper({}),unused=Wrapper({});return {drawing:{box:{left,right},alias:left}}}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'plain-part-ranges',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  assert.equal(pattern.selective?.partRanges,true)
+  assert.equal(pattern.selective?.presentationSites,undefined)
+  assert.equal(pattern.sourceSites,undefined)
+  const eager=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const ordinary=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:eager,wasm:wasmBase64})
+  if(ordinary.result.status!=='success'||!ordinary.tree)assert.fail(JSON.stringify(ordinary.result))
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const observed=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(observed.status!=='success'||!observed.demand)assert.fail(JSON.stringify(observed))
+  assert.deepEqual(observed.canvasGeometry,ordinary.result.canvasGeometry)
+  assert.equal(observed.demand.counts.parts,5)
+  assert.equal(observed.demand.counts.constructions,8)
+  assert.equal(observed.demand.presentation,undefined)
+  assert.ok(observed.demand.partRanges)
+  const range=await page.evaluate(()=>({private:window.patternTest.selectiveRanges(),ordinary:window.patternTest.membership()}))
+  assert.deepEqual(range.private,canvasRangeMembership(ordinary.tree));assert.equal(range.ordinary,undefined)
+  assert.notEqual(range.private!.parts.find(p=>p.path.join('.')==='box.left.panel')!.frames.at(-1)!.instance,range.private!.parts.find(p=>p.path.join('.')==='box.right.panel')!.frames.at(-1)!.instance)
+  assert.equal(range.private!.parts.find(p=>p.path.join('.')==='box.left.panel')!.frames.at(-1)!.instance,range.private!.parts.find(p=>p.path.join('.')==='alias.panel')!.frames.at(-1)!.instance)
+  const left=await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['box','left','panel','line']))
+  assert.ok(left?.choices.some(choice=>JSON.stringify(choice.paths)===JSON.stringify([['box','left','panel','a'],['box','left','panel','line']])))
+  const alias=await page.evaluate(()=>window.patternTest.selectivePartRangeSequence(['alias','panel','line']))
+  assert.deepEqual(alias?.first,{path:['alias','panel'],paths:[['alias','panel','a'],['alias','panel','line']]})
+  assert.deepEqual(alias?.next,[{path:['alias'],paths:[['alias','panel','a'],['alias','panel','line'],['alias','mark']]}])
+  const hidden=await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['box','right','panel','line'],[['box','right','panel','a']]))
+  assert.ok(hidden?.choices.some(choice=>JSON.stringify(choice.paths)===JSON.stringify([['box','right','panel','line']])))
+  assert.deepEqual((await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['box','right','panel','a'],[['box','right','panel','a']])))?.choices,[])
+  assert.deepEqual((await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['unused','panel','line'])))?.choices,[])
+  const receipt=observed.demand
+  const check=(bad:DemandReceipt)=>validDemand(pattern.selective!,bad,bad.id,observed.canvasGeometry!,observed.value)
+  const missing=structuredClone(receipt);delete missing.partRanges;assert.equal(check(missing),false)
+  const missingPlan={...pattern.selective!};delete missingPlan.partRanges
+  assert.equal(validDemand(missingPlan,missing,missing.id,observed.canvasGeometry!,observed.value),false)
+  const wrong=structuredClone(receipt);const rows=wrong.partRanges!.parts as {path:readonly string[];frame:DemandReceipt['frames'][number]}[]
+  const l=rows.find(row=>row.path.join('.')==='box.left.panel')!,r=rows.find(row=>row.path.join('.')==='box.right.panel')!;l.frame=r.frame
+  assert.equal(check(wrong),false)
+  const extra=structuredClone(receipt);(extra.partRanges!.parts as typeof rows).push({...rows[0]!,path:['unsupported']});assert.equal(check(extra),false)
+  const wrongLane=structuredClone(receipt);wrongLane.presentation=wrongLane.partRanges!;delete wrongLane.partRanges;assert.equal(check(wrongLane),false)
+  const unobserved=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true})
+  assert.equal(unobserved.selective?.partRanges,undefined)
+  const other=await page.evaluate(({pattern,wasm})=>window.patternTest.fresh(pattern,wasm,{}),{pattern:unobserved,wasm:wasmBase64})
+  if(other.status!=='success')assert.fail(JSON.stringify(other))
+  assert.deepEqual(other.canvasGeometry,observed.canvasGeometry)
+  assert.deepEqual(other.demand!.counts,receipt.counts)
+  assert.deepEqual(other.demand!.work.map(row=>[row.site,row.instance,row.native]),receipt.work.map(row=>[row.site,row.instance,row.native]))
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth({...snapshot,revision:'2'}))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveRanges()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['box','left','panel','line'])),undefined)
+}))
+
+const selectiveComputedFixture=`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const anchor=point(0,0),hiddenPoint=point(3,4)
+ const hiddenOffset=offset(hiddenPoint,2,0)
+ const cold=point(91,91),alias=hiddenOffset
+ const tip=offset(hiddenOffset,5,6)
+ return {drawing:{anchor,tip}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+
+test('private computed Reveal captures only uniquely demanded direct root geometry with no ordinary Pick or cold target authority',()=>withSourceWorker(async page=>{
+  const text=selectiveComputedFixture
+  const snapshot:PatternSnapshot={projectId:'private-computed-reveal',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const options={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),options)
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.demand?.counts.constructions,4)
+  assert.deepEqual(result.canvasGeometry?.map(g=>g.path),[['anchor'],['tip']])
+  assert.equal(result.sourceOutputs,undefined)
+  assert.deepEqual(observedSourceOutputs(result.demand!)?.map(g=>g.path),[['anchor'],['tip']])
+  const reveals=await page.evaluate(()=>window.patternTest.computedReveals())
+  assert.deepEqual(reveals?.map(r=>[r.name,r.geometry]),[
+    ['hiddenPoint',{path:[],kind:'point',point:{x:3,y:4}}],
+    ['hiddenOffset',{path:[],kind:'point',point:{x:5,y:4}}]
+  ])
+  const {computedRevealAt}=await import('../src/computed-reveal.ts')
+  const sites=pattern.selective!.sourceObservationSites!
+  for(const name of ['hiddenPoint','hiddenOffset']){
+    assert.equal(computedRevealAt(sites,reveals,'entry.ts',text.indexOf(name+'='))?.name,name)
+    assert.equal(await page.evaluate(path=>window.patternTest.selectiveNavigation({path}),[name]),undefined)
+    assert.equal(await page.evaluate(path=>window.patternTest.occurrence(path),[name]),undefined)
+  }
+  for(const name of ['anchor','tip','cold','alias'])assert.equal(computedRevealAt(sites,reveals,'entry.ts',text.indexOf(name+'=')),undefined)
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,revision:'2'}),auth(snapshot))
+  assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const eager=await page.evaluate(({ordinary,wasm})=>window.patternTest.run(ordinary,wasm,{}),{ordinary,wasm:wasmBase64})
+  if(eager.status!=='success')assert.fail(JSON.stringify(eager))
+  assert.deepEqual(eager.canvasGeometry,result.canvasGeometry)
+  const ordinaryReveals=await page.evaluate(()=>window.patternTest.computedReveals())
+  assert.deepEqual(ordinaryReveals?.filter(r=>r.name==='hiddenPoint'||r.name==='hiddenOffset'),reveals)
+  const repeatedText=text.replace('export const view=canvas({draw:()=>Draw({})})','const Scene=definePart({draw:()=>{const left=Draw({}),right=Draw({});return {drawing:{left}}}})\nexport const view=canvas({draw:()=>Scene({})})')
+  const repeated={...snapshot,revision:'3',files:[{path:'entry.ts',text:repeatedText}]}
+  const repeatedPattern=await preparePattern(repeated,entry,auth(repeated),options)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(repeated))
+  const repeatedResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:repeatedPattern,wasm:wasmBase64})
+  assert.equal(repeatedResult.status,'success')
+  assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined,'unread sibling cannot make ambiguous static owner unique')
+}))
+
+test('private computed overlay receipt reuses actual native producer geometry with zero new dispatches and refuses forged cold or wrong occurrence',async()=>{
+  const snapshot:PatternSnapshot={projectId:'private-computed-native',revision:'1',dependencies:[],files:[{path:'entry.ts',text:selectiveComputedFixture}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const actual=await probeSourceNativeDispatches(pattern,true),without=await probeSourceNativeDispatches(pattern,false)
+  assert.equal(actual.status,'success');assert.equal(without.status,'success')
+  assert.equal(actual.dispatches,4)
+  assert.equal(actual.dispatches,without.dispatches)
+  assert.deepEqual(actual.canvasGeometry,without.canvasGeometry)
+  const raw=actual.computedBindings!
+  assert.equal(raw.length,2);assert.equal(without.computedBindings,undefined)
+  const {decodeDemandReceipt}=await import('@nuinuicad/sdk/development')
+  const receipt=decodeDemandReceipt((actual as unknown as {demandWire:string}).demandWire)
+  const {acceptPrivateComputedReveals}=await import('../src/computed-reveal.ts')
+  const accept=(rows:unknown)=>acceptPrivateComputedReveals(rows,pattern.selective!,receipt)
+  assert.equal(accept(raw)?.length,2)
+  assert.equal(accept(raw.slice(1)),undefined)
+  assert.equal(accept([...raw,raw[0]]),undefined)
+  const cold=pattern.selective!.sourceObservationSites!.bindings!.find(b=>b.computed?.name==='cold')!
+  assert.equal(accept([{...raw[0],binding:cold.id},raw[1]]),undefined)
+  assert.equal(accept([{...raw[0],origin:raw[1]!.origin},raw[1]]),undefined)
+  assert.equal(accept([{...raw[0],geometry:{...raw[0]!.geometry,point:{x:111,y:222}}},raw[1]]),undefined)
+})
+
+test('combined private plain Part range and already-demanded computed overlay remain separate on one live publication',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Leaf=definePart({draw:()=>{const mark=point(0,0),end=offset(mark,4,0),stroke=segment(mark,end);return {drawing:{mark,stroke}}}})
+const Root=definePart({draw:()=>{const leaf=Leaf({}),unused=Leaf({});const hidden=point(3,4),shown=offset(hidden,5,0),cold=point(97,98);return {drawing:{leaf,shown}}}})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot:PatternSnapshot={projectId:'combined-part-range-computed',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const eager=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm:wasmBase64})
+  if(eager.result.status!=='success'||!eager.tree)assert.fail(JSON.stringify(eager.result))
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const actual=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(actual.status!=='success'||!actual.demand)assert.fail(JSON.stringify(actual))
+  assert.equal(actual.demand.counts.parts,2);assert.equal(actual.demand.counts.constructions,5)
+  assert.ok(actual.demand.partRanges);assert.equal(actual.demand.presentation,undefined)
+  assert.deepEqual(actual.canvasGeometry,eager.result.canvasGeometry)
+  assert.equal(actual.sourceOutputs,undefined)
+  const evidence=await page.evaluate(()=>({ranges:window.patternTest.selectiveRanges(),computed:window.patternTest.computedReveals(),ordinary:window.patternTest.membership()}))
+  const {canvasRangeMembership}=await import('../src/returned-parts.ts')
+  assert.deepEqual(evidence.ranges,canvasRangeMembership(eager.tree));assert.equal(evidence.ordinary,undefined)
+  assert.deepEqual(evidence.computed?.map(row=>[row.name,row.geometry]),[['hidden',{path:[],kind:'point',point:{x:3,y:4}}]])
+  assert.ok(!observedSourceOutputs(actual.demand)!.some(row=>row.path.includes('hidden')||row.path.includes('cold')))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['hidden']})),undefined)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth({...snapshot,revision:'2'}))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveRanges()),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
 }))

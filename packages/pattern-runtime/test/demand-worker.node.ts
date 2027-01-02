@@ -131,9 +131,11 @@ test('resolved public binding observations do not force unused drawing, refs or 
   checkHand(observed.calls)
   assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
   assert.ok(observed.demand?.sourceObservation&&prepared.selective)
-  const {sourceObservation,...baseReceipt}=observed.demand
+  const {sourceObservation,partRanges,...baseReceipt}=observed.demand
+  assert.ok(partRanges)
+  assert.equal(partRanges.parts.length,1,'only the selected root Part is emitted; imported hidden dependencies remain unprojected')
   assert.deepEqual(baseReceipt,baseline.demand)
-  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry))
+  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry,JSON.parse(observed.json)))
   const rows=sourceObservation.bindings.map(row=>row.binding)
   const bodyMembers=rows.filter(row=>row.members.length&&row.binding.startsWith('Hand.ts:')).map(row=>row.members.join('.'))
   assert.ok(bodyMembers.includes('seam.joint'),JSON.stringify(rows))
@@ -146,16 +148,16 @@ test('resolved public binding observations do not force unused drawing, refs or 
   const receipt=observed.demand,plan=prepared.selective
   const argument=sourceObservation.inspections.find(row=>row.role==='from'&&row.value.kind==='point')!
   const invalid=sourceObservation.inspections.map(row=>row===argument?{...row,value:{kind:'point' as const,point:{x:999,y:999}}}:row)
-  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:invalid}},'test',observed.canvasGeometry),false)
-  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:sourceObservation.inspections.slice(1)}},'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:invalid}},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:sourceObservation.inspections.slice(1)}},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
   const numeric=sourceObservation.inspections.find(row=>row.role==='dx'&&row.value.kind==='number')!
   const forgedNumeric=sourceObservation.inspections.map(row=>row===numeric?{...row,value:{kind:'number' as const,value:999}}:row)
-  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:forgedNumeric}},'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,inspections:forgedNumeric}},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
   assert.ok(sourceObservation.bindingInspections.length)
-  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:[]}},'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:[]}},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
   const scalar=sourceObservation.bindingInspections.find(row=>row.value.kind==='number')!
   assert.ok(scalar)
-  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:sourceObservation.bindingInspections.map(row=>row===scalar?{...row,geometry:aliases[0]!.origin}:row)}},'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindingInspections:sourceObservation.bindingInspections.map(row=>row===scalar?{...row,geometry:aliases[0]!.origin}:row)}},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
 })
 
 test('static write census excludes a second potential Part execution even if demand leaves it unread',async()=>{
@@ -168,8 +170,8 @@ test('static write census excludes a second potential Part execution even if dem
   checkHand(first.calls);checkHand(second.calls)
   assert.deepEqual(first.canvasGeometry,second.canvasGeometry)
   assert.ok(baseline.selective&&first.demand&&alternative.selective&&second.demand)
-  assert.ok(validDemand(baseline.selective,first.demand,'test',first.canvasGeometry))
-  assert.ok(validDemand(alternative.selective,second.demand,'test',second.canvasGeometry))
+  assert.ok(validDemand(baseline.selective,first.demand,'test',first.canvasGeometry,JSON.parse(first.json)))
+  assert.ok(validDemand(alternative.selective,second.demand,'test',second.canvasGeometry,JSON.parse(second.json)))
   const site=first.calls.at(-1)!.site
   assert.equal(site,second.calls.at(-1)!.site)
   assert.ok(baseline.selective.sourceUniquePaths?.some(row=>row.site===site))
@@ -187,7 +189,7 @@ test('compact demanded proof fits the 1024-call scale without changing geometry 
     assert.ok(pattern.selective&&observed.demand?.sourceObservation&&observed.wireBytes)
     assert.ok(observed.wireBytes<=DEMAND_WIRE_BYTES)
     console.log('Compact demanded proof evidence:',JSON.stringify({parts:count,nativeCalls:observed.calls.length,renderRows:observed.canvasGeometry.length,baseWireBytes:baseline.wireBytes,observedWireBytes:observed.wireBytes,observedExpandedChars:JSON.stringify(observed.demand).length}))
-    assert.ok(validDemand(pattern.selective,observed.demand,'test',observed.canvasGeometry))
+    assert.ok(validDemand(pattern.selective,observed.demand,'test',observed.canvasGeometry,JSON.parse(observed.json)))
     if(count===256){assert.ok(JSON.stringify(observed.demand).length>DEMAND_WIRE_BYTES);assert.ok(JSON.stringify(baseline.demand).length>DEMAND_WIRE_BYTES)}
   }
 })
@@ -199,7 +201,7 @@ test('independent Hand leaves 1024 unrelated Body native constructions cold with
   assert.equal(selected.calls.length,3);assert.equal(eager.calls.length,1027)
   assert.deepEqual(selected.canvasGeometry,eager.canvasGeometry)
   assert.equal(selected.canvasGeometry.length,3)
-  assert.ok(pattern.selective&&selected.demand?.sourceObservation&&validDemand(pattern.selective,selected.demand,'test',selected.canvasGeometry))
+  assert.ok(pattern.selective&&selected.demand?.sourceObservation&&validDemand(pattern.selective,selected.demand,'test',selected.canvasGeometry,JSON.parse(selected.json)))
 })
 
 test('bounded observation preserves signed-zero operands and requires exact compiler proof for direct aliases',async()=>{
@@ -224,13 +226,13 @@ test('rendered direct line retains exact binding and endpoint projections in the
   assert.equal(observed.status,'success',observed.diagnostic)
   assert.deepEqual(observed.calls,baseline.calls)
   assert.ok(observed.demand?.sourceObservation&&prepared.selective)
-  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry))
+  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry,JSON.parse(observed.json)))
   const output=observedSourceOutputs(observed.demand)!
   for(const [path,member] of [[['line'],[]],[['line','start'],['start']],[['line','end'],['end']]] as const){
     const row=output.find(row=>JSON.stringify(row.path)===JSON.stringify(path))
     assert.ok(row?.bindings?.some(binding=>JSON.stringify(binding.members)===JSON.stringify(member)))
   }
-  assert.equal(validDemand(prepared.selective,{...observed.demand,sourceObservation:{...observed.demand.sourceObservation,bindings:observed.demand.sourceObservation.bindings.slice(1)}},'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(prepared.selective,{...observed.demand,sourceObservation:{...observed.demand.sourceObservation,bindings:observed.demand.sourceObservation.bindings.slice(1)}},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
 })
 
 test('same-coordinate public references remain separate observed origins and unread aliases stay cold',async()=>{
@@ -242,9 +244,11 @@ test('same-coordinate public references remain separate observed origins and unr
   assert.equal(observed.status,'success',observed.diagnostic)
   assert.deepEqual(observed.calls,baseline.calls)
   assert.ok(observed.demand?.sourceObservation&&prepared.selective)
-  const {sourceObservation,...baseReceipt}=observed.demand
+  const {sourceObservation,partRanges,...baseReceipt}=observed.demand
+  assert.ok(partRanges)
+  assert.equal(partRanges.parts.length,1,'only the selected root Part is emitted; imported hidden dependencies remain unprojected')
   assert.deepEqual(baseReceipt,baseline.demand)
-  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry))
+  assert.ok(validDemand(prepared.selective,observed.demand,'test',observed.canvasGeometry,JSON.parse(observed.json)))
   assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
   const publicRows=sourceObservation.bindings.filter(({binding})=>binding.binding.startsWith('Hand.ts:')&&binding.members.length)
   assert.equal(publicRows.length,2,JSON.stringify(publicRows))
@@ -255,7 +259,7 @@ test('same-coordinate public references remain separate observed origins and unr
   assert.notEqual(seam.binding.binding,alias.binding.binding)
   for(const {origin} of [seam,alias])assert.ok(observed.demand!.inputs.some(use=>JSON.stringify(use.input)===JSON.stringify(origin)))
   const receipt=observed.demand,plan=prepared.selective
-  const refuse=(bindings:typeof sourceObservation.bindings)=>assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindings}},'test',observed.canvasGeometry),false)
+  const refuse=(bindings:typeof sourceObservation.bindings)=>assert.equal(validDemand(plan,{...receipt,sourceObservation:{...sourceObservation,bindings}},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
   // Same-coordinate sibling origin, static public but not read alias,
   // unused ref and private drawing name, and duplicate execution row.
   const replace=(binding:typeof seam)=>sourceObservation.bindings.map(row=>row===seam?binding:row)
@@ -271,10 +275,10 @@ test('same-coordinate public references remain separate observed origins and unr
   const read=receipt.reads.find(row=>row.slot===bindingSlot&&row.instance===seam.binding.instance)!
   assert.ok(read)
   const fabricated={...receipt,reads:[...receipt.reads,{...read,cell:Math.max(...receipt.reads.map(row=>row.cell))+1}],sourceObservation:{...sourceObservation,bindings:replace({...seam,binding:{...seam.binding,totalCount:2}})}}
-  assert.equal(validDemand(plan,fabricated,'test',observed.canvasGeometry),false)
-  assert.equal(validDemand(plan,baseReceipt,'test',observed.canvasGeometry),false)
-  assert.equal(validDemand(pattern.selective!,receipt,'test',observed.canvasGeometry),false)
-  assert.equal(validDemand(plan,{...receipt,outputs:receipt.outputs.slice(1)},'test',observed.canvasGeometry),false)
+  assert.equal(validDemand(plan,fabricated,'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  assert.equal(validDemand(plan,{...baseReceipt,partRanges},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  assert.equal(validDemand(pattern.selective!,{...baseReceipt,sourceObservation},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  assert.equal(validDemand(plan,{...receipt,outputs:receipt.outputs.slice(1)},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
 })
 
 const hand=(text:string)=>({...modules,'Hand.ts':text})
@@ -2417,7 +2421,7 @@ test('multifile private previews demand the precise imported constructions and m
     assert.equal(selected.json,ordinary.json)
     assert.ok(privatePattern.selective&&selected.demand?.sourceObservation)
     assert.equal(privatePattern.sourceSites,undefined)
-    assert.ok(validDemand(privatePattern.selective,selected.demand,'test',selected.canvasGeometry))
+    assert.ok(validDemand(privatePattern.selective,selected.demand,'test',selected.canvasGeometry,JSON.parse(selected.json)))
     const calls=selected.calls.reduce<Record<string,number>>((counts,call)=>{
       const source=call.site.split(':')[0]!
       assert.equal(call.native.length,1)
