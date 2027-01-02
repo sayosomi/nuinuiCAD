@@ -1678,6 +1678,20 @@ try{
     await waitCommandStep('entry choose beta');await choose('beta')
     await waitCommandStep('entry beta ready')
     await visibleHistoryPair('entry-switch')
+    if(process.env.NUI_TS_ENTRY_HOLD_WRITE==='1'){
+      await waitCommandStep('entry held write ready')
+      const held=JSON.parse(readFileSync(join(workspace,'entry-held-target.json'),'utf8'))
+      const b=await canvas.boundingBox();assert.ok(b)
+      const hx=b.x+(held.size.width/2+held.viewport.panX+held.point.x*held.viewport.zoom)*b.width/held.size.width
+      const hy=b.y+(held.size.height/2+held.viewport.panY-held.point.y*held.viewport.zoom)*b.height/held.size.height
+      await window.mouse.click(hx,hy);await window.mouse.move(hx,hy);await window.mouse.down();await window.mouse.move(hx+24,hy-12,{steps:6});await window.mouse.up()
+      await waitCommandStep('entry held choose rejected');await choose('alpha')
+      await waitCommandStep('entry held replacement refused')
+      const currentBox=await canvas.boundingBox();assert.ok(currentBox)
+      await window.mouse.click(currentBox.x+20,currentBox.y+currentBox.height-20)
+      writeFileSync(join(workspace,'entry-held-refocused'),'ok')
+      await waitCommandStep('entry held write completed without replacement or replay')
+    }
   }
   if(testScenario==='foreignHistory'){
     assert.ok(customHistoryPrototype&&process.env.NUI_TS_FOREIGN_HISTORY_PROTOTYPE==='1')

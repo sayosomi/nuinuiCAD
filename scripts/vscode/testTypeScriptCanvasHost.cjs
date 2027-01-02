@@ -4807,6 +4807,30 @@ const testNativeEntryHistory=async()=>{
     view=await sourceVisibleUndoOrRedo(doc,'redo',()=>doc.getText()===changed,'entry-switch',view,'guide',{beforeText:initial,afterText:changed,beforeGeometry:geom(12,10,true),afterGeometry:geom(...xy,true)},true)
     assert.equal((await sameDocumentNativeFrame(doc)).scope.session,betaScope.session);assert.equal(nativeTab(),native);assert.deepEqual(nativeEvents,['opened']);assert.deepEqual(changes.map(x=>x.uri),[doc.uri.toString(),doc.uri.toString(),doc.uri.toString()])
     write({step:'native entry replacement kept exact dirty document and native history',nativeEvents,changes})
+    if(process.env.NUI_TS_ENTRY_HOLD_WRITE==='1'){
+      const heldBeforeVersion=doc.version,heldBeforeText=doc.getText(),beforeGeneration=view.generation
+      const point=view.geometry.find(g=>g.path.join('.')==='tip').point
+      fs.writeFileSync(path.join(root,'entry-held-target.json'),JSON.stringify({point,size:view.size,viewport:view.viewport}))
+      await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',true)
+      try{
+        write({step:'entry held write ready'})
+        const receipt=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).heldResult,'actual native applyEdit result held')
+        assert.equal(receipt.operation,'pointer');assert.equal(receipt.result,true);assert.equal(receipt.before,heldBeforeVersion);assert.equal(receipt.after,heldBeforeVersion+1)
+        const heldText=doc.getText(),m=heldText.match(/const otherTip=point\(([-+\d.eE]+),\s*([-+\d.eE]+)\)/)
+        assert.ok(m);assert.equal(heldText.replace(m[0],'const otherTip=point(18,16)'),heldBeforeText)
+        await activateSource();write({step:'entry held choose rejected'});await cmd('nuinuiCAD.openCanvas')
+        assert.equal(nativeTab(),native);assert.deepEqual(nativeEvents,['opened']);assert.equal(doc.version,heldBeforeVersion+1);assert.equal(doc.getText(),heldText)
+        assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).heldResult.id,receipt.id)
+        write({step:'entry held replacement refused'})
+        await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)
+        await until(()=>fs.existsSync(path.join(root,'entry-held-refocused'))&&own(),'actual existing native panel refocused after held write')
+        view=await sameDocumentRenderedAfter(doc,beforeGeneration)
+        const expected=foreignHistoryGeometry(Number(m[1]),Number(m[2])).concat({kind:'point',path:['marker'],point:{x:-20,y:14}})
+        assert.equal(view.viewName,'beta');assert.deepEqual(view.geometry,expected);assert.equal((await sameDocumentNativeFrame(doc)).scope.session,betaScope.session)
+        assert.equal(nativeTab(),native);assert.deepEqual(nativeEvents,['opened']);assert.equal(doc.getText(),heldText);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
+        write({step:'entry held write completed without replacement or replay',receipt,version:doc.version,nativeEvents})
+      }finally{await cmd('nuinuiCAD.testTsCanvasHoldNativeResult',false)}
+    }
     await doc.save();await cmd('workbench.action.closeAllEditors')
   }finally{listener.dispose();tabListener.dispose()}
 }
