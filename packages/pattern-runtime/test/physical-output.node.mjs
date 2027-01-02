@@ -12,6 +12,7 @@ import { buildEvaluationOptions } from '../../../src/geometry/productionEvaluati
 import { prepareRustEvaluation } from '../../../src/geometry/rustEvaluationRunner.ts'
 import { evaluationPayloadToResult } from '../../../src/geometry/evaluationPayload.ts'
 import { buildOutputPlan, placeResolvedPathRecipe, placementSides, resolvePhysicalOutput } from '../../../src/output/outputCore.ts'
+import {legacyLayoutSource,assertLayoutPhysicalOracle} from './formal-layout-oracle.ts'
 
 const source = [
   'nui 1',
@@ -45,8 +46,8 @@ const source = [
   'svg Empty(layout: L, layers: [omitted], margin: 4)',
 ].join('\n')
 
-function legacyFixture() {
-  const compiled=compileFreshCanonicalText(source)
+function evaluateLegacyFixture(text) {
+  const compiled=compileFreshCanonicalText(text)
   assert.notEqual(compiled.status,'fatal',JSON.stringify(compiled.diagnostics))
   assert.ok(compiled.doc)
   const doc=compiled.doc
@@ -66,6 +67,10 @@ function legacyFixture() {
   const evaluation=evaluationPayloadToResult(frame.payload)
   assert.deepEqual(evaluation.errors,[])
   const plan=output=>buildOutputPlan({compiledDocument:doc,output,evaluation})
+  return {doc,evaluation,plan}
+}
+function legacyFixture(){
+  const {doc,evaluation,plan}=evaluateLegacyFixture(source)
   return {doc,evaluation,svg:plan(doc.document.svgOutputs[0]),print:plan(doc.document.printOutputs[0]),empty:plan(doc.document.svgOutputs[1])}
 }
 
@@ -222,4 +227,13 @@ test('resolved geometry and rendered stroke bounds retain distinct physical edge
     {origin:{x:0,y:0},at:{x:0,y:0},scale:1,angleDeg:0,mirror:false}),/no resolved segments/)
   // No false valid-empty result when a selected recipe has invalid geometry.
   assert.throws(()=>resolvePhysicalOutput(svgSettings,line(Number.NaN)),/invalid rendered bounds/)
+})
+
+
+// Same analytic oracle as the actual private saved SVG Worker fixture;
+// this document is independently authored and evaluated by real Rust.
+test('independent native legacy document agrees with the private formal SVG physical oracle',()=>{
+  const {doc,plan}=evaluateLegacyFixture(legacyLayoutSource)
+  const svg=plan(doc.document.svgOutputs[0])
+  assertLayoutPhysicalOracle(svg.placements,svg)
 })
