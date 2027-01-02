@@ -43,16 +43,9 @@ export function sameDemandPathInspection(actual:InspectionValue|undefined,value:
     &&Object.is(actual.startRadiusAngleDeg,value.startRadiusAngleDeg)&&Object.is(actual.endRadiusAngleDeg,value.endRadiusAngleDeg)
 }
 
-// This proves work in one admitted generation only. It grants neither
-// ordinary source authority nor permission to retain a deferred result.
-export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection,owners:DrawingLayerOwners)=>void,onRanges?:(projection:CanvasRangeMembership)=>void){
-  if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
-    ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
-    ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
-  if((plan.sourceObservationSites!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourcePublicPaths!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourceUniquePaths!==undefined)!==(receipt.sourceObservation!==undefined))return false
-  const layerSites=plan.presentationSites
-  const certifiedLayers=!!layerSites?.layerPublications?.length||layerSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
-  if((certifiedLayers&&!plan.layerPresentation)||plan.layerPresentation&&!layerSites)return false
+// Root and frame census is also independent of the requested terminal.
+// Preserve the original drawing validation order at its caller.
+function validateDemandFrames(plan:SelectivePlan,receipt:DemandReceipt){
   const counts=receipt.counts
   if(!validSpreadAngleCensus(receipt.angles)||!counts||counts.parts!==receipt.frames.length||counts.constructions!==receipt.work.length
     ||counts.attempts!==receipt.work.length||(counts.collectionExtra!==undefined&&(!Number.isSafeInteger(counts.collectionExtra)||counts.collectionExtra<0)))return false
@@ -70,43 +63,17 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
     parents.set(frame.instance,parent)
   }
   if(!frames.has(receipt.root))return false
-  let validatedPresentation:DrawingStyleProjection|undefined,validatedLayers:DrawingLayerProjection|undefined,validatedLayerOwners:DrawingLayerOwners|undefined,validatedRanges:CanvasRangeMembership|undefined
-  if(plan.presentationSites){
-    const presentation=receipt.presentation
-    if(!presentation)return false
-    const tree=admittedDemandPartTree(presentation,receipt,plan.presentationSites,id,value,geometry,frames)
-    if(!tree||Object.hasOwn(presentation.returned as object,'groups')!==!!tree.groups||!validSelectiveGroups(plan,receipt,tree,value))return false
-    // Ordinary eager evaluation allows executed Styles on undrawn Parts.
-    // This selective lane must not claim that an unprojected Part executed
-    // its presentation. The parser has already checked census row shapes;
-    // require every claimed application to belong to a real emitted owner.
-    const style=(presentation.returned as {style?:{census:readonly {owner:DemandReceipt['frames'][number]}[]}}).style
-    const emitted=new Set(presentation.parts.map(part=>part.frame.instance))
-    if(style?.census.some(row=>!emitted.has(row.owner.instance)))return false
-    const definitions=tree.layers?.definitions.filter(row=>row.id!=='source-layer:builtin:default')??[]
-    const expectsLayer=plan.layerPresentation===true
-    if(tree.layers&&(!expectsLayer||!exactSelectiveLayerPublications(tree,plan.presentationSites))||definitions.length!==(counts.layerDeclarations??0)
-      ||definitions.some(row=>!row.frames.length
-        ?!row.site||!plan.presentationSites!.rootLayerSites?.includes(row.site)
-        :!emitted.has(row.frames.at(-1)!.instance)||row.frames.some(frame=>{
-          const exact=frames.get(frame.instance);return !exact||!sameSourceFrame(exact,frame)
-        })))return false
-    const layer=(presentation.returned as {layer?:{applications:{census:readonly {owner:DemandReceipt['frames'][number]}[]}}}).layer
-    if(layer?.applications.census.some(row=>{
-      const exact=frames.get(row.owner.instance)
-      return !emitted.has(row.owner.instance)||!exact||!sameSourceFrame(exact,row.owner)
-    }))return false
-    if(plan.sourceGroups?.length)validatedRanges=canvasRangeMembership(tree)
-    validatedPresentation=drawingStyleProjection(tree)
-    if(tree.layers||plan.sourceObservationSites){validatedLayers=drawingLayerProjection(tree);validatedLayerOwners=drawingLayerOwners(tree)}
-  }else if(receipt.presentation!==undefined||counts.layerDeclarations!==undefined||plan.sourceGroups!==undefined)return false
-  const expectsPartRanges=!!plan.sourceObservationSites&&!plan.motion&&!plan.presentationSites&&!plan.sourceGroups&&!plan.layerPresentation&&plainPartRangeScope(plan.sourceObservationSites)
-  if(expectsPartRanges!==(plan.partRanges===true)||expectsPartRanges!==(receipt.partRanges!==undefined))return false
-  if(expectsPartRanges){
-    const ranges=privatePlainPartRanges(plan,receipt,id,geometry,value,frames)
-    if(!ranges)return false
-    validatedRanges=ranges
-  }
+  return {counts,calls,frames,parents}
+}
+
+// Shared work/slot/operand proof, deliberately independent of emitted
+// Canvas rows and presentation. The drawing terminal retains its own
+// envelope, frame and Source/geometry validation; no new terminal is
+// accepted by extracting this helper.
+function validateDemandWork(plan:SelectivePlan,receipt:DemandReceipt,
+  calls:ReadonlyMap<string,SelectivePlan['calls'][number]>,
+  frames:ReadonlyMap<string,DemandReceipt['frames'][number]>,
+  parents:ReadonlyMap<string,string>,counts:DemandReceipt['counts']){
   const slots=new Set(plan.slots),cells=new Map<number,string>()
   const validConsumer=(cell:number)=>cell===0||cells.has(cell)
   const known=(instance:string)=>instance==='entry'||frames.has(instance)
@@ -313,7 +280,63 @@ export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,g
   }
   if(counts.dispatches!==dispatches||counts.disposals!==sequence.disposals()
     ||angleIndex!==receipt.angles.length||next!==receipt.inputs.length||(counts.collectionExtra??0)!==collectionExtra)return false
-  if(!completeConstructionUseRosters(plan,roster)||!Array.isArray(receipt.pairPaths))return false
+  if(!completeConstructionUseRosters(plan,roster))return false
+  return {slots,cells,work,centers,pathKey,generated,kind}
+}
+
+// This proves work in one admitted generation only. It grants neither
+// ordinary source authority nor permission to retain a deferred result.
+export function validDemand(plan:SelectivePlan,receipt:DemandReceipt,id:string,geometry:readonly CanvasGeometry[],value?:unknown,onPresentation?:(projection:DrawingStyleProjection)=>void,onLayers?:(projection:DrawingLayerProjection,owners:DrawingLayerOwners)=>void,onRanges?:(projection:CanvasRangeMembership)=>void){
+  if(receipt.id!==id||receipt.identity!==JSON.stringify(plan.identity)
+    ||!Array.isArray(receipt.inputs)||!Array.isArray(receipt.frames)||!Array.isArray(receipt.work)||!Array.isArray(receipt.reads)
+    ||!Array.isArray(receipt.branches)||!Array.isArray(receipt.outputs)||receipt.outputs.length!==geometry.length)return false
+  if((plan.sourceObservationSites!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourcePublicPaths!==undefined)!==(receipt.sourceObservation!==undefined)||(plan.sourceUniquePaths!==undefined)!==(receipt.sourceObservation!==undefined))return false
+  const layerSites=plan.presentationSites
+  const certifiedLayers=!!layerSites?.layerPublications?.length||layerSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
+  if((certifiedLayers&&!plan.layerPresentation)||plan.layerPresentation&&!layerSites)return false
+  const frameProof=validateDemandFrames(plan,receipt)
+  if(!frameProof)return false
+  const {counts,calls,frames,parents}=frameProof
+  let validatedPresentation:DrawingStyleProjection|undefined,validatedLayers:DrawingLayerProjection|undefined,validatedLayerOwners:DrawingLayerOwners|undefined,validatedRanges:CanvasRangeMembership|undefined
+  if(plan.presentationSites){
+    const presentation=receipt.presentation
+    if(!presentation)return false
+    const tree=admittedDemandPartTree(presentation,receipt,plan.presentationSites,id,value,geometry,frames)
+    if(!tree||Object.hasOwn(presentation.returned as object,'groups')!==!!tree.groups||!validSelectiveGroups(plan,receipt,tree,value))return false
+    // Ordinary eager evaluation allows executed Styles on undrawn Parts.
+    // This selective lane must not claim that an unprojected Part executed
+    // its presentation. The parser has already checked census row shapes;
+    // require every claimed application to belong to a real emitted owner.
+    const style=(presentation.returned as {style?:{census:readonly {owner:DemandReceipt['frames'][number]}[]}}).style
+    const emitted=new Set(presentation.parts.map(part=>part.frame.instance))
+    if(style?.census.some(row=>!emitted.has(row.owner.instance)))return false
+    const definitions=tree.layers?.definitions.filter(row=>row.id!=='source-layer:builtin:default')??[]
+    const expectsLayer=plan.layerPresentation===true
+    if(tree.layers&&(!expectsLayer||!exactSelectiveLayerPublications(tree,plan.presentationSites))||definitions.length!==(counts.layerDeclarations??0)
+      ||definitions.some(row=>!row.frames.length
+        ?!row.site||!plan.presentationSites!.rootLayerSites?.includes(row.site)
+        :!emitted.has(row.frames.at(-1)!.instance)||row.frames.some(frame=>{
+          const exact=frames.get(frame.instance);return !exact||!sameSourceFrame(exact,frame)
+        })))return false
+    const layer=(presentation.returned as {layer?:{applications:{census:readonly {owner:DemandReceipt['frames'][number]}[]}}}).layer
+    if(layer?.applications.census.some(row=>{
+      const exact=frames.get(row.owner.instance)
+      return !emitted.has(row.owner.instance)||!exact||!sameSourceFrame(exact,row.owner)
+    }))return false
+    if(plan.sourceGroups?.length)validatedRanges=canvasRangeMembership(tree)
+    validatedPresentation=drawingStyleProjection(tree)
+    if(tree.layers||plan.sourceObservationSites){validatedLayers=drawingLayerProjection(tree);validatedLayerOwners=drawingLayerOwners(tree)}
+  }else if(receipt.presentation!==undefined||counts.layerDeclarations!==undefined||plan.sourceGroups!==undefined)return false
+  const expectsPartRanges=!!plan.sourceObservationSites&&!plan.motion&&!plan.presentationSites&&!plan.sourceGroups&&!plan.layerPresentation&&plainPartRangeScope(plan.sourceObservationSites)
+  if(expectsPartRanges!==(plan.partRanges===true)||expectsPartRanges!==(receipt.partRanges!==undefined))return false
+  if(expectsPartRanges){
+    const ranges=privatePlainPartRanges(plan,receipt,id,geometry,value,frames)
+    if(!ranges)return false
+    validatedRanges=ranges
+  }
+  const core=validateDemandWork(plan,receipt,calls,frames,parents,counts)
+  if(!core||!Array.isArray(receipt.pairPaths))return false
+  const {slots,work,centers,pathKey,generated,kind}=core
   let pairIndex=0
   const pending=new Map<string,SourceOccurrence>()
   const displayed=new Set<string>()
