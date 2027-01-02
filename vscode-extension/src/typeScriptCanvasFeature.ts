@@ -1,4 +1,4 @@
-import {continuesNativeSourceDisplay,matchesObservedNumericEdit,sameNativeSourceDisplayGraph,matchesNativeHistoryEdit,type NativeSourceDisplayScope} from '../../src/vscode/typeScriptNativeSourceDisplay'
+import {continuesNativeSourceDisplay,matchesObservedNumericEdit,sameNativeSourceDisplayGraph,matchesNativeHistoryEdit,type NativeSourceDisplayScope,type ObservedNumericEditKey,type NativeHistoryChange} from '../../src/vscode/typeScriptNativeSourceDisplay'
 import type {ColdProbeIntent,ColdProbePreparation} from '../../packages/pattern-runtime/src/cold-probe-contract'
 import type {ComputedReveal} from '../../packages/pattern-runtime/src/computed-reveal'
 import {privateCreationPlan} from '../../packages/pattern-runtime/src/selective-point-creation'
@@ -63,6 +63,23 @@ export function expressionStepSelection(edit:ArgumentEdit,anchor:number,active:n
     return {anchor:caret,active:caret}
   }
   return anchor>active?{anchor:end,active:start}:{anchor:start,active:end}
+}
+
+// Source graph and Canvas observers share a single native event claim.
+// The callback must prove the exact literal transition; this helper only
+// controls once-consumed admission and same-event receipt lookup.
+export function observeSourceStepOnce<K extends object,A,R extends ObservedNumericEditKey>(key:K,version:number,
+  changes:readonly NativeHistoryChange[],history:boolean,admissions:WeakMap<K,A>,receipts:WeakMap<K,R>,prove:(admission:A,change:NativeHistoryChange)=>R|undefined):R|undefined{
+  if(history){receipts.delete(key);admissions.delete(key);return}
+  const change=changes[0],cached=receipts.get(key)
+  if(cached&&matchesObservedNumericEdit(cached,version,change,changes.length))return cached
+  receipts.delete(key)
+  const admission=admissions.get(key);admissions.delete(key)
+  if(admission===undefined||changes.length!==1||!change)return
+  const receipt=prove(admission,change)
+  if(!receipt||!matchesObservedNumericEdit(receipt,version,change,changes.length))return
+  receipts.set(key,receipt)
+  return receipt
 }
 
 function regular(path:string,root:string):string {
@@ -185,7 +202,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const stepRoutingSources=new Map<string,vscode.TextDocument>()
   // One issued Source action may advance custody across its exact actual
   // literal edit. This is separate from preview debounce scheduling.
-  type StepWriteAdmission=Readonly<{index:NumericIndex;range:Readonly<{start:number;end:number}>;choice?:Extract<NumericSourceSelection,{kind:'choice'}>}>
+  type StepWriteAdmission=Readonly<{index:NumericIndex;range:Readonly<{start:number;end:number}>;choice?:Extract<NumericSourceSelection,{kind:'choice'}>;expectedChoiceText?:string}>
   const stepWriteAdmissions=new WeakMap<vscode.TextDocument,StepWriteAdmission>()
   // Diagnostic/display custody only. Reuse the exact existing native
   // literal-revision proof; the quiet timer alone is not such a receipt.
@@ -228,42 +245,35 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   // exact write admission once, independent of listener registration order.
   // The cached positive belongs only to these exact document/version/bytes.
   const observedStepEdit=(event:vscode.TextDocumentChangeEvent):ObservedStepEdit|undefined=>{
-    const doc=event.document,change=event.contentChanges[0]
-    if(event.reason!==undefined){
-      observedStepEdits.delete(doc);stepWriteAdmissions.delete(doc);return
-    }
-    const cached=observedStepEdits.get(doc)
-    if(cached&&matchesObservedNumericEdit(cached,doc.version,change,event.contentChanges.length))return cached
-    observedStepEdits.delete(doc)
-    const key=doc.uri.toString(),owned=stepOwnedSources.get(key),admission=stepWriteAdmissions.get(doc)
-    stepWriteAdmissions.delete(doc)
-    if(!owned||owned.doc!==doc||admission?.index!==owned.index||!sourceCompiler||event.contentChanges.length!==1||!change||doc.version!==owned.index.version+1)return
-    const index=owned.index,next=numericIndex(doc),range={start:change.rangeOffset,end:change.rangeOffset+change.rangeLength}
-    if(!next)return
-    if(admission.choice){
-      const advanced=advanceChoiceGraph(event,admission,next)
-      if(!advanced)return
-      numericGraphs.set(doc,advanced);noteCommand('sourceChoice:advance')
-    }else{
-      const proof=sourceCompiler.observedNumericLiteralRevision(index.index,next.index,{range,oldText:index.text.slice(range.start,range.end),newText:change.text})
-      if(!proof||proof.before.start!==admission.range.start||proof.before.end!==admission.range.end)return
-    }
-    stepOwnedSources.set(key,{...owned,index:next})
-    const receipt:ObservedStepEdit={kind:admission.choice?'choice':'numeric',beforeVersion:index.version,version:next.version,beforeText:index.text,text:next.text,
-      rangeOffset:change.rangeOffset,rangeLength:change.rangeLength,replacement:change.text}
-    observedStepEdits.set(doc,receipt)
-    return receipt
+    const doc=event.document
+    return observeSourceStepOnce(doc,doc.version,event.contentChanges,event.reason!==undefined,stepWriteAdmissions,observedStepEdits,(admission,change)=>{
+      const key=doc.uri.toString(),owned=stepOwnedSources.get(key)
+      if(!owned||owned.doc!==doc||admission.index!==owned.index||!sourceCompiler||doc.version!==owned.index.version+1)return
+      const index=owned.index,next=numericIndex(doc),range={start:change.rangeOffset,end:change.rangeOffset+change.rangeLength}
+      if(!next)return
+      if(admission.choice){
+        const advanced=advanceChoiceGraph(event,admission,next)
+        if(!advanced)return
+        numericGraphs.set(doc,advanced);noteCommand('sourceChoice:advance')
+      }else{
+        const proof=sourceCompiler.observedNumericLiteralRevision(index.index,next.index,{range,oldText:index.text.slice(range.start,range.end),newText:change.text})
+        if(!proof||proof.before.start!==admission.range.start||proof.before.end!==admission.range.end)return
+      }
+      stepOwnedSources.set(key,{...owned,index:next})
+      return {kind:admission.choice?'choice':'numeric',beforeVersion:index.version,version:next.version,beforeText:index.text,text:next.text,
+        rangeOffset:change.rangeOffset,rangeLength:change.rangeLength,replacement:change.text}
+    })
   }
   const revokeStepSource=(uri:vscode.Uri,observed?:vscode.TextDocumentChangeEvent)=>{
     const key=uri.toString(),owned=stepOwnedSources.get(key)
-    const numeric=!!(observed&&observed.document.uri.toString()===key&&observedStepEdit(observed))
+    const exactStep=!!(observed&&observed.document.uri.toString()===key&&observedStepEdit(observed))
     if(owned){
       const {doc,index}=owned
       // Save/watcher of the same exact direct-import buffer need not revoke
       // syntax authority. It cannot keep dependency-derived authority.
-      if(!numeric&&(observed||doc.version!==index.version||doc.isClosed||owned.graph))stepOwnedSources.delete(key)
+      if(!exactStep&&(observed||doc.version!==index.version||doc.isClosed||owned.graph))stepOwnedSources.delete(key)
     }
-    if(!numeric)for(const [resource,owner] of stepOwnedSources)if(owner.graph&&
+    if(!exactStep)for(const [resource,owner] of stepOwnedSources)if(owner.graph&&
       (owner.graph.paths.has(resolve(uri.fsPath))||owner.graph.paths.has(owner.graph.canonicalPath(uri))))stepOwnedSources.delete(resource)
   }
   const numericGraphCurrent=(graph:NumericGraph):boolean=>{
@@ -359,6 +369,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
     const doc=event.document,graph=numericGraphs.get(doc)
     if(!graph||!admission.choice||admission.index!==graph.index||doc.version!==graph.index.version+1)return
     const change=event.contentChanges[0]!,scope={...graph.scope,revision:String(doc.version)}
+    if(change.text!==admission.expectedChoiceText)return
     const range={start:change.rangeOffset,end:change.rangeOffset+change.rangeLength}
     const receipt=next&&sourceCompiler.advanceFiniteSourceReceipt(graph.receipt,graph.index.index,next.index,graph.scope,scope,{range,oldText:graph.index.text.slice(range.start,range.end),newText:change.text},admission.choice)
     return receipt&&next?{...graph,scope,receipt,index:next}:undefined
@@ -674,7 +685,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }catch{numericGraphs.delete(doc);primeNumericGraph(doc);return}
       if(!vscode.window.state.focused||activeEntryEditor()!==editor||doc.version!==version||!editor.selection.isEqual(selection)||
         doc.getText().slice(range.start,range.end)!==literal.text||!nativeCanvasWritePermissionIsCurrent(doc))return
-      const edit=new vscode.Range(doc.positionAt(range.start),doc.positionAt(range.end)),admission={index,range,choice:numeric}
+      const edit=new vscode.Range(doc.positionAt(range.start),doc.positionAt(range.end)),admission={index,range,choice:numeric,expectedChoiceText:next}
       const flight={editor,doc};nativeFlight=flight;stepWriteAdmissions.set(doc,admission)
       nativeStepQuiet.set(doc,{version,start:range.start,end:range.end,until:Date.now()+160})
       noteCommand('sourceChoice:edit')
@@ -1116,6 +1127,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       const terminalPreviewFailure=(id:number)=>{
         if(id!==generation)return
+        retireAwaitingVisual()
         const sourceVisual=retainedSourceVisual?.scope.generation===id
         const paint=paintSourceRefresh?.generation===id
         if(!sourceVisual&&!paint)return
@@ -1394,7 +1406,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
                 if(showVerifiedDraft(attempted.snapshot,attempted.identity))return
               }catch{/* Actual source collection failure is a diagnostic. */}
             }
-            retireAwaitingVisual();terminalPreviewFailure(id);retireStepContinuation();post({type:'invalidate',generation:id,diagnostic:message(error)})
+            terminalPreviewFailure(id);retireStepContinuation();post({type:'invalidate',generation:id,diagnostic:message(error)})
           }
           if(context.extensionMode===vscode.ExtensionMode.Test&&holdCandidate&&attempted&&!disposed&&id===generation){
             heldCandidates.push(refuse)
@@ -1430,7 +1442,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         let text:string
         if(operation==='step'){
           const edit=observedStepEdit(event)
-          if(!edit||edit.kind!=='numeric'||doc.version!==edit.version||beforeText!==edit.beforeText||beforeVersion!==undefined&&beforeVersion!==edit.beforeVersion)return
+          if(!edit||doc.version!==edit.version||beforeText!==edit.beforeText||beforeVersion!==undefined&&beforeVersion!==edit.beforeVersion)return
           beforeVersion=edit.beforeVersion;text=edit.text
         }else{
           text=doc.getText()
@@ -3025,7 +3037,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           grid(getGrid());ribbon()
         }
         else if(!disposed&&raw?.type==='paintSourceCancelled'){if(raw.generation===generation)retirePaintSourceIntent()}
-        else if(!disposed&&raw?.type==='previewTerminalFailure'){if(raw.generation===generation)retireAwaitingVisual();terminalPreviewFailure(raw.generation)}
+        else if(!disposed&&raw?.type==='previewTerminalFailure'){terminalPreviewFailure(raw.generation)}
         else if(!disposed&&raw?.type==='previewArtifactObserved'){if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)}
         else if(!disposed&&(raw?.type==='previewArtifactMissing'||raw?.type==='previewArtifactRejected')){
           const proposal=pendingPreview
@@ -3033,7 +3045,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             ||admitted.sourceFingerprint!==raw.sourceFingerprint||proposal.pattern.sourceFingerprint!==raw.sourceFingerprint
             ||!previewArtifacts.admits(raw,raw.key))return
           if(raw.type==='previewArtifactRejected'){
-            previewArtifacts.rejected(raw,raw.key);pendingPreview=undefined;admitted=undefined;retireAwaitingVisual();terminalPreviewFailure(raw.generation);return
+            previewArtifacts.rejected(raw,raw.key);pendingPreview=undefined;admitted=undefined;terminalPreviewFailure(raw.generation);return
           }
           const artifact=previewArtifacts.missing(raw,raw.key)
           if(!artifact)return
