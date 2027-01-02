@@ -166,6 +166,26 @@ results and operands can be inspected, and Point/Path argument slots (occupied o
 can use Canvas reference pick when their actual consuming occurrences are
 proven. A number is not a rendered geometry or a reference target.
 
+`numeric(value, { step?, min?, max? })` adds optional Source Step metadata
+without changing the number used by geometry or arithmetic:
+
+```ts
+import { numeric, point } from '@nuinuicad/sdk'
+
+const width = numeric(20, { step: 0.5, min: 0, max: 50 })
+const tip = point(numeric(10, { step: 2 }), width)
+```
+
+The first argument and supplied options must be finite numeric literals for
+the CAD Source Step editor to recognize them. Supply at least one option;
+`step` defaults to 1 and must be positive, and `min` must not exceed `max`.
+Source Step edits only the first argument. At a bound an outward Step makes
+no edit; an inward Step from outside the interval reaches the nearest bound.
+Ordinary numbers retain the VS Code standard in-place Step behavior, and a
+key received while that standard command is still processing is refused,
+not queued or replayed. Bounds do not clamp ordinary evaluation or geometry
+dragging; the wrapper is always numerically identical to its first argument.
+
 Named keys need not follow declaration order; TypeScript shorthand and aliases
 work normally (`segment({ start: upper, end: lower })`). Optional
 `intermediates` may be omitted in either Bezier form. Do not repeat endpoints

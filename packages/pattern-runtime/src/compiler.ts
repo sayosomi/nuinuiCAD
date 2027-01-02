@@ -15,8 +15,12 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
+import {inspectNumericSourceGraph,type NumericSourceScope} from './numeric-source.ts'
+export {indexNumericSource,selectNumericSource,advanceNumericSourceReceipt,observedNumericLiteralRevision,numericSourceNeedsReceipt,numericSourceImportsSdk} from './numeric-source.ts'
+export type {NumericSourceSyntaxIndex,NumericSourceScope,NumericSourceReceipt,NumericSourceSelection} from './numeric-source.ts'
+export type {NumericMetadata,NumericLiteral,NumericOptionName} from './numeric-metadata-syntax.ts'
 import { literalRecordMemberKind } from './source-record-shape.ts'
-import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, programInputsCurrent, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
+import { analyzeSourceSites, analyzeCanvasSourceSites, numericWrapperProofFor, discoverCanvasEntries, programInputsCurrent, instrumentSourceSites, incompleteArgument, argumentEditCandidate, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
 import type { SourceSites, Span, ArgumentEdit, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange, CanvasSourceDiscovery } from './source-sites.ts'
 import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/development'
 import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind, privateReferenceCandidateKind } from './reference-pick.ts'
@@ -206,6 +210,14 @@ function identityFor(snapshot: PatternSnapshot, entry: Entry, sources: Map<strin
   })
 }
 
+export function inspectNumericSource(snapshot:PatternSnapshot,file:string,graphGeneration:number){
+  const sources=fileMap(snapshot.files),scope:NumericSourceScope={projectId:snapshot.projectId,file,revision:snapshot.revision,graphGeneration}
+  // Source classification does not require an exported Canvas.
+  const identity=identityFor(snapshot,{file,exportName:''},sources)
+  if(snapshot.dependencies.length||sources.size>512||[...sources.values()].reduce((bytes,text)=>bytes+Buffer.byteLength(text),0)>MAX_INPUT)return
+  return inspectNumericSourceGraph(identity,sources,readSdk(),scope)
+}
+
 export function inspectPatternIdentity(snapshot: PatternSnapshot, entry: Entry): ExecutionIdentity {
   return identityFor(snapshot, entry, fileMap(snapshot.files))
 }
@@ -358,10 +370,13 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
   if(options.selectiveObserveSource&&(!demandPlan||demandPlan.sites.calls.some(call=>!privateDemandSourceOperation(call.operation))))
     throw Error('Unproven selective Source observation')
   if(options.numericDrag&&(options.forceFresh||options.sourceIdentity||options.canvasPreview||deps.size!==0||!authorized({...identity,trusted:true},options.numericDrag.sites.identity)))throw Error('Numeric drag requires a separate certified local Canvas')
-  const dragProof=options.numericDrag?proveReusableCanvasParts(sources,entry):undefined
-  // Derive both variants from the same compiler-owned source site analysis.
-  // The drag variant never exports that table or authorizes source actions.
-  const dragSites=dragProof?analyzeCanvasSourceSites(identity,sources,sdk):undefined
+  // Only a numeric-wrapper call needs its Program receipt during the
+  // static proof; ordinary patterns retain the existing cheap first gate.
+  // Drag roles and wrapper admission use the very same compiler table.
+  let analyzedDragSites:SourceSites|undefined
+  const currentDragSites=()=>analyzedDragSites??=analyzeCanvasSourceSites(identity,sources,sdk)
+  const dragProof=options.numericDrag?proveReusableCanvasParts(sources,entry,()=>numericWrapperProofFor(currentDragSites(),identity)):undefined
+  const dragSites=dragProof?currentDragSites():undefined
   if(dragSites?.calls.some(call=>(call.operation==='style'||call.operation==='inLayer')&&!call.presentation||call.operation==='layer'&&!call.layerDeclaration))throw Error('Numeric drag requires certified presentation occurrences')
   const request=options.numericDrag,bezier=request?.bezier
   if(request?.expressionStep&&(!isDeepStrictEqual(Object.fromEntries(Object.entries(request.sites).filter(([key])=>key!=='rootLayerSites')),dragSites)
@@ -374,7 +389,7 @@ async function preparePatternOwned(snapshot: PatternSnapshot, entry: Entry, auth
     :undefined
   if(options.numericDrag&&(!dragTarget||request?.expressionStep&&!stepOf(dragTarget)||request?.curveSideStep&&!('curveSide' in dragTarget)))throw Error('Numeric drag target is not certified')
   const certified=dragTarget&&dragProof?applyReuseEdits(sources,instrumentDragTarget(sources,dragProof,dragTarget))
-    :!options.forceFresh&&!options.sourceIdentity&&!options.canvasPreview&&deps.size===0?proveReusableParts(sources,entry):undefined
+    :!options.forceFresh&&!options.sourceIdentity&&!options.canvasPreview&&deps.size===0?proveReusableParts(sources,entry,()=>numericWrapperProofFor(analyzeSourceSites(identity,sources,sdk),identity)):undefined
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
   const creationSites=pointCreation&&coordinatePointSourceSites(pointCreation,identity,sources,sdk)
   if(pointCreation&&!creationSites)throw Error('Coordinate point compiler proof is stale')
@@ -636,7 +651,7 @@ export function inspectBezierDragRoster(table:SourceSites,snapshot:PatternSnapsh
   selected:SourceOutput,inspections:readonly SourceInspection[],outputs:readonly SourceOutput[],geometry:BezierSelection['geometry']){
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length||!authorized(authority,identity)||!authorized({...identity,trusted:true},table.identity))return []
-  const proof=proveReusableCanvasParts(sources,entry)
+  const proof=proveReusableCanvasParts(sources,entry,()=>numericWrapperProofFor(table,identity))
   return proof?certifiedBezierTargets(table,sources,proof,selected,inspections,{outputs,geometry}):[]
 }
 
@@ -646,7 +661,7 @@ export function inspectBezierDragRosters(table:SourceSites,snapshot:PatternSnaps
   outputs:readonly SourceOutput[],inspections:readonly SourceInspection[],geometry:BezierSelection['geometry']){
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length||!authorized(authority,identity)||!authorized({...identity,trusted:true},table.identity))return []
-  const proof=proveReusableCanvasParts(sources,entry)
+  const proof=proveReusableCanvasParts(sources,entry,()=>numericWrapperProofFor(table,identity))
   if(!proof)return []
   const calls=new Map<string,SourceSites['calls'][number][]>(),bySite=new Map<string,SourceOutput[]>(),byPath=new Map<string,SourceOutput[]>()
   const rows=new Map<string,SourceInspection[]>(),curves=new Map<string,BezierSelection['geometry'][number][]>(),fileHashes=new Map<string,string>()
@@ -673,7 +688,7 @@ export function inspectNumericDragRoster(table:SourceSites,snapshot:PatternSnaps
   outputs:readonly SourceOutput[],inspections?:readonly SourceInspection[]):readonly (readonly string[])[]{
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length>0||!authorized(authority,identity)||!authorized({...identity,trusted:true},table.identity))return []
-  const proof=proveReusableCanvasParts(sources,entry)
+  const proof=proveReusableCanvasParts(sources,entry,()=>numericWrapperProofFor(table,identity))
   if(!proof)return []
   const targets=new Map(certifiedDragTargets(table,sources,proof,inspections).map(target=>[target.site,target]))
   const counts=new Map<string,number>(),sites=new Map<string,number>()

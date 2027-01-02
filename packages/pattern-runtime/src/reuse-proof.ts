@@ -3,8 +3,9 @@ import { posix } from 'node:path'
 import type { Entry } from './contracts.ts'
 import { sourcePath } from './dependencies.ts'
 import {uniqueStaticGeometryPaths,type PartEdge} from './static-part-topology.ts'
+import {admitsNumericWrapper,numericWrapperGraphCurrent,type NumericWrapperProof} from './source-sites.ts'
 
-type Kind = 'value' | 'part' | 'function' | 'geometry' | 'definePart' | 'canvas' | 'canvasView' | 'presentation' | 'styleValue' | 'layerDeclaration' | 'layerPresentation'
+type Kind = 'value' | 'part' | 'function' | 'geometry' | 'definePart' | 'canvas' | 'canvasView' | 'presentation' | 'styleValue' | 'layerDeclaration' | 'layerPresentation' | 'numericMetadata' | 'numericNamespace'
 type Module = {
   file: ts.SourceFile
   bindings: Map<string, Kind>
@@ -21,6 +22,7 @@ export type ReusableCanvasProof = Readonly<{
   edits: ReadonlyMap<string, readonly ReuseEdit[]>
   // The original compiler call-site IDs, never runtime frame strings.
   uniqueGeometryPaths: ReadonlyMap<string, readonly string[]>
+  numericCalls?:ReadonlySet<string>
 }>
 const GEOMETRY = new Set(['point', 'offset', 'polar', 'segment', 'bezier'])
 const STATION_GEOMETRY=new Set(['split','tangentOffset','between','onLine','arc','polyline','join','offsetLine','reverse','polarLine','extract'])
@@ -54,16 +56,16 @@ function exported(node: ts.Node) {
 // This is an eligibility proof, not an expression evaluator. Unknown syntax,
 // mutable or ambient bindings, identity comparisons, unresolved calls and
 // external libraries select the original fresh-isolation path.
-export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: Entry): Map<string, string> | undefined {
-  const proof=prove(sources,entry,false)
+export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: Entry,numericProof?:()=>NumericWrapperProof|undefined): Map<string, string> | undefined {
+  const proof=prove(sources,entry,false,numericProof)
   if(!proof)return undefined
   return applyReuseEdits(sources,proof.edits)
 }
 
 // A separate stricter Canvas certificate. No dynamic invocation topology
 // in the first editable slice; no expansion of the ordinary #3540 proof.
-export function proveReusableCanvasParts(sources:ReadonlyMap<string,string>,entry:Entry):ReusableCanvasProof|undefined {
-  return prove(sources,entry,true)
+export function proveReusableCanvasParts(sources:ReadonlyMap<string,string>,entry:Entry,numericProof?:()=>NumericWrapperProof|undefined):ReusableCanvasProof|undefined {
+  return prove(sources,entry,true,numericProof)
 }
 
 export function applyReuseEdits(sources:ReadonlyMap<string,string>,edits:ReadonlyMap<string,readonly ReuseEdit[]>):Map<string,string>{
@@ -77,8 +79,16 @@ export function applyReuseEdits(sources:ReadonlyMap<string,string>,edits:Readonl
   return transformed
 }
 
-function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean):ReusableCanvasProof|undefined {
+function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean,numericProof?:()=>NumericWrapperProof|undefined):ReusableCanvasProof|undefined {
   try {
+    let numericReceipt:NumericWrapperProof|undefined,numericInspected=false
+    const numericCalls=new Set<string>()
+    const isNumericWrapper=(path:string,file:ts.SourceFile,node:ts.CallExpression)=>{
+      if(!numericInspected){numericInspected=true;const candidate=numericProof?.();if(numericWrapperGraphCurrent(candidate,sources,entry))numericReceipt=candidate}
+      const call={start:node.getStart(file),end:node.end}
+      if(!admitsNumericWrapper(numericReceipt,path,file.text,call))return false
+      numericCalls.add(path+':'+call.start+':'+call.end);return true
+    }
     const modules = new Map<string, Module>()
     const edges:PartEdge[]=[], geometry=new Map<string,string>()
     const collect = (path: string): Module => {
@@ -102,8 +112,12 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
         supported(clause && !clause.name && ts.isStringLiteral(statement.moduleSpecifier) && !statement.attributes)
         if (clause.isTypeOnly) continue
         const named = clause.namedBindings
-        supported(named && ts.isNamedImports(named))
         const specifier = statement.moduleSpecifier.text
+        if(named&&ts.isNamespaceImport(named)&&specifier==='@nuinuicad/sdk'){
+          bind(named.name.text,'numericNamespace');continue
+        }
+        supported(named && ts.isNamedImports(named))
+
         // An executable import edge exists independently of its bindings.
         // In particular, JS import {} initializes the target, and a TS
         // named-import list containing only type bindings can still emit
@@ -118,10 +132,10 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           if (item.isTypeOnly) continue
           const imported = item.propertyName?.text ?? item.name.text
           if (specifier === '@nuinuicad/sdk') {
-            supported(imported === 'definePart' || GEOMETRY.has(imported) || imported === 'group'
+            supported(imported === 'numeric' || imported === 'definePart' || GEOMETRY.has(imported) || imported === 'group'
               || (!canvasMode && (imported === 'transform' || imported === 'mirrorMove'))
               || (canvasMode && (imported === 'canvas'||imported==='style'||imported==='layer'||imported==='inLayer'||imported==='defaultLayer'||STATION_GEOMETRY.has(imported))))
-            bind(item.name.text, imported === 'definePart' ? 'definePart' : imported==='canvas'?'canvas':imported==='style'?'presentation':imported==='layer'?'layerDeclaration':imported==='inLayer'?'layerPresentation':imported==='defaultLayer'?'value':'geometry')
+            bind(item.name.text, imported==='numeric'?'numericMetadata':imported === 'definePart' ? 'definePart' : imported==='canvas'?'canvas':imported==='style'?'presentation':imported==='layer'?'layerDeclaration':imported==='inLayer'?'layerPresentation':imported==='defaultLayer'?'value':'geometry')
           } else {
             supported(target!==undefined)
             supported(nameIsSafe(item.name.text) && !module.bindings.has(item.name.text) && !module.imports.some(i=>i.local===item.name.text))
@@ -131,6 +145,25 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
       }
       for (const statement of file.statements) {
         if (ts.isImportDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) continue
+        if(ts.isExportDeclaration(statement)){
+          // Narrow re-export support for the immutable metadata identity;
+          // preserve the actual local module initialization edge.
+          supported(!statement.isTypeOnly&&!statement.attributes&&statement.exportClause&&ts.isNamedExports(statement.exportClause))
+          let upstream:Module|undefined,sdk=false
+          if(statement.moduleSpecifier){
+            supported(ts.isStringLiteral(statement.moduleSpecifier))
+            const spec=statement.moduleSpecifier.text
+            sdk=spec==='@nuinuicad/sdk'
+            if(!sdk){supported(spec.startsWith('./')||spec.startsWith('../'));upstream=collect(sourcePath(posix.normalize(posix.join(posix.dirname(path),spec))))}
+          }
+          for(const item of statement.exportClause.elements){
+            const name=(item.propertyName??item.name).text
+            supported(!item.isTypeOnly&&nameIsSafe(item.name.text)&&!module.exports.has(item.name.text)&&
+              (sdk?name==='numeric':upstream?upstream.exports.get(name)==='numericMetadata':module.bindings.get(name)==='numericMetadata'))
+            module.exports.set(item.name.text,'numericMetadata')
+          }
+          continue
+        }
         if (ts.isFunctionDeclaration(statement)) {
           supported(statement.name && statement.body && !statement.asteriskToken && modifiersAllowed(statement,[ts.SyntaxKind.ExportKeyword]))
           bind(statement.name.text,'function',exported(statement))
@@ -140,6 +173,9 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           for (const declaration of statement.declarationList.declarations) {
             supported(ts.isIdentifier(declaration.name) && declaration.initializer)
             const init=declaration.initializer
+            const numericAlias=ts.isIdentifier(init)&&module.bindings.get(init.text)==='numericMetadata'||
+              ts.isPropertyAccessExpression(init)&&!init.questionDotToken&&ts.isIdentifier(init.expression)&&module.bindings.get(init.expression.text)==='numericNamespace'&&init.name.text==='numeric'
+            if(numericAlias){bind(declaration.name.text,'numericMetadata',exported(statement));continue}
             if (ts.isCallExpression(init) && ts.isIdentifier(init.expression) && module.bindings.get(init.expression.text)==='definePart') {
               supported(init.arguments.length===1)
               const callback=init.arguments[0]!
@@ -172,7 +208,8 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
                   ?p.initializer.kind===ts.SyntaxKind.TrueKeyword||p.initializer.kind===ts.SyntaxKind.FalseKeyword
                   :['widthPx','lineType','color','fill','fillOpacity','background'].includes(p.name.text)
                     &&(ts.isStringLiteral(p.initializer)||ts.isNumericLiteral(p.initializer))))
-              supported(fixedLayer||fixedStyle||literal(init) || ts.isPrefixUnaryExpression(init)
+              const fixedNumeric=ts.isCallExpression(init)&&(ts.isIdentifier(init.expression)&&module.bindings.get(init.expression.text)==='numericMetadata'||ts.isPropertyAccessExpression(init.expression)&&ts.isIdentifier(init.expression.expression)&&module.bindings.get(init.expression.expression.text)==='numericNamespace')&&isNumericWrapper(path,file,init)
+              supported(fixedLayer||fixedStyle||fixedNumeric||literal(init) || ts.isPrefixUnaryExpression(init)
                 && (init.operator===ts.SyntaxKind.MinusToken || init.operator===ts.SyntaxKind.PlusToken)
                 && ts.isNumericLiteral(init.operand))
               bind(declaration.name.text,fixedStyle?'styleValue':'value',exported(statement))
@@ -240,6 +277,9 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           }
           if(ts.isConditionalExpression(n)){supported(!canvasMode);expr(n.condition);expr(n.whenTrue);expr(n.whenFalse);return}
           if(ts.isCallExpression(n)){
+            const numeric=ts.isIdentifier(n.expression)&&bindings.get(n.expression.text)==='numericMetadata'||
+              ts.isPropertyAccessExpression(n.expression)&&ts.isIdentifier(n.expression.expression)&&bindings.get(n.expression.expression.text)==='numericNamespace'
+            if(numeric){supported(isNumericWrapper(path,module.file,n));return}
             supported(ts.isIdentifier(n.expression)&&!n.questionDotToken)
             const kind=bindings.get(n.expression.text)
             if(canvasMode&&kind==='layerDeclaration'){
@@ -289,7 +329,14 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           }
           if(ts.isVariableStatement(n)){
             supported((n.declarationList.flags&ts.NodeFlags.Const)&&modifiersAllowed(n,[]))
-            for(const d of n.declarationList.declarations){supported(d.initializer);expr(d.initializer);bindLocal(d.name)}
+            for(const d of n.declarationList.declarations){
+              supported(d.initializer)
+              const init=d.initializer
+              const numericAlias=ts.isIdentifier(init)&&bindings.get(init.text)==='numericMetadata'||
+                ts.isPropertyAccessExpression(init)&&!init.questionDotToken&&ts.isIdentifier(init.expression)&&bindings.get(init.expression.text)==='numericNamespace'&&init.name.text==='numeric'
+              if(numericAlias){supported(ts.isIdentifier(d.name)&&nameIsSafe(d.name.text)&&!bindings.has(d.name.text));bindings.set(d.name.text,'numericMetadata')}
+              else{expr(init);bindLocal(d.name)}
+            }
             return
           }
           if(ts.isReturnStatement(n)){supported(n.expression);expr(n.expression);return}
@@ -312,6 +359,8 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
     const root=canvasMode?selected.canvasIds.get(entry.exportName):undefined
     if(canvasMode)supported(root)
     const uniqueGeometryPaths=root?uniqueStaticGeometryPaths(root,edges,geometry):new Map<string,readonly string[]>()
-    return {edits,uniqueGeometryPaths}
+    // Namespace presence alone never widens the static subset.
+    if([...modules.values()].some(module=>[...module.bindings.values()].includes('numericNamespace')))supported(numericCalls.size>0)
+    return {edits,uniqueGeometryPaths,...(numericCalls.size?{numericCalls}:{})}
   } catch { return undefined }
 }

@@ -3,6 +3,7 @@ import {boundedLiteralArrayIndex} from './literal-array-index.ts'
 import {proveDirectAggregateSource,type AggregateSourceLeaf} from './demand-aggregate-proof.ts'
 import {proveStyleRevision} from './style-revision.ts'
 import ts from 'typescript'
+import {literalNumericMetadata} from './numeric-metadata-syntax.ts'
 import { analyzeProgramSites, authorPath, canvasEntriesFromProgram, createProgram, sdkValue, isSdkDefaultLayer } from './source-sites.ts'
 import {isTransform,privateDemandSourceOperation,privateDemandPathMembers,privateDemandCartesianMotionOperation,sourceProducesScalar} from './source-operation.ts'
 import { binary, nameIsSafe } from './reuse-proof.ts'
@@ -246,6 +247,14 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
         return '('+ts.tokenToString(node.operator)+'('+emit(node.operand)+'))'
       }
       admit(ts.isCallExpression(node)&&ts.isIdentifier(node.expression)&&!node.questionDotToken,node)
+      // A literal canonical numeric wrapper is a data-only call, not a
+      // geometry occurrence. Keep the real call and its ordinary argument
+      // evaluation; malformed or dynamic specifications select fresh proof.
+      if(sdkValue(checker,node.expression,'numeric')){
+        const symbol=checker.getSymbolAtLocation(node.expression)
+        admit(symbol?.declarations?.length===1&&ts.isImportSpecifier(symbol.declarations[0]!)&&literalNumericMetadata(node),node)
+        return node.getText(file)
+      }
       const site=calls.get(node.getStart(file)),target=declaration(node.expression)
       admit(site&&target&&site.call.end===node.end,node)
       const prefix=JSON.stringify(site.id)+','+node.expression.getText(file)+',['

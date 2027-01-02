@@ -295,6 +295,17 @@ test('independent cold previews and partial → whole → partial use actual nat
   assert.equal((await compare('Face.ts')).calls.length,3)
 })
 
+test('literal numeric metadata preserves real selective work and geometry without clamping',async()=>{
+  const baseline=await compare('Hand.ts')
+  const wrapped=hand("import {numeric as n} from '@nuinuicad/sdk'\n"+modules['Hand.ts']
+    .replace('size=2-1','size=n(1,{step:0.5,min:2,max:3})')
+    .replace('offset(a,4,0)','offset(a,n(4,{max:2}),0)'))
+  const result=await compare('Hand.ts',wrapped)
+  checkHand(result.calls)
+  assert.equal(result.json,baseline.json)
+  assert.deepEqual(result.calls.map(row=>[row.op,row.native]),baseline.calls.map(row=>[row.op,row.native]))
+  assert.equal(result.demand.counts.dispatches,baseline.demand.counts.dispatches)
+})
 test('equal separate Part occurrences, shared prerequisites and original producer stack',async()=>{
   const files=hand(modules['Hand.ts'].replace('return Hand({','const second=Body({size,show:false})\n  return Hand({')
     .replace('again:body.alias','again:second.alias'))

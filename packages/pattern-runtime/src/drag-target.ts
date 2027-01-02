@@ -9,7 +9,8 @@ import { expressionStep, uniqueStepOccurrence, type ExpressionStep } from './exp
 import ts from 'typescript'
 import { createHash } from 'node:crypto'
 import { sourceFingerprint } from './dependencies.ts'
-import type { ArgumentEdit, ArgumentSite, SourceSites, Span, CallSite } from './source-sites.ts'
+import {admitsNumericWrapper,numericWrapperProofFor,unwrapReturnExpression,type ArgumentEdit,type ArgumentSite,type SourceSites,type Span,type CallSite} from './source-sites.ts'
+import {literalNumericMetadata,type NumericMetadata,type NumericLiteral as MetadataLiteral} from './numeric-metadata-syntax.ts'
 import type { ReusableCanvasProof } from './reuse-proof.ts'
 import { sourceReferenceKind } from './source-operation.ts'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
@@ -17,7 +18,8 @@ import type { SourceUse, SourceInspection, SourceOccurrence, PolarDragTarget, Po
 import type { NumericDragTarget, NumericDragValues } from '@nuinuicad/sdk/development'
 import { correspondsEdits, siteAfterEdits } from './reference-pick.ts'
 
-type Literal<R extends string> = Readonly<{role:R;sourceRole:R|(R extends keyof NumericDragValues?'x'|'y':never);range:Span;text:string;value:number}>
+type WrappedArgument=Readonly<{argument:Span;call:Span;prefix:string;suffix:string}>
+type Literal<R extends string> = Readonly<{role:R;sourceRole:R|(R extends keyof NumericDragValues?'x'|'y':never);range:Span;text:string;value:number;wrapper?:WrappedArgument}>
 export type DragLiteral = Literal<keyof NumericDragValues>
 export type PolarLiteral = Literal<keyof PolarDragValues>
 type StepProof=Readonly<{expressionStep:ExpressionStep;baseline:number;result:{x:number;y:number}}>
@@ -29,7 +31,7 @@ export type CertifiedBezierDragTarget = Readonly<BezierTopology & {
   file:string;fileHash:string;occurrence:SourceOccurrence;call:Span;angle?:BezierLiteral;length?:BezierLiteral
   stepProof?:Omit<StepProof,'result'> & {origins:readonly SourceOccurrence[];producers:StaticStationTarget['producers']}
 }>
-export type StationLiteral=Readonly<{role:'station';sourceRole:'distance'|'ratio';range:Span;text:string;value:number}>
+export type StationLiteral=Readonly<{role:'station';sourceRole:'distance'|'ratio';range:Span;text:string;value:number;wrapper?:WrappedArgument}>
 type StaticStationTarget=Readonly<Omit<StationDragTarget,'outputPath'> & {
   file:string;fileHash:string;occurrence:SourceOccurrence;call:Span;station:StationLiteral;stepProof?:StepProof
   producers:readonly {file:string;call:Span;id:string}[]
@@ -45,29 +47,59 @@ type Values = CurveSideStepValues | StationDragValues | NumericDragValues | Pola
 type StaticDragTarget = Readonly<Omit<NumericDragTarget,'outputPath'> & {file:string;call:Span;operation:'point'|'offset';expressionStep?:ExpressionStep;dx?:DragLiteral;dy?:DragLiteral}>
 export type CertifiedDragTarget = Readonly<StaticDragTarget & Pick<NumericDragTarget,'outputPath'>>
 
+// A metadata wrapper participates as a normal number, but the only
+// writable range is its separately certified inner literal. Reparse the
+// complete authored argument and compare all metadata spans, not just a
+// supplied numeric value or a coincidentally equal option.
+function wrappedArgument(text:string,arg:ArgumentSite,proof?:{file:string;proof:ReusableCanvasProof}):{literal:MetadataLiteral;wrapper:WrappedArgument}|undefined{
+  const metadata=arg.numericMetadata
+  if(!metadata||arg.kind!=='expression'||proof&&!proof.proof.numericCalls?.has(proof.file+':'+metadata.call.start+':'+metadata.call.end))return
+  const raw=text.slice(arg.value.start,arg.value.end)
+  const file=ts.createSourceFile('literal.ts','('+raw+')',ts.ScriptTarget.Latest,true),statement=file.statements[0]
+  if(file.statements.length!==1||!statement||!ts.isExpressionStatement(statement)||!ts.isParenthesizedExpression(statement.expression))return
+  const expression=unwrapReturnExpression(statement.expression.expression)
+  if(!ts.isCallExpression(expression))return
+  const parsed=literalNumericMetadata(expression)
+  if(!parsed)return
+  const offset=arg.value.start-1
+  const range=(span:Span):Span=>({start:span.start+offset,end:span.end+offset})
+  const literal=(value:MetadataLiteral):MetadataLiteral=>({...value,range:range(value.range)})
+  const mapped:NumericMetadata={...parsed,call:range(parsed.call),value:literal(parsed.value),options:range(parsed.options),
+    optionLiterals:Object.fromEntries(Object.entries(parsed.optionLiterals).map(([role,value])=>[role,literal(value)]))}
+  if(!isDeepStrictEqual(mapped,metadata))return
+  return {literal:mapped.value,wrapper:{argument:arg.value,call:mapped.call,
+    prefix:text.slice(arg.value.start,mapped.value.range.start),suffix:text.slice(mapped.value.range.end,arg.value.end)}}
+}
 // Use the TypeScript literal syntax, including an explicit sign, and reject
 // formulas, comments, non-finite numbers and assumed argument positions.
-function numericLiteral(text:string,arg:ArgumentSite,overrideRole?:keyof BezierDragValues|'station'):StationLiteral|DragLiteral|PolarLiteral|BezierLiteral|undefined{
-  if(arg.kind!=='literal'||arg.type!=='number'||arg.shorthand||!overrideRole&&!['x','y','dx','dy','angle','distance'].includes(arg.role)
+function numericLiteral(text:string,arg:ArgumentSite,overrideRole?:keyof BezierDragValues|'station',proof?:{file:string;proof:ReusableCanvasProof}):StationLiteral|DragLiteral|PolarLiteral|BezierLiteral|undefined{
+  if(arg.type!=='number'||arg.shorthand||!overrideRole&&!['x','y','dx','dy','angle','distance'].includes(arg.role)
     ||arg.value.start<0||arg.value.end<=arg.value.start||arg.value.end>text.length)return undefined
-  const raw=text.slice(arg.value.start,arg.value.end)
-  const file=ts.createSourceFile('literal.ts','('+raw+')',ts.ScriptTarget.Latest,true)
-  const statement=file.statements[0]
-  if(file.statements.length!==1||!statement||!ts.isExpressionStatement(statement)||!ts.isParenthesizedExpression(statement.expression))return undefined
-  let node=statement.expression.expression,sign=1
-  if(ts.isPrefixUnaryExpression(node)&&(node.operator===ts.SyntaxKind.MinusToken||node.operator===ts.SyntaxKind.PlusToken)){
-    sign=node.operator===ts.SyntaxKind.MinusToken?-1:1;node=node.operand
+  const wrapped=wrappedArgument(text,arg,proof)
+  let data:{range:Span;text:string;value:number;wrapper?:WrappedArgument}
+  if(wrapped)data={...wrapped.literal,wrapper:wrapped.wrapper}
+  else{
+    if(arg.kind!=='literal'||arg.numericMetadata)return
+    const raw=text.slice(arg.value.start,arg.value.end)
+    const file=ts.createSourceFile('literal.ts','('+raw+')',ts.ScriptTarget.Latest,true)
+    const statement=file.statements[0]
+    if(file.statements.length!==1||!statement||!ts.isExpressionStatement(statement)||!ts.isParenthesizedExpression(statement.expression))return undefined
+    let node=statement.expression.expression,sign=1
+    if(ts.isPrefixUnaryExpression(node)&&(node.operator===ts.SyntaxKind.MinusToken||node.operator===ts.SyntaxKind.PlusToken)){
+      sign=node.operator===ts.SyntaxKind.MinusToken?-1:1;node=node.operand
+    }
+    if(!ts.isNumericLiteral(node))return undefined
+    const value=sign*Number(node.text)
+    if(!Number.isFinite(value))return undefined
+    data={range:arg.value,text:raw,value}
   }
-  if(!ts.isNumericLiteral(node))return undefined
-  const value=sign*Number(node.text)
-  if(!Number.isFinite(value))return undefined
   if(overrideRole){
-    if(/\/\/|\/\*/u.test(raw))return
-    if(overrideRole==='station')return arg.role==='ratio'||arg.role==='distance'?{role:overrideRole,sourceRole:arg.role,range:arg.value,text:raw,value}:undefined
-    return {role:overrideRole,sourceRole:arg.role,range:arg.value,text:raw,value}
+    if(/\/\/|\/\*/u.test(data.text))return
+    if(overrideRole==='station')return arg.role==='ratio'||arg.role==='distance'?{role:overrideRole,sourceRole:arg.role,...data}:undefined
+    return {role:overrideRole,sourceRole:arg.role,...data}
   }
-  if(arg.role==='angle'||arg.role==='distance')return {role:arg.role,sourceRole:arg.role,range:arg.value,text:raw,value}
-  return {role:arg.role==='x'||arg.role==='dx'?'dx':'dy',sourceRole:arg.role as DragLiteral['sourceRole'],range:arg.value,text:raw,value}
+  if(arg.role==='angle'||arg.role==='distance')return {role:arg.role,sourceRole:arg.role,...data}
+  return {role:arg.role==='x'||arg.role==='dx'?'dx':'dy',sourceRole:arg.role as DragLiteral['sourceRole'],...data}
 }
 
 // Resolve the exact compiler-owned numeric argument under the caret or
@@ -91,12 +123,13 @@ export function selectedNumericDragArgument(table:SourceSites,file:string,text:s
   const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&(call.operation==='offset'||call.operation==='point'||tangent&&call.operation==='tangentOffset'&&call.arguments.some(a=>a.role==='curveSide')===(tangent==='curveSide')||polar&&call.operation==='polar'||bezier&&call.operation==='bezier'||station&&(call.operation==='onLine'||call.operation==='between'))).flatMap(call=>
     call.arguments.filter(argument=>(tangent==='curveSide'&&argument.role==='curveSide'||(call.operation==='bezier'?!!bezierSourceRole(argument.role):(call.operation==='point'?['x','y']:call.operation==='polar'||call.operation==='tangentOffset'?['angle','distance']:call.operation==='onLine'||call.operation==='between'?['distance','ratio']:['dx','dy']).includes(argument.role))&&argument.type==='number')
       &&argument.value.start<argument.value.end&&argument.value.start>=0&&argument.value.end<=text.length)
-      .map(argument=>({call,argument})))
-  const inside=candidates.filter(({argument:{value:range}})=>selection.start===selection.end
+       .map(argument=>({call,argument,range:argument.numericMetadata?.value.range??argument.value})))
+  const inside=candidates.filter(({range})=>selection.start===selection.end
     ?range.start<=selection.start&&selection.start<range.end
     :range.start===selection.start&&range.end===selection.end)
-  const matches=inside.length||selection.start!==selection.end?inside:candidates.filter(({argument})=>argument.value.end===selection.start)
-  return matches.length===1?matches[0]:undefined
+  const matches=inside.length||selection.start!==selection.end?inside:candidates.filter(({range})=>range.end===selection.start)
+  const match=matches.length===1?matches[0]:undefined
+  return match?{call:match.call,argument:match.argument}:undefined
 }
 export function selectedNumericDragLiteral(table:SourceSites,file:string,text:string,selection:Span):
   Readonly<{site:string;literal:DragLiteral}>|undefined{
@@ -111,7 +144,7 @@ export function selectedExpressionStep(table:SourceSites,file:string,text:string
   return expressionStep(table.identity,selected.call,selected.argument,text,selection)
 }
 
-function curveSideLiteral(call:SourceSites['calls'][number],text:string){
+function curveSideLiteral(call:SourceSites['calls'][number],text:string,proof?:ReusableCanvasProof){
   if(call.operation!=='tangentOffset'||call.arguments.length!==4)return
   const args=new Map(call.arguments.map(arg=>[arg.role,arg]))
   const side=args.get('curveSide'),d=args.get('distance')
@@ -121,7 +154,7 @@ function curveSideLiteral(call:SourceSites['calls'][number],text:string){
   const curveSide=raw==="'convex'"||raw==='"convex"'?'convex':raw==="'concave'"||raw==='"concave"'?'concave':undefined
   if(!curveSide)return
   const choice:SideLiteral={role:'curveSide',sourceRole:'curveSide',range:side.value,text:raw,value:curveSide}
-  const literal=args.get('line')?.key&&numericLiteral(text,d)
+  const literal=args.get('line')?.key&&numericLiteral(text,d,undefined,proof?{file:call.file,proof}:undefined)
   const distance=literal&&literal.role==='distance'&&!/\/\/|\/\*/u.test(literal.text)?literal as Literal<'distance'>:undefined
   return {choice,distance}
 }
@@ -216,13 +249,18 @@ function endpointOrigins(uses:readonly SourceUse[],output:SourceOutput,rows:read
 // static invocation graph. Neither authority is invented by Canvas labels.
 // Shared exact direct-coordinate parser for both ordinary and private
 // Cartesian target admission. Fixed expressions are not writable.
-export function cartesianDragLiterals(call:CallSite,text:string):{dx:DragLiteral|undefined;dy:DragLiteral|undefined}|undefined{
+export function cartesianDragLiterals(call:CallSite,text:string,proof?:ReusableCanvasProof):{dx:DragLiteral|undefined;dy:DragLiteral|undefined}|undefined{
   if(call.operation!=='point'&&call.operation!=='offset')return
   const dxArg=call.arguments.find(a=>a.role===(call.operation==='point'?'x':'dx'))
   const dyArg=call.arguments.find(a=>a.role===(call.operation==='point'?'y':'dy'))
   if(!dxArg||!dyArg||dxArg.type!=='number'||dyArg.type!=='number'||
     dxArg.value.start<dyArg.value.end&&dyArg.value.start<dxArg.value.end)return
-  return {dx:numericLiteral(text,dxArg) as DragLiteral|undefined,dy:numericLiteral(text,dyArg) as DragLiteral|undefined}
+  // The experimental selective Cartesian lane owns only direct bare
+  // literal spans. Ordinary certified drag can additionally use a wrapper
+  // only when its actual call was admitted by the static reuse proof.
+  const literal=(argument:ArgumentSite)=>!proof&&argument.numericMetadata?undefined:
+    numericLiteral(text,argument,undefined,proof?{file:call.file,proof}:undefined) as DragLiteral|undefined
+  return {dx:literal(dxArg),dy:literal(dyArg)}
 }
 
 export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof,inspections?:readonly SourceInspection[],curveSideStep:boolean|'choice'=false,step?:ExpressionStep,frame?:StepFrame):readonly (StaticDragTarget|StaticPolarTarget|StaticStationTarget|StaticTangentTarget|StaticCurveSideTarget)[]{
@@ -289,7 +327,7 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
     }
     // Explicit Step preparation never shares the pointer candidate set.
     if(curveSideStep){
-      const source=curveSideLiteral(call,text)
+      const source=curveSideLiteral(call,text,proof)
       if(!source)return []
       const actual=consumedCurveSide(bySite.get(call.id)??[],site=>bySite.get(site)??[],checkedPaths)
       if(!actual||actual.curveSide!==source.choice.value)return []
@@ -302,7 +340,7 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
     }
     if(operation==='onLine'||operation==='between'){
       const args=call.arguments.filter(a=>a.role==='distance'||a.role==='ratio')
-      const station=args.length===1&&numericLiteral(text,args[0]!,'station')
+      const station=args.length===1&&numericLiteral(text,args[0]!,'station',{file:call.file,proof})
       if(!station||station.role!=='station')return []
       const actual=consumedStation(bySite.get(call.id)??[],operation,station.sourceRole,site=>bySite.get(site)??[],checkedPaths)
       if(!actual||!Object.is(station.value,actual.original.station))return []
@@ -317,7 +355,7 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
       if(!actual||args.size!==call.arguments.length||args.size!==(a?4:3)||!args.has('line')||!args.has('base')
         ||!d||d.type!=='number'||(a?a.type!=='number'||a.value.start<d.value.end&&d.value.start<a.value.end:!Object.is(actual.original.angle,0)))return []
       const producers=proveProducers(calls,proof,actual.origins)
-      const angle=a&&numericLiteral(text,a) as PolarLiteral|undefined,distance=numericLiteral(text,d) as PolarLiteral|undefined
+      const angle=a&&numericLiteral(text,a,undefined,{file:call.file,proof}) as PolarLiteral|undefined,distance=numericLiteral(text,d,undefined,{file:call.file,proof}) as PolarLiteral|undefined
       if(!producers||!angle&&!distance||angle&&!Object.is(angle.value,actual.original.angle)
         ||distance&&!Object.is(distance.value,actual.original.distance)||[angle,distance].some(l=>l&&/\/\/|\/\*/u.test(l.text)))return []
       const writable=(['angle','distance'] as const).filter(role=>role==='angle'?angle:distance)
@@ -329,13 +367,13 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
       const a=call.arguments.find(arg=>arg.role==='angle'),d=call.arguments.find(arg=>arg.role==='distance')
       if(!inputs||!a||!d||a.type!=='number'||d.type!=='number'||a.value.start<d.value.end&&d.value.start<a.value.end
         ||inputs.occurrence.frames.length!==path.length||inputs.occurrence.frames.some((frame,i)=>frame.site!==path[i]||frame.ordinal!==0))return []
-      const angle=numericLiteral(text,a) as PolarLiteral|undefined,distance=numericLiteral(text,d) as PolarLiteral|undefined
+      const angle=numericLiteral(text,a,undefined,{file:call.file,proof}) as PolarLiteral|undefined,distance=numericLiteral(text,d,undefined,{file:call.file,proof}) as PolarLiteral|undefined
       if(!angle&&!distance||angle&&!Object.is(angle.value,inputs.angle)||distance&&!Object.is(distance.value,inputs.distance))return []
       const writable=(['angle','distance'] as const).filter(role=>role==='angle'?angle:distance)
       return [{site:call.id,path,operation,writable,from:inputs.from,original:{angle:inputs.angle,distance:inputs.distance},
         file:call.file,fileHash:call.fileHash,occurrence:inputs.occurrence,call:call.call,...(angle?{angle}:{}),...(distance?{distance}:{})}]
     }
-    const literals=cartesianDragLiterals(call,text)
+    const literals=cartesianDragLiterals(call,text,proof)
     if(!literals)return []
     const {dx,dy}=literals
     if(!dx&&!dy)return []
@@ -391,7 +429,7 @@ export function certifiedBezierTargets(table:SourceSites,sources:ReadonlyMap<str
         stepProof:{expressionStep:step,baseline:data.original[role],origins,producers}}))
       continue
     }
-    const angle=numericLiteral(text,a,'angle') as BezierLiteral|undefined,length=numericLiteral(text,l,'length') as BezierLiteral|undefined
+    const angle=numericLiteral(text,a,'angle',{file:call.file,proof}) as BezierLiteral|undefined,length=numericLiteral(text,l,'length',{file:call.file,proof}) as BezierLiteral|undefined
     if(!angle&&!length||angle&&!Object.is(angle.value,data.original.angle)||length&&!Object.is(length.value,data.original.length))continue
     const writable=(['angle','length'] as const).filter(role=>role==='angle'?angle:length)
     targets.push({...data,site:call.id,path,operation:'bezier',outputPath:[...selected.path],writable,file:call.file,fileHash:call.fileHash,
@@ -418,7 +456,8 @@ export function instrumentDragTarget(sources:ReadonlyMap<string,string>,proof:Re
   while(names.has(capture))capture+='_'
   const additions:{at:number;text:string}[]=[]
   for(const literal of literals(target)){
-    if(text.slice(literal.range.start,literal.range.end)!==literal.text)throw Error('Drag literal is stale')
+    if(text.slice(literal.range.start,literal.range.end)!==literal.text||
+      'wrapper' in literal&&literal.wrapper&&(!proof.numericCalls?.has(target.file+':'+literal.wrapper.call.start+':'+literal.wrapper.call.end)||!wrapperBytesMatch(text,literal)))throw Error('Drag literal is stale')
     additions.push({at:literal.range.start,text:helper+'('+JSON.stringify(target.site)+','+JSON.stringify(literal.role)+','},
       {at:literal.range.end,text:')'})
   }
@@ -510,6 +549,25 @@ function read(values:Values,literal:StationLiteral|DragLiteral|PolarLiteral|Bezi
   return (values as Partial<StationDragValues & NumericDragValues & PolarDragValues & BezierDragValues>)[literal.role]!
 }
 
+function wrapperBytesMatch(text:string,literal:StationLiteral|DragLiteral|PolarLiteral|BezierLiteral):boolean{
+  const wrapper=literal.wrapper
+  return !wrapper||wrapper.argument.start<=literal.range.start&&literal.range.end<=wrapper.argument.end&&
+    text.slice(wrapper.argument.start,literal.range.start)===wrapper.prefix&&text.slice(literal.range.end,wrapper.argument.end)===wrapper.suffix
+}
+function reconstructPriorText(newText:string,file:string,edits:readonly ArgumentEdit[]):string|undefined{
+  let delta=0,previousEnd=0
+  const inverse: {start:number;end:number;text:string}[]=[]
+  for(const edit of [...edits].sort((a,b)=>a.range.start-b.range.start)){
+    if(edit.file!==file||edit.range.start<previousEnd||edit.oldText.length!==edit.range.end-edit.range.start)return
+    const start=edit.range.start+delta,end=start+edit.newText.length
+    if(newText.slice(start,end)!==edit.newText)return
+    inverse.push({start,end,text:edit.oldText});delta+=edit.newText.length-edit.oldText.length;previousEnd=edit.range.end
+  }
+  let prior=newText
+  for(const edit of inverse.reverse())prior=prior.slice(0,edit.start)+edit.text+prior.slice(edit.end)
+  return prior
+}
+
 // The host supplies the certified target, never a renderer-authored patch.
 // An unchanged axis preserves the original bytes, including signed zero,
 // separators and explicit '+'; only a changed numeric literal is replaced.
@@ -526,7 +584,7 @@ export function planNumericDragEdits(target:Target,text:string,values:Values):re
     }
     const value=read(values,literal)
     if(!Number.isFinite(value)||literal.range.start<0||literal.range.end>text.length
-      ||literal.range.start>=literal.range.end||text.slice(literal.range.start,literal.range.end)!==literal.text)return undefined
+      ||literal.range.start>=literal.range.end||text.slice(literal.range.start,literal.range.end)!==literal.text||!wrapperBytesMatch(text,literal))return undefined
     if(Object.is(value,literal.value))continue
     const sign=Object.is(value,-0)||value<0?'-':literal.text.startsWith('+')?'+':''
     const originalSign=/^[+-](\s*)/u.exec(literal.text)
@@ -549,6 +607,9 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
   const mapped=siteAfterEdits(before,after,edits,target.site),call=after.calls.find(c=>c.id===mapped)
   if(!call||call.operation!==target.operation||call.file!==target.file)return false
   if(!validValues(target,values))return false
+  const hasWrapped=literals(target).some(literal=>'wrapper' in literal&&!!literal.wrapper)
+  const prior=hasWrapped?reconstructPriorText(newText,target.file,edits):undefined
+  if(hasWrapped&&(!prior||!isDeepStrictEqual(planNumericDragEdits(target,prior,values),edits)))return false
   for(const literal of literals(target)){
     if(literal.role==='curveSide'){
       const next=curveSideLiteral(call,newText)?.choice
@@ -574,6 +635,15 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
     const argument=call.arguments.find(a=>a.role===literal.sourceRole)
     const actual=argument&&numericLiteral(newText,argument,'station' in target?'station':target.operation==='bezier'?literal.role as keyof BezierDragValues:undefined)
     if(!actual||!Object.is(actual.value,read(values,literal)))return false
+    if(literal.wrapper||actual.wrapper){
+      if(!prior||!literal.wrapper||!actual.wrapper||literal.wrapper.prefix!==actual.wrapper.prefix||literal.wrapper.suffix!==actual.wrapper.suffix||
+        !wrapperBytesMatch(prior,literal)||!wrapperBytesMatch(newText,actual)||
+        !admitsNumericWrapper(numericWrapperProofFor(before,before.identity),target.file,prior,literal.wrapper.call)||
+        !admitsNumericWrapper(numericWrapperProofFor(after,after.identity),target.file,newText,actual.wrapper.call))return false
+      const original=before.calls.find(c=>c.id===target.site)?.arguments.find(a=>a.role===literal.sourceRole)
+      const originalLiteral=original&&numericLiteral(prior,original,'station' in target?'station':target.operation==='bezier'?literal.role as keyof BezierDragValues:undefined)
+      if(!isDeepStrictEqual(originalLiteral,literal))return false
+    }
   }
   const matches=outputs.filter(output=>output.path.length===target.outputPath.length&&output.path.every((key,i)=>key===target.outputPath[i]))
   const output=matches[0]
@@ -674,13 +744,10 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
         ||!isDeepStrictEqual(frames?.stepOperands,[actual.from.x,actual.from.y,actual.angle,actual.distance]))return false
     }
   }
-  // Undo the sorted edits from left to right. Each restored prefix puts
-  // the next span back at its original source offset.
-  let original=newText
-  for(const edit of edits){
-    if(edit.file!==target.file||original.slice(edit.range.start,edit.range.start+edit.newText.length)!==edit.newText)return false
-    original=original.slice(0,edit.range.start)+edit.oldText+original.slice(edit.range.start+edit.newText.length)
-  }
+  // Use the same exact inverse transaction for the other drag kinds;
+  // a wrapped argument may already have required it above.
+  const original=prior??reconstructPriorText(newText,target.file,edits)
+  if(original===undefined)return false
   const expected=planNumericDragEdits(target,original,values)
   return !!expected&&expected.length===edits.length&&expected.every((edit,i)=>edit.range.start===edits[i]!.range.start
     &&edit.range.end===edits[i]!.range.end&&edit.oldText===edits[i]!.oldText&&edit.newText===edits[i]!.newText)

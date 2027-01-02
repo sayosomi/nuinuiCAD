@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Worker } from 'node:worker_threads'
-import { selectedExpressionStep, inspectPatternIdentity, inspectNumericDragRoster, planNumericDragEdits, preparePattern, verifyNumericDragProposal } from '../src/compiler.ts'
+import { selectedExpressionStep, selectedNumericDragLiteral, inspectPatternIdentity, inspectNumericDragRoster, planNumericDragEdits, preparePattern, verifyNumericDragProposal } from '../src/compiler.ts'
 import { PatternSession } from '../src/session.ts'
+import {numericWrapperProofFor,numericWrapperGraphCurrent} from '../src/source-sites.ts'
+import {proveReusableCanvasParts} from '../src/reuse-proof.ts'
 import type { PreparedPattern, WorkerReply } from '../src/contracts.ts'
 
 const wasm=readFileSync(process.env.NUI_GEOMETRY_WASM!)
@@ -49,6 +51,135 @@ async function admit(pattern:PreparedPattern,reply:WorkerReply,input:object={}){
     return result
   }finally{session.stop()}
 }
+
+test('actual wrapped Cartesian drag preserves full argument/options and moves only canonical inner values',async()=>{
+  for(const variant of [
+    {imports:"import {numeric as n} from '@nuinuicad/sdk'\n",callee:'n',files:[]},
+    {imports:"import * as CAD from '@nuinuicad/sdk'\nconst n=CAD.numeric\n",callee:'n',files:[]},
+    {imports:"import {n} from './numeric-provider.ts'\n",callee:'n',files:[{path:'numeric-provider.ts',text:"export {numeric as n} from '@nuinuicad/sdk'"}]},
+    {imports:"import * as CAD from '@nuinuicad/sdk'\n",callee:'CAD.numeric',files:[]}
+  ]){
+    const x=variant.callee+'((/* keep */3), {step:2,min:0,max:5})',y=variant.callee+'(-4, {min:-5,max:0})'
+    const text=variant.imports+`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Root=definePart(()=>{const base=point(10,20);const tip=offset({from:base,dx:${x},dy:${y}});return {tip}})
+export const view=canvas({draw:()=>Root({})})`
+    const snapshot=(text:string,revision:string)=>({projectId:'numeric-drag',revision,dependencies:[],files:[{path:entry.file,text},...variant.files]})
+    const source=snapshot(text,'1'),authority={...inspectPatternIdentity(source,entry),trusted:true}
+    const normal=await preparePattern(source,entry,authority,{canvasPreview:true}),before=await admit(normal,await evaluate(normal.bundle))
+    const sites=normal.sourceSites,selected=before.sourceOutputs?.[0]
+    assert.ok(sites&&selected)
+    const proof=numericWrapperProofFor(sites,normal)
+    const sources=new Map(source.files.map(file=>[file.path,file.text]))
+    assert.ok(proof&&numericWrapperGraphCurrent(proof,sources,entry))
+    assert.ok(proveReusableCanvasParts(sources,entry,()=>proof))
+    assert.equal(proveReusableCanvasParts(sources,entry,()=>({kind:'numericWrapperProof'})),undefined)
+    assert.equal(numericWrapperGraphCurrent(proof,new Map(sources).set('unused.ts','export const changed=1'),entry),false)
+    assert.equal(numericWrapperGraphCurrent(proof,sources,{...entry,exportName:'other'}),false)
+    const oldPoint=before.canvasGeometry?.find(g=>g.path.join('.')==='tip')
+    assert.deepEqual(oldPoint?.kind==='point'?oldPoint.point:undefined,{x:13,y:16})
+    const targetCall=sites.calls.find(call=>call.operation==='offset')!,argument=targetCall.arguments.find(a=>a.role==='dx')!
+    assert.equal(text.slice(argument.value.start,argument.value.end),x)
+    assert.equal(argument.kind,'expression')
+    assert.equal(argument.numericMetadata?.value.text,'3')
+    const inner=argument.numericMetadata!.value.range,options=argument.numericMetadata!.optionLiterals.max!.range
+    assert.equal(selectedNumericDragLiteral(sites,entry.file,text,inner)?.literal.text,'3')
+    assert.equal(selectedNumericDragLiteral(sites,entry.file,text,options),undefined)
+    assert.equal(selectedNumericDragLiteral(sites,entry.file,text,argument.value),undefined)
+    assert.deepEqual(inspectNumericDragRoster(sites,source,entry,authority,before.sourceOutputs!),[['tip']])
+    const drag=await preparePattern(source,entry,authority,{numericDrag:{sites,selected}}),target=drag.dragTarget
+    assert.ok(target&&drag.reusable)
+    assert.deepEqual(target.original,{dx:3,dy:-4})
+    assert.deepEqual(target.writable,['dx','dy'])
+    assert.ok(target.dx?.wrapper&&target.dy?.wrapper)
+    const changed={dx:12,dy:8} // deliberate outside both Source Step ranges
+    const moved=await evaluate(drag.bundle,target.original,changed)
+    const edits=planNumericDragEdits(target,text,changed)!
+    assert.deepEqual(edits.map(edit=>[edit.oldText,edit.newText]),[['3','12'],['-4','8']])
+    const next=text.replace('/* keep */3','/* keep */12').replace('(-4, {min:-5,max:0})','(8, {min:-5,max:0})')
+    const proposed=snapshot(next,'2'),fresh=await preparePattern(proposed,entry,{...inspectPatternIdentity(proposed,entry),trusted:true},{canvasPreview:true})
+    const after=await admit(fresh,await evaluate(fresh.bundle))
+    assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
+    const newPoint=after.canvasGeometry?.find(g=>g.path.join('.')==='tip')
+    assert.deepEqual(newPoint?.kind==='point'?newPoint.point:undefined,{x:22,y:28})
+    assert.ok(fresh.sourceSites&&after.sourceOutputs)
+    assert.ok(verifyNumericDragProposal(sites,fresh.sourceSites,target,selected,edits,next,changed,after.sourceOutputs))
+    // Identical actual geometric result is insufficient if any wrapper
+    // option is changed or a projected table loses compiler custody.
+    const tampered=next.replace('max:5','max:6')
+    const bad=snapshot(tampered,'3'),badPattern=await preparePattern(bad,entry,{...inspectPatternIdentity(bad,entry),trusted:true},{canvasPreview:true})
+    const badResult=await admit(badPattern,await evaluate(badPattern.bundle))
+    assert.deepEqual(badResult.canvasGeometry,after.canvasGeometry)
+    assert.equal(verifyNumericDragProposal(sites,badPattern.sourceSites!,target,selected,edits,tampered,changed,badResult.sourceOutputs!),false)
+    assert.equal(verifyNumericDragProposal(sites,structuredClone(fresh.sourceSites),target,selected,edits,next,changed,after.sourceOutputs),false)
+  }
+})
+test('actual wrapped polar, station, tangent and Bezier edits ignore Source Step bounds only in drag',async()=>{
+  for(const variant of [
+    {call:'polar(A,n(30,{max:40}),n(5,{max:6}))',next:'polar(A,n(90,{max:40}),n(10,{max:6}))',motion:{angle:90,distance:10}},
+    {call:'between(A,B,{ratio:n(0.25,{max:0.3})})',next:'between(A,B,{ratio:n(0.75,{max:0.3})})',motion:{station:0.75}},
+    {call:'onLine(line,{distance:n(2,{max:3})})',next:'onLine(line,{distance:n(8,{max:3})})',motion:{station:8}},
+    {call:'tangentOffset(line,A,n(3,{max:4}))',next:'tangentOffset(line,A,n(8,{max:4}))',motion:{distance:8,angle:0}},
+    {call:'bezier(A,B,{startAngle:90,startLength:n(4,{max:5}),endAngle:270,endLength:3})',next:'bezier(A,B,{startAngle:90,startLength:n(8,{max:5}),endAngle:270,endLength:3})',motion:{angle:90,length:8},bezier:true}
+  ]){
+    const text=`import {canvas,definePart,point,segment,polar,between,onLine,tangentOffset,bezier,numeric as n} from '@nuinuicad/sdk'
+const Root=definePart(()=>{const A=point(0,0),B=point(20,0),line=segment(A,B);const tip=${variant.call};return {tip}})
+export const view=canvas({draw:()=>Root({})})`
+    const snapshot=(text:string,revision:string)=>({projectId:'numeric-curves',revision,dependencies:[],files:[{path:entry.file,text}]})
+    const source=snapshot(text,'1'),authority={...inspectPatternIdentity(source,entry),trusted:true}
+    const normal=await preparePattern(source,entry,authority,{canvasPreview:true}),before=await admit(normal,await evaluate(normal.bundle))
+    const sites=normal.sourceSites,selected=before.sourceOutputs?.find(o=>o.path.join('.')==='tip'&&o.projection==='result'),inspections=before.sourceInspections
+    assert.ok(sites&&selected&&inspections&&before.canvasGeometry&&before.sourceOutputs)
+    const drag=await preparePattern(source,entry,authority,{numericDrag:{sites,selected,inspections,
+      ...(variant.bezier?{bezier:{handle:'startLength' as const,geometry:before.canvasGeometry,outputs:before.sourceOutputs}}:{})}})
+    const target=drag.polarDragTarget??drag.stationDragTarget??drag.tangentDragTarget??drag.bezierDragTarget
+    assert.ok(target,variant.call)
+    const moved=await evaluate(drag.bundle,target.original,variant.motion)
+    const edits=planNumericDragEdits(target,text,variant.motion)
+    assert.ok(edits?.length,variant.call)
+    const next=text.replace(variant.call,variant.next)
+    const proposal=snapshot(next,'2'),fresh=await preparePattern(proposal,entry,{...inspectPatternIdentity(proposal,entry),trusted:true},{canvasPreview:true})
+    const after=await admit(fresh,await evaluate(fresh.bundle))
+    assert.ok(fresh.sourceSites&&after.sourceOutputs&&after.sourceInspections&&after.canvasGeometry&&moved.canvasGeometry)
+    assert.deepEqual(moved.canvasGeometry,after.canvasGeometry,variant.call)
+    assert.ok(verifyNumericDragProposal(sites,fresh.sourceSites,target,selected,edits,next,variant.motion,after.sourceOutputs,after.sourceInspections,
+      variant.bezier?{geometry:after.canvasGeometry,motion:moved.canvasGeometry}:undefined),variant.call)
+  }
+})
+
+test('ordinary retained Part uses the same actual SDK literal wrapper without clamping or extra work',async()=>{
+  const text=`import {definePart,point,numeric as n} from '@nuinuicad/sdk'
+const width=n(3,{max:1})
+const Part=definePart(()=>({tip:point(width,n(4,{step:2,max:2}))}))
+export function view(){return Part({})}`
+  const source={projectId:'numeric-retained',revision:'1',files:[{path:entry.file,text}],dependencies:[]}
+  const authority={...inspectPatternIdentity(source,entry),trusted:true}
+  const retained=await preparePattern(source,entry,authority),fresh=await preparePattern(source,entry,authority,{forceFresh:true})
+  assert.ok(retained.reusable)
+  assert.ok(!fresh.reusable)
+  const actual=await evaluate(retained.bundle,{},{}),reference=await evaluate(fresh.bundle)
+  assert.deepEqual(actual.value,reference.value)
+  assert.deepEqual(actual.value,{tip:{x:3,y:4}})
+  assert.ok(actual.trace?.some(part=>part.status==='reused'))
+})
+
+test('dynamic or unrelated wrapper-looking calls cannot acquire drag authority',async()=>{
+  for(const {declaration,call} of [
+    {declaration:"const fake=(value:number,_options:object)=>value",call:'fake(3,{step:1})'},
+    {declaration:"const options={step:1}",call:'numeric(3,options)'},
+    {declaration:'',call:'numeric(3,{step:0})'},
+    {declaration:'',call:'numeric(3+1,{step:1})'}
+  ]){
+    const text=`import {canvas,definePart,point,numeric} from '@nuinuicad/sdk'
+${declaration}
+const Root=definePart(()=>({tip:point(${call},2+3)}))
+export const view=canvas({draw:()=>Root({})})`
+    const s={projectId:'numeric-negative',revision:'1',dependencies:[],files:[{path:entry.file,text}]},authority={...inspectPatternIdentity(s,entry),trusted:true}
+    const normal=await preparePattern(s,entry,authority,{canvasPreview:true}),before=await admit(normal,await evaluate(normal.bundle))
+    assert.ok(normal.sourceSites&&before.sourceOutputs?.[0])
+    assert.deepEqual(inspectNumericDragRoster(normal.sourceSites,s,entry,authority,before.sourceOutputs!),[])
+    await assert.rejects(preparePattern(s,entry,authority,{numericDrag:{sites:normal.sourceSites,selected:before.sourceOutputs![0]!}}))
+  }
+})
 
 for(const [call,x] of [
   ['between(line.end,line.start,{ratio:0.25})',5],

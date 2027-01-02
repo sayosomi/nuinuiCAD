@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import {literalNumericMetadata,type NumericMetadata} from './numeric-metadata-syntax.ts'
 import { markerKind, pendingPickProjection, pendingPickEdits, heldByPick, type PendingPick } from './pick-markers.ts'
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
@@ -19,6 +20,7 @@ export type ArgumentSite = Readonly<{
   definition?: Definition
   referenceKind?: 'point'|'path'
   marker?:true
+  numericMetadata?:NumericMetadata
 }>
 export type LayerHandleProof=Readonly<{site:string;scope:"root"|"local"}|{builtin:true}>
 export type LayerPublicationProof=Readonly<{file:string;part:Span;path:readonly string[];handle:LayerHandleProof}>
@@ -43,6 +45,12 @@ const SDK = '/sdk/'
 const SDK_GEOMETRY = SDK + 'geometry.ts'
 const SDK_INDEX = SDK + 'index.ts'
 const operations = new Set(['layer','point', 'offset', 'polar', 'between', 'segment', 'polarLine', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'transform', 'mirrorMove', 'reverse', 'extract', 'split', 'extendTrim', 'edge', 'corner', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'lineDistance', 'lineAngle', 'pathDistance', 'tangentAngle', 'spreadAngle'])
+// Syntax may eliminate an unshadowed direct import of one of these
+// nonnumeric SDK functions as a metadata candidate. Positive metadata
+// admission still requires the actual Program's sdkValue binding.
+export function knownNonNumericSdkFunction(name:string):boolean{
+  return operations.has(name)||['definePart','canvas','group','style','inLayer'].includes(name)
+}
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function containsComment(text: string): boolean {
   const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)
@@ -112,7 +120,8 @@ function sdkOperation(declaration: ts.SignatureDeclaration | ts.JSDocSignature |
 
 // Resolved signatures also appear on user functions annotated with an SDK
 // function type. Require the actual value binding, not that structural type.
-function valueDeclaration(checker: ts.TypeChecker, expression: ts.Expression, seen = new Set<ts.Symbol>()): ts.Declaration | undefined {
+function valueDeclaration(checker: ts.TypeChecker, expression: ts.Expression, seen = new Set<ts.Symbol>(),observe?:(expression:ts.Expression)=>void): ts.Declaration | undefined {
+  observe?.(expression)
   if (!ts.isIdentifier(expression) && !ts.isPropertyAccessExpression(expression)) return undefined
   if (ts.isPropertyAccessExpression(expression)) {
     // Namespace imports are actual module bindings; an arbitrary object
@@ -131,15 +140,17 @@ function valueDeclaration(checker: ts.TypeChecker, expression: ts.Expression, se
   if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer
       && ts.isVariableDeclarationList(declaration.parent) && declaration.parent.flags & ts.NodeFlags.Const
       && (ts.isIdentifier(declaration.initializer) || ts.isPropertyAccessExpression(declaration.initializer))) {
-    return valueDeclaration(checker, declaration.initializer, seen)
+    return valueDeclaration(checker, declaration.initializer, seen,observe)
   }
   return declaration
 }
 
+export function isSdkFunctionDeclaration(declaration:ts.Declaration|undefined):boolean{
+  return !!declaration&&ts.isFunctionDeclaration(declaration)&&declaration.getSourceFile().fileName===SDK_GEOMETRY
+}
 function sdkValue(checker: ts.TypeChecker, expression: ts.Expression, operation: string) {
   const declaration = valueDeclaration(checker, expression)
-  return declaration && ts.isFunctionDeclaration(declaration)
-    && declaration.getSourceFile().fileName === SDK_GEOMETRY && declaration.name?.text === operation
+  return declaration&&ts.isFunctionDeclaration(declaration)&&isSdkFunctionDeclaration(declaration)&&declaration.name?.text===operation
 }
 
 export function isSdkDefaultLayer(checker:ts.TypeChecker,expression:ts.Expression){
@@ -437,9 +448,11 @@ function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expr
   const kind = containsComment(expression.getText()) || actual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? 'expression' : literal(expression)||(endpoint&&endpointLiteral(expression)) ? 'literal' : def ? 'reference' : 'expression'
   const referenceKind=referenceType(checker,expected)
   const marker=!!referenceKind&&!containsComment(expression.getText())&&markerKind(expression,e=>valueDeclaration(checker,e))===referenceKind
+  const numericCall=unwrapReturnExpression(expression)
+  const numericMetadata=!!(actual.flags&ts.TypeFlags.NumberLike)&&ts.isCallExpression(numericCall)&&sdkValue(checker,numericCall.expression,'numeric')?literalNumericMetadata(numericCall):undefined
   const numericOption=expected.isUnion()&&expected.types.every(member=>!!(member.flags&(ts.TypeFlags.NumberLike|ts.TypeFlags.Undefined)))
   return { role, type: checker.typeToString(numericOption?checker.getNonNullableType(expected):expected), value: range(expression), kind:marker?'reference':kind, ...(marker?{marker:true as const}:{}),
-    ...(referenceKind?{referenceKind}:{}),
+    ...(referenceKind?{referenceKind}:{}),...(numericMetadata?{numericMetadata}:{}),
     ...(key ? { key: range(key) } : {}), ...(shorthand ? { shorthand: true } : {}),
     ...(def ? { definition: def } : {}) }
 }
@@ -525,10 +538,43 @@ export function analyzeCanvasSourceSites(identity:ExecutionIdentity,sources:Read
   if(onDiscovery)onDiscovery({file:identity.entry.file,sourceFingerprint:identity.sourceFingerprint,entries,markers:canvasMarkersFromProgram(program,identity.entry.file)})
   return analyzeProgramSites(identity,program,true)
 }
+// Private compiler-issued custody for a proved literal wrapper call. The
+// separate static Part graph does not infer a binding from its spelling.
+export type NumericWrapperProof=Readonly<{kind:'numericWrapperProof'}>
+type ProofFile=Readonly<{text:string;calls:ReadonlySet<string>}>
+const wrapperProofs=new WeakMap<NumericWrapperProof,{identity:ExecutionIdentity;authors:ReadonlyMap<string,string>;files:ReadonlyMap<string,ProofFile>}>()
+const callKey=(call:Span)=>call.start+':'+call.end
+function recordNumericWrapperProof(identity:ExecutionIdentity,program:ts.Program,files:ReadonlyMap<string,{text:string;calls:readonly Span[]}>):NumericWrapperProof{
+  const receipt=Object.freeze({kind:'numericWrapperProof' as const})
+  const authors=new Map(program.getSourceFiles().flatMap(file=>{
+    const path=authorPath(file.fileName)
+    return path===undefined?[]:[[path,file.text] as const]
+  }))
+  wrapperProofs.set(receipt,{identity,authors,files:new Map([...files].map(([file,value])=>[file,{text:value.text,calls:new Set(value.calls.map(callKey))}]))})
+  return receipt
+}
+export function numericWrapperGraphCurrent(proof:NumericWrapperProof|undefined,sources:ReadonlyMap<string,string>,entry:ExecutionIdentity['entry']):boolean{
+  const owner=proof&&wrapperProofs.get(proof)
+  return !!owner&&owner.identity.entry.file===entry.file&&owner.identity.entry.exportName===entry.exportName&&
+    owner.identity.sourceFingerprint===sourceFingerprint(sources)&&[...owner.authors].every(([file,text])=>sources.get(file)===text)
+}
+export function admitsNumericWrapper(proof:NumericWrapperProof|undefined,file:string,text:string,call:Span):boolean{
+  const owner=proof&&wrapperProofs.get(proof)?.files.get(file)
+  return !!owner&&owner.text===text&&owner.calls.has(callKey(call))
+}
+
+const numericWrapperProofs=new WeakMap<ExecutionIdentity,{identity:ExecutionIdentity;proof:NumericWrapperProof}>()
+// The immutable issuer identity is separate from any projected SourceSites
+// wrapper; root-layer publication may copy the table, never its authority.
+export function numericWrapperProofFor(table:SourceSites,identity:ExecutionIdentity):NumericWrapperProof|undefined{
+  const record=numericWrapperProofs.get(table.identity)
+  return record&&authorized({...identity,trusted:true},record.identity)?record.proof:undefined
+}
 function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindingsEnabled=false):SourceSites {
   const checker = program.getTypeChecker()
   let hasAuthorDiagnostics=false
   const calls: CallSite[] = []
+  const numericWrappers=new Map<string,{text:string;calls:Span[]}>()
   const bindings:BindingSite[]=[]
   const layerPublications:LayerPublicationProof[]=[]
   const pendingPicks:PendingPick[]=[]
@@ -548,6 +594,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
     const literalRecordUses=new WeakMap<ts.Node,Map<ts.Symbol,ts.Identifier[]>>()
     const initialCount=calls.length,initialBindings=bindings.length
     const diagnostics = [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)]
+    const wrapperCalls:Span[]=[]
     if(diagnostics.length)hasAuthorDiagnostics=true
     const visit = (node: ts.Node) => {
       if(ts.isIdentifier(node))identifiers.add(node.text)
@@ -602,6 +649,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         const presentation=!!sig&&(sdkValue(checker,node.expression,'style')?'style':sdkValue(checker,node.expression,'inLayer')?'inLayer':undefined)
         const operation = presentation||sdkOperation(sig?.getDeclaration()) || (part ? 'part' : undefined)
         const call = range(node)
+        if(!diagnostics.length&&decl&&ts.isFunctionDeclaration(decl)&&isSdkFunctionDeclaration(decl)&&decl.name?.text==='numeric'&&literalNumericMetadata(node))wrapperCalls.push(call)
         if (operation && sig && (part || sdkValue(checker,node.expression,operation)) && !diagnostics.some(d => d.start !== undefined && d.start < call.end
           && d.start + (d.length ?? 0) >= call.start)) {
           const args = part||presentation ? [] : argumentsFor(checker, sig, node)
@@ -620,6 +668,7 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
       ts.forEachChild(node, visit)
     }
     visit(file)
+    if(wrapperCalls.length)numericWrappers.set(path,{text:file.text,calls:wrapperCalls})
     if(bindingsEnabled)pendingPicks.push(...pendingPickProjection(checker,file,path,calls.slice(initialCount),
       e=>!!sdkValue(checker,e,'definePart'),e=>!!sdkValue(checker,e,'canvas'),bindings))
     if(calls.length!==initialCount||bindings.length!==initialBindings){
@@ -636,6 +685,12 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
       helpers.push({file:path,name,...(bindings.length!==initialBindings?{bindingName}:{}),
         ...(bindings.slice(initialBindings).some(b=>b.arrayMap)?{mapName}:{}),...(calls.slice(initialCount).some(c=>(c.operation==='style'||c.operation==='inLayer'))?{styleName}:{})})
     }
+  }
+  numericWrapperProofs.delete(identity)
+  if(!hasAuthorDiagnostics&&numericWrappers.size){
+    const original=Object.freeze({...identity,entry:Object.freeze({...identity.entry}),
+      dependencies:Object.freeze(identity.dependencies.map(dependency=>Object.freeze({...dependency})))})
+    numericWrapperProofs.set(identity,{identity:original,proof:recordNumericWrapperProof(original,program,numericWrappers)})
   }
   return { identity, calls, helpers, ...(layerPublications.length?{layerPublications}:{}), ...(pendingPicks.length?{pendingPicks}:{}), ...(hasAuthorDiagnostics?{hasAuthorDiagnostics:true}:{}), ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
 }
@@ -1617,7 +1672,7 @@ export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sd
 }
 
 // Internal compiler helpers shared with explicit coordinate creation.
-export {createProgram, analyzeProgramSites, AUTHOR, collectReturnGeometryTargets, sdkValue, unwrapReturnExpression}
+export {createProgram, analyzeProgramSites, AUTHOR, collectReturnGeometryTargets, sdkValue, valueDeclaration, unwrapReturnExpression}
 export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralExpression,file:string,names:readonly string[]){
   const text=source.text,last=object.properties.at(-1),close=object.end-1
   if(text[close]!=='}')return undefined

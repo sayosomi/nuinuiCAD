@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as vscode from 'vscode'
 import { expressionStepSelection, createTypeScriptCanvasFeature, isTypeScriptCanvasSource } from './typeScriptCanvasFeature'
-const mock=vi.hoisted(()=>({error:vi.fn(),create:vi.fn(),trusted:false,context:vi.fn(),dispose:vi.fn(),read:vi.fn()}))
+const mock=vi.hoisted(()=>({error:vi.fn(),create:vi.fn(),trusted:false,focused:true,activeEditorReads:vi.fn(),context:vi.fn(),dispose:vi.fn(),read:vi.fn()}))
 vi.mock('vscode',()=>({
   workspace:{get isTrusted(){return mock.trusted},fs:{isWritableFileSystem:mock.read},onDidChangeTextDocument:()=>({dispose:mock.dispose}),onDidSaveTextDocument:()=>({dispose:mock.dispose}),onDidCloseTextDocument:()=>({dispose:mock.dispose})},
-  window:{showErrorMessage:mock.error,createWebviewPanel:mock.create,
+  window:{showErrorMessage:mock.error,createWebviewPanel:mock.create,get state(){return {focused:mock.focused}},get activeTextEditor(){mock.activeEditorReads();return undefined},
     onDidChangeActiveTextEditor:()=>({dispose:mock.dispose}),onDidChangeTextEditorSelection:()=>({dispose:mock.dispose})},
   commands:{executeCommand:mock.context}
 }))
@@ -28,6 +28,21 @@ describe('explicit TypeScript Canvas host admission',()=>{
     feature.dispose()
     expect(mock.context).toHaveBeenCalledWith('setContext','nuinuiCAD.tsCanvasEntryAvailable',false)
     expect(mock.dispose).toHaveBeenCalledTimes(3)
+  })
+  it('rejects a stale Source Step at whole-window blur before reading any editor authority',async()=>{
+    const feature=createTypeScriptCanvasFeature({} as vscode.ExtensionContext)
+    mock.focused=false
+    mock.activeEditorReads.mockClear()
+    mock.context.mockClear()
+    const edit=vi.fn()
+    const editor={document:document('/pattern/hand.ts'),edit} as unknown as vscode.TextEditor
+    try{
+      await feature.step(editor,1)
+      await feature.step(editor,-1)
+      expect(mock.activeEditorReads).not.toHaveBeenCalled()
+      expect(mock.context).not.toHaveBeenCalled()
+      expect(edit).not.toHaveBeenCalled()
+    }finally{mock.focused=true;feature.dispose()}
   })
 })
 
