@@ -5797,7 +5797,23 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.ok(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,distanceSite,'point2',equal))
   assert.equal(verifySelectiveReferenceProposal(pattern.selective!,proposal.pattern.selective!,receipt,next.demand!,proposal.edit,distanceSite,'point2',previous),false,'equal scalar values do not establish matching geometry input')
   assert.deepEqual(next.canvasGeometry,result.canvasGeometry)
-  assert.deepEqual(selectiveCartesianRoster(pattern.selective!,snapshot,entry,auth(snapshot),outputs),[])
+  // Scalar measurements are now admitted as passive dependencies of
+  // Cartesian motion, never as editable targets. Only the literal axes of
+  // the drawn, uniquely owned point calls may be admitted.
+  const directPaths=['a','b','c','equal']
+  const measuredPaths=['length','orientation','perpendicular','crossing','station','tangent','central','repeated']
+  assert.deepEqual(selectiveCartesianRoster(pattern.selective!,snapshot,entry,auth(snapshot),outputs),[
+    ...directPaths.map(name=>[name]),...measuredPaths.map(name=>['values',name])])
+  for(const output of outputs){
+    const name=output.path.join('.')
+    const target=selectiveCartesianTarget(pattern.selective!,snapshot,entry,auth(snapshot),output)
+    if(directPaths.includes(name))assert.deepEqual(target?.request.roles,['x','y'])
+    else if(output.path.length===2&&output.path[0]==='values'&&measuredPaths.includes(output.path[1]!)){
+      assert.deepEqual(target?.request.roles,['y'],'measured x expression must not be independently writable')
+      assert.equal(selectiveCartesianTarget(pattern.selective!,snapshot,entry,auth(snapshot),output,'dx'),undefined)
+      assert.deepEqual(selectiveCartesianTarget(pattern.selective!,snapshot,entry,auth(snapshot),output,'dy')?.request.roles,['y'])
+    }else assert.equal(target,undefined,'non-point or derived output must not be writable: '+name)
+  }
   const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
   await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
   const full=await run(ordinary)
