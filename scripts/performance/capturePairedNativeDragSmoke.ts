@@ -11,6 +11,7 @@ import {sourceFingerprint} from "../../packages/pattern-runtime/src/source-finge
 import type {PairedDragBrowserCaptureReader,BrowserPairedDragSnapshot} from "../../src/performance/pairedDragBrowserObserver";
 import {preparePairedDragFixture,verifyPairedDragReleaseSource,PAIRED_DRAG_TARGET,PAIRED_DRAG_DELTA} from "./preparePairedDragFixture";
 import {analyzeNativeDrag,verifyPairedDragRows,type NativeDragRaw} from "./pairedNativeDragProtocol";
+import {PAIRED_OUTER_FOCUS_TRACE_SCRIPT} from "./pairedOuterFocusTrace";
 import {calibrateNativeDragPointer} from "./pairedNativeDragCalibration";
 import {streamNativeDragPointer,type PointerDispatchReceipt,type PointerStreamAbortReceipt} from "./pairedNativePointerStream";
 import {browserPaintFrame,pairedDragSourceReceipts,firstCurrentFormalDragFrame,type DragHostSnapshot} from "./pairedNativeDragReceipt";
@@ -33,13 +34,7 @@ type Settled=NonNullable<ReturnType<PairedDragBrowserCaptureReader["settled"]>>;
 // workbench and inner Webview ownership before physical input. No focus
 // restoration or synthetic event occurs during the measured gesture.
 async function installOuterFocusTrace(locator:Locator){
-  await locator.evaluate(el=>{
-    const doc=el.ownerDocument,win=doc.defaultView!;
-    const trace:unknown[]=[];const label=(target:unknown)=>{const t=target as {tagName?:string;id?:string}|null;return t?.tagName?`${t.tagName.toLowerCase()}${t.id?`#${t.id}`:""}`:target===win?"window":target===doc?"document":"none"};
-    const record=(type:string,target:unknown,related:unknown)=>trace.push({type,at:performance.now(),timeOrigin:performance.timeOrigin,activeElement:label(doc.activeElement),expectedActive:doc.activeElement===el,documentFocused:doc.hasFocus(),visibility:doc.visibilityState,target:label(target),related:label(related)});
-    for(const type of ["focus","blur","focusin","focusout","visibilitychange"])win.addEventListener(type,(event:{target:unknown;relatedTarget?:unknown})=>{record(type,event.target,event.relatedTarget);queueMicrotask(()=>record(type+":settled",event.target,event.relatedTarget))},{capture:true});
-    (win as unknown as {__nuiPairedDragOuterFocus:unknown[]}).__nuiPairedDragOuterFocus=trace;record("initial",el,undefined);
-  });
+  await locator.evaluate(PAIRED_OUTER_FOCUS_TRACE_SCRIPT);
   return ()=>locator.evaluate(el=>(el.ownerDocument.defaultView as unknown as {__nuiPairedDragOuterFocus?:unknown[]}).__nuiPairedDragOuterFocus);
 }
 
@@ -108,7 +103,7 @@ async function main(){
       await window.bringToFront();await canvas.focus();
       const workbenchFrame=window.locator("iframe.webview"),wrapperFrame=window.frameLocator("iframe.webview").locator("iframe#active-frame");
       const focusOwner=(locator:Locator)=>locator.evaluate(el=>({active:el.ownerDocument.activeElement===el,focused:el.ownerDocument.hasFocus()}));
-      const focusChain=await wait(async()=>{const outer=await focusOwner(workbenchFrame),wrapper=await focusOwner(wrapperFrame),inner=await focusOwner(canvas);return outer.active&&outer.focused&&wrapper.active&&inner.active&&inner.focused?{outer,wrapper,inner}:undefined},"actual workbench and Webview focus ownership",5000);
+      const focusChain=await wait(async()=>{const outer=await focusOwner(workbenchFrame),wrapper=await focusOwner(wrapperFrame),inner=await focusOwner(canvas);partial.lastFocusChain={outer,wrapper,inner};return outer.active&&outer.focused&&wrapper.active&&inner.active&&inner.focused?{outer,wrapper,inner}:undefined},"actual workbench and Webview focus ownership",5000);
       partial.focusChain=focusChain;const outerTrace=await installOuterFocusTrace(workbenchFrame),wrapperTrace=await installOuterFocusTrace(wrapperFrame);readOuterFocus=async()=>({workbench:await outerTrace(),wrapper:await wrapperTrace()});
       const gesture=randomUUID();const armed=await canvas.evaluate((el,arm)=>(el.ownerDocument.defaultView as unknown as {__nuiPairedNativeDrag?:PairedDragBrowserCaptureReader}).__nuiPairedNativeDrag?.arm(arm),{gesture,targetPath:"Motion.A",sourceVersion:before.version});assert(armed);
       const driver=await streamNativeDragPointer(window.mouse,start,end,{cancelBeforeRelease:()=>window.keyboard.press("Escape"),onDispatch:d=>dispatches.push(d),onAbort:a=>{abort=a}});partial.driver=driver;
