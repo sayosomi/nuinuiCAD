@@ -5,7 +5,7 @@ import type { PatternSnapshot } from './compiler.ts'
 import { authorized,type ExecutionIdentity } from './contracts.ts'
 import { sourceFingerprint } from './dependencies.ts'
 import { correspondsEdits, siteAfterEdits } from './reference-pick.ts'
-import { AUTHOR, analyzeProgramSites, canvasEntriesFromProgram, collectReturnGeometryTargets, createProgram, programInputsCurrent, returnMemberEdits, sdkValue, unwrapReturnExpression } from './source-sites.ts'
+import { AUTHOR, analyzeProgramSites, canvasEntriesFromProgram, authoringReturnTargets, returnPartCall, createProgram, programInputsCurrent, returnMemberEdits, sdkValue, unwrapReturnExpression } from './source-sites.ts'
 import type { ArgumentEdit, SourceSites } from './source-sites.ts'
 
 export type CoordinatePointEvidence = Readonly<{
@@ -126,9 +126,23 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
   if(declaration.parent.parent.modifiers?.some(modifier=>modifier.kind===ts.SyntaxKind.ExportKeyword))return
   const init=declaration.initializer
   if(!init||!ts.isCallExpression(init)||!sdkValue(checker,init.expression,'definePart'))return
-  const targets=collectReturnGeometryTargets(source).filter(t=>t.target.callback===init.arguments[0])
+  const targets=authoringReturnTargets(source).filter(t=>returnPartCall(t.target.callback)?.call===init)
   if(targets.length!==1)return
   const {object,statement,callback}=targets[0]!.target
+  // The explicit drawing/refs envelope is a new authoring scope, not a
+  // broad activation of the old flat-return proof. Start with straight-line
+  // ordinary root geometry only; Group/Layer/Style/nested Part membership
+  // needs a separate fresh presentation/occurrence proof.
+  if(returnPartCall(callback)?.explicit){
+    if(!root.site.explicitPart||!isDeepStrictEqual(before,analyzeProgramSites(before.identity,program,true)))return
+    if(ts.isBlock(callback.body)&&callback.body.statements.slice(0,-1).some(s=>!ts.isVariableStatement(s)||!(s.declarationList.flags&ts.NodeFlags.Const)))return
+    function unsupported(node:ts.Node):boolean{
+      if(ts.isCallExpression(node)&&!['point','offset','segment'].some(op=>sdkValue(checker,node.expression,op)))return true
+      if(ts.isSpreadAssignment(node)||ts.isSpreadElement(node)||ts.isComputedPropertyName(node)||ts.isOmittedExpression(node)||ts.isMethodDeclaration(node)||ts.isGetAccessorDeclaration(node)||ts.isSetAccessorDeclaration(node))return true
+      return ts.forEachChild(node,unsupported)===true
+    }
+    if(unsupported(callback.body))return
+  }
   const callee=pointImport(source,checker,object)
   if(!callee)return
   const partName=declaration.name,reference=root.reference

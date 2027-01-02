@@ -7741,3 +7741,38 @@ export const view=canvas({draw:()=>Drawing({})})`
   if(oracle.result.status!=='success')assert.fail(JSON.stringify(oracle.result))
   assert.deepEqual(actual.canvasGeometry,oracle.result.canvasGeometry)
 }))
+
+test('explicit draw ordinary coordinate creation retains exact refs, geometry and native conversion evidence',()=>withSourceWorker(async page=>{
+  const {planCoordinatePointCreation,prepareCoordinatePointCreation,verifyCoordinatePointCreation,planPointConversion,verifyPointConversion}=await import('../src/compiler.ts')
+  const text=`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Root=definePart({draw:()=>{
+  const base=point(0,0),tip=point(base.x+4,base.y-3)
+  const edge=segment(base,tip)
+  return {drawing:{base,tip,edge},refs:{tip}}
+}})
+export const view=canvas({draw:()=>Root({})})`
+  const snapshot:PatternSnapshot={projectId:'explicit-ordinary-authoring',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  async function evaluate(source:PatternSnapshot,pattern?:PreparedPattern){
+    pattern??=await preparePattern(source,entry,auth(source),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(source))
+    const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    return {sites:pattern.sourceSites!,evidence:{geometry:result.canvasGeometry!,outputs:result.sourceOutputs!,uses:result.sourceUses!,inspections:result.sourceInspections!}}
+  }
+  const prior=await evaluate(snapshot)
+  const proposal=planCoordinatePointCreation(prior.sites,snapshot,entry,auth(snapshot),prior.evidence,8,9,undefined,'2')
+  assert.ok(proposal)
+  assert.ok(proposal.snapshot.files[0]!.text.includes('drawing:{base,tip,edge, P1},refs:{tip}'))
+  const prepared=await prepareCoordinatePointCreation(proposal,entry,auth(proposal.snapshot))
+  const next=await evaluate(proposal.snapshot,prepared)
+  assert.deepEqual(verifyCoordinatePointCreation(proposal,next.sites,next.evidence)?.path,['P1'])
+  const wrong=next.evidence.outputs.map(o=>o.path[0]==='P1'?{...o,site:prior.evidence.outputs[0]!.site}:o)
+  assert.equal(verifyCoordinatePointCreation(proposal,next.sites,{...next.evidence,outputs:wrong}),undefined)
+  const target=next.sites.calls.find(c=>c.operation==='point'&&proposal.snapshot.files[0]!.text.slice(c.call.start,c.call.end)==='point(base.x+4,base.y-3)')!
+  const converted=planPointConversion(next.sites,proposal.snapshot,entry,auth(proposal.snapshot),next.evidence,'entry.ts',target.call,'offset')
+  assert.ok(converted,'existing direct ordinary point conversion should keep working on explicit draw')
+  const actual=await evaluate(converted.snapshot)
+  assert.deepEqual(verifyPointConversion(converted,actual.sites,actual.evidence)?.path,['tip'])
+  assert.deepEqual(actual.evidence.geometry,next.evidence.geometry)
+  assert.ok(converted.snapshot.files[0]!.text.includes('refs:{tip}'))
+}))
