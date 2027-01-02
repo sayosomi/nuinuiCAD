@@ -1,6 +1,6 @@
 import {privateBetweenEvidence,privateBetweenRoster,validPrivateBetweenPlan,validPrivateBetweenFrame,verifyPrivateBetweenProposal} from './between-motion-evidence.ts'
 import {privatePolarEvidence,privatePolarRoster,validPrivatePolarFrame,validPrivatePolarPlan,verifyPrivatePolarProposal} from './polar-motion-evidence.ts'
-import {acceptComputedReveals,type ComputedReveal} from './computed-reveal.ts'
+import {acceptComputedReveals,acceptPrivateComputedReveals,type ComputedReveal} from './computed-reveal.ts'
 import { endpointStepOperands, tangentStepOperands, stationStepOperands } from '@nuinuicad/sdk/development'
 import { sameReferenceOccurrence, invocationOccurrenceKey as occurrenceKey } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
@@ -553,7 +553,8 @@ export class PatternSession {
         // Keep shared rows; make a single detached projection at the read boundary.
         const observation=result.demand.sourceObservation
         const navigation=selective.sourceObservationSites&&observation?{sites:selective.sourceObservationSites,outputs:observedSourceOutputs(result.demand)!,uses:result.demand.inputs,inspections:observation.bindingInspections,sourceInspections:observation.inspections,centerPaths:observedCenterPaths(result.demand)}:undefined
-        this.latest={identity,result,...(ranges?{selectiveRanges:ranges}:{}),...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective,privateArtifact:artifact}:{})}
+        const computed=navigation?acceptPrivateComputedReveals(computedReceipt,selective,result.demand):undefined
+        this.latest={identity,result,...(ranges?{selectiveRanges:ranges}:{}),...(presentation?{selectivePresentation:presentation}:{}),...(layers&&layerOwners?{selectiveLayers:layers,selectiveLayerOwners:layerOwners}:{}),...(navigation?{selectiveReadNavigation:navigation,selectivePlan:selective,privateArtifact:artifact}:{}),...(computed?{computed}:{})}
         return result
       }
       if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){

@@ -657,3 +657,33 @@ Canvas is active, reopens the whole and partial previews, then restores the
 original import. Run both themes. This is a bounded integration witness,
 not default activation, all-topology capability admission, or a complete
 #3766 workflow/performance acceptance.
+
+## Private calculated-shape Reveal (bounded first stage, #3763/#3765)
+
+For a uniquely statically invoked root Part, direct local `point` and
+`offset` declarations already demanded as dependencies may have their
+actual computed shape captured without drawing it. The real private
+publication must match the binding cell read, unique root frame, producer
+and actual source inspection, and the existing computed-shape validator.
+A missing/forged/duplicate receipt provides no overlay authority.
+Neither the request nor capture forces any cold cell. The ordinary
+computed geometry receipt remains separate from ordinary geometry
+selection and returned membership: this private overlay is likewise
+never a `SourceOutput`, public ref, ordinary selection, drag or Pick
+candidate. An alias, repeated/ambiguous Part or cold declaration is
+not admitted by this stage. Existing Escape, revision and Pick startup
+retire the temporary overlay without changing the ordinary selection.
+
+The actual isolated Worker witness compares the demanded hidden point
+and offset against a fresh ordinary computed-shape oracle, rejects
+a statically repeated but unread sibling, cold/alias declarations and
+malformed/wrong-occurrence receipts, and checks the actual Canvas candidate
+projection cannot include either unreturned point. Independent native
+dispatch instrumentation compares capture enabled/disabled. No added
+native construction is permitted.
+
+A subsequent explicit cold Reveal requires its own sealed target-only
+demand root and validated publication with current source/instance
+custody; it must not reclassify a cold initializer as ordinarily drawn,
+force unrelated geometry, or use an eager fallback. This stage does not
+complete that capability or authorize default selective admission.

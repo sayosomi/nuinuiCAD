@@ -46,6 +46,9 @@ export type ComputedBindingReveal=Readonly<{
   bindingCount:1;callCount:1;origin:SourceOccurrence;valueJson:string;geometry:CanvasGeometry;producerGeometry:CanvasGeometry
 }>
 type ComputedBindingCapture=Readonly<{
+  // Private Source capture may have real publication custody without
+  // requesting returned drawing membership traversal.
+  publication?:string
   candidates:readonly ComputedBindingCandidate[]
   geometry:(value:object,path:readonly string[])=>CanvasGeometry|undefined
 }>
@@ -1164,7 +1167,7 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
   includeEmptyTransforms(source,source.inspections)
   const uses=totals.size?source.uses.map(use=>totals.has(use.target.site)?{...use,invocationCount:totals.get(use.target.site)!}:use):source.uses
   if((source.presentation||source.layer)&&(!traversal||source.disabled))throw new Error('Presentation occurrence proof unavailable')
-  const computedBindings=publication&&computed&&emitted?computedBindingReveals(source,emitted,computed,stringify):undefined
+  const computedBindings=computed&&emitted&&(publication||computed.publication)&&(!publication||!computed.publication||publication===computed.publication)?computedBindingReveals(source,emitted,computed,stringify):undefined
   return {json,...(observations&&indexed&&!source.disabled&&!source.bindingOverflow&&!observations.overflow?{observedBindings:observations.rows}:{}),...(computedBindings?.length?{computedBindings}:{}),returned:source.disabled?undefined:traversal?.finish(),...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }
 

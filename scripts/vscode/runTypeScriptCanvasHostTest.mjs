@@ -883,6 +883,20 @@ const Drawing=definePart(()=>{
 })
 export const view=canvas({draw:()=>Drawing({})})
 `)
+if(process.env.NUI_TS_PRIVATE_COMPUTED==='1')writeFileSync(join(workspace,'computed-reveal.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+const Drawing=definePart({draw:()=>{
+ const anchor=point(0,0)
+ const hidden=offset(anchor,15,25)
+ const shown=offset(hidden,0,0)
+ const hiddenPoint=point(30,15)
+ const hiddenOffset=offset(hiddenPoint,1,1)
+ const target=offset(hiddenOffset,3,0)
+ const cold=point(1/0,0)
+ const a=point(5,15),b=point(10,15),consumer=segment(a,b)
+ return {drawing:{anchor,shown,target,consumer}}
+}})
+export const view=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'copy-identity.ts'),`import {canvas,definePart,point,segment,group,transform} from '@nuinuicad/sdk'
 const Piece=definePart(()=>{
   const edge=segment(point(0,0),point(5,0))
@@ -3285,7 +3299,7 @@ try{
     const overlay=frame.locator('canvas[data-immutable-geometry-reveal]')
     const canvas=frame.locator('canvas:not([data-immutable-geometry-reveal])').first()
     const barrier=name=>writeFileSync(join(workspace,'computed-'+name),'ok')
-    for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
+    for(const name of process.env.NUI_TS_PRIVATE_COMPUTED==='1'?['hidden','hiddenPoint','hiddenOffset']:['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
       await waitCommandStep('computed reveal '+name)
       await overlay.waitFor({state:'visible'})
       await frame.locator('text[data-immutable-geometry-reveal-name]').getByText(name,{exact:true}).waitFor()

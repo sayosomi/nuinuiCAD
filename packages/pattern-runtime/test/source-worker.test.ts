@@ -8242,3 +8242,79 @@ export const view=canvas({draw:()=>Drawing({})})`
   assert.equal(await page.evaluate(()=>window.patternTest.selectiveRanges()),undefined)
   assert.equal(await page.evaluate(()=>window.patternTest.selectiveRangeChoices(['box','left','panel','line'])),undefined)
 }))
+
+const selectiveComputedFixture=`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Draw=definePart({draw:()=>{
+ const anchor=point(0,0),hiddenPoint=point(3,4)
+ const hiddenOffset=offset(hiddenPoint,2,0)
+ const cold=point(91,91),alias=hiddenOffset
+ const tip=offset(hiddenOffset,5,6)
+ return {drawing:{anchor,tip}}
+}})
+export const view=canvas({draw:()=>Draw({})})`
+
+test('private computed Reveal captures only uniquely demanded direct root geometry with no ordinary Pick or cold target authority',()=>withSourceWorker(async page=>{
+  const text=selectiveComputedFixture
+  const snapshot:PatternSnapshot={projectId:'private-computed-reveal',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const options={canvasPreview:true,selective:true,selectiveObserveSource:true} as const
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),options)
+  const ordinary=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm:wasmBase64})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.equal(result.demand?.counts.constructions,4)
+  assert.deepEqual(result.canvasGeometry?.map(g=>g.path),[['anchor'],['tip']])
+  assert.equal(result.sourceOutputs,undefined)
+  assert.deepEqual(observedSourceOutputs(result.demand!)?.map(g=>g.path),[['anchor'],['tip']])
+  const reveals=await page.evaluate(()=>window.patternTest.computedReveals())
+  assert.deepEqual(reveals?.map(r=>[r.name,r.geometry]),[
+    ['hiddenPoint',{path:[],kind:'point',point:{x:3,y:4}}],
+    ['hiddenOffset',{path:[],kind:'point',point:{x:5,y:4}}]
+  ])
+  const {computedRevealAt}=await import('../src/computed-reveal.ts')
+  const sites=pattern.selective!.sourceObservationSites!
+  for(const name of ['hiddenPoint','hiddenOffset']){
+    assert.equal(computedRevealAt(sites,reveals,'entry.ts',text.indexOf(name+'='))?.name,name)
+    assert.equal(await page.evaluate(path=>window.patternTest.selectiveNavigation({path}),[name]),undefined)
+    assert.equal(await page.evaluate(path=>window.patternTest.occurrence(path),[name]),undefined)
+  }
+  for(const name of ['anchor','tip','cold','alias'])assert.equal(computedRevealAt(sites,reveals,'entry.ts',text.indexOf(name+'=')),undefined)
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,revision:'2'}),auth(snapshot))
+  assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const eager=await page.evaluate(({ordinary,wasm})=>window.patternTest.run(ordinary,wasm,{}),{ordinary,wasm:wasmBase64})
+  if(eager.status!=='success')assert.fail(JSON.stringify(eager))
+  assert.deepEqual(eager.canvasGeometry,result.canvasGeometry)
+  const ordinaryReveals=await page.evaluate(()=>window.patternTest.computedReveals())
+  assert.deepEqual(ordinaryReveals?.filter(r=>r.name==='hiddenPoint'||r.name==='hiddenOffset'),reveals)
+  const repeatedText=text.replace('export const view=canvas({draw:()=>Draw({})})','const Scene=definePart({draw:()=>{const left=Draw({}),right=Draw({});return {drawing:{left}}}})\nexport const view=canvas({draw:()=>Scene({})})')
+  const repeated={...snapshot,revision:'3',files:[{path:'entry.ts',text:repeatedText}]}
+  const repeatedPattern=await preparePattern(repeated,entry,auth(repeated),options)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(repeated))
+  const repeatedResult=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:repeatedPattern,wasm:wasmBase64})
+  assert.equal(repeatedResult.status,'success')
+  assert.equal(await page.evaluate(()=>window.patternTest.computedReveals()),undefined,'unread sibling cannot make ambiguous static owner unique')
+}))
+
+test('private computed overlay receipt reuses actual native producer geometry with zero new dispatches and refuses forged cold or wrong occurrence',async()=>{
+  const snapshot:PatternSnapshot={projectId:'private-computed-native',revision:'1',dependencies:[],files:[{path:'entry.ts',text:selectiveComputedFixture}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true,selective:true,selectiveObserveSource:true})
+  const actual=await probeSourceNativeDispatches(pattern,true),without=await probeSourceNativeDispatches(pattern,false)
+  assert.equal(actual.status,'success');assert.equal(without.status,'success')
+  assert.equal(actual.dispatches,4)
+  assert.equal(actual.dispatches,without.dispatches)
+  assert.deepEqual(actual.canvasGeometry,without.canvasGeometry)
+  const raw=actual.computedBindings!
+  assert.equal(raw.length,2);assert.equal(without.computedBindings,undefined)
+  const {decodeDemandReceipt}=await import('@nuinuicad/sdk/development')
+  const receipt=decodeDemandReceipt((actual as unknown as {demandWire:string}).demandWire)
+  const {acceptPrivateComputedReveals}=await import('../src/computed-reveal.ts')
+  const accept=(rows:unknown)=>acceptPrivateComputedReveals(rows,pattern.selective!,receipt)
+  assert.equal(accept(raw)?.length,2)
+  assert.equal(accept(raw.slice(1)),undefined)
+  assert.equal(accept([...raw,raw[0]]),undefined)
+  const cold=pattern.selective!.sourceObservationSites!.bindings!.find(b=>b.computed?.name==='cold')!
+  assert.equal(accept([{...raw[0],binding:cold.id},raw[1]]),undefined)
+  assert.equal(accept([{...raw[0],origin:raw[1]!.origin},raw[1]]),undefined)
+  assert.equal(accept([{...raw[0],geometry:{...raw[0]!.geometry,point:{x:111,y:222}}},raw[1]]),undefined)
+})

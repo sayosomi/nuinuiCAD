@@ -5672,9 +5672,13 @@ const testStyleVisibility=async()=>{
   await cmd('workbench.action.closeAllEditors')
 }
 const testComputedReveal=async()=>{
-  const doc=await open('computed-reveal.ts'),original=doc.getText()
+  const privateRead=process.env.NUI_TS_PRIVATE_COMPUTED==='1'
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',true)
+  const doc=await open('computed-reveal.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0)
   assert.ok(!view.diagnostic);assert.deepEqual(view.paths.map(p=>p.join('.')),['anchor','shown','target','consumer','consumer.start','consumer.end'])
+  if(privateRead)assert.equal(view.selectiveNativeCalls,9)
+  const beforeReveals=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length
   const barrier=name=>until(()=>fs.existsSync(path.join(root,'computed-'+name)),'actual computed Reveal '+name)
   const click=(v,x,y)=>{const px=v.size.width/2+v.viewport.panX+x*v.viewport.zoom,py=v.size.height/2+v.viewport.panY-y*v.viewport.zoom;assert.ok(px>0&&px<v.size.width&&py>0&&py<v.size.height,'actual on-screen point');return cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:px,y:py})}
   await click(view,0,0)
@@ -5691,10 +5695,11 @@ const testComputedReveal=async()=>{
     assert.deepEqual(receipt.paths,[]);assert.deepEqual(receipt.selectedPaths,[['anchor']])
     await until(canvasActive,'computed Reveal focus')
   }
-  for(const name of ['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
+  for(const name of privateRead?['hidden','hiddenPoint','hiddenOffset']:['hidden','hiddenLine','hiddenArc','hiddenCurve','hiddenPolyline','hiddenJoined','hiddenOffset','alias','aliasCurve','spare']){
     await reveal(name);write({step:'computed reveal '+name});await barrier(name)
-    assert.equal(doc.getText(),original)
+    assert.equal(doc.getText(),original);assert.equal(doc.version,version)
   }
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,beforeReveals,'computed Reveal does not trigger another preview')
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const at=original.indexOf('consumer=segment(a,b)')+'consumer=segment(a,'.length
   editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+1))
@@ -5708,7 +5713,8 @@ const testComputedReveal=async()=>{
   await confirmPick(ready)
   const picked=original.slice(0,at)+'target'+original.slice(at+1)
   await until(()=>doc.getText()===picked,'ordinary visible Point exact Pick')
-  await renderedAfter(view.generation)
+  const pickedView=await renderedAfter(view.generation)
+  if(privateRead){assert.equal(pickedView.selectiveNativeCalls,8);assert.ok((await cmd('nuinuiCAD.testTsCanvasHistory')).find(o=>o.type==='referencePickVerified'&&o.selectiveVerified===true))}
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
   await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'computed native Undo reopen')
   view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='consumer')?.end.x===10?o:undefined},'computed Undo exact render')
@@ -5718,14 +5724,17 @@ const testComputedReveal=async()=>{
   await reveal('hidden');write({step:'computed reveal escape'});await barrier('escape')
   await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
   await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='point(0,0)','computed Escape preserves ordinary anchor F12')
-  await reveal('hiddenCurve');write({step:'computed reveal revision'});await barrier('revision')
+  await reveal(privateRead?'hiddenOffset':'hiddenCurve');write({step:'computed reveal revision'});await barrier('revision')
   const changed=original.replace('offset(anchor,15,25)','offset(anchor,16,26)')
   await replace(doc,changed)
   view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
   write({step:'computed revision cleared'});await barrier('revision-cleared')
-  assert.equal(view.geometry.find(g=>g.path.join('.')==='shown').point.x,15)
+  assert.equal(view.geometry.find(g=>g.path.join('.')==='shown').point.x,privateRead?16:15)
+  if(privateRead)assert.equal(view.selectiveNativeCalls,9)
   assert.equal(doc.getText(),changed)
   await cmd('workbench.action.closeAllEditors')
+  if(privateRead)await cmd('nuinuiCAD.testTsSelectiveRead',false)
+  write({step:'computed overlay Reveal, noHit, exact visible Pick and Undo, Escape/revision dismissal PASS',privateRead})
 }
 const testLayerPanel=async()=>{
   const priorTabs=vscode.window.tabGroups.all.flatMap(group=>group.tabs).filter(tab=>tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))
