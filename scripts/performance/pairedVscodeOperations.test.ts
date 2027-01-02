@@ -251,10 +251,11 @@ test("full opening measurement verifies cold5 and warm3+21, one shared warm Host
       const c=data.manifest.cases.find(c=>c.id===s.caseId)!,cold=s.caseId==="cold-first-panel";
       const hostId=cold?`${s.side}-cold-${s.index}`:`${s.side}-warm`,operationId=`${s.side}-${ordinal}`;
       const n=s.index+1,graph=c.source[s.side].afterGraphSha256;
+      const phases:Complete["phases"]=cold?{"driver.launchToResultReceipt":{clock:"driver",status:"complete",ms:100+n*10}}:{};
       return [{...template,...s,ordinal,hostId,operationId,recipeSha256:c.recipeSha256,sourceWrites:0,beforeVersion:1,afterVersion:1,
         beforeSourceGraphSha256:graph,afterSourceGraphSha256:graph,finalFrame:{...template.finalFrame,token:operationId,sourceVersion:1,sourceGraphSha256:graph},
         milestones:{clock:"extension-host" as const,input:0,firstResponse:1,sourceCommit:null,currentRaf:n*10},
-        phases:cold?{"driver.launchToResultReceipt":{clock:"driver" as const,status:"complete" as const,ms:100+n*10}}:{}}];
+        phases}];
     });
   }
   let result=compare(data);assert(result.comparable);
