@@ -1,6 +1,6 @@
 import { finite, observeNativeDispatch } from './binding.ts'
 import type {ExtractionStations} from './geometry.ts'
-import { captureSourceProducer, partDrawings, nonDrawableSelectedMember, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive, recordSourceBinding } from './part-reuse.ts'
+import { captureSourceProducer, partDrawings, nonDrawableSelectedMember, selectiveCensus, selectiveFrame, selectiveInstance, selectiveOperands, selectiveOrigin, selectiveUseCount, sourceRecordingActive, recordSourceBinding, captureLayerOperand, researchDeferredLayerLedger } from './part-reuse.ts'
 import type { SourceOccurrence, SourceInvocation, SourceFrame, SourceOutput, SourceUse, SourceBindingObservation, SourceInspection, BindingInspection, SpreadAngleInvocation } from './part-reuse.ts'
 
 const MAX_EVIDENCE=2*1024*1024
@@ -45,6 +45,11 @@ export type ColdProbeTarget=Readonly<{slot:string;rootSite:string;site:string;sl
 export type ColdProbeReceipt=DemandWorkEvidence & {terminal:'cold-computed-point';target:ColdProbeTarget['site'];computed:import('./part-reuse.ts').ComputedBindingReveal;inspections:readonly SourceInspection[]}
 type ProbeState={target:ColdProbeTarget;phase:'registration'|'read'|'complete';cell?:Cell;instance?:string}
 type Read = {slot:string;instance:string;consumer:number;cell:number}
+type ResearchCell={slot:string;instance:string;cell:number;executions:number}
+type ResearchLayerDescriptor={site:string;proof:PresentationProof;target:Cell;operand:Cell;wrapper:Cell;underOwner:<T>(run:()=>T)=>T}
+type ResearchLayerState={mode:'metadata'|'ordinary';phase:'registration'|'shape'|'handles'|'complete';
+  cells:WeakMap<Cell,ResearchCell>;shells:WeakMap<Cell,()=>object>;geometry:WeakMap<Cell,{producerSite:string;source?:Cell}>;descriptors:Map<Cell,ResearchLayerDescriptor>;allowedReads:Set<Cell>}
+
 
 // The compiler supplies closures, never source text. Only this module can
 // brand a record or a deferred Part. No author property access during
@@ -78,7 +83,7 @@ export function createDemand(context:{
   // Inspection may observe a completed cell, but never creates a read.
   const observedCells=new WeakMap<Cell,()=>{value:unknown}|undefined>()
   let state:{
-    work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[];probe?:ProbeState
+    work:Work[];reads:Read[];frames:SourceFrame[];branches:Branch[];probe?:ProbeState;researchLayer?:ResearchLayerState
     next:number;consumer:number;budget:number;remaining:number;root?:object;declaredLayers:number;observeSource:boolean
     attempts:number;dispatches:number;disposals:number;native:string[]|undefined;motion?:MotionLiteral;motionReads:Set<string>
     presentations:Map<string,PendingPresentation[]>;layerDeclarations:Map<string,Cell[]>;drawingRecords:WeakMap<object,object>;pathCenters:Map<string,object>;openPolylineContours:WeakSet<object>;groundedOpenPolylines:WeakSet<object>;transformedOpenPolylines:WeakSet<object>;contourCallAllowed?:true
@@ -96,12 +101,14 @@ export function createDemand(context:{
     let status:'new'|'active'|'done'|'failed'='new',value:unknown
     const result:Cell={read(){
       if(current(slot.length+instance.length+48)!==owner)throw Error('Stale selective value')
+      if(owner.researchLayer?.mode==='metadata'&&!(owner.researchLayer.phase==='handles'&&owner.researchLayer.allowedReads.has(result)))throw Error('Research Layer metadata cannot read target callbacks')
       if(owner.probe&&(owner.probe.phase!=='read'||owner.probe.instance!==instance||!owner.probe.target.slots.includes(slot)))throw Error('Unapproved cold probe read')
       const consumer=owner.consumer
       owner.reads.push({slot,instance,consumer,cell})
       if(status==='done')return value
       if(status!=='new')throw Error('Cyclic or failed selective value')
       status='active'
+      const info=owner.researchLayer?.cells.get(result);if(info)info.executions++
       owner.consumer=cell
       try{
         value=producer(()=>invoke(compute))
@@ -110,6 +117,7 @@ export function createDemand(context:{
       }catch(error){status='failed';throw error}
       finally{owner.consumer=consumer}
     }}
+    if(owner.researchLayer)owner.researchLayer.cells.set(result,{slot,instance,cell,executions:0})
     if(owner.probe?.phase==='registration'&&slot===owner.probe.target.slot){
       if(owner.probe.cell||instance==='entry')throw Error('Ambiguous cold probe target')
       owner.probe.cell=result;owner.probe.instance=instance
@@ -145,6 +153,119 @@ export function createDemand(context:{
     }
     if((pairs.has(value)||aggregateRecords.has(value)||context.geometry(value))&&Object.hasOwn(value,key))return Reflect.get(value,key)
     throw Error('Unsupported selective member: '+key)
+  }
+  function researchRecordCell(slot:string,build:()=>unknown):Cell{
+    const owner=current(),research=owner.researchLayer
+    if(!research)throw Error('Missing research Layer shell mode')
+    const restore=captureSourceProducer(),invoke=context.capture()
+    let value:object|undefined
+    const shell=()=>restore(()=>invoke(()=>{
+      if(current()!==owner)throw Error('Stale research Layer shell')
+      if(value)return value
+      const result=build()
+      if(!result||typeof result!=='object'||!records.has(result))throw Error('Invalid research Layer structural shell')
+      value=result;return value
+    }))
+    // The structural shell constructor is not the memo target callback.
+    // Ordinary materialization still reads through the original memo path.
+    const cell=memo(slot,shell)
+    research.shells.set(cell,shell)
+    return cell
+  }
+  function researchGeometryCell(slot:string,site:string,source:Cell|undefined,compute:()=>unknown){
+    const research=current().researchLayer
+    if(!research||!site||source&&research.cells.get(source)?.instance!==selectiveInstance())throw Error('Missing research Layer geometry producer')
+    const cell=memo(slot,compute)
+    research.geometry.set(cell,{producerSite:site,...(source?{source}:{})})
+    return cell
+  }
+  function researchLayerField(slot:string,site:string,fn:(...args:never[])=>unknown,target:Cell,operand:Cell,proof:PresentationProof):Cell{
+    const owner=current(),research=owner.researchLayer,instance=selectiveInstance()
+    if(!research||research.descriptors.size>=1024||instance==='entry'||proof.standalone||proof.transformRecord||!research.cells.has(target)||!research.cells.has(operand))throw Error('Invalid research Layer field')
+    const restore=captureSourceProducer(),invoke=context.capture()
+    const wrapper=memo(slot,()=>schedulePresentation(site,fn,target,operand,proof))
+    research.descriptors.set(wrapper,{site,target,operand,wrapper,proof,underOwner:run=>restore(()=>invoke(run))})
+    return wrapper
+  }
+  function researchLayerIntents(root:object,id:string,identity:string){
+    const owner=current(),research=owner.researchLayer
+    if(!id||!identity||!research||research.mode!=='metadata'||research.phase!=='registration'||!parts.has(root)||
+      owner.frames.length!==1||owner.work.length||owner.reads.length||owner.branches.length||owner.dispatches||partDrawings.has(root))throw Error('Invalid research Layer intent root')
+    const frame=selectiveFrame(root),fields=parts.get(root)!
+    if(frame.instance!==owner.frames[0]!.instance)throw Error('Invalid research Layer owner')
+    const roster:ResearchLayerDescriptor[]=[],seen=new Set<Cell>(),cells:Cell[]=[],leafCells:Cell[]=[]
+    const descriptors:Array<{site:string;path:readonly string[];order:number;kind:PresentationProof['kind'];fieldSlots:readonly string[];wrapper:ResearchCell;target:ResearchCell;operand:ResearchCell}>=[]
+    const leaves:Array<{path:readonly string[];fieldSlots:readonly string[];cell:ResearchCell;producerSite:string;sourceCell?:ResearchCell}>=[]
+    const leaf=(cell:Cell,path:readonly string[],fieldSlots:readonly string[])=>{
+      const producer=research.geometry.get(cell)
+      if(!producer)throw Error('Unproved research Layer geometry leaf')
+      leafCells.push(cell,...(producer.source?[producer.source]:[]))
+      leaves.push({path:[...path],fieldSlots,cell:{...info(cell)},producerSite:producer.producerSite,
+        ...(producer.source?{sourceCell:{...info(producer.source)}}:{})})
+    }
+    const info=(cell:Cell)=>{
+      const value=research.cells.get(cell)
+      if(!value||value.instance!==frame.instance)throw Error('Unproved research Layer cell owner')
+      return value
+    }
+    const walk=(cell:Cell,path:readonly string[],ancestors:readonly string[],inside=false)=>{
+      current()
+      if(path.length>16||seen.has(cell)||seen.size>=1024)throw Error('Unproved research Layer shell path')
+      seen.add(cell)
+      const field=info(cell),fieldSlots=[...ancestors,field.slot],descriptor=research.descriptors.get(cell)
+      if(descriptor){
+        if(inside||descriptor.proof.path.length!==path.length||!descriptor.proof.path.every((key,i)=>key===path[i])||
+          field.executions||info(descriptor.target).executions||info(descriptor.operand).executions)throw Error('Unproved research Layer descriptor path')
+        if(roster.some(row=>row.site===descriptor.site||row.proof.order===descriptor.proof.order))throw Error('Duplicate research Layer descriptor')
+        roster.push(descriptor);cells.push(descriptor.wrapper,descriptor.target)
+        descriptors.push({site:descriptor.site,path:[...path],order:descriptor.proof.order,kind:descriptor.proof.kind,fieldSlots,
+          wrapper:{...field},target:{...info(descriptor.target)},operand:{...info(descriptor.operand)}})
+        const shell=research.shells.get(descriptor.target)
+        if(descriptor.proof.kind==='record'){
+          if(!shell)throw Error('Unproved research Layer target shell')
+          const record=records.get(shell());if(!record)throw Error('Missing research Layer target record')
+          for(const [key,child] of Object.entries(record))walk(child,[...path,key],fieldSlots,true)
+          return
+        }
+        if(shell||descriptor.proof.kind!=='body')throw Error('Unproved research Layer body')
+        leaf(descriptor.target,path,fieldSlots);return
+      }
+      const shell=research.shells.get(cell)
+      if(shell){
+        const record=records.get(shell());if(!record)throw Error('Missing research Layer drawing shell')
+        for(const [key,child] of Object.entries(record))walk(child,[...path,key],fieldSlots,inside)
+        return
+      }
+      leaf(cell,path,fieldSlots)
+    }
+    research.phase='shape'
+    if(!fields.drawing||!research.shells.has(fields.drawing))throw Error('Missing research Layer drawing shell')
+    walk(fields.drawing,[],[])
+    if(!roster.length||roster.length!==research.descriptors.size||owner.reads.length||owner.work.length||owner.dispatches)throw Error('Incomplete research Layer descriptor census')
+    const declarations=owner.layerDeclarations.get(frame.instance)??[]
+    research.allowedReads=new Set([...declarations,...roster.map(row=>row.operand)])
+    research.phase='handles'
+    for(const declaration of declarations){info(declaration);const actual=declaration.read();if(!actual||typeof actual!=='object'||!context.layer(actual))throw Error('Invalid research Layer declaration')}
+    for(const row of roster.sort((a,b)=>a.proof.order-b.proof.order)){
+      row.underOwner(()=>{
+        const handle=row.operand.read()
+        if(!handle||typeof handle!=='object'||!context.layer(handle))throw Error('Invalid deferred Layer operand')
+        captureLayerOperand(row.site,handle)
+      })
+    }
+    const targetExecutions=[...new Set([...cells,...leafCells])].reduce((count,cell)=>count+info(cell).executions,0)
+    const ledger=researchDeferredLayerLedger(),census=evidenceCensus(owner.work,owner.frames,owner.attempts,owner.dispatches,owner.disposals,owner.declaredLayers)
+    if(targetExecutions||owner.work.length||owner.dispatches||owner.branches.length||
+      ledger.concreteApplications||ledger.publications||ledger.declarations.length!==declarations.length||ledger.operands.length!==roster.length||
+      ledger.declarations.some(row=>row.instance!==frame.instance||row.ordinal!==0||row.frames.length!==1||
+        row.frames[0]!.instance!==frame.instance||row.frames[0]!.definition!==frame.definition||row.frames[0]!.site!==frame.site||row.frames[0]!.ordinal!==frame.ordinal)||
+      ledger.operands.some((row,i)=>row.instance!==frame.instance||row.site!==roster[i]!.site)||
+      owner.presentations.size)throw Error('Research Layer terminal performed target evaluation')
+    research.phase='complete';research.allowedReads.clear()
+    const receipt={terminal:'research-deferred-layer-intents' as const,id,identity,owner:{...frame},descriptors,leaves,
+      declarationCells:declarations.map(cell=>({...info(cell)})),...ledger,counts:census.counts,reads:[...owner.reads],targetExecutions}
+    if(JSON.stringify(receipt).length>MAX_EVIDENCE)throw Error('Research Layer metadata exceeds limit')
+    return receipt
   }
   function materialize(value:unknown,drawing:boolean,depth=0,strictPath?:readonly string[]):unknown{
     const owner=current()
@@ -205,6 +326,7 @@ export function createDemand(context:{
   }
   function schedulePresentation(site:string,fn:(...args:never[])=>unknown,target:Cell,properties:Cell,proof:PresentationProof){
     const owner=current(),instance=selectiveInstance()
+    if(owner.researchLayer?.mode==='metadata')throw Error('Research Layer cannot schedule concrete presentation')
     if(owner.probe)throw Error('Cold probe cannot schedule presentation')
     if(instance==='entry'||!context.presentation)throw Error('Missing selective presentation owner')
     const restore=captureSourceProducer(),invoke=context.capture()
@@ -276,7 +398,7 @@ export function createDemand(context:{
     return {counts,angles}
   }
   return {
-    memo,record,field,resolvedBindingLeaves,
+    memo,record,field,resolvedBindingLeaves,researchRecordCell,researchGeometryCell,researchLayerField,researchLayerIntents,
     observeRecord(binding:string,value:object){
       if(!current().observeSource||!records.has(value))throw Error('Invalid selective record binding')
       observedRecords.add(value)
@@ -304,10 +426,11 @@ export function createDemand(context:{
       // No element cell is read: the actual immutable container owns its count.
       return array.cells.length
     },
-    begin(observeSource=false,motion?:MotionLiteral,probeTarget?:ColdProbeTarget){
+    begin(observeSource=false,motion?:MotionLiteral,probeTarget?:ColdProbeTarget,researchLayerMode?:'metadata'|'ordinary'){
+      if(researchLayerMode&&(!observeSource||motion||probeTarget))throw Error('Invalid research Layer mode')
       if(probeTarget&&(!observeSource||motion||!probeTarget.slots.includes(probeTarget.slot)||!probeTarget.producers.includes(probeTarget.site)))throw Error('Invalid cold probe target')
       if(state||!sourceRecordingActive()||motion&&(!observeSource||motion.operands.length<1||motion.operands.length>2||new Set(motion.operands.map(o=>o.role)).size!==motion.operands.length||motion.operands.some(o=>!Number.isFinite(o.original)||!Number.isFinite(o.value))))throw Error('Invalid selective generation')
-      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),openPolylineContours:new WeakSet(),groundedOpenPolylines:new WeakSet(),transformedOpenPolylines:new WeakSet(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set(),...(probeTarget?{probe:{target:probeTarget,phase:'registration' as const}}:{})}
+      state={work:[],reads:[],frames:[],branches:[],observeSource,next:0,consumer:0,budget:100000,remaining:MAX_EVIDENCE,attempts:0,dispatches:0,disposals:0,declaredLayers:0,native:undefined,presentations:new Map(),layerDeclarations:new Map(),drawingRecords:new WeakMap(),pathCenters:new Map(),openPolylineContours:new WeakSet(),groundedOpenPolylines:new WeakSet(),transformedOpenPolylines:new WeakSet(),...(motion?{motion:Object.freeze({site:motion.site,operands:Object.freeze(motion.operands.map(o=>Object.freeze({...o})))})}:{}),motionReads:new Set(),...(probeTarget?{probe:{target:probeTarget,phase:'registration' as const}}:{}),...(researchLayerMode?{researchLayer:{mode:researchLayerMode,phase:'registration' as const,cells:new WeakMap(),shells:new WeakMap(),geometry:new WeakMap(),descriptors:new Map(),allowedReads:new Set()}}: {})}
       observeNativeDispatch(op=>{
         // Failure cleanup must still reach WASM after a budget error.
         if(state&&!state.native&&op==='nativePathDispose'&&!state.disposals){
@@ -358,18 +481,21 @@ export function createDemand(context:{
       return part
     },
     project(root:object){
+      if(state?.researchLayer?.mode==='metadata')throw Error('Research Layer metadata cannot project drawing')
       if(state?.probe)throw Error('Cold probe cannot project drawing')
       if(!parts.has(root))throw Error('Expected selective Part')
       current().root=root
       return materialize(root,true,0,[])
     },
     branch(slot:string,value:unknown,nullish=false){
+      if(state?.researchLayer?.mode==='metadata')throw Error('Research Layer metadata cannot branch')
       if(state?.probe)throw Error('Cold probe cannot branch')
       const instance=selectiveInstance(),owner=current(slot.length+instance.length+48)
       owner.branches.push({slot,instance,taken:nullish?value==null:!!value,consumer:owner.consumer})
       return value
     },
     part(site:string,fn:(...args:never[])=>unknown,arg:Cell){
+      if(state?.researchLayer?.mode==='metadata'&&(state.researchLayer.phase!=='registration'||selectiveInstance()!=='entry'||state.frames.length))throw Error('Research Layer metadata cannot evaluate nested Part')
       const probe=state?.probe
       if(probe&&(probe.phase!=='registration'||site!==probe.target.rootSite||selectiveInstance()!=='entry'||current().frames.length))throw Error('Unapproved cold probe Part')
       const value=context.trace(site,fn,[arg as never]) as object
@@ -379,6 +505,7 @@ export function createDemand(context:{
       return value
     },
     group(fn:(...args:never[])=>unknown,arg:unknown){
+      if(state?.researchLayer?.mode==='metadata')throw Error('Research Layer metadata cannot declare Group')
       if(state?.probe)throw Error('Cold probe cannot declare Group')
       current()
       const value=fn(materialize(arg,false) as never)
@@ -386,6 +513,7 @@ export function createDemand(context:{
       return value
     },
     layer(site:string,fn:(...args:never[])=>unknown,name:string){
+      if(state?.researchLayer?.mode==='metadata'&&state.researchLayer.phase!=='handles')throw Error('Research Layer declaration outside handle phase')
       if(state?.probe)throw Error('Cold probe cannot declare Layer')
       const value=context.trace(site,fn,[name as never])
       if(!value||typeof value!=='object'||!context.layer(value))throw Error('Invalid selective Layer handle')
@@ -394,6 +522,7 @@ export function createDemand(context:{
     },
     declareLayer(cell:Cell){
       const owner=current(),instance=selectiveInstance()
+      if(owner.researchLayer?.mode==='metadata'&&owner.researchLayer.phase!=='registration')throw Error('Research Layer declaration registration outside Part')
       if(owner.probe)throw Error('Cold probe cannot declare Layer')
       // Executable module declarations are metadata (no native dispatch),
       // and their root rows must be present even if never assigned. Type-
@@ -409,6 +538,7 @@ export function createDemand(context:{
       return schedulePresentation(site,fn,target,properties,proof)
     },
     call(site:string,fn:(...args:never[])=>unknown,args:unknown[],contourCall?:true){
+      if(state?.researchLayer?.mode==='metadata')throw Error('Research Layer metadata cannot construct geometry')
       const probe=state?.probe
       if(probe&&(probe.phase!=='read'||selectiveInstance()!==probe.instance||!probe.target.producers.includes(site)))throw Error('Unapproved cold probe construction')
       const values=args.map(arg=>materialize(arg,false))

@@ -12,7 +12,7 @@ export function nonDrawableSelectedMember(path:readonly string[]):never{
 export const layerHandles=new WeakMap<object,Readonly<{name:string;builtin:boolean}>>()
 const DEFAULT_LAYER_ID='source-layer:builtin:default'
 type LayerDeclaration=Readonly<{id:string;name:string;site:string;instance:string;ordinal:number;frames:readonly SourceFrame[]}>
-type LayerRecording={declarations:Map<object,LayerDeclaration>;applications:PresentationRecording;publishedCensus:unknown[];operands:unknown[];publishedChars:number;operandChars:number;chars:number}
+type LayerRecording={declarations:Map<object,LayerDeclaration>;applications:PresentationRecording;publishedCensus:unknown[];operands:Readonly<{site:string;instance:string;id:string}>[];publishedChars:number;operandChars:number;chars:number}
 
 export const groups = new WeakMap<object, Readonly<{
   members: readonly (Point | Path | Group)[]
@@ -598,6 +598,14 @@ export function captureLayerOperand(site:string,handle:object){
   layers.operandChars+=JSON.stringify(row).length
   if(layers.operands.length>=10000||layers.operandChars>1024*1024)throw Error('Layer operand limit exceeded')
   layers.operands.push(row)
+}
+// Isolated research terminal only. Actual declaration and argument ledgers
+// are not ordinary concrete application receipts or drawing publications.
+export function researchDeferredLayerLedger(){
+  const source=transaction?.source,layers=source?.layer
+  if(!source?.bindingMode||source.disabled)throw Error('Missing research Layer ledger')
+  return {declarations:[...(layers?.declarations.values()??[])],operands:[...(layers?.operands??[])],
+    concreteApplications:layers?.applications.count??0,publications:layers?.publishedCensus.length??0}
 }
 export function recordLayerApplication(site:string,path:readonly string[],target:object,kind:PresentationKind,handle:object){
   const source=transaction?.source
