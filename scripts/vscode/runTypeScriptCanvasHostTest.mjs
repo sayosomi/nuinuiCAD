@@ -1723,6 +1723,18 @@ try{
       if(await menu.waitFor({state:'visible',timeout:1200}).then(()=>true,()=>false))await menu.getByText('target',{exact:true}).first().click()
       await waitCommandStep('joint stale confirm')
       await waitForCanvasInput(canvas);await window.keyboard.press('Enter')
+      await waitCommandStep('joint paint-only ready')
+      const row=readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).find(o=>o.step==='joint paint-only ready')
+      const point={x:row.size.width/2+row.viewport.panX+10*row.viewport.zoom,y:row.size.height/2+row.viewport.panY-20*row.viewport.zoom+8}
+      await waitPaint()
+      const rgba=await canvas.evaluate((el,p)=>{const scale=el.width/el.clientWidth;return Array.from(el.getContext('2d').getImageData(Math.round(p.x*scale),Math.round(p.y*scale),1,1).data)},point)
+      assert.ok(rgba.slice(0,3).every((v,i)=>Math.abs(v-[204,51,17][i])<=4),JSON.stringify({point,rgba}),'actual current thick Style stroke painted without native work')
+      marker('paint-pixel')
+      await mouse('joint paint-only copy line')
+      await waitCommandStep('joint paint-only first Copy')
+      await waitForCanvasInput(canvas);await window.keyboard.press(process.platform==='darwin'?'Meta+c':'Control+c')
+      const choice=window.locator('.quick-input-widget:visible').getByText('right.edge',{exact:true})
+      if(await choice.waitFor({state:'visible',timeout:2500}).then(()=>true,()=>false))await choice.first().click()
     }else if(['aggregateTransform','aggregateMirror'].includes(process.env.NUI_TS_SELECTIVE_COMPLEX)){
       await mouse('selective aggregate member')
       await waitCommandStep('selective aggregate copy')

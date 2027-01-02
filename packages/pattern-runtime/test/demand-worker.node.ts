@@ -2343,7 +2343,7 @@ export const view=canvas({draw:()=>Drawing({})})`)
   const plan=prepared.selective!,receipt=result.demand!,packet=receipt.sourceObservation!
   assert.ok(receipt.presentation&&packet)
   assert.ok(validDemand(plan,receipt,'test',result.canvasGeometry,JSON.parse(result.json)))
-  assert.equal(plan.styleRevision,undefined)
+  assert.ok(plan.styleRevision)
   assert.ok(!receipt.work.some(row=>['style','layer','inLayer'].includes(plan.calls.find(c=>c.id===row.site)!.operation)))
   const outputs=observedSourceOutputs(receipt)!,left=outputs.find(o=>o.path.join('.')==='left.outline.edge')!,right=outputs.find(o=>o.path.join('.')==='right.outline.edge')!
   assert.equal(left.site,right.site);assert.notEqual(left.instance,right.instance)

@@ -25,7 +25,7 @@ import {observedSourceOutputs,observedCenterPaths,type PrivateCenterPath} from '
 import type { CanvasNavigationSelection } from './canvas-navigation.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
-import {compatibleStyleProjection,reviseStyleGeometry,reviseStyleProjection,reviseStyleLayerProjection,sameStyleScope,verifyStyleRevision} from './style-revision-cache.ts'
+import {compatibleStyleProjection,reviseStyleGeometry,reviseStyleProjection,reviseStyleLayerProjection,reviseStyleLayerOwners,sameStyleScope,verifyStyleRevision} from './style-revision-cache.ts'
 import type {StyleRevisionCertificate} from './style-revision.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
@@ -55,6 +55,11 @@ function sameDraftScope(a:PrivateDraftScope,b:PrivateDraftScope){
     &&a.role===b.role&&a.hole.start===b.hole.start&&a.hole.end===b.hole.end&&a.holeText===b.holeText&&a.removed===b.removed
 }
 
+type PaintSnapshot={identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection;layerPlan:boolean;privateSource:boolean;layers?:DrawingLayerProjection;layerOwners?:DrawingLayerOwners}|undefined
+// Opaque native geometry custody, independent of the disposable publication/
+// transport. Only the session module can store verified snapshots here.
+export class StylePaintCustody {}
+const paintSnapshots=new WeakMap<StylePaintCustody,NonNullable<PaintSnapshot>>()
 // Host-owned lifecycle. The transport is replaceable; this development
 // browser adapter starts a fresh isolation session for each requested run.
 // Future caching can preserve a session without changing revision authority.
@@ -63,11 +68,12 @@ export class PatternSession {
   private active: ExecutionTransport | undefined
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean;freshSelectiveMotion?:true}|undefined
   private runningIdentity: ExecutionIdentity | undefined
-  private paintCache:{identity:ExecutionIdentity;geometrySource:ExecutionIdentity;wasm:Uint8Array;inputJson:string;plan:StyleRevisionCertificate;value:unknown;geometry:readonly CanvasGeometry[];frames:readonly SourceOutput['frames'][number][];warnings?:readonly string[];presentation:DrawingStyleProjection;layerPlan:boolean;layers?:DrawingLayerProjection}|undefined
+  private get paintCache(){return paintSnapshots.get(this.paintCustody)}
+  private set paintCache(value:PaintSnapshot){if(value)paintSnapshots.set(this.paintCustody,value);else paintSnapshots.delete(this.paintCustody)}
   private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; selectivePresentation?:DrawingStyleProjection; selectiveLayers?:DrawingLayerProjection; selectiveLayerOwners?:DrawingLayerOwners; sourceSites?: SourceSites; selectiveReadNavigation?:SelectiveReadNavigation; selectivePlan?:SelectivePlan; computed?:readonly ComputedReveal[] } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
-    private readonly timeoutMs: number) {
+    private readonly timeoutMs: number,private readonly paintCustody=new StylePaintCustody()) {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid execution deadline')
   }
 
@@ -246,6 +252,12 @@ export class PatternSession {
     }else if(!preserve)this.paintCache=undefined
   }
 
+  retireForPresentationRevision():void{
+    const cache=!this.active&&!this.runningIdentity&&!this.retained?this.paintCache:undefined
+    this.stop()
+    if(cache)this.paintCache=cache
+  }
+
   stop(): void {
     this.sequence++
     this.latest = undefined
@@ -259,7 +271,7 @@ export class PatternSession {
     if(retained&&retained.transport!==previous)retained.transport.dispose()
   }
 
-  async run(pattern: PreparedPattern, wasm: Uint8Array, input: unknown): Promise<ExecutionResult> {
+  async run(pattern: PreparedPattern, wasm: Uint8Array, input: unknown,options?:Readonly<{freshSource?:boolean}>): Promise<ExecutionResult> {
     // Capture the exact admitted request synchronously. A caller can mutate
     // the buffer while the iframe is loading; none of that changes this run.
     let artifact:Uint8Array
@@ -286,9 +298,9 @@ export class PatternSession {
       dependencies: Object.freeze(pattern.dependencies.map(d => Object.freeze({ ...d }))),
     })
     const retained=this.retained
-    const cachedPaint=selective?.styleRevision?this.paintCache:undefined
+    const cachedPaint=selective?.styleRevision&&!options?.freshSource?this.paintCache:undefined
     const layerPlan=selective?.layerPresentation===true
-    const layerSites=layerPlan?selective?.presentationSites:undefined
+    const layerSites=layerPlan||selective?.sourceObservationSites?selective?.presentationSites:undefined
     const certifiedLayers=!!selective?.presentationSites?.layerPublications?.length||selective?.presentationSites?.calls.some(call=>call.operation==='layer'||call.operation==='inLayer')
     if(selective&&(!preview||sites||pattern.reusable||transientCanvas||certifiedLayers&&!layerPlan||layerPlan&&!layerSites||freshSelectiveMotion&&(!selective.sourceObservationSites||!selective.sourceUniquePaths||!!selective.styleRevision||layerPlan||!!selective.presentationSites)||!authorized({...identity,trusted:true},selective.identity))){
       this.stop();return {status:'error',diagnostic:'Invalid selective Canvas authority'}
@@ -309,18 +321,19 @@ export class PatternSession {
       const stylePlan=selective?.styleRevision
       const inputJson=stylePlan?JSON.stringify(input):undefined
       const styleInput=freshSelectiveMotion?{values:motionValues!.map(motionNumber)}:typeof inputJson==='string'?JSON.parse(inputJson) as unknown:input
-      if(stylePlan&&cachedPaint&&cachedPaint.layerPlan===layerPlan&&typeof inputJson==='string'&&cachedPaint.inputJson===inputJson
+      if(stylePlan&&cachedPaint&&cachedPaint.layerPlan===layerPlan&&cachedPaint.privateSource===!!selective?.sourceObservationSites&&typeof inputJson==='string'&&cachedPaint.inputJson===inputJson
         &&sameStyleScope(this.authority(),cachedPaint.identity)&&sameWasm(cachedPaint.wasm,artifact)
         &&cachedPaint.plan.geometryKey===stylePlan.geometryKey&&await verifyStyleRevision(stylePlan,identity,bundle,layerSites)){
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
         const presentation=reviseStyleProjection(cachedPaint.presentation,cachedPaint.plan,stylePlan)
         const revised=reviseStyleGeometry(cachedPaint.geometry,cachedPaint.frames,cachedPaint.plan,stylePlan)
         const layers=revised&&cachedPaint.layers?reviseStyleLayerProjection(cachedPaint.layers,cachedPaint.frames,revised):undefined
-        if(presentation&&revised&&(!cachedPaint.layers||layers)){
+        const owners=revised&&cachedPaint.layerOwners?reviseStyleLayerOwners(cachedPaint.layerOwners,revised):undefined
+        if(presentation&&revised&&(!cachedPaint.layers||layers)&&(!cachedPaint.layerOwners||owners)){
           const result={status:'success' as const,value:structuredClone(cachedPaint.value),canvasGeometry:structuredClone(revised.geometry),
             presentationReuse:Object.freeze({geometrySource:cachedPaint.geometrySource,identity,nativeDispatches:0 as const}),...(cachedPaint.warnings?{offsetWarnings:[...cachedPaint.warnings]}:{})}
-          this.paintCache={...cachedPaint,identity,plan:stylePlan,geometry:revised.geometry,frames:revised.frames,presentation:structuredClone(presentation),...(layers?{layers:structuredClone(layers)}:{})}
-          this.latest={identity,result,selectivePresentation:presentation,...(layers?{selectiveLayers:layers}:{})}
+          this.paintCache={...cachedPaint,identity,plan:stylePlan,geometry:revised.geometry,frames:revised.frames,presentation:structuredClone(presentation),...(layers?{layers:structuredClone(layers)}:{}),...(owners?{layerOwners:structuredClone(owners)}:{})}
+          this.latest={identity,result,selectivePresentation:presentation,...(layers?{selectiveLayers:layers}:{}),...(owners?{selectiveLayerOwners:owners}:{})}
           return result
         }
       }
@@ -392,7 +405,7 @@ export class PatternSession {
         }
         if(presentation&&stylePlan&&typeof inputJson==='string'&&compatibleStyleProjection(presentation,stylePlan)&&await verifyStyleRevision(stylePlan,identity,bundle,layerSites)){
           if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
-          this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),frames:structuredClone(result.demand.frames),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation),layerPlan,...(layers?{layers:structuredClone(layers)}:{})}
+          this.paintCache={identity,geometrySource:identity,wasm:artifact,inputJson,plan:stylePlan,value:structuredClone(result.value),geometry:structuredClone(result.canvasGeometry),frames:structuredClone(result.demand.frames),...(result.offsetWarnings?{warnings:[...result.offsetWarnings]}:{}),presentation:structuredClone(presentation),layerPlan,privateSource:!!selective?.sourceObservationSites,...(layers?{layers:structuredClone(layers)}:{}),...(layerOwners?{layerOwners:structuredClone(layerOwners)}:{})}
         }
         if(sequence!==this.sequence||!this.canRun(identity))return {status:'cancelled'}
         // The authenticated private receipt has already been deeply frozen.

@@ -7,7 +7,7 @@ import {typeScriptLayerProjectionPresentation} from './typeScriptLayerPresentati
  * Do not reuse these settings across Canvas entries or publish a draft
  * as a new accepted frame. The registered host owns the admission gate. */
 export type TypeScriptLayerViewFrame=Readonly<{
-  entry:string;generation:number;tree?:ReturnedParts;projection:DrawingLayerProjection;owners:DrawingLayerOwners;sites?:SourceSites
+  entry:string;entryFile?:string;generation:number;tree?:ReturnedParts;projection:DrawingLayerProjection;owners:DrawingLayerOwners;sites?:SourceSites
   presentation:CanvasLayerPresentation
 }>
 export type TypeScriptLayerViewAction=Readonly<{
@@ -17,10 +17,10 @@ export type TypeScriptLayerViewAction=Readonly<{
 export function acceptTypeScriptLayerView(previous:TypeScriptLayerViewFrame|undefined,entry:string,generation:number,tree:ReturnedParts,sites?:SourceSites):TypeScriptLayerViewFrame{
   return acceptTypeScriptLayerProjectionView(previous,entry,generation,drawingLayerProjection(tree),drawingLayerOwners(tree),sites,tree)
 }
-export function acceptTypeScriptLayerProjectionView(previous:TypeScriptLayerViewFrame|undefined,entry:string,generation:number,projection:DrawingLayerProjection,owners:DrawingLayerOwners,sites?:SourceSites,tree?:ReturnedParts):TypeScriptLayerViewFrame{
+export function acceptTypeScriptLayerProjectionView(previous:TypeScriptLayerViewFrame|undefined,entry:string,generation:number,projection:DrawingLayerProjection,owners:DrawingLayerOwners,sites?:SourceSites,tree?:ReturnedParts,entryFile?:string):TypeScriptLayerViewFrame{
   const overrides=previous?.entry===entry?previous.presentation.viewOverrides:undefined
-  return Object.freeze({entry,generation,projection,owners,...(tree?{tree}:{}),...(sites?{sites}:{}),
-    presentation:typeScriptLayerProjectionPresentation(projection,owners,overrides??new Map(),sites?.identity.entry.file,sites)})
+  return Object.freeze({entry,generation,...(entryFile?{entryFile}:{}),projection,owners,...(tree?{tree}:{}),...(sites?{sites}:{}),
+    presentation:typeScriptLayerProjectionPresentation(projection,owners,overrides??new Map(),sites?.identity.entry.file??entryFile,sites)})
 }
 
 // A retained React callback cannot operate on a replacement publication
@@ -36,5 +36,5 @@ export function changeTypeScriptLayerView(frame:TypeScriptLayerViewFrame,expecte
   const current=expected.viewOverrides??new Map()
   const next=changeCanvasLayerViewOverrides(current,rows,visible)
   if(next===current)return frame
-  return Object.freeze({...frame,presentation:typeScriptLayerProjectionPresentation(frame.projection,frame.owners,next,frame.sites?.identity.entry.file,frame.sites)})
+  return Object.freeze({...frame,presentation:typeScriptLayerProjectionPresentation(frame.projection,frame.owners,next,frame.sites?.identity.entry.file??frame.entryFile,frame.sites)})
 }

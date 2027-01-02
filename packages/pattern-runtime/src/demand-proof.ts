@@ -555,5 +555,5 @@ export function proveDemand(identity:ExecutionIdentity,sources:ReadonlyMap<strin
   const motion:SelectiveMotionPlan|undefined=motionRequest&&motionSite&&motionFrames?{
     site:motionRequest.site,path:motionRequest.path,file:motionSite.file,frames:motionFrames,operands
   }:undefined
-  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,motion,styleRevision:motion||observeSource?undefined:proveStyleRevision(program,sites,sdk,identity)}
+  return {program,files,sites,slots:[...slots],publicSourcePaths,sourceAliases,sourceRecordPaths,uniqueSourceGeometryPaths,transformLocalSources,aggregateTransforms,hasLayer,motion,styleRevision:motion?undefined:proveStyleRevision(program,sites,sdk,identity)}
 }

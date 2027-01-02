@@ -46,7 +46,8 @@ const host = {
   reset,
   authority: (next: ExecutionAuthority) => { authority = next }, // delayed notification control
   notifyAuthority: (next: ExecutionAuthority) => { authority = next; session.authorityChanged() },
-  run: (pattern: PreparedPattern, wasm: FixtureArtifact, input: unknown) => session.run(pattern, decodeFixtureArtifact(wasm), input),
+  run: (pattern: PreparedPattern, wasm: FixtureArtifact, input: unknown, freshSource=false) => session.run(pattern, decodeFixtureArtifact(wasm), input,{freshSource}),
+  retireForPresentationRevision:()=>session.retireForPresentationRevision(),
   fresh: async (pattern: PreparedPattern, wasm: FixtureArtifact, input: unknown) => {
     const independent=new PatternSession(()=>authority,()=>new BrowserWorkerTransport(document),5000)
     try{return await independent.run(pattern,decodeFixtureArtifact(wasm),input)}
@@ -230,6 +231,7 @@ const host = {
   selectiveNavigation: (query:Parameters<PatternSession['selectiveSourceNavigation']>[1])=>session.result&&session.selectiveSourceNavigation(session.result,query),
   selectivePresentation:()=>session.result&&session.selectivePresentation(session.result),
   selectiveLayerPresentation:()=>session.result&&session.selectiveLayerPresentation(session.result),
+  selectiveLayerOwners:()=>session.result&&session.selectiveLayerOwners(session.result),
   membership:()=>session.result&&session.returnedParts(session.result),
   computedReveals:()=>session.result&&session.computedReveals(session.result),
   stop: () => session.stop(),

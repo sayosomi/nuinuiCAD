@@ -7295,3 +7295,82 @@ export const view=canvas({draw:()=>Drawing({})})`
   const nav=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['piece','s','end']}))
   assert.ok(nav);assert.equal(text.slice(nav.location.range.start,nav.location.range.end),'segment(a,b)')
 }))
+
+test('certified literal Style revision reuses only native geometry, retires Source until fresh actual observation',()=>withSourceWorker(async page=>{
+  const text=`import {canvas,definePart,point,segment,style,layer,inLayer,defaultLayer} from '@nuinuicad/sdk'
+const paint={color:'#110000',widthPx:1,visible:true}
+const Piece=definePart({draw:({n}:{n:number})=>{
+ const cut=layer('cut'),a=point(n,0),b=point(n+4,0)
+ const box={edge:segment(a,b)}
+ style(box,paint)
+ return {drawing:{box:inLayer(box,cut),layers:{cut,base:defaultLayer}},refs:{edge:box.edge}}
+}})
+const Drawing=definePart({draw:()=>{
+ const first=Piece({n:0}),second=Piece({n:0}),consumer=segment(point(0,10),first.edge.end),other=segment(point(0,20),second.edge.end)
+ return {drawing:{first,second,consumer,other}}
+}})
+export const view=canvas({draw:()=>Drawing({})})`
+  const snapshot:PatternSnapshot={projectId:'joint-source-paint-revision',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const opts={canvasPreview:true,selective:true,selectiveObserveSource:true}
+  const first=await preparePattern(snapshot,entry,auth(snapshot),opts)
+  assert.ok(first.selective?.styleRevision)
+  const run=(pattern:PreparedPattern,freshSource=false)=>page.evaluate(({pattern,wasm,freshSource})=>window.patternTest.run(pattern,wasm,{},freshSource),{pattern,wasm:wasmBase64,freshSource})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+  const initial=await run(first)
+  if(initial.status!=='success')assert.fail(JSON.stringify(initial))
+  assert.ok(initial.demand?.sourceObservation)
+  const priorNav=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','box','edge','end']}))
+  assert.ok(priorNav)
+  const changed={...snapshot,revision:'2',files:[{path:'entry.ts',text:text.replace('widthPx:1','widthPx:25').replace('#110000','#123456').replace('visible:true','visible:false')}]}
+  const compiled=await preparePattern(changed,entry,auth(changed),opts)
+  assert.equal(compiled.selective!.styleRevision!.geometryKey,first.selective!.styleRevision!.geometryKey)
+  await page.evaluate(()=>window.patternTest.retireForPresentationRevision())
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(changed))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','box','edge','end']})),undefined)
+  const start=performance.now(),painted=await run(compiled),paintMs=performance.now()-start
+  if(painted.status!=='success')assert.fail(JSON.stringify(painted))
+  assert.equal(painted.presentationReuse?.nativeDispatches,0)
+  assert.deepEqual(painted.presentationReuse?.geometrySource,first.selective!.identity)
+  assert.deepEqual(painted.presentationReuse?.identity,compiled.selective!.identity)
+  assert.equal(painted.demand,undefined);assert.equal(painted.sourceOutputs,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','box','edge','end']})),undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['second','box','edge'])),undefined)
+  const paint=await page.evaluate(()=>({styles:window.patternTest.selectivePresentation(),layers:window.patternTest.selectiveLayerPresentation(),owners:window.patternTest.selectiveLayerOwners(),traffic:window.patternTest.stats().traffic}))
+  assert.equal(paint.traffic.length,1)
+  assert.ok(paint.styles?.styles.every(row=>row.properties.visible===false))
+  assert.ok(paint.owners?.some(row=>row.path.join('.')==='second'))
+  const begin=performance.now(),fresh=await run(compiled,true),freshMs=performance.now()-begin
+  if(fresh.status!=='success')assert.fail(JSON.stringify(fresh))
+  assert.ok(fresh.demand?.sourceObservation);assert.equal(fresh.presentationReuse,undefined)
+  assert.deepEqual(fresh.canvasGeometry,painted.canvasGeometry);assert.deepEqual(fresh.value,painted.value)
+  const actual=await page.evaluate(()=>({styles:window.patternTest.selectivePresentation(),layers:window.patternTest.selectiveLayerPresentation(),owners:window.patternTest.selectiveLayerOwners(),traffic:window.patternTest.stats().traffic}))
+  assert.deepEqual(actual.styles,paint.styles);assert.deepEqual(actual.layers,paint.layers);assert.deepEqual(actual.owners,paint.owners)
+  assert.equal(actual.traffic.length,2)
+  const nav=await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','box','edge','end']}))
+  assert.ok(nav);assert.notEqual(nav.location.range.start,priorNav.location.range.start)
+  assert.equal(changed.files[0]!.text.slice(nav.location.range.start,nav.location.range.end),'segment(a,b)')
+  console.log('joint paint-only Browser latency ms',JSON.stringify({paintMs,freshMs,workerRequests:actual.traffic.length,nativeDispatches:fresh.demand!.counts.dispatches,parts:fresh.demand!.counts.parts}))
+  const undone={...snapshot,revision:'3'}
+  const undoPlan=await preparePattern(undone,entry,auth(undone),opts)
+  await page.evaluate(()=>window.patternTest.retireForPresentationRevision())
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(undone))
+  const undo=await run(undoPlan)
+  if(undo.status!=='success')assert.fail(JSON.stringify(undo))
+  assert.equal(undo.presentationReuse?.nativeDispatches,0)
+  assert.equal(undo.demand,undefined)
+  assert.equal(await page.evaluate(()=>window.patternTest.selectiveNavigation({path:['second','box','edge','end']})),undefined)
+  await page.evaluate(a=>window.patternTest.notifyAuthority({...a,trusted:false}),auth(undone))
+  assert.equal(await page.evaluate(()=>window.patternTest.selectivePresentation()),undefined)
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(undone))
+  const afterTrust=await run(undoPlan)
+  if(afterTrust.status!=='success')assert.fail(JSON.stringify(afterTrust))
+  assert.ok(afterTrust.demand?.sourceObservation);assert.equal(afterTrust.presentationReuse,undefined)
+  const shared={...changed,revision:'4',files:[{path:'entry.ts',text:changed.files[0]!.text.replace('point(n+4,0)','point(n+paint.widthPx,0)')}]}
+  const unproved=await preparePattern(shared,entry,auth(shared),opts)
+  assert.equal(unproved.selective?.styleRevision,undefined)
+  await page.evaluate(()=>window.patternTest.retireForPresentationRevision())
+  await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(shared))
+  const recomputed=await run(unproved)
+  if(recomputed.status!=='success')assert.fail(JSON.stringify(recomputed))
+  assert.ok(recomputed.demand);assert.equal(recomputed.presentationReuse,undefined)
+}))

@@ -861,7 +861,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       }
       const previewArtifacts=new PreviewArtifactSender(artifactId,wasm)
       let pendingPreview:Omit<Extract<PreviewHostMessage,{type:'preview'}>,'artifact'>|undefined
-      let admitted:{generation:number;sourceFingerprint:string;sites?:SourceSites;readSites?:SourceSites;readPlan?:SelectivePlan;snapshot:PatternSnapshot;privateDrag?:number;pick?:number;creation?:number}|undefined
+      let admitted:{generation:number;sourceFingerprint:string;sites?:SourceSites;readSites?:SourceSites;readPlan?:SelectivePlan;paintOnly?:true;snapshot:PatternSnapshot;privateDrag?:number;pick?:number;creation?:number}|undefined
       let published:typeof admitted
       let selectedTargets:Extract<PreviewViewMessage,{type:'selectionAvailability'}>['targets']=[]
       let selectionAvailable=false,instanceSelectionAvailable=false,rangeSelectionAvailable=false
@@ -869,6 +869,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       type PrivateDraftRecord={scope:PrivateDraftScope;editor:vscode.TextEditor;document:vscode.TextDocument;prior:NonNullable<typeof admitted>;buffers:ReadonlyMap<string,{doc:vscode.TextDocument;version:number}>}
       let privateDraft:PrivateDraftRecord|undefined
       let acceptedPrivateBuffers:{prior:NonNullable<typeof admitted>;buffers:ReadonlyMap<string,{doc:vscode.TextDocument;version:number}>}|undefined
+      type PaintSourceIntent={generation:number;fingerprint:string;kind:'reveal'|'definition'|'copy'|'inspection'|'pick';editor?:vscode.TextEditor;version?:number;selection?:vscode.Selection;copyContext?:{editor:vscode.TextEditor;version:number;selection:vscode.Selection};paths:readonly (readonly string[])[]}
+      let paintSourceIntent:PaintSourceIntent|undefined
       let sequence=0
       type NavigationRequest={id:number;kind:'reveal'|'definition';editor?:vscode.TextEditor;version?:number;offset?:number;selectionStart?:number;selectionEnd?:number}
       let pendingNavigation:NavigationRequest|undefined
@@ -997,7 +999,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'pointConversionStatus',generation,request:request.id,state:'finished',...(diagnostic?{diagnostic}:{})})
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
       }
-      const invalidate=(retainNumericDrag?:number,retainPointCreation?:number,retainPick?:{request:number;sourceFingerprint:string},reusePointCreation?:{run:number;request:number;sourceFingerprint:string},reuseSelectiveDrag?:{request:number;sourceFingerprint:string},retainPrivateDraft?:PrivateDraftRecord)=>{privateDraft=retainPrivateDraft;finishPointConversion();if(pointCreation?.run!==retainPointCreation)finishPointCreation();if(expectedPointCommit?.observed&&!reusePointCreation)expectedPointCommit=undefined;clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;rootDiscovery=undefined;previewArtifacts.invalidate();pendingPreview=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);cachedDraft=undefined;admitted=undefined;published=undefined;selectedTargets=[];selectionAvailable=false;instanceSelectionAvailable=false;rangeSelectionAvailable=false;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;refreshContext();pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;privateDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainPrivateDraft?{retainPrivateDraft:retainPrivateDraft.scope}:{}),...(reuseSelectiveDrag?{reuseSelectiveDrag}:{}),...(retainPick?{retainPick}:{}),...(reusePointCreation?{reusePointCreation}:{}),...(retainNumericDrag===undefined?{}:{retainNumericDrag}),...(retainPointCreation===undefined?{}:{retainPointCreation})});clearTimeout(timer);timer=undefined}
+      const invalidate=(retainNumericDrag?:number,retainPointCreation?:number,retainPick?:{request:number;sourceFingerprint:string},reusePointCreation?:{run:number;request:number;sourceFingerprint:string},reuseSelectiveDrag?:{request:number;sourceFingerprint:string},retainPrivateDraft?:PrivateDraftRecord)=>{privateDraft=retainPrivateDraft;finishPointConversion();if(pointCreation?.run!==retainPointCreation)finishPointCreation();if(expectedPointCommit?.observed&&!reusePointCreation)expectedPointCommit=undefined;clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;paintSourceIntent=undefined;rootDiscovery=undefined;previewArtifacts.invalidate();pendingPreview=undefined;if(pendingPick?.argument.marker)markers.select(pendingPick.editor);cachedDraft=undefined;admitted=undefined;published=undefined;selectedTargets=[];selectionAvailable=false;instanceSelectionAvailable=false;rangeSelectionAvailable=false;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;refreshContext();pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;privateDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainPrivateDraft?{retainPrivateDraft:retainPrivateDraft.scope}:{}),...(reuseSelectiveDrag?{reuseSelectiveDrag}:{}),...(retainPick?{retainPick}:{}),...(reusePointCreation?{reusePointCreation}:{}),...(retainNumericDrag===undefined?{}:{retainNumericDrag}),...(retainPointCreation===undefined?{}:{retainPointCreation})});clearTimeout(timer);timer=undefined}
       const privateBufferPaths=(prior:NonNullable<typeof admitted>)=>{
         const paths=new Set(prior.snapshot.files.map(file=>file.path))
         return new Map(vscode.workspace.textDocuments.filter(doc=>!doc.isClosed&&doc.uri.scheme==='file')
@@ -1102,7 +1104,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           admitted={generation:id,sourceFingerprint:identity.sourceFingerprint,sites:pattern.sourceSites,readSites:selectiveRead?pattern.selective?.sourceObservationSites:undefined,readPlan:selectiveRead?pattern.selective:undefined,snapshot:current}
           const artifact=previewArtifacts.offer({generation:id,sourceFingerprint:identity.sourceFingerprint})
           if(!artifact)throw Error('Canvas webview artifact session is unavailable')
-          pendingPreview={type:'preview',generation:id,authority,pattern}
+          pendingPreview={type:'preview',generation:id,authority,pattern,...(paintSourceIntent?.generation===id&&paintSourceIntent.fingerprint===identity.sourceFingerprint?{freshSource:true as const}:{})}
           postOrdinaryPreview(pendingPreview,artifact)
         }catch(error){
           const refuse=()=>{
@@ -1144,12 +1146,34 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         const id=generation;timer=setTimeout(()=>{void run(id)},Math.max(50,(sourceQuietUntil??0)-Date.now()))
       }
       const current=(reschedule=true,allowReadOnly=false)=>{
-        if(disposed||retired||!panel.visible||(!published?.sites&&!(allowReadOnly&&published?.readSites))||published.generation!==generation||!vscode.workspace.isTrusted)return false
+        if(disposed||retired||!panel.visible||published?.paintOnly||(!published?.sites&&!(allowReadOnly&&published?.readSites))||published.generation!==generation||!vscode.workspace.isTrusted)return false
         try{
           const identity=compiler.inspectPatternIdentity(snapshot(String(generation)),entry)
           if(identity.sourceFingerprint!==published.sourceFingerprint){if(reschedule)schedule();return false}
           return true
         }catch{if(reschedule)schedule();return false}
+      }
+      // A cached paint frame is current visual data, not current author
+      // evidence. Retain only the user's invocation and exact current path
+      // names (not old occurrences) across a forced actual Source preview.
+      const refreshPaintSource=(kind:PaintSourceIntent['kind'],editor?:vscode.TextEditor)=>{
+        if(paintSourceIntent){paintSourceIntent=undefined;return true}
+        if(!published?.paintOnly||lastAccepted!==published)return false
+        if(disposed||retired||!panel.visible||!vscode.workspace.isTrusted||pendingPick||pendingCopy||pendingDrag||pendingStep||pointCreation)return true
+        const fingerprint=published.sourceFingerprint
+        try{
+          if(compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint!==fingerprint){schedule();return true}
+          if(editor&&(editor.document.isClosed||editor.selections.length!==1||vscode.window.activeTextEditor!==editor))return true
+          const paths=selectedTargets.map(row=>[...row.path])
+          if((kind==='copy'||kind==='definition')&&(!panel.active||paths.length!==1)){void vscode.window.showInformationMessage('Select geometry in the current Canvas before refreshing Source.');return true}
+          const copyEditor=kind==='copy'?sourceEditor:undefined
+          if(kind==='copy'&&(!copyEditor||copyEditor.document.isClosed||copyEditor.selections.length!==1))return true
+          const copyContext=copyEditor?{editor:copyEditor,version:copyEditor.document.version,selection:copyEditor.selection}:undefined
+          invalidate()
+          paintSourceIntent={generation,fingerprint,kind,...(copyContext?{copyContext}:{}),...(editor?{editor,version:editor.document.version,selection:editor.selection}:{}),paths}
+          void run(generation)
+        }catch{schedule()}
+        return true
       }
       const canCreatePoint=()=>!disposed&&!retired&&panel.active&&vscode.workspace.isTrusted&&!!published?.sites&&lastAccepted===published
         &&published.generation===generation&&!pendingPick&&!pendingCopy&&!pendingDrag&&!pendingStep&&!pointCreation&&!expectedDragCommit
@@ -1494,6 +1518,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         &&request.editor.selections.length===1&&request.editor.document.offsetAt(request.editor.selection.anchor)===request.anchor
         &&request.editor.document.offsetAt(request.editor.selection.active)===request.active
       const requestInspection=(editor:vscode.TextEditor)=>{
+        if(refreshPaintSource('inspection',editor))return
         finishPointConversion()
         pendingInspection=undefined
         if(pendingStep||stepContinuation||expectedDragCommit||pendingDrag||pendingPick||pendingCopy||!current(false,true)||lastAccepted?.generation!==generation
@@ -1532,6 +1557,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         }finally{if(pendingInspection===request)pendingInspection=undefined}
       }
       const requestReveal=(editor:vscode.TextEditor)=>{
+        if(refreshPaintSource('reveal',editor))return
         finishPointConversion()
         if(cancelCompetingStep())return
         if(pointCreation||expectedDragCommit||pendingDrag||pendingStep||!current(true,true)){void vscode.window.showInformationMessage('Canvas source changed. Wait for the current preview.');return}
@@ -1543,6 +1569,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         pendingNavigation=request;post({type:'revealSource',generation,request:request.id,file,offset,selectionStart,selectionEnd})
       }
       const requestDefinition=()=>{
+        if(refreshPaintSource('definition'))return
         finishPointConversion()
         if(cancelCompetingStep())return
         if(pointCreation||expectedDragCommit||pendingDrag||!panel.active||!current(true,true)){void vscode.window.showInformationMessage('Select geometry in the current Canvas preview.');return}
@@ -1595,6 +1622,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         else try{await vscode.env.clipboard.writeText(expression)}catch(error){void vscode.window.showErrorMessage('Canvas Copy Reference: '+message(error))}
       }
       const requestCopy=()=>{
+        if(refreshPaintSource('copy'))return
         finishPointConversion()
         if(cancelCompetingStep())return
         if(pointCreation||expectedDragCommit||pendingDrag||pendingPick||!panel.active||!current(true,true)||!sourceEditor){void vscode.window.showInformationMessage('Select geometry in a current Canvas and source context.');return}
@@ -2081,6 +2109,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       // a candidate or a write. Resolve the operand again on acceptance.
       let queuedMarker:{editor:vscode.TextEditor;version:number;selection:vscode.Selection;fingerprint:string}|undefined
       const requestPick=(editor:vscode.TextEditor)=>{
+        if(refreshPaintSource('pick',editor))return
         queuedMarker=undefined
         finishPointConversion()
         if(cancelCompetingStep())return
@@ -2429,6 +2458,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       refreshContext()
       const admitCandidate=(raw:Extract<PreviewViewMessage,{type:'candidate'}>)=>{
         if(disposed||pendingPick?.draft||freshLedger||raw.generation!==generation||admitted?.generation!==generation||raw.sourceFingerprint!==admitted.sourceFingerprint)return
+        if(raw.paintOnly&&(!selectiveRead||!pendingPreview?.pattern.selective?.styleRevision||!pendingPreview.pattern.selective.sourceObservationSites||pendingPreview.freshSource||admitted.privateDrag!==undefined||admitted.pick!==undefined||admitted.creation!==undefined)){schedule();return}
         if(!vscode.workspace.isTrusted){retired=true;invalidate();post({type:'invalidate',generation,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
         let creationAcceptedRun:number|undefined
         if(admitted.creation!==undefined){
@@ -2456,7 +2486,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         try{
           const latest=compiler.inspectPatternIdentity(snapshot(String(generation)),entry)
           if(latest.sourceFingerprint!==admitted.sourceFingerprint){schedule();return}
-          const restorePaths=restoreConversion?.fingerprint===admitted.sourceFingerprint?restoreConversion.paths:undefined
+          const restorePaths=paintSourceIntent?.generation===generation&&paintSourceIntent.fingerprint===admitted.sourceFingerprint&&!raw.paintOnly?paintSourceIntent.paths:restoreConversion?.fingerprint===admitted.sourceFingerprint?restoreConversion.paths:undefined
           restoreConversion=undefined
           if(admitted.pick!==undefined)noteCommand('pick:verified-publication')
           if(creationAcceptedRun!==undefined)creationObservation(creationAcceptedRun,'verified publication')
@@ -2471,7 +2501,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               ownStepSource(doc,{root,canonicalPath,paths:reader.tracked})
             }
           }
-          published=admitted;admitted=undefined;post({type:'accept',generation,restorePaths});refreshContext()
+          published=raw.paintOnly?{...admitted,sites:undefined,readSites:undefined,readPlan:undefined,paintOnly:true}:admitted;admitted=undefined;post({type:'accept',generation,restorePaths});refreshContext()
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
       let numericVisible=panel.visible,numericActive=panel.active,numericFocused=vscode.window.state.focused
@@ -2580,7 +2610,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             heldCandidates.push(()=>admitCandidate(raw));latestObservation=raw
           }else admitCandidate(raw)
         }else if(!disposed&&raw?.type==='acceptedDisplay'){
-          if(published?.generation===raw.generation&&published.sourceFingerprint===raw.sourceFingerprint){
+          if(published?.generation===raw.generation&&published.sourceFingerprint===raw.sourceFingerprint&&!!published.paintOnly===!!raw.paintOnly){
             if(raw.artifactReceipt&&pendingPreview?.generation!==raw.generation)return
             if(pendingPreview?.generation===raw.generation){
               if(!previewArtifacts.confirm(raw,raw.artifactReceipt))previewArtifacts.retire()
@@ -2596,6 +2626,23 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
               if(published.snapshot.files.some(f=>f.path===file&&f.text===editor.document.getText()))
                 markers.publish(editor,published.sites.calls.filter(c=>c.file===file).flatMap(c=>c.arguments.filter(a=>a.marker)))
+            }
+            const intent=paintSourceIntent
+            if(intent&&intent.generation===generation){
+              paintSourceIntent=undefined
+              if(!published.paintOnly&&published.sourceFingerprint===intent.fingerprint&&current(false,true)){
+                if(intent.editor){
+                  const editor=intent.editor
+                  if(vscode.window.activeTextEditor===editor&&!editor.document.isClosed&&editor.document.version===intent.version&&editor.selections.length===1&&intent.selection?.isEqual(editor.selection)){
+                    if(intent.kind==='reveal')requestReveal(editor)
+                    else if(intent.kind==='inspection')requestInspection(editor)
+                    else if(intent.kind==='pick')requestPick(editor)
+                  }
+                }else if(panel.active&&JSON.stringify(selectedTargets.map(row=>row.path))===JSON.stringify(intent.paths)){
+                  if(intent.kind==='definition')requestDefinition()
+                  else if(intent.kind==='copy'&&intent.copyContext&&sourceEditor===intent.copyContext.editor&&!sourceEditor.document.isClosed&&sourceEditor.document.version===intent.copyContext.version&&sourceEditor.selections.length===1&&sourceEditor.selection.isEqual(intent.copyContext.selection))requestCopy()
+                }
+              }
             }
             const queued=queuedMarker;queuedMarker=undefined
             if(queued&&queued.fingerprint===published.sourceFingerprint&&activeEntryEditor()===queued.editor&&
