@@ -3,7 +3,7 @@ import {mkdtempSync,readdirSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "vitest";
-import {createPairedDragGeometryArchive} from "./pairedDragGeometryArchive";
+import {createPairedDragGeometryArchive,packDragEvidence,restoreDragEvidence} from "./pairedDragGeometryArchive";
 import {preparePairedDragFixture,PAIRED_DRAG_DELTA} from "./preparePairedDragFixture";
 test("archive deduplicates actual byte-identical background and reconstructs every original ordered row",()=>{
   const directory=mkdtempSync(join(tmpdir(),"paired-drag-archive-test-"));try{
@@ -21,5 +21,12 @@ test("refuses tampered/missing chunks, digest substitution and reordered chunk l
     const archive=createPairedDragGeometryArchive(directory),a=archive.store(preparePairedDragFixture().initial);
     assert.throws(()=>archive.restore({...a,chunks:[...a.chunks].reverse()}));assert.throws(()=>archive.restore({...a,chunks:["../not-a-digest"]}));assert.throws(()=>archive.restore({...a,chunks:["0".repeat(64)]}));
     writeFileSync(join(directory,a.chunks[0]+".json"),"[]");assert.throws(()=>archive.restore(a));assert.throws(()=>archive.store(preparePairedDragFixture().initial));
+  }finally{rmSync(directory,{recursive:true,force:true})}
+});
+
+test("full nested raw evidence roundtrips exactly while geometry references share observed background bytes",()=>{
+  const directory=mkdtempSync(join(tmpdir(),"paired-drag-archive-test-"));try{
+    const archive=createPairedDragGeometryArchive(directory),fixture=preparePairedDragFixture(),raw={browser:{paints:[{geometry:{rows:fixture.initial,transportRows:2061}},{geometry:{rows:fixture.geometryAt("cartesian",PAIRED_DRAG_DELTA),transportRows:2061}}]},source:{text:"unchanged",version:1},unrecognized:[{path:["Motion","A"],kind:"point",point:{x:1,y:2}}]};
+    const packed=packDragEvidence(raw,archive);assert.equal(readdirSync(directory).length,3);assert.deepEqual(restoreDragEvidence(JSON.parse(JSON.stringify(packed)),archive),raw);
   }finally{rmSync(directory,{recursive:true,force:true})}
 });

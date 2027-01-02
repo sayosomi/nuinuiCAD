@@ -35,3 +35,22 @@ export function createPairedDragGeometryArchive(directory:string){
     }
   };
 }
+
+export type PairedDragGeometryArchive=ReturnType<typeof createPairedDragGeometryArchive>;
+const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
+const namedRows=(value:unknown):value is readonly PairedNamedGeometry[]=>Array.isArray(value)&&value.length>0&&value.every(row=>record(row)&&typeof row.path==="string"&&typeof row.kind==="string"&&Array.isArray(row.coordinates)&&Object.keys(row).length===3);
+/** Pack only the normalized actual geometry rows in an otherwise unchanged
+ * raw JSON envelope. Raw source, timing, event order, counters and diagnostics
+ * remain literal, and unrecognized geometry remains literal rather than lost. */
+export function packDragEvidence(value:unknown,archive:PairedDragGeometryArchive):unknown{
+  if(namedRows(value))return archive.store(value);
+  if(Array.isArray(value))return value.map(item=>packDragEvidence(item,archive));
+  if(record(value))return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,packDragEvidence(item,archive)]));
+  return value;
+}
+export function restoreDragEvidence(value:unknown,archive:PairedDragGeometryArchive):unknown{
+  if(record(value)&&value.schema==="paired-drag-rows-v1")return archive.restore(value as PairedDragRowsReference);
+  if(Array.isArray(value))return value.map(item=>restoreDragEvidence(item,archive));
+  if(record(value))return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,restoreDragEvidence(item,archive)]));
+  return value;
+}
