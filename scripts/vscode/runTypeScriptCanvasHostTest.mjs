@@ -1496,8 +1496,16 @@ try{
     await waitCommandStep('Visual cold Pick key');await focusSource();await window.keyboard.press('Alt+Enter')
     await waitCommandStep('Visual cold Pick target')
     const row=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).find(r=>r.step==='Visual cold Pick target')
-    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame'),canvas=frame.locator('canvas')
-    await canvas.click({position:{x:row.x,y:row.y}})
+    // Two retained webviews are expected. Identify the single actual
+    // Pick-mode webview, not the first iframe or the unrelated old Canvas.
+    const webviews=window.locator('iframe.webview'),pickCanvases=[]
+    for(let i=0;i<await webviews.count();i++){
+      if(!await webviews.nth(i).isVisible())continue
+      const frame=webviews.nth(i).contentFrame().frameLocator('iframe#active-frame')
+      if(await frame.locator('[data-canvas-mode-chrome=true]').isVisible())pickCanvases.push(frame.locator('canvas'))
+    }
+    assert.equal(pickCanvases.length,1,'one visible actual Pick-mode Canvas')
+    await pickCanvases[0].click({position:{x:row.x,y:row.y}})
     await waitCommandStep('Visual cold Pick confirm');await window.keyboard.press('Enter')
     await waitCommandStep('Visual hidden Reveal palette');await focusSource()
     await window.keyboard.press('F1')
