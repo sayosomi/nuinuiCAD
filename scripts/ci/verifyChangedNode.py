@@ -149,6 +149,32 @@ def comparison(plan_path, lanes_root, old_junit, old_binding, new_binding, expec
             "binding": 2, "laneCount": len(m["lanes"]), "multisetSha256": multiset_digest(actual)}
 
 
+
+def comparison_four(plan_path, lanes_root, binding, expected, checkout):
+    # Stage A2 only: Stage A attempt 1 independently matched the archived
+    # official #3838 and actual old serial multiset, including duplicate counts.
+    m, actual = verify_lanes(plan_path, lanes_root, expected)
+    row = load(checkout)
+    require(all(row[key] == value for key, value in expected.items() if key != "driverTree") and
+            row["tree"] == m["identity"]["tree"] and row["parents"] == [expected["base"], expected["head"]],
+            "new static checkout identity differs")
+    require(m["identity"]["tree"] == "11749f6b4e94b6f40c2902d17a2dd9960d15080c" and
+            expected["tested"] == "437e8ac32d003b439136eefed42ce73560ccba46" and
+            expected["base"] == "1888e94a0dfa692a168281a8f95d2f61e8a2883c" and
+            expected["head"] == "7134717a5a6e80c00b1f018803cff2a45859652b", "wrong historical source")
+    require(len(m["lanes"]) == 4 and len(m["selected"]) == 40 and sum(actual.values()) == 7005 and len(actual) == 6892,
+            "historical four-lane census differs")
+    require(multiset_digest(actual) == "b44f5e1d5df67ff7428f6457d6d6af8ae68a72887d00a1784712d76eac23751a",
+            "archived official and old serial changed multiset differs")
+    binding_cases = verify_binding(binding)
+    require(sum(binding_cases.values()) == 2 and
+            multiset_digest(binding_cases) == "dceecb8d2cf4d667e05b2128e553095359206ce2722210125780821fe2f120f5",
+            "archived official and old serial binding multiset differs")
+    return {"specifications": 40, "cases": 7005, "uniqueCaseRows": 6892, "binding": 2,
+            "laneCount": 4, "multisetSha256": multiset_digest(actual),
+            "bindingMultisetSha256": multiset_digest(binding_cases),
+            "archivedComparison": {"run": "53276824549", "attempt": "1", "officialRun": "53259814653"}}
+
 def expected_args(run, attempt, base, head, tested, driver):
     actual_driver = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     require(actual_driver == driver, "wrong aggregate driver checkout")
@@ -168,6 +194,8 @@ if __name__ == "__main__":
                    "multisetSha256": multiset_digest(cases)}
     elif mode == "comparison":
         summary = comparison(plan, lanes, *rest[:3], expected, *rest[3:])
+    elif mode == "comparison-four":
+        summary = comparison_four(plan, lanes, rest[0], expected, rest[1])
     else:
         raise ValueError("unknown verifier mode")
     print(json.dumps(summary, ensure_ascii=False))

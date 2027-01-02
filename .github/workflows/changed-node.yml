@@ -12,6 +12,11 @@ on:
       source_tested:
         required: true
         type: string
+      # Temporary Stage A2 comparison-only input. Remove before activation.
+      comparison_four:
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,6 +66,7 @@ jobs:
           TESTED: ${{ inputs.source_tested }}
           DRIVER: ${{ github.sha }}
           DRIVER_ROOT: ${{ github.workspace }}/${{ inputs.source_tested == github.sha && 'cohort' || 'driver' }}
+          COMPARISON_FOUR: ${{ inputs.comparison_four }}
         run: >-
           node --import tsx "$DRIVER_ROOT/scripts/ci/runChangedNode.mjs"
           plan "$DRIVER_ROOT" "$BASE" "$HEAD" "$TESTED" "$DRIVER" "$RUNNER_TEMP/changed-plan"

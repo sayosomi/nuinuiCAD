@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
-import { checkoutIdentity, makeManifest, ordered, planChanged, sha256, specificationKey, validateManifest } from "./changedNodeManifest.mjs";
+import { checkoutIdentity, comparisonFour, makeManifest, ordered, planChanged, sha256, specificationKey, validateManifest } from "./changedNodeManifest.mjs";
 
 const [mode, driverPath, expectedBase, expectedHead, expectedTested, expectedDriver, manifestDir, laneRaw, resultDir] = process.argv.slice(2);
 const root = process.cwd(), driver = resolve(driverPath);
@@ -23,10 +23,11 @@ const start = performance.now();
 if (mode === "plan") {
   // Caller builds the same MCP input that the existing full Node build emits.
   // Freeze exact selection with the old --changed semantics before assigning lanes.
+  const forceFour = comparisonFour(source, process.env);
   const ctx = await createVitest("test", { root, run: true, watch: false, changed: source.base, passWithNoTests: true });
   try {
     const specs = await ctx.getRelevantTestSpecifications();
-    const envelope = makeManifest(source, sha256(readFileSync(bundle)), planChanged(specs, root, weights, planWeightedFullNode));
+    const envelope = makeManifest(source, sha256(readFileSync(bundle)), planChanged(specs, root, weights, planWeightedFullNode, forceFour));
     assert.deepEqual(identity(), source);
     mkdirSync(manifestDir, { recursive: true });
     writeFileSync(manifestFile, JSON.stringify(envelope, null, 2) + "\n", { flag: "wx" });

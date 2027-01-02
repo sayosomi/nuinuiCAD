@@ -65,15 +65,36 @@ function validateRoster(keys) {
 // may be admitted or omitted by weight, and actual runner wall/cost must decide
 // deployment, not this numerical model.
 const startupBudgetSuiteMs = 359000;
-export function planChanged(files, root, weightManifest, planner) {
+// Temporary Stage A2: only a pinned, same-repo PR may force the measured four-lane cohort.
+// Remove this input/guard before ordinary CI activation.
+export function comparisonFour(identity, env) {
+  if (env.COMPARISON_FOUR === undefined || env.COMPARISON_FOUR === "false") return false;
+  assert.equal(env.COMPARISON_FOUR, "true", "invalid comparison-only input");
+  assert.equal(env.GITHUB_EVENT_NAME, "pull_request", "not comparison PR event");
+  assert.equal(env.GITHUB_REPOSITORY, "sayosomi/nuinuiCAD", "not canonical comparison repository");
+  const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")).pull_request;
+  assert.equal(event.head.repo.full_name, env.GITHUB_REPOSITORY, "foreign comparison repository");
+  assert.equal(event.base.repo.full_name, env.GITHUB_REPOSITORY, "foreign comparison target");
+  assert.equal(event.head.ref, "dot/3839-changed-sharding", "foreign comparison branch");
+  assert.equal(event.base.ref, "main", "foreign comparison target branch");
+  assert.deepEqual([identity.base, identity.head, identity.tested, identity.tree, identity.parents], [
+    "1888e94a0dfa692a168281a8f95d2f61e8a2883c", "7134717a5a6e80c00b1f018803cff2a45859652b",
+    "437e8ac32d003b439136eefed42ce73560ccba46", "11749f6b4e94b6f40c2902d17a2dd9960d15080c",
+    ["1888e94a0dfa692a168281a8f95d2f61e8a2883c", "7134717a5a6e80c00b1f018803cff2a45859652b"]
+  ], "wrong historical comparison source");
+  return true;
+}
+
+export function planChanged(files, root, weightManifest, planner, forceFour = false) {
   const selected = ordered(files.map(file => specificationKey(root, file)));
   validateRoster(selected);
+  if (forceFour) assert(files.length === 40, "wrong historical comparison roster size");
   if (!files.length) return { selected, lanes: [] };
   const cap = Math.min(6, files.length);
   const plans = Array.from({ length: cap }, (_, n) => planner(files, root, n + 1, weightManifest));
   const maximum = plan => Math.max(...plan.map(lane => lane.weightMs));
   const target = Math.max(startupBudgetSuiteMs, maximum(plans.at(-1)));
-  const chosen = plans.find(plan => maximum(plan) <= target);
+  const chosen = forceFour ? plans[3] : plans.find(plan => maximum(plan) <= target);
   assert(chosen);
   return {
     selected,

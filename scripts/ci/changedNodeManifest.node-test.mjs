@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { makeManifest, planChanged, sha256, specificationKey, validateManifest } from "./changedNodeManifest.mjs";
+import { comparisonFour, makeManifest, planChanged, sha256, specificationKey, validateManifest } from "./changedNodeManifest.mjs";
 
 const root = "/repo";
 const spec = (name, project = "", pool = "forks") => ({ moduleId: root + "/" + name, project: { name: project }, pool });
@@ -59,7 +59,10 @@ test("temporary comparison trigger and actual reusable execution remain narrow",
   const guard = "github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/3839-changed-sharding'";
   assert.equal(comparison.split(guard).length - 1, 3);
   assert.match(comparison, /uses: \.\/\.github\/workflows\/changed-node\.yml/);
-  assert.match(comparison, /npm test -- --changed 1888e94a0dfa692a168281a8f95d2f61e8a2883c --passWithNoTests/);
+  assert.doesNotMatch(comparison, /npm test -- --changed|matrix\.route|Download old serial receipt/);
+  assert.match(comparison, /comparison_four: true/);
+  assert.match(comparison, /verifyChangedNode\.py comparison-four /);
+  assert.equal(comparison.match(/npm test -- test\/bindingResolutionPublicSurface\.test\.ts/g).length, 1);
   assert.match(comparison, /npm test -- test\/bindingResolutionPublicSurface\.test\.ts/);
   assert.match(reusable, /on:\n  workflow_call:/);
   assert.match(reusable, /fail-fast: false/);
@@ -70,4 +73,34 @@ test("temporary comparison trigger and actual reusable execution remain narrow",
     const checkouts = yaml.match(/uses: actions\/checkout@/g)?.length;
     assert.equal(yaml.match(/persist-credentials: false/g)?.length, checkouts);
   }
+});
+
+
+test("temporary force-four rejects all but pinned same-repository comparison; selection unchanged", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "changed-four-test-"));
+  try {
+    const historical = {base:"1888e94a0dfa692a168281a8f95d2f61e8a2883c", head:"7134717a5a6e80c00b1f018803cff2a45859652b", tested:"437e8ac32d003b439136eefed42ce73560ccba46", tree:"11749f6b4e94b6f40c2902d17a2dd9960d15080c"};
+    historical.parents = [historical.base, historical.head];
+    const repo = "sayosomi/nuinuiCAD", path = join(dir, "event.json");
+    const event = {pull_request:{head:{repo:{full_name:repo}, ref:"dot/3839-changed-sharding"}, base:{repo:{full_name:repo}, ref:"main"}}};
+    const env = {COMPARISON_FOUR:"true", GITHUB_EVENT_NAME:"pull_request", GITHUB_REPOSITORY:repo, GITHUB_EVENT_PATH:path};
+    writeFileSync(path, JSON.stringify(event));
+    assert.equal(comparisonFour(historical, env), true);
+    assert.equal(comparisonFour(historical, {COMPARISON_FOUR:"false"}), false);
+    for (const alternate of [{...env,GITHUB_EVENT_NAME:"push"},{...env,GITHUB_REPOSITORY:"foreign/repo"},{...env,COMPARISON_FOUR:"6"}]) assert.throws(() => comparisonFour(historical, alternate));
+    assert.throws(() => comparisonFour({...historical,tree:"wrong"},env), /historical/);
+    for (const [side, field, value] of [["head","ref","foreign"],["base","ref","other"],["head","repo",{full_name:"fork/repo"}],["base","repo",{full_name:"fork/repo"}]]) {
+      const bad = structuredClone(event); bad.pull_request[side][field] = value;
+      writeFileSync(path,JSON.stringify(bad)); assert.throws(() => comparisonFour(historical,env), /foreign/);
+    }
+    const many = Array.from({length:40},(_,i)=>spec(i+".test.ts"));
+    const forced = planChanged(many,root,{},planner,true), ordinary = planChanged(many,root,{},planner);
+    assert.equal(forced.lanes.length,4); assert.equal(ordinary.lanes.length,6);
+    assert.deepEqual(forced.selected,ordinary.selected);
+    assert.deepEqual(forced.lanes.flatMap(l=>l.keys).sort(),forced.selected);
+    assert.throws(() => planChanged(files,root,{},planner,true), /roster size/);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
 });
