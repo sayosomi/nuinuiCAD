@@ -2257,7 +2257,14 @@ try{
       const outer=await observe(window.locator('iframe.webview')),wrapper=await observe(window.frameLocator('iframe.webview').locator('iframe#active-frame')),inner=await observe(canvas)
       writeFileSync(join(scratch,'activation-focus.ndjson'),JSON.stringify({label,phase,outer,wrapper,inner})+'\n',{flag:'a'})
     }
-    for(const kind of ['seed','direct','blank-control','held-positive','held-early-up','held-blur','held-revision']){
+    const cases={
+      normal:['seed','direct','blank-control','held-positive','held-early-up'],
+      'native-repeat':['seed','held-early-up','held-blur'],
+      'fresh-blur':['seed','held-blur'],
+      'fresh-revision':['seed','held-revision']
+    },mode=process.env.NUI_TS_ACTIVATION_CASE??'normal'
+    assert.ok(cases[mode],'known fixed activation diagnostic case')
+    for(const kind of cases[mode]){
       const label='TS activation '+kind
       await waitCommandStep(label+' ready')
       const stage=readStep(label+' ready')
@@ -2286,9 +2293,21 @@ try{
         await waitCommandStep(label+' held')
         if(kind!=='held-positive'){
           if(kind==='held-early-up')await window.mouse.up({button:'left'})
+          if(kind==='held-blur'){
+            await waitCommandStep(label+' focus-source')
+            await window.keyboard.press(process.platform==='darwin'?'Meta+1':'Control+1')
+            await assertSource()
+            await passiveFocus(label,'native-focus-chord')
+          }
           await waitCommandStep(label+' retired')
           if(kind!=='held-early-up')await window.mouse.up({button:'left'})
           writeFileSync(join(workspace,'activation-'+kind+'-up'),'ok')
+          if(kind==='held-early-up'&&mode==='native-repeat'){
+            await waitCommandStep(label+' click-source')
+            await window.locator('.monaco-editor .view-lines').first().click({position:{x:40,y:10}})
+            await assertSource()
+            await passiveFocus(label,'native-click-source')
+          }
           await waitCommandStep(label+' complete')
           continue
         }

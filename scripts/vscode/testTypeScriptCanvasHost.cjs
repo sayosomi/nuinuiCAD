@@ -2304,11 +2304,18 @@ const testNumericActivation=async()=>{
     await until(async()=>{const state=(await history()).filter(o=>o.type==='numericActivationHostState').at(-1)?.state;return state?.scope?.generation===restored.generation&&state.scope.revision===doc.version&&!state.active},'current accepted Source generation and actual inactive Canvas state')
     return restored
   }
+  const cases={
+    normal:['seed','direct','blank-control','held-positive','held-early-up'],
+    'native-repeat':['seed','held-early-up','held-blur'],
+    'fresh-blur':['seed','held-blur'],
+    'fresh-revision':['seed','held-revision']
+  },mode=process.env.NUI_TS_ACTIVATION_CASE??'normal'
+  assert.ok(cases[mode],'known fixed activation diagnostic case')
   try{
     await cmd('nuinuiCAD.openCanvas')
     let view=await renderedAfter(0)
     await until(canvasActive,'native seed Canvas active')
-    for(const kind of ['seed','direct','blank-control','held-positive','held-early-up','held-blur','held-revision']){
+    for(const kind of cases[mode]){
       const label='TS activation '+kind
       const point=view.geometry.find(g=>g.path.join('.')==='hand.tip').point
       const origin={x:view.size.width/2+view.viewport.panX+point.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-point.y*view.viewport.zoom}
@@ -2332,7 +2339,9 @@ const testNumericActivation=async()=>{
           await until(async()=>(await history()).slice(start).some(o=>o.type==='numericActivationTrace'&&o.stage==='retired'),'actual early pointerup retires the held intent')
           assert.equal(await gate('release-activation'),1)
         }else if(kind==='held-blur'){
-          await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
+          // Driver presses the real native editor-group focus chord while
+          // the pointer remains held. No programmatic Canvas activation.
+          write({step:label+' focus-source'})
           await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&(await history()).slice(start).some(o=>o.type==='numericActivationTrace'&&o.stage==='retired'),'actual Source focus retires held pointer')
           assert.equal(await gate('release-activation'),1)
         }else if(kind==='held-revision'){
@@ -2351,9 +2360,11 @@ const testNumericActivation=async()=>{
           assert.equal(doc.version,version+(kind==='held-revision'?1:0))
           assert.equal(nativeChanges.length,changedCount+(kind==='held-revision'?1:0))
           if(kind==='held-revision')view=await nativeSource('undo',initial)
-          else{
-            await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
-            await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&(await history()).filter(o=>o.type==='numericActivationHostState').at(-1)?.state.active===false,'next genuine Source activation context')
+          else if(kind==='held-early-up'&&mode==='native-repeat'){
+            // Discriminate native Source click from the earlier real DOM
+            // focus / Host activation disagreement after showTextDocument.
+            write({step:label+' click-source'})
+            await until(async()=>vscode.window.activeTextEditor?.document===doc&&!(await canvasActive())&&(await history()).filter(o=>o.type==='numericActivationHostState').at(-1)?.state.active===false,'native Source click establishes inactive Canvas')
           }
           assert.equal(doc.getText(),initial)
           write({step:label+' complete',nativeWrites:nativeChanges.length-changedCount,oldStartCount:priorStarts})
@@ -2387,7 +2398,7 @@ const testNumericActivation=async()=>{
       assert.equal(doc.getText(),initial);assert.equal(fs.readFileSync(doc.uri.fsPath,'utf8'),initial)
       write({step:label+' complete',version:doc.version,request:starts[0].request,source:edited,nativeChanges:nativeChanges.slice(changedCount),restoredGeneration:view.generation})
     }
-    write({step:'TS direct first native ordinary drag, blank activation and active control exact Source/write/Undo/Redo PASS'})
+    write({step:'TS activation fixed native case PASS',mode})
   }finally{await cmd('nuinuiCAD.testTsCanvasNumericStart','discard-activation');listener.dispose()}
 }
 const testNumericEpoch=async()=>{
